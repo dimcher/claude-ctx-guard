@@ -2,28 +2,242 @@
 
 Smart auto-compaction hooks for [Claude Code](https://claude.com/claude-code) that keep context windows small without harming active sessions.
 
-## Architecture
+## Architecture Overview
 
-Four hooks work together as a layered defense against context bloat:
+```
+┌─────────────────────────────────────────────────────────────────────┐
+│                        Claude Code Session                          │
+│                                                                     │
+│  User Prompt ──► ctxwarn ──► Warn if context > threshold            │
+│       │              │         • Incremental scan (O(δ) per turn)   │
+│       │              │         • Growth rate tracking               │
+│       │              │         • Writes signals.json["ctxwarn"]     │
+│       │              ▼                                              │
+│       │         Claude responds                                     │
+│       │              │                                              │
+│       │         Tool call (Bash/Read)                               │
+│       │              │                                              │
+│       │              ▼                                              │
+│       │         context-guard ──► Cap output before it enters ctx   │
+│       │              │           • Bash → stream through filter     │
+│       │              │           • Read → limit to 500 lines        │
+│       │              │           • Image → shrink if > 250KB        │
+│       │              ▼                                              │
+│       │         context-guard-filter                                │
+│       │              │           • First 3KB live                   │
+│       │              │           • Error lines preserved            │
+│       │              │           • Last 2KB kept                    │
+│       │              │           • Middle → spill file reference    │
+│       │              ▼                                              │
+│       │         Tool result enters context                          │
+│       │                                                             │
+│       │  ◄── 60s idle ──────────────────────────────────────────►   │
+│       │              │                                              │
+│       │              ▼                                              │
+│       │         idle-compact ──► Smart decision                     │
+│       │              │           • Cache ratio check (skip if >85%) │
+│       │              │           • Absolute ceiling (always compact)│
+│       │              │           • Cooldown scaling (backoff)       │
+│       │              │           • Score logging (observation-only) │
+│       │              ▼                                              │
+│       │         Types /compact into iTerm2 tab                      │
+│       │                                                             │
+│  ┌──────────────────────────────────────────────────────────────┐   │
+│  │  mlx-signal-collector (launchd, every 30s)                   │   │
+│  │    • GPU memory used/max                                     │   │
+│  │    • Active buffer count                                     │   │
+│  │    • Metal JIT status                                        │   │
+│  │    • Writes signals.json["mlx"]                              │   │
+│  └──────────────────────────────────────────────────────────────┘   │
+│                                                                     │
+│  Shared state: ~/.claude/context-guard/signals.json                 │
+│  Logs:         ~/.claude/context-guard/log.jsonl                    │
+└─────────────────────────────────────────────────────────────────────┘
+```
 
-| Hook | Trigger | Purpose |
-|------|---------|---------|
-| `context-guard` | PreToolUse (Bash, Read) | Caps tool output sizes before they enter context |
-| `context-guard-filter` | Subprocess of context-guard | Streams Bash output through 8KB budget with error-line preservation |
-| `idle-compact` | Notification (idle_prompt) | Auto-compacts after idle when context exceeds threshold |
-| `ctxwarn` | UserPromptSubmit | Warns user when context is large or has compacted often |
-| `mlx-signal-collector` | launchd / manual | Probes MLX/Metal GPU pressure for future smart scoring |
+## How It Works
 
-## Safety Design
+### Layer 1: Prevention (`context-guard` + `context-guard-filter`)
 
-The smart scoring system is **observation-only by default**. Fixed thresholds are the sole decision-maker until you explicitly opt in:
+Runs **before** tool output enters the context. This is the most important layer — preventing bloat is cheaper than cleaning it up.
 
-- `SMART_COMPACT=observe` enables signal collection and score logging without changing any compact decisions
-- Without this env var, all new code paths are skipped entirely
-- The MLX collector supports `--dry-run` to preview signals without writing to disk
-- All hooks fail open — crashes never block tool use or prompt submission
+- **Bash commands**: Output streams through `context-guard-filter`. First 3KB passes live. If total exceeds 8KB, the middle is replaced with a spill-file reference and error-looking lines are preserved. Last 2KB always kept.
+- **File reads**: Large text files (>60KB) are capped at 500 lines in the main thread. The hook suggests using `offset`/`limit`, Grep, or a subagent for the rest.
+- **Images**: Files over 250KB are automatically shrunk before reading.
 
-## Configuration
+### Layer 2: Warning (`ctxwarn`)
+
+Runs on **every prompt submit**. Uses incremental scanning (only reads new bytes since last call) to avoid O(n) cost per turn.
+
+- Warns when context exceeds token threshold (default: 60K)
+- Warns after N compactions (default: 2), suggesting `/clear` + handoff
+- Tracks growth rate (tokens/turn) for future smart scoring
+- Writes signals to shared `signals.json` for cross-hook coordination
+
+### Layer 3: Auto-Compaction (`idle-compact`)
+
+Runs **after idle timeout** (default: 60s notification + configurable wait). Makes the actual compact decision.
+
+```
+Token count ──► Below threshold? ──YES──► Skip
+      │
+      NO
+      ▼
+Above absolute ceiling? ──YES──► Compact (regardless of cache)
+      │
+      NO
+      ▼
+Cache hit ratio ≥ 85%? ──YES──► Skip (cache makes it cheap)
+      │                            Logs "skipped-cache" with ratio
+      NO
+      ▼
+Queue compact worker
+      │
+      ▼
+Wait for continued idle (scaled by recent compacts)
+      │
+      ▼
+Screen safe? (no dialogs/prompts) ──NO──► Skip
+      │
+      YES
+      ▼
+Type /compact into iTerm2 tab
+```
+
+**Cooldown scaling**: After each successful compact, the idle wait increases up to 2× for one hour, preventing rapid re-compaction cycles on freshly cleaned context.
+
+### Signal Collection (Phase 1 — Observation Only)
+
+When `SMART_COMPACT=observe`, idle-compact computes a 0–100 urgency score from five signals **without changing any decisions**:
+
+| Signal | Weight | Source |
+|--------|--------|--------|
+| Latency trend | 35% | Transcript timestamps |
+| Cache degradation | 25% | Usage metadata trend |
+| Content composition | 15% | Tool result fraction |
+| Token pressure | 10% | Current size vs thresholds |
+| Growth rate | 15% | ctxwarn history |
+
+Score breakdowns are logged to `log.jsonl` with `would_compact` indicating what the smart scorer would have decided. After collecting data, review logs to calibrate weights before enabling smart decisions.
+
+## Installation
+
+### Prerequisites
+
+- macOS with iTerm2 (idle-compact types `/compact` via AppleScript)
+- Python 3.8+
+- Claude Code installed and configured
+
+### Step 1: Copy Hook Scripts
+
+```bash
+mkdir -p ~/.claude/scripts/hooks
+cp hooks/idle-compact ~/.claude/scripts/hooks/
+cp hooks/context-guard ~/.claude/scripts/hooks/
+cp hooks/context-guard-filter ~/.claude/scripts/hooks/
+cp hooks/ctxwarn ~/.claude/scripts/hooks/
+chmod +x ~/.claude/scripts/hooks/*
+```
+
+### Step 2: Wire Hooks in settings.json
+
+Add to `~/.claude/settings.json`:
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Read",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 ~/.claude/scripts/hooks/context-guard"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 ~/.claude/scripts/hooks/ctxwarn"
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "matcher": "idle_prompt",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 ~/.claude/scripts/hooks/idle-compact"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+### Step 3 (Optional): MLX Signal Collector
+
+For Apple Silicon users running local MLX models alongside Claude Code:
+
+```bash
+cp hooks/mlx-signal-collector ~/.claude/scripts/hooks/
+chmod +x ~/.claude/scripts/hooks/mlx-signal-collector
+```
+
+Install the launchd agent for automatic background monitoring:
+
+```bash
+# Create the plist (or copy from repo)
+cat > ~/Library/LaunchAgents/com.claude.mlx-signal-collector.plist << 'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.claude.mlx-signal-collector</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/bin/python3</string>
+        <string>/Users/YOU/.claude/scripts/hooks/mlx-signal-collector</string>
+        <string>--loop</string>
+        <string>30</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>/tmp/mlx-signal-collector.stdout.log</string>
+    <key>StandardErrorPath</key>
+    <string>/tmp/mlx-signal-collector.stderr.log</string>
+</dict>
+</plist>
+EOF
+
+# Replace YOUR_USERNAME in the plist, then:
+launchctl load ~/Library/LaunchAgents/com.claude.mlx-signal-collector.plist
+```
+
+Test without writing: `~/.claude/scripts/hooks/mlx-signal-collector --dry-run`
+
+### Step 4 (Optional): Enable Smart Scoring Observation
+
+```bash
+# Add to ~/.zshrc or run before launching Claude Code
+export SMART_COMPACT=observe
+```
+
+This enables signal collection and score logging **without changing any compact decisions**. Review `~/.claude/context-guard/log.jsonl` after a week to calibrate.
+
+## Configuration Reference
 
 All thresholds are configurable via environment variables:
 
@@ -35,48 +249,67 @@ All thresholds are configurable via environment variables:
 | `IDLE_COMPACT_WAIT` | 300 | Seconds of idle before compacting |
 | `CTXWARN_TOKENS` | 60000 | Token threshold for user warning |
 | `CTXWARN_COMPACTIONS` | 2 | Compaction count before warning |
-| `CONTEXT_GUARD` | (unset) | Set to `off` to disable context-guard |
-| `IDLE_COMPACT` | (unset) | Set to `off` to disable idle-compact |
-| `SMART_COMPACT` | (unset) | Set to `observe` to enable signal collection |
+| `CONTEXT_GUARD` | *(unset)* | Set to `off` to disable context-guard entirely |
+| `IDLE_COMPACT` | *(unset)* | Set to `off` to disable idle-compact entirely |
+| `SMART_COMPACT` | *(unset)* | Set to `observe` to enable signal collection |
 
-## Installation
+## Safety Design
 
-### Hooks
+The system is designed to **never harm active sessions**:
 
-Copy the hook scripts to `~/.claude/scripts/hooks/` and wire them in `~/.claude/settings.json`:
+- **Fail-open**: All hooks catch exceptions silently and return without modifying behavior. A crashed hook never blocks tool use or prompt submission.
+- **Observation-only smart scoring**: The weighted scorer runs only when `SMART_COMPACT=observe` and never triggers or blocks compacts. Fixed thresholds are the sole decision-maker.
+- **Absolute ceiling safety net**: Even with high cache ratios, compaction triggers at the ceiling to prevent unbounded growth.
+- **Cooldown prevents thrashing**: Post-compact wait scaling prevents rapid re-compaction cycles.
+- **MLX collector isolation**: Runs as a separate process via launchd; failure doesn't affect Claude Code. Supports `--dry-run` for safe testing.
+
+## Observability
+
+### Log File
+
+All hooks write to `~/.claude/context-guard/log.jsonl`:
+
+```json
+{"ts": 1796487725.3, "hook": "idle-compact", "result": "skipped", "tokens": 45000, "score": 32.5, "breakdown": {"latency": 10.0, "cache": 0.0, "composition": 15.0, "size": 7.5, "growth": 0}, "would_compact": false}
+{"ts": 1796487725.4, "hook": "context-guard", "event": "read", "path": "/large/file.txt", "bytes": 120000}
+```
+
+### Signals Store
+
+Cross-hook signals live in `~/.claude/context-guard/signals.json`:
 
 ```json
 {
-  "hooks": {
-    "PreToolUse": [{ "matcher": "Bash|Read", "hooks": [{ "type": "command", "command": "/usr/bin/python3 ~/.claude/scripts/hooks/context-guard" }] }],
-    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "/usr/bin/python3 ~/.claude/scripts/hooks/ctxwarn" }] }],
-    "Notification": [{ "matcher": "idle_prompt", "hooks": [{ "type": "command", "command": "/usr/bin/python3 ~/.claude/scripts/hooks/idle-compact" }] }]
-  }
+  "idle_compact": {"ts": ..., "tokens": 45000, "cache": {...}, "composition": {...}, "score": 32.5},
+  "ctxwarn": {"ts": ..., "tokens": 45000, "growth": {"rate_per_turn": 3200, "samples": 12}},
+  "mlx": {"ts": ..., "available": true, "gpu_memory_used": 8589934592, "active_buffers": 42}
 }
 ```
 
-### MLX Signal Collector
-
-Install the launchd agent for automatic GPU monitoring:
+### Disabling Individual Components
 
 ```bash
-cp com.claude.mlx-signal-collector.plist ~/Library/LaunchAgents/
-launchctl load ~/Library/LaunchAgents/com.claude.mlx-signal-collector.plist
+# Disable auto-compact but keep warnings and output capping
+export IDLE_COMPACT=off
+
+# Disable output capping but keep auto-compact
+export CONTEXT_GUARD=off
+
+# Disable smart scoring observation
+unset SMART_COMPACT
+
+# Stop MLX collector
+launchctl unload ~/Library/LaunchAgents/com.claude.mlx-signal-collector.plist
 ```
 
-Or run manually: `./hooks/mlx-signal-collector --dry-run` (preview) or `./hooks/mlx-signal-collector --loop 30` (continuous).
+## Testing
 
-## Smart Scoring (Phase 1 — Observation Only)
+```bash
+cd /path/to/claude-auto-compact
+python3 -m unittest tests.test_hooks -v
+```
 
-When `SMART_COMPACT=observe`, idle-compact computes a 0–100 urgency score from five signals:
-
-- **Latency** (35%): Session-relative TTFT trend vs p50 baseline
-- **Cache trend** (25%): Degradation direction over last 5 turns
-- **Composition** (15%): Fraction of context that is compressible tool results
-- **Size** (10%): Baseline token pressure
-- **Growth rate** (15%): Tokens added per turn (placeholder, populated by ctxwarn)
-
-Score breakdowns are logged to `~/.claude/context-guard/log.jsonl` with `would_compact` indicating what the smart scorer would have decided. After collecting data, review logs to calibrate weights before enabling smart decisions.
+16 tests cover cache ratio logic, smart scoring, content breakdown, cooldown scaling, incremental scanning, truncation reset, growth rate, log format normalization, and MLX collector fail-open behavior.
 
 ## Files
 
@@ -87,6 +320,8 @@ hooks/
 ├── context-guard-filter  # Streaming Bash output filter
 ├── ctxwarn               # User-facing context warnings
 └── mlx-signal-collector  # MLX/Metal GPU signal probe
+tests/
+└── test_hooks.py         # 16 unit tests
 ```
 
 ## License
