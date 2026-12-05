@@ -171,7 +171,6 @@ def content_breakdown(path):
     tool_result_bytes = 0
     text_bytes = 0
     image_bytes = 0
-    total_bytes = 0
     for line in reversed(read_tail_lines(path)):
         entry = parse_entry(line)
         if entry is None:
@@ -185,14 +184,12 @@ def content_breakdown(path):
         blocks = content if isinstance(content, list) else [content]
         for block in blocks:
             if isinstance(block, str):
-                sz = len(block)
-                text_bytes += sz
+                text_bytes += len(block)
             elif isinstance(block, dict):
                 btype = block.get("type", "")
                 if btype == "tool_result":
                     inner = block.get("content", "")
-                    sz = len(json.dumps(inner, ensure_ascii=False)) if inner else 0
-                    tool_result_bytes += sz
+                    tool_result_bytes += len(json.dumps(inner, ensure_ascii=False)) if inner else 0
                 elif btype == "image":
                     image_bytes += 6000
                 elif btype == "text":
@@ -201,7 +198,7 @@ def content_breakdown(path):
                     text_bytes += len(json.dumps(block.get("input", {}), ensure_ascii=False))
                 else:
                     text_bytes += len(json.dumps(block, ensure_ascii=False))
-            total_bytes += sz if isinstance(block, str) else (6000 if isinstance(block, dict) and block.get("type") == "image" else len(json.dumps(block, ensure_ascii=False)))
+    total_bytes = tool_result_bytes + text_bytes + image_bytes
     if total_bytes == 0:
         return {"tool_result_frac": 0.0, "text_frac": 0.0, "image_frac": 0.0, "total_bytes": 0}
     return {
@@ -237,6 +234,17 @@ def extract_recent_latencies(path, n=10):
     return latencies[-n:]
 
 
+def load_growth_rate():
+    """Read growth rate from ctxwarn's signal in signals.json. Returns tokens/turn or 0."""
+    try:
+        signals = load_signals()
+        ctxwarn_data = signals.get("ctxwarn", {})
+        growth = ctxwarn_data.get("growth", {})
+        return float(growth.get("rate_per_turn", 0))
+    except Exception:
+        return 0.0
+
+
 def compute_smart_score(tokens, cache_current, cache_direction, composition, latencies):
     """Compute 0-100 compact urgency score. Phase 1: observation only."""
     # Latency score (35%): relative to session p50
@@ -258,7 +266,7 @@ def compute_smart_score(tokens, cache_current, cache_direction, composition, lat
     elif cache_current < 0.85:
         cache_score = min(100, 60 + (0.85 - cache_current) * 200)
 
-    # Growth/composition score (15% each)
+    # Composition score (15%): tool result fraction as compressibility proxy
     comp_score = composition.get("tool_result_frac", 0) * 100
 
     # Size score (10%): baseline pressure
@@ -270,19 +278,23 @@ def compute_smart_score(tokens, cache_current, cache_direction, composition, lat
     elif tokens >= THRESHOLD * 0.5:
         size_score = (tokens - THRESHOLD * 0.5) / (THRESHOLD * 0.5) * 50
 
+    # Growth rate score (15%): tokens added per turn, 0-10K maps to 0-100
+    growth_rate = load_growth_rate()
+    growth_score = min(100, max(0, growth_rate / 100))  # 10K tokens/turn = 100
+
     score = (
         latency_score * 0.35
         + cache_score * 0.25
         + comp_score * 0.15
         + size_score * 0.10
-        + 0 * 0.15  # growth rate placeholder
+        + growth_score * 0.15
     )
     breakdown = {
         "latency": round(latency_score, 1),
         "cache": round(cache_score, 1),
         "composition": round(comp_score, 1),
         "size": round(size_score, 1),
-        "growth": 0,
+        "growth": round(growth_score, 1),
     }
     return round(score, 1), breakdown
 

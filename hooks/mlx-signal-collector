@@ -86,6 +86,8 @@ def probe_mlx():
 
 
 def write_mlx_signal(data):
+    """Write MLX signal to shared store. Lock held only for read-modify-write, not during probe."""
+    os.makedirs(os.path.dirname(SIGNALS_LOCK_PATH), exist_ok=True)
     with open(SIGNALS_LOCK_PATH, "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         signals = load_signals()
