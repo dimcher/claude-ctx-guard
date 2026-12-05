@@ -1,0 +1,300 @@
+#!/usr/bin/env python3
+"""Health dashboard for auto-compact hook system.
+
+Analyzes log.jsonl, signals/*.json, and session-outcomes.jsonl to report:
+- Hook execution times (p50, p95, p99)
+- Compact success/failure/skip rates
+- Smart score distribution at compact vs skip time
+- Signal staleness per source
+- Anomaly detection (high-score skips, rapid re-compacts, etc.)
+
+Usage:
+  health-dashboard              # full report to stdout
+  health-dashboard --json       # JSON output for programmatic consumption
+  health-dashboard --days 7     # limit analysis to last N days (default: 7)
+"""
+import json
+import os
+import sys
+import time
+from collections import defaultdict
+
+STATE_DIR = os.path.expanduser("~/.claude/context-guard")
+LOG_PATH = os.path.join(STATE_DIR, "log.jsonl")
+SIGNALS_DIR = os.path.join(STATE_DIR, "signals")
+OUTCOMES_PATH = os.path.join(STATE_DIR, "session-outcomes.jsonl")
+DEFAULT_DAYS = 7
+
+
+def load_log_entries(days):
+    """Load log entries from the last N days."""
+    cutoff = time.time() - (days * 86400)
+    entries = []
+    try:
+        with open(LOG_PATH) as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    entry = json.loads(line)
+                    if isinstance(entry, dict) and entry.get("ts", 0) >= cutoff:
+                        entries.append(entry)
+                except ValueError:
+                    continue
+    except OSError:
+        pass
+    return entries
+
+
+def percentile(values, p):
+    """Compute p-th percentile of a sorted list."""
+    if not values:
+        return 0
+    sorted_vals = sorted(values)
+    idx = int(len(sorted_vals) * p / 100)
+    return sorted_vals[min(idx, len(sorted_vals) - 1)]
+
+
+def compute_hook_stats(entries):
+    """Compute execution statistics per hook."""
+    stats = defaultdict(lambda: {"times": [], "results": defaultdict(int)})
+    for entry in entries:
+        hook = entry.get("hook", "unknown")
+        result = entry.get("result", entry.get("event", "unknown"))
+        elapsed = entry.get("elapsed_ms")
+        stats[hook]["results"][result] += 1
+        if elapsed is not None:
+            stats[hook]["times"].append(elapsed)
+    return stats
+
+
+def compute_score_distribution(entries):
+    """Analyze smart score at compact vs skip decisions."""
+    compact_scores = []
+    skip_scores = []
+    for entry in entries:
+        score = entry.get("score")
+        if score is None:
+            continue
+        would_compact = entry.get("would_compact")
+        if would_compact is True:
+            compact_scores.append(score)
+        elif would_compact is False:
+            skip_scores.append(score)
+    return {
+        "compact": {"count": len(compact_scores), "avg": round(sum(compact_scores) / max(1, len(compact_scores)), 1), "min": min(compact_scores) if compact_scores else None, "max": max(compact_scores) if compact_scores else None},
+        "skip": {"count": len(skip_scores), "avg": round(sum(skip_scores) / max(1, len(skip_scores)), 1), "min": min(skip_scores) if skip_scores else None, "max": max(skip_scores) if skip_scores else None},
+    }
+
+
+def check_signal_staleness():
+    """Check freshness of each signal source."""
+    staleness = {}
+    try:
+        for fname in os.listdir(SIGNALS_DIR):
+            if not fname.endswith(".json"):
+                continue
+            source = fname.replace(".json", "")
+            path = os.path.join(SIGNALS_DIR, fname)
+            try:
+                mtime = os.path.getmtime(path)
+                age_seconds = time.time() - mtime
+                staleness[source] = {
+                    "age_seconds": round(age_seconds, 0),
+                    "age_human": f"{age_seconds / 60:.0f}m" if age_seconds < 3600 else f"{age_seconds / 3600:.1f}h",
+                    "stale": age_seconds > 600,
+                }
+            except OSError:
+                staleness[source] = {"error": "unreadable"}
+    except OSError:
+        pass
+    return staleness
+
+
+def detect_anomalies(entries):
+    """Detect patterns that warrant investigation."""
+    anomalies = []
+
+    # High score but skipped (cache override)
+    high_score_skips = [e for e in entries if e.get("score", 0) > 70 and e.get("would_compact") is False]
+    if high_score_skips:
+        anomalies.append({
+            "type": "high_score_skip",
+            "count": len(high_score_skips),
+            "description": f"{len(high_score_skips)} decisions had score >70 but were skipped (likely cache override). Verify these were correct.",
+        })
+
+    # Rapid re-compacts (<10 min apart)
+    compact_times = sorted([e["ts"] for e in entries if e.get("result") in ("sent", "needs-compact")])
+    rapid_compacts = sum(1 for i in range(1, len(compact_times)) if compact_times[i] - compact_times[i - 1] < 600)
+    if rapid_compacts:
+        anomalies.append({
+            "type": "rapid_recompact",
+            "count": rapid_compacts,
+            "description": f"{rapid_compacts} compacts occurred within 10 minutes of a previous compact. Cooldown may be insufficient.",
+        })
+
+    # Time budget exceeded
+    budget_exceeded = [e for e in entries if e.get("budget_exceeded") or e.get("event") == "time_budget_exceeded"]
+    if budget_exceeded:
+        anomalies.append({
+            "type": "time_budget_exceeded",
+            "count": len(budget_exceeded),
+            "description": f"{len(budget_exceeded)} hook invocations exceeded their time budget. Check log for details.",
+        })
+
+    # Shrink failures
+    shrink_failures = [e for e in entries if e.get("event") == "shrink_failed"]
+    if shrink_failures:
+        anomalies.append({
+            "type": "shrink_failure",
+            "count": len(shrink_failures),
+            "description": f"{len(shrink_failures)} image shrink operations failed. Check ~/.claude/scripts/bin/shrink.",
+        })
+
+    return anomalies
+
+
+def compute_session_summary():
+    """Summarize session outcomes."""
+    outcomes = []
+    try:
+        with open(OUTCOMES_PATH) as f:
+            for line in f:
+                line = line.strip()
+                if line:
+                    try:
+                        record = json.loads(line)
+                        if isinstance(record, dict):
+                            outcomes.append(record)
+                    except ValueError:
+                        continue
+    except OSError:
+        pass
+
+    if not outcomes:
+        return {"total_sessions": 0}
+
+    compacted = sum(1 for o in outcomes if o.get("compacted"))
+    scores = [o["score"] for o in outcomes if o.get("score") is not None]
+    tokens = [o["tokens"] for o in outcomes if o.get("tokens")]
+
+    return {
+        "total_sessions": len(outcomes),
+        "compacted_sessions": compacted,
+        "compact_rate": f"{compacted / len(outcomes) * 100:.0f}%",
+        "avg_tokens": round(sum(tokens) / max(1, len(tokens))) if tokens else None,
+        "avg_score": round(sum(scores) / max(1, len(scores)), 1) if scores else None,
+    }
+
+
+def generate_report(days):
+    """Generate the full health dashboard report."""
+    entries = load_log_entries(days)
+    hook_stats = compute_hook_stats(entries)
+    score_dist = compute_score_distribution(entries)
+    staleness = check_signal_staleness()
+    anomalies = detect_anomalies(entries)
+    sessions = compute_session_summary()
+
+    report = {
+        "period": f"last {days} days",
+        "generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "log_entries": len(entries),
+        "hooks": {},
+        "smart_score_distribution": score_dist,
+        "signal_staleness": staleness,
+        "anomalies": anomalies,
+        "sessions": sessions,
+    }
+
+    for hook, data in hook_stats.items():
+        times = data["times"]
+        report["hooks"][hook] = {
+            "invocations": sum(data["results"].values()),
+            "results": dict(data["results"]),
+            "timing": {
+                "p50_ms": round(percentile(times, 50), 1) if times else None,
+                "p95_ms": round(percentile(times, 95), 1) if times else None,
+                "p99_ms": round(percentile(times, 99), 1) if times else None,
+            } if times else None,
+        }
+
+    return report
+
+
+def print_text_report(report):
+    """Print human-readable text report."""
+    print(f"=== Auto-Compact Health Dashboard ({report['period']}) ===")
+    print(f"Generated: {report['generated_at']}")
+    print(f"Log entries analyzed: {report['log_entries']}")
+    print()
+
+    print("--- Hook Statistics ---")
+    for hook, data in report["hooks"].items():
+        print(f"  {hook}: {data['invocations']} invocations")
+        for result, count in sorted(data["results"].items()):
+            print(f"    {result}: {count}")
+        if data.get("timing"):
+            t = data["timing"]
+            print(f"    timing: p50={t['p50_ms']}ms p95={t['p95_ms']}ms p99={t['p99_ms']}ms")
+    print()
+
+    print("--- Smart Score Distribution ---")
+    sd = report["smart_score_distribution"]
+    for label in ("compact", "skip"):
+        d = sd[label]
+        if d["count"]:
+            print(f"  {label}: n={d['count']} avg={d['avg']} range=[{d['min']}, {d['max']}]")
+        else:
+            print(f"  {label}: no scored observations yet")
+    print()
+
+    print("--- Signal Staleness ---")
+    for source, info in report["signal_staleness"].items():
+        status = "STALE" if info.get("stale") else "OK"
+        age = info.get("age_human", "unknown")
+        print(f"  {source}: {age} [{status}]")
+    if not report["signal_staleness"]:
+        print("  No signals found")
+    print()
+
+    print("--- Anomalies ---")
+    if report["anomalies"]:
+        for a in report["anomalies"]:
+            print(f"  [{a['type']}] {a['description']}")
+    else:
+        print("  None detected")
+    print()
+
+    print("--- Session Outcomes ---")
+    s = report["sessions"]
+    if s["total_sessions"]:
+        print(f"  Total: {s['total_sessions']} | Compacted: {s['compacted_sessions']} ({s['compact_rate']})")
+        if s.get("avg_tokens"):
+            print(f"  Avg tokens: {s['avg_tokens']} | Avg score: {s.get('avg_score', 'N/A')}")
+    else:
+        print("  No session outcomes recorded yet")
+
+
+def main():
+    days = DEFAULT_DAYS
+    json_output = "--json" in sys.argv
+    for i, arg in enumerate(sys.argv[1:], 1):
+        if arg == "--days" and i < len(sys.argv) - 1:
+            try:
+                days = int(sys.argv[i + 1])
+            except ValueError:
+                pass
+
+    report = generate_report(days)
+
+    if json_output:
+        print(json.dumps(report, indent=2))
+    else:
+        print_text_report(report)
+
+
+if __name__ == "__main__":
+    main()
