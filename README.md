@@ -1,11 +1,11 @@
-# claude-auto-compact
+# claude-ctx-guard
 
 Smart auto-compaction hooks for [Claude Code](https://claude.com/claude-code) that keep context windows small without harming active sessions.
 
 ## Quick Install
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/dimcher/claude-auto-compact/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/dimcher/claude-ctx-guard/main/install.sh | bash
 ```
 
 The installer will:
@@ -338,7 +338,7 @@ launchctl unload ~/Library/LaunchAgents/com.claude.mlx-signal-collector.plist
 ## Testing
 
 ```bash
-cd /path/to/claude-auto-compact
+cd /path/to/claude-ctx-guard
 python3 -m unittest tests.test_hooks -v
 ```
 

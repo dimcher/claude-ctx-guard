@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# claude-auto-compact installer
+# claude-ctx-guard installer
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/dimcher/claude-auto-compact/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/dimcher/claude-ctx-guard/main/install.sh | bash
 #   ./install.sh                    # interactive (asks which features to enable)
 #   ./install.sh --non-interactive  # defaults: hooks only, no MLX, no smart scoring
 #   ./install.sh --with-mlx         # include MLX signal collector + launchd agent
@@ -11,13 +11,13 @@
 
 set -euo pipefail
 
-REPO_URL="https://github.com/dimcher/claude-auto-compact.git"
+REPO_URL="https://github.com/dimcher/claude-ctx-guard.git"
 HOOKS_DIR="$HOME/.claude/scripts/hooks"
 STATE_DIR="$HOME/.claude/context-guard"
 SIGNALS_DIR="$STATE_DIR/signals"
 SETTINGS_FILE="$HOME/.claude/settings.json"
 LAUNCHD_PLIST="$HOME/Library/LaunchAgents/com.claude.mlx-signal-collector.plist"
-CLONE_DIR=$(mktemp -d)/claude-auto-compact
+CLONE_DIR=$(mktemp -d)/claude-ctx-guard
 
 # Colors
 RED='\033[0;31m'
@@ -110,7 +110,7 @@ interactive_setup() {
 # ─── Uninstall ────────────────────────────────────────────────────────
 
 do_uninstall() {
-    info "Uninstalling claude-auto-compact..."
+    info "Uninstalling claude-ctx-guard..."
 
     # Remove hook scripts we installed
     for hook in idle-compact context-guard context-guard-filter ctxwarn mlx-signal-collector calibrate-thresholds health-dashboard; do
@@ -344,7 +344,7 @@ setup_env_var() {
         ok "SMART_COMPACT already in $SHELL_RC"
     else
         echo "" >> "$SHELL_RC"
-        echo "# claude-auto-compact: enable smart scoring observation" >> "$SHELL_RC"
+        echo "# claude-ctx-guard: enable smart scoring observation" >> "$SHELL_RC"
         echo "export SMART_COMPACT=observe" >> "$SHELL_RC"
         ok "Added SMART_COMPACT=observe to $SHELL_RC"
     fi
