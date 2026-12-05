@@ -114,6 +114,7 @@ def guard_image(tool_input, path, size):
         return None
     small = shrink_image(path)
     if not small:
+        log_event("shrink_failed", {"path": path, "bytes": size})
         return None
     log_event("image", {"path": path, "bytes": size})
     note = f"context-guard: {path} was {size} bytes, so a shrunk copy was read instead: {small}. Read the original only if small text must be read exactly, and crop it first."
