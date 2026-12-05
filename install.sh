@@ -65,14 +65,14 @@ preflight() {
 
 WITH_MLX=false
 SMART_OBSERVE=false
-NON_INTERACTIVE=false
+INTERACTIVE=false
 VERIFY_ONLY=false
 UNINSTALL=false
 
 parse_args() {
     for arg in "$@"; do
         case "$arg" in
-            --non-interactive) NON_INTERACTIVE=true ;;
+            --interactive)     INTERACTIVE=true ;;
             --with-mlx)        WITH_MLX=true ;;
             --smart-observe)   SMART_OBSERVE=true ;;
             --verify)          VERIFY_ONLY=true ;;
@@ -83,8 +83,8 @@ parse_args() {
 }
 
 interactive_setup() {
-    if $NON_INTERACTIVE; then
-        info "Non-interactive mode: installing hooks only (use --with-mlx / --smart-observe to add features)"
+    if ! $INTERACTIVE; then
+        info "Installing hooks with defaults (use --interactive for feature selection)"
         return
     fi
 
