@@ -1,0 +1,229 @@
+#!/usr/bin/env python3
+"""Keeps big tool output out of the context so autocompact cannot thrash.
+
+PreToolUse: wraps Bash so long output spills to a file, caps large text Reads in the main thread,
+and shrinks big images before Read. Bash output streams live through context-guard-filter.
+SessionStart (source compact): names the biggest tool results from before the compact.
+Set CONTEXT_GUARD=off to disable. Fails open on any error.
+"""
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import time
+
+BASH_BUDGET = 8000
+READ_BUDGET = 60000
+READ_LINES = 500
+IMAGE_BUDGET = 250000
+IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".gif", ".webp")
+STATE_DIR = os.path.expanduser("~/.claude/context-guard")
+SPILL_DIR = os.path.join(STATE_DIR, "spill")
+LOG_PATH = os.path.join(STATE_DIR, "log.jsonl")
+SHRINK = os.path.expanduser("~/.claude/scripts/bin/shrink")
+SPILL_KEEP_SECONDS = 3 * 24 * 3600
+TRANSCRIPT_TAIL = 400
+TOP_RESULTS = 5
+FILTER = os.path.expanduser("~/.claude/scripts/hooks/context-guard-filter")
+WAIT_TICKS = 100
+
+
+def log_event(kind, detail):
+    os.makedirs(STATE_DIR, exist_ok=True)
+    with open(LOG_PATH, "a") as handle:
+        handle.write(json.dumps({"ts": time.time(), "hook": "context-guard", "event": kind, **detail}) + "\n")
+
+
+def pre_tool_output(updated_input=None, note=None):
+    out = {"hookEventName": "PreToolUse"}
+    if updated_input is not None:
+        out["updatedInput"] = updated_input
+    if note:
+        out["additionalContext"] = note
+    return {"hookSpecificOutput": out}
+
+
+def is_main_thread(payload):
+    return not payload.get("agent_id")
+
+
+def prune_spill():
+    cutoff = time.time() - SPILL_KEEP_SECONDS
+    for name in os.listdir(SPILL_DIR):
+        path = os.path.join(SPILL_DIR, name)
+        if os.path.getmtime(path) < cutoff:
+            os.remove(path)
+
+
+def spill_path():
+    os.makedirs(SPILL_DIR, exist_ok=True)
+    prune_spill()
+    return os.path.join(SPILL_DIR, f"bash-{int(time.time() * 1000)}-{os.getpid()}.txt")
+
+
+EXEC_WORD = re.compile(r"(^|[\s;&|(`])exec(\s|$)")
+
+
+def bash_should_skip(tool_input):
+    """Commands that exec lose all output in the harness when wrapped (tested), so they run as is."""
+    command = tool_input.get("command", "")
+    if tool_input.get("run_in_background"):
+        return True
+    if "__cg_f=" in command or EXEC_WORD.search(command):
+        return True
+    return not command.strip()
+
+
+def bash_wrapper(command, path):
+    spill, marker = shlex.quote(path), shlex.quote(path + ".done")
+    wait = (
+        "__cg_wait() { __cg_ec=$?; [ -n \"$__cg_done\" ] && return $__cg_ec; __cg_done=1; "
+        "exec 1>&8 2>&9; __cg_i=0; "
+        f"while [ ! -e {marker} ] && [ $__cg_i -lt {WAIT_TICKS} ]; do sleep 0.05; __cg_i=$((__cg_i + 1)); done; "
+        f"rm -f {marker}; return $__cg_ec; }}"
+    )
+    stream = f"{shlex.quote(sys.executable)} -I {shlex.quote(FILTER)} {spill} {marker}"
+    return f"__cg_f={spill}\nexec 8>&1 9>&2\n{wait}\ntrap __cg_wait EXIT\ntrap '__cg_wait; exit 143' TERM HUP INT\n{{\n{command}\n}} > >({stream}) 2>&1\n__cg_wait"
+
+
+def guard_bash(payload):
+    tool_input = dict(payload.get("tool_input") or {})
+    if bash_should_skip(tool_input):
+        return None
+    tool_input["command"] = bash_wrapper(tool_input["command"], spill_path())
+    return pre_tool_output(updated_input=tool_input)
+
+
+def file_size(path):
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return 0
+
+
+def shrink_image(path):
+    result = subprocess.run([SHRINK, path], capture_output=True, text=True, timeout=20)
+    small = result.stdout.strip().splitlines()[-1] if result.stdout.strip() else ""
+    return small if result.returncode == 0 and os.path.isfile(small) else None
+
+
+def guard_image(tool_input, path, size):
+    if "-small" in os.path.basename(path) or size <= IMAGE_BUDGET:
+        return None
+    small = shrink_image(path)
+    if not small:
+        return None
+    log_event("image", {"path": path, "bytes": size})
+    note = f"context-guard: {path} was {size} bytes, so a shrunk copy was read instead: {small}. Read the original only if small text must be read exactly, and crop it first."
+    return pre_tool_output(updated_input={**tool_input, "file_path": small}, note=note)
+
+
+def guard_text_read(payload, tool_input, path, size):
+    if not is_main_thread(payload) or size <= READ_BUDGET:
+        return None
+    if tool_input.get("limit") or tool_input.get("offset") or tool_input.get("pages"):
+        return None
+    if path.endswith((".pdf", ".ipynb")):
+        return None
+    log_event("read", {"path": path, "bytes": size})
+    note = f"context-guard: {path} is {size} bytes, so only the first {READ_LINES} lines were read. Use offset/limit or Grep for the rest, or hand the whole file to a subagent."
+    return pre_tool_output(updated_input={**tool_input, "limit": READ_LINES}, note=note)
+
+
+def guard_read(payload):
+    tool_input = dict(payload.get("tool_input") or {})
+    path = tool_input.get("file_path", "")
+    size = file_size(path)
+    if path.lower().endswith(IMAGE_EXTS):
+        return guard_image(tool_input, path, size)
+    return guard_text_read(payload, tool_input, path, size)
+
+
+PRE_TOOL_GUARDS = {"Bash": guard_bash, "Read": guard_read}
+
+
+def tail_lines(path, count):
+    with open(path, errors="ignore") as handle:
+        return handle.readlines()[-count:]
+
+
+IMAGE_BLOCK_BYTES = 6000
+
+
+def block_size(block):
+    if isinstance(block, dict) and block.get("type") == "image":
+        return IMAGE_BLOCK_BYTES
+    return len(json.dumps(block, ensure_ascii=False))
+
+
+def content_size(content):
+    if isinstance(content, str):
+        return len(content)
+    if isinstance(content, list):
+        return sum(block_size(block) for block in content)
+    return block_size(content)
+
+
+def tool_uses_and_results(lines):
+    uses, results = {}, []
+    for line in lines:
+        try:
+            blocks = json.loads(line).get("message", {}).get("content")
+        except ValueError:
+            continue
+        for block in blocks if isinstance(blocks, list) else []:
+            if block.get("type") == "tool_use":
+                uses[block.get("id")] = block
+            elif block.get("type") == "tool_result":
+                results.append((block.get("tool_use_id"), content_size(block.get("content"))))
+    return uses, results
+
+
+def describe_use(use):
+    if not use:
+        return "unknown tool"
+    hint = json.dumps(use.get("input", {}), ensure_ascii=False)[:120]
+    return f"{use.get('name')} {hint}"
+
+
+def biggest_results(transcript):
+    uses, results = tool_uses_and_results(tail_lines(transcript, TRANSCRIPT_TAIL))
+    ranked = sorted(results, key=lambda item: item[1], reverse=True)[:TOP_RESULTS]
+    return [f"- {size // 1000}KB: {describe_use(uses.get(use_id))}" for use_id, size in ranked if size > BASH_BUDGET]
+
+
+def after_compact(payload):
+    transcript = payload.get("transcript_path")
+    if payload.get("source") != "compact" or not transcript or not os.path.isfile(transcript):
+        return None
+    rows = biggest_results(transcript)
+    if not rows:
+        return None
+    log_event("compact", {"top": rows})
+    note = "context-guard: these tool results filled the context before this compact. Do not run them again in the main thread. Use a subagent, Grep, or offset/limit instead:\n" + "\n".join(rows)
+    return {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": note}}
+
+
+def decide(payload):
+    if payload.get("hook_event_name") == "SessionStart":
+        return after_compact(payload)
+    guard = PRE_TOOL_GUARDS.get(payload.get("tool_name"))
+    return guard(payload) if guard else None
+
+
+def main():
+    os.umask(0o077)
+    if os.environ.get("CONTEXT_GUARD") == "off":
+        return
+    try:
+        result = decide(json.load(sys.stdin))
+    except Exception:
+        return
+    if result:
+        print(json.dumps(result))
+
+
+if __name__ == "__main__":
+    main()

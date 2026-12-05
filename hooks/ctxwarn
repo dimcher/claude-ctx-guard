@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""UserPromptSubmit hook: warn when the session context is large or has compacted often.
+
+Every call re-reads the whole context, and every compaction rewrites the cache, so a long
+session costs more per turn. The compaction warning fires once per new compaction.
+"""
+import fcntl
+import hashlib
+import json
+import os
+import sys
+import time
+
+THRESHOLD = int(os.environ.get('CTXWARN_TOKENS', '60000'))
+COMPACTION_LIMIT = int(os.environ.get('CTXWARN_COMPACTIONS', '2'))
+COMPACTION_MARK = 'This session is being continued'
+STATE_DIR = os.path.expanduser('~/.claude/scripts/hooks/.ctxwarn-state')
+SIGNALS_PATH = os.path.expanduser('~/.claude/context-guard/signals.json')
+SIGNALS_LOCK_PATH = os.path.expanduser('~/.claude/context-guard/signals.lock')
+GROWTH_HISTORY_MAX = 20
+
+
+def context_size(usage):
+    return (usage.get('input_tokens', 0) + usage.get('cache_read_input_tokens', 0)
+            + (usage.get('cache_creation_input_tokens') or 0))
+
+
+def last_usage_size(line):
+    try:
+        usage = json.loads(line).get('message', {}).get('usage') or {}
+    except ValueError:
+        return None
+    return context_size(usage) if usage else None
+
+
+def load_scan_state(path):
+    """Load cached {offset, size, compactions, warned_at} from state file."""
+    try:
+        with open(path) as f:
+            state = json.load(f)
+        if isinstance(state, dict):
+            return state
+    except (OSError, ValueError):
+        pass
+    return {"offset": 0, "size": 0, "compactions": 0, "warned_at": 0}
+
+
+def save_scan_state(path, state):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(state, f)
+    os.replace(tmp, path)
+
+
+def scan_transcript_incremental(transcript):
+    """Scan only new bytes since last call; reset on truncation. Also tracks growth history."""
+    sf = state_file(transcript)
+    state = load_scan_state(sf)
+    try:
+        current_size = os.path.getsize(transcript)
+    except OSError:
+        return 0, 0
+    if current_size < state.get("size", 0):
+        state = {"offset": 0, "size": 0, "compactions": 0, "warned_at": 0, "growth_history": []}
+    offset = state.get("offset", 0)
+    compactions = state.get("compactions", 0)
+    size = 0
+    try:
+        with open(transcript, "rb") as f:
+            f.seek(offset)
+            chunk = f.read()
+    except OSError:
+        return 0, 0
+    for raw_line in chunk.splitlines():
+        try:
+            line = raw_line.decode("utf-8", errors="ignore")
+        except Exception:
+            continue
+        if COMPACTION_MARK in line and '"type":"user"' in line.replace(" ", ""):
+            compactions += 1
+        if '"usage"' in line:
+            sz = last_usage_size(line)
+            if sz is not None:
+                size = sz
+    new_offset = offset + len(chunk)
+    state["offset"] = new_offset
+    state["size"] = current_size
+    state["compactions"] = compactions
+    # Phase 1: track growth history for signal collection
+    history = state.get("growth_history", [])
+    if size > 0:
+        history.append({"ts": time.time(), "tokens": size})
+        if len(history) > GROWTH_HISTORY_MAX:
+            history = history[-GROWTH_HISTORY_MAX:]
+    state["growth_history"] = history
+    save_scan_state(sf, state)
+    return size, compactions
+
+
+def compute_growth_rate(state):
+    """Compute tokens/turn from growth history. Returns (rate, samples)."""
+    history = state.get("growth_history", [])
+    if len(history) < 2:
+        return 0.0, len(history)
+    recent = history[-5:]
+    token_diff = recent[-1]["tokens"] - recent[0]["tokens"]
+    turn_count = len(recent) - 1
+    rate = token_diff / max(1, turn_count)
+    return round(rate, 1), len(history)
+
+
+def write_ctxwarn_signals(size, compactions, state):
+    """Phase 1: write growth and latency proxy signals to shared signals.json."""
+    try:
+        growth_rate, samples = compute_growth_rate(state)
+        signal_data = {
+            "ts": time.time(),
+            "tokens": size,
+            "compactions": compactions,
+            "growth": {"rate_per_turn": growth_rate, "samples": samples},
+        }
+        os.makedirs(os.path.dirname(SIGNALS_PATH), exist_ok=True)
+        with open(SIGNALS_LOCK_PATH, "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                with open(SIGNALS_PATH) as f:
+                    signals = json.load(f)
+                if not isinstance(signals, dict):
+                    signals = {}
+            except (OSError, ValueError):
+                signals = {}
+            signals["ctxwarn"] = signal_data
+            tmp = SIGNALS_PATH + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump(signals, f)
+            os.replace(tmp, SIGNALS_PATH)
+    except Exception:
+        pass
+
+
+def state_file(transcript):
+    return os.path.join(STATE_DIR, hashlib.md5(transcript.encode()).hexdigest())
+
+
+def already_warned(transcript, compactions):
+    state = load_scan_state(state_file(transcript))
+    return state.get("warned_at", 0) >= compactions
+
+
+def remember_warning(transcript, compactions):
+    sf = state_file(transcript)
+    state = load_scan_state(sf)
+    state["warned_at"] = compactions
+    save_scan_state(sf, state)
+
+
+def size_message(size):
+    return (f'Context is {size // 1000}k tokens. Each turn re-reads all of it. '
+            'Consider /compact, or /clear if this is a new task.')
+
+
+def compaction_message(compactions):
+    return (f'This session has compacted {compactions} times, and each one rewrites the whole cache. '
+            'Write a short handoff (task, state, next step), run /clear, and continue there.')
+
+
+def messages_for(transcript, size, compactions):
+    found = []
+    if size > THRESHOLD:
+        found.append(size_message(size))
+    if compactions >= COMPACTION_LIMIT and not already_warned(transcript, compactions):
+        found.append(compaction_message(compactions))
+        remember_warning(transcript, compactions)
+    return found
+
+
+def main():
+    try:
+        event = json.load(sys.stdin)
+        transcript = event.get('transcript_path', '')
+        size, compactions = scan_transcript_incremental(transcript)
+        # Phase 1: write signals observation-only (no behavior change)
+        sf = state_file(transcript)
+        state = load_scan_state(sf)
+        write_ctxwarn_signals(size, compactions, state)
+        found = messages_for(transcript, size, compactions)
+    except (OSError, ValueError):
+        return
+    if found:
+        print(json.dumps({'systemMessage': ' '.join(found)}))
+
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""Probes MLX/Metal GPU pressure and writes signals to shared signals.json.
+
+Designed to run periodically (via cron, launchd, or idle-compact worker) alongside
+the auto-compact hooks. Writes to ~/.claude/context-guard/signals.json["mlx"] with:
+  - gpu_memory_used / gpu_memory_total (bytes)
+  - metal_jit_enabled (bool)
+  - active_buffer_count (int)
+  - ttft_proxy_ms (float, if measurable)
+  - ts (epoch seconds)
+
+Fails open: if MLX is not installed or Metal is unavailable, writes a stub entry
+with {"available": false} and exits 0. Never blocks or crashes the caller.
+
+Usage:
+  mlx-signal-collector              # one-shot probe
+  mlx-signal-collector --loop 30    # probe every 30s until killed
+"""
+import fcntl
+import json
+import os
+import sys
+import time
+
+SIGNALS_PATH = os.path.expanduser("~/.claude/context-guard/signals.json")
+SIGNALS_LOCK_PATH = os.path.expanduser("~/.claude/context-guard/signals.lock")
+
+
+def load_signals():
+    try:
+        with open(SIGNALS_PATH) as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_signals(signals):
+    os.makedirs(os.path.dirname(SIGNALS_PATH), exist_ok=True)
+    tmp = SIGNALS_PATH + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(signals, f)
+    os.replace(tmp, SIGNALS_PATH)
+
+
+def probe_mlx():
+    """Attempt to import mlx and extract GPU/memory stats. Returns dict."""
+    try:
+        import mlx.core as mx
+    except ImportError:
+        return {"available": False, "reason": "mlx not installed"}
+
+    info = {"available": True, "ts": time.time()}
+
+    # Metal device info (MLX >= 0.24 exposes this; older versions may not)
+    try:
+        device = mx.default_device()
+        info["device_type"] = str(device.type) if hasattr(device, "type") else "unknown"
+    except Exception:
+        info["device_type"] = "unknown"
+
+    # GPU memory: mlx.core.metal.device_info() returns dict with current/max memory
+    try:
+        mem = mx.metal.device_info()
+        info["gpu_memory_used"] = mem.get("current_memory", 0)
+        info["gpu_memory_max"] = mem.get("max_memory", 0)
+        info["active_buffers"] = mem.get("buffer_count", 0)
+        info["peak_memory"] = mem.get("peak_memory", 0)
+    except Exception as e:
+        info["gpu_memory_error"] = str(e)
+
+    # JIT status
+    try:
+        info["metal_jit"] = bool(os.environ.get("MLX_METAL_JIT", ""))
+    except Exception:
+        pass
+
+    # Cache hit proxy: mlx.core.metal.cache_hit_rate() if available
+    try:
+        if hasattr(mx.metal, "cache_hit_rate"):
+            info["cache_hit_rate"] = mx.metal.cache_hit_rate()
+    except Exception:
+        pass
+
+    return info
+
+
+def write_mlx_signal(data):
+    with open(SIGNALS_LOCK_PATH, "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        signals = load_signals()
+        signals["mlx"] = data
+        save_signals(signals)
+
+
+def main():
+    interval = None
+    dry_run = "--dry-run" in sys.argv
+    args = [a for a in sys.argv[1:] if a != "--dry-run"]
+    if args[:1] == ["--loop"]:
+        try:
+            interval = int(args[1])
+        except (IndexError, ValueError):
+            print("Usage: mlx-signal-collector [--dry-run] [--loop SECONDS]", file=sys.stderr)
+            sys.exit(1)
+
+    while True:
+        try:
+            data = probe_mlx()
+            if dry_run:
+                print(json.dumps(data, indent=2))
+            else:
+                write_mlx_signal(data)
+        except Exception as e:
+            # Fail open: write error marker but don't crash
+            if dry_run:
+                print(json.dumps({"available": False, "error": str(e), "ts": time.time()}, indent=2))
+            else:
+                try:
+                    write_mlx_signal({"available": False, "error": str(e), "ts": time.time()})
+                except Exception:
+                    pass
+
+        if interval is None:
+            break
+        time.sleep(interval)
+
+
+if __name__ == "__main__":
+    main()

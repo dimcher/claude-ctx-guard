@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""Streams a command's output through a size cap. Used by context-guard.
+
+Usage: context-guard-filter <spill-file> <done-marker>
+The first HEAD bytes pass through live. If the total stays under BUDGET the rest is printed
+at the end and the spill file is removed. Otherwise the middle is replaced by a note, the
+error-looking lines from it, and the last TAIL bytes. The done marker is written last so the
+shell can wait for the final print before it exits.
+"""
+import os
+import re
+import sys
+
+BUDGET = 8000
+HEAD = 3000
+TAIL = 2000
+CHUNK = 65536
+MAX_HITS = 20
+HIT_LINE_BYTES = 300
+ALERT = re.compile(rb"(?i)\b(error|errors|fail|failed|failure|exception|traceback|fatal|denied|panic|not found|warning)\b")
+
+
+class Capped:
+    """Keeps what is needed to print the capped view of one output stream."""
+
+    def __init__(self, out):
+        self.out = out
+        self.total = 0
+        self.pending = bytearray()
+        self.tail = bytearray()
+        self.partial = b""
+        self.hits = []
+
+    def feed(self, data):
+        data = self.pass_head(data)
+        if not data:
+            return
+        self.total += len(data)
+        if self.overflowed():
+            self.keep_tail(bytes(self.pending) + data)
+            self.pending.clear()
+        else:
+            self.pending.extend(data)
+
+    def pass_head(self, data):
+        room = HEAD - self.total
+        if room <= 0:
+            return data
+        self.out.write(data[:room])
+        self.out.flush()
+        self.total += min(room, len(data))
+        return data[room:]
+
+    def overflowed(self):
+        return self.total > BUDGET
+
+    def keep_tail(self, data):
+        self.tail.extend(data)
+        if len(self.tail) > TAIL:
+            self.scan_middle(bytes(self.tail[:-TAIL]))
+            del self.tail[:-TAIL]
+
+    def scan_middle(self, dropped):
+        lines = (self.partial + dropped).split(b"\n")
+        self.partial = lines.pop()[-HIT_LINE_BYTES:]
+        for line in lines:
+            if len(self.hits) < MAX_HITS and ALERT.search(line):
+                self.hits.append(line[:HIT_LINE_BYTES])
+
+    def finish(self, spill):
+        if not self.overflowed():
+            self.out.write(bytes(self.pending))
+            return False
+        self.out.write(self.note(spill))
+        self.out.write(bytes(self.tail))
+        return True
+
+    def note(self, spill):
+        text = f"\n\n[context-guard: {self.total} bytes of output. Showing the first {HEAD} and last {TAIL}. Full output: {spill}. Grep it or read only the part you need.]\n"
+        if self.hits:
+            text += f"[context-guard: error-looking lines from the hidden middle, first {MAX_HITS} at most:]\n"
+            text += b"\n".join(self.hits).decode("utf-8", "replace") + "\n"
+        return (text + "\n").encode()
+
+
+def copy_stream(capped, spill_handle):
+    stdin = sys.stdin.buffer
+    while True:
+        data = stdin.read1(CHUNK)
+        if not data:
+            return
+        spill_handle.write(data)
+        capped.feed(data)
+
+
+def touch(path):
+    with open(path, "w"):
+        pass
+
+
+def main():
+    spill, marker = sys.argv[1], sys.argv[2]
+    capped = Capped(sys.stdout.buffer)
+    try:
+        with open(spill, "wb") as spill_handle:
+            copy_stream(capped, spill_handle)
+        if not capped.finish(spill):
+            os.remove(spill)
+        sys.stdout.buffer.flush()
+    finally:
+        touch(marker)
+
+
+if __name__ == "__main__":
+    main()
