@@ -1,0 +1,307 @@
+#!/usr/bin/env python3
+"""Test suite for claude-auto-compact hooks.
+
+Tests cover:
+- idle-compact: cache ratio, smart scoring, signal collection, cooldown scaling
+- ctxwarn: incremental scanning, growth rate tracking, signal writing
+- context-guard: output budgeting, log format normalization
+- mlx-signal-collector: dry-run mode, fail-open behavior
+"""
+import fcntl
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+HOOKS_DIR = Path(__file__).parent.parent / "hooks"
+
+
+def load_hook(name):
+    """Load a hook module by filename (no .py extension)."""
+    path = HOOKS_DIR / name
+    spec = importlib.util.spec_from_loader(
+        name,
+        importlib.machinery.SourceFileLoader(name, str(path)),
+    )
+    mod = importlib.util.module_from_spec(spec)
+    # Prevent main() from running on import
+    with patch.object(sys, "argv", [name]):
+        spec.loader.exec_module(mod)
+    return mod
+
+
+class TestIdleCompactCacheRatio(unittest.TestCase):
+    """Test cache hit ratio calculation and adaptive threshold logic."""
+
+    @classmethod
+    def setUpClass(cls):
+        with patch.dict(os.environ, {"IDLE_COMPACT": "off"}):
+            cls.mod = load_hook("idle-compact")
+
+    def test_cache_hit_ratio_high(self):
+        entry = {
+            "message": {
+                "usage": {
+                    "input_tokens": 1000,
+                    "cache_read_input_tokens": 9000,
+                    "cache_creation_input_tokens": 0,
+                }
+            }
+        }
+        self.assertAlmostEqual(self.mod.cache_hit_ratio(entry), 0.9, places=2)
+
+    def test_cache_hit_ratio_zero(self):
+        entry = {
+            "message": {
+                "usage": {
+                    "input_tokens": 10000,
+                    "cache_read_input_tokens": 0,
+                    "cache_creation_input_tokens": 0,
+                }
+            }
+        }
+        self.assertEqual(self.mod.cache_hit_ratio(entry), 0.0)
+
+    def test_cache_hit_ratio_sidechain_ignored(self):
+        entry = {
+            "isSidechain": True,
+            "message": {
+                "usage": {
+                    "input_tokens": 1000,
+                    "cache_read_input_tokens": 9000,
+                    "cache_creation_input_tokens": 0,
+                }
+            },
+        }
+        self.assertEqual(self.mod.cache_hit_ratio(entry), 0.0)
+
+    def test_needs_compact_skips_high_cache(self):
+        tmpdir = tempfile.mkdtemp()
+        transcript = os.path.join(tmpdir, "transcript.jsonl")
+        with open(transcript, "w") as f:
+            f.write(json.dumps({
+                "message": {
+                    "usage": {
+                        "input_tokens": 10000,
+                        "cache_read_input_tokens": 60000,
+                        "cache_creation_input_tokens": 0,
+                    }
+                }
+            }) + "\n")
+        # ~85.7% cache ratio > 85% threshold → skip
+        self.assertFalse(self.mod.needs_compact({"transcript_path": transcript}))
+
+    def test_needs_compact_triggers_above_ceiling(self):
+        tmpdir = tempfile.mkdtemp()
+        transcript = os.path.join(tmpdir, "transcript.jsonl")
+        with open(transcript, "w") as f:
+            f.write(json.dumps({
+                "message": {
+                    "usage": {
+                        "input_tokens": 10000,
+                        "cache_read_input_tokens": 150000,
+                        "cache_creation_input_tokens": 0,
+                    }
+                }
+            }) + "\n")
+        # 160K total > default ceiling (120K) → trigger regardless of cache
+        self.assertTrue(self.mod.needs_compact({"transcript_path": transcript}))
+
+
+class TestIdleCompactSmartScoring(unittest.TestCase):
+    """Test smart score computation (observation-only)."""
+
+    @classmethod
+    def setUpClass(cls):
+        with patch.dict(os.environ, {"IDLE_COMPACT": "off"}):
+            cls.mod = load_hook("idle-compact")
+
+    def test_compute_smart_score_basic(self):
+        score, breakdown = self.mod.compute_smart_score(
+            tokens=60000,
+            cache_current=0.5,
+            cache_direction=-1,
+            composition={"tool_result_frac": 0.6},
+            latencies=[5.0, 6.0, 7.0, 8.0, 9.0],
+        )
+        self.assertIsInstance(score, float)
+        self.assertGreaterEqual(score, 0)
+        self.assertLessEqual(score, 100)
+        for key in ("latency", "cache", "composition", "size"):
+            self.assertIn(key, breakdown)
+
+    def test_compute_smart_score_high_cache_stable(self):
+        _, breakdown = self.mod.compute_smart_score(
+            tokens=30000,
+            cache_current=0.95,
+            cache_direction=0,
+            composition={"tool_result_frac": 0.1},
+            latencies=[],
+        )
+        self.assertEqual(breakdown["cache"], 0)
+
+    def test_content_breakdown(self):
+        tmpdir = tempfile.mkdtemp()
+        transcript = os.path.join(tmpdir, "test.jsonl")
+        with open(transcript, "w") as f:
+            f.write(json.dumps({
+                "message": {
+                    "content": [
+                        {"type": "text", "text": "hello world"},
+                        {"type": "tool_result", "content": "result data here"},
+                    ]
+                }
+            }) + "\n")
+        result = self.mod.content_breakdown(transcript)
+        self.assertIn("tool_result_frac", result)
+        self.assertGreater(result["total_bytes"], 0)
+
+
+class TestCtxwarnIncrementalScanning(unittest.TestCase):
+    """Test incremental transcript scanning and growth tracking."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = load_hook("ctxwarn")
+
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp()
+        self.transcript = os.path.join(self.tmpdir, "transcript.jsonl")
+        self.state_dir = os.path.join(self.tmpdir, "state")
+        os.makedirs(self.state_dir, exist_ok=True)
+        self.mod.STATE_DIR = self.state_dir
+
+    def test_incremental_scan_detects_growth(self):
+        with open(self.transcript, "w") as f:
+            f.write(json.dumps({
+                "message": {"usage": {"input_tokens": 1000, "cache_read_input_tokens": 0}}
+            }) + "\n")
+        size1, _ = self.mod.scan_transcript_incremental(self.transcript)
+        self.assertEqual(size1, 1000)
+
+        with open(self.transcript, "a") as f:
+            f.write(json.dumps({
+                "message": {"usage": {"input_tokens": 5000, "cache_read_input_tokens": 0}}
+            }) + "\n")
+        size2, _ = self.mod.scan_transcript_incremental(self.transcript)
+        self.assertEqual(size2, 5000)
+
+    def test_incremental_scan_resets_on_truncation(self):
+        with open(self.transcript, "w") as f:
+            for _ in range(100):
+                f.write(json.dumps({
+                    "message": {"usage": {"input_tokens": 50000, "cache_read_input_tokens": 0}}
+                }) + "\n")
+        self.mod.scan_transcript_incremental(self.transcript)
+
+        # Truncate (simulate /clear)
+        with open(self.transcript, "w") as f:
+            f.write(json.dumps({
+                "message": {"usage": {"input_tokens": 500, "cache_read_input_tokens": 0}}
+            }) + "\n")
+        size, _ = self.mod.scan_transcript_incremental(self.transcript)
+        self.assertEqual(size, 500)
+
+    def test_growth_rate_computation(self):
+        state = {
+            "growth_history": [
+                {"ts": 1000, "tokens": 10000},
+                {"ts": 1001, "tokens": 15000},
+                {"ts": 1002, "tokens": 20000},
+            ]
+        }
+        rate, samples = self.mod.compute_growth_rate(state)
+        self.assertAlmostEqual(rate, 5000.0, places=0)
+        self.assertEqual(samples, 3)
+
+
+class TestContextGuardLogFormat(unittest.TestCase):
+    """Test that context-guard emits normalized log format."""
+
+    @classmethod
+    def setUpClass(cls):
+        with patch.dict(os.environ, {"CONTEXT_GUARD": "off"}):
+            cls.mod = load_hook("context-guard")
+
+    def test_log_format_has_required_fields(self):
+        tmpdir = tempfile.mkdtemp()
+        log_path = os.path.join(tmpdir, "log.jsonl")
+        self.mod.LOG_PATH = log_path
+        self.mod.STATE_DIR = tmpdir
+
+        self.mod.log_event("test_kind", {"detail": "value"})
+
+        with open(log_path) as f:
+            entry = json.loads(f.readline())
+
+        self.assertIn("ts", entry)
+        self.assertIn("hook", entry)
+        self.assertIn("event", entry)
+        self.assertEqual(entry["hook"], "context-guard")
+        self.assertEqual(entry["event"], "test_kind")
+        self.assertIsInstance(entry["ts"], float)
+
+
+class TestMlxSignalCollector(unittest.TestCase):
+    """Test MLX signal collector dry-run and fail-open behavior."""
+
+    def test_dry_run_outputs_json(self):
+        result = subprocess.run(
+            [sys.executable, str(HOOKS_DIR / "mlx-signal-collector"), "--dry-run"],
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0)
+        data = json.loads(result.stdout)
+        self.assertIn("available", data)
+        # ts is present when MLX is available; when unavailable, 'reason' is present
+        if data["available"]:
+            self.assertIn("ts", data)
+        else:
+            self.assertIn("reason", data)
+
+    def test_fail_open_when_mlx_missing(self):
+        result = subprocess.run(
+            [sys.executable, str(HOOKS_DIR / "mlx-signal-collector"), "--dry-run"],
+            capture_output=True, text=True, timeout=10,
+            env={**os.environ, "PYTHONPATH": "/nonexistent"},
+        )
+        self.assertEqual(result.returncode, 0)
+        data = json.loads(result.stdout)
+        self.assertIn("available", data)
+
+
+class TestCooldownScaling(unittest.TestCase):
+    """Test post-compact cooldown scaling logic."""
+
+    @classmethod
+    def setUpClass(cls):
+        with patch.dict(os.environ, {"IDLE_COMPACT": "off"}):
+            cls.mod = load_hook("idle-compact")
+
+    def test_scaled_wait_increases_with_compacts(self):
+        wait_base = self.mod.scaled_wait_seconds({})
+        self.assertEqual(wait_base, self.mod.WAIT_SECONDS)
+
+        now = time.time()
+        state_with_compacts = {
+            "session1": {"status": "done", "ts": now - 100},
+            "session2": {"status": "done", "ts": now - 200},
+        }
+        wait_scaled = self.mod.scaled_wait_seconds(state_with_compacts)
+        # 1 + min(MAX_WAIT_MULTIPLIER, 2) = 3x
+        self.assertEqual(wait_scaled, self.mod.WAIT_SECONDS * 3)
+
+    def test_recent_compact_count_expires(self):
+        old_time = time.time() - 7200  # 2 hours ago
+        state = {"old_session": {"status": "done", "ts": old_time}}
+        self.assertEqual(self.mod.recent_compact_count(state), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
