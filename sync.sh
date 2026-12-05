@@ -7,9 +7,9 @@
 
 set -euo pipefail
 
-REPO_URL="https://github.com/dimcher/claude-auto-compact.git"
+REPO_URL="https://github.com/dimcher/claude-ctx-guard.git"
 HOOKS_DIR="$HOME/.claude/scripts/hooks"
-CLONE_DIR=$(mktemp -d)/claude-auto-compact-sync
+CLONE_DIR=$(mktemp -d)/claude-ctx-guard-sync
 DRY_RUN=false
 CHECK_ONLY=false
 
