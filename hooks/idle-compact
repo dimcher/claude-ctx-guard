@@ -114,32 +114,59 @@ def latest_cache_ratio(path):
 
 # --- Phase 1: Signal Collection (instrumentation only, no behavior change) ---
 
-SIGNALS_PATH = os.path.join(STATE_DIR, "signals.json")
-SIGNALS_LOCK_PATH = os.path.join(STATE_DIR, "signals.lock")
+SIGNALS_DIR = os.path.join(STATE_DIR, "signals")
+HOOK_TIME_BUDGET_MS = int(os.environ.get("IDLE_COMPACT_TIME_BUDGET", "2000"))
+MLX_STALENESS_SECONDS = int(os.environ.get("IDLE_COMPACT_MLX_STALENESS", "300"))
+SESSION_OUTCOMES_PATH = os.path.join(STATE_DIR, "session-outcomes.jsonl")
 
 
-def load_signals():
+def _signal_path(source):
+    """Per-source signal file eliminates cross-writer lock contention."""
+    return os.path.join(SIGNALS_DIR, f"{source}.json")
+
+
+def load_signal(source):
+    """Load a single source's signal file. No locking needed — atomic writes."""
     try:
-        with open(SIGNALS_PATH) as f:
+        with open(_signal_path(source)) as f:
             data = json.load(f)
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
 
 
-def save_signals(signals):
-    temp = SIGNALS_PATH + ".tmp"
-    with open(temp, "w") as f:
-        json.dump(signals, f)
-    os.replace(temp, SIGNALS_PATH)
+def save_signal(source, data):
+    """Atomic write to per-source signal file. No lock needed."""
+    os.makedirs(SIGNALS_DIR, exist_ok=True)
+    path = _signal_path(source)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(data, f)
+    os.replace(tmp, path)
 
 
-@contextlib.contextmanager
-def signals_locked():
-    os.makedirs(STATE_DIR, exist_ok=True)
-    with open(SIGNALS_LOCK_PATH, "w") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
-        yield
+def load_growth_rate():
+    """Read growth rate from ctxwarn's per-source signal. Returns tokens/turn or 0."""
+    try:
+        data = load_signal("ctxwarn")
+        growth = data.get("growth", {})
+        return float(growth.get("rate_per_turn", 0))
+    except Exception:
+        return 0.0
+
+
+def load_mlx_signal():
+    """Read MLX signal with staleness guard. Returns dict or None if stale/missing."""
+    try:
+        data = load_signal("mlx")
+        if not data.get("available", False):
+            return None
+        ts = data.get("ts", 0)
+        if time.time() - ts > MLX_STALENESS_SECONDS:
+            return None
+        return data
+    except Exception:
+        return None
 
 
 def cache_ratio_trend(path, n=5):
@@ -299,13 +326,52 @@ def compute_smart_score(tokens, cache_current, cache_direction, composition, lat
     return round(score, 1), breakdown
 
 
+def mlx_urgency_signal(mlx_data):
+    """Convert MLX GPU pressure to a 0-100 urgency addend. Returns (score_addend, details)."""
+    if not mlx_data:
+        return 0, {}
+    mem_used = mlx_data.get("gpu_memory_used", 0)
+    mem_max = mlx_data.get("gpu_memory_max", 0)
+    buffers = mlx_data.get("active_buffers", 0)
+    mem_frac = mem_used / mem_max if mem_max > 0 else 0
+    # Only activate above 80% GPU memory
+    mem_score = min(15, max(0, (mem_frac - 0.80) * 75)) if mem_frac > 0.80 else 0
+    buf_score = min(10, max(0, (buffers - 30) / 2)) if buffers > 30 else 0
+    total = mem_score + buf_score
+    return round(total, 1), {"mem_frac": round(mem_frac, 3), "buffers": buffers}
+
+def record_session_outcome(tokens, compacted, score=None):
+    """Append a session outcome record for cross-session learning."""
+    try:
+        os.makedirs(os.path.dirname(SESSION_OUTCOMES_PATH), exist_ok=True)
+        record = {
+            "ts": time.time(),
+            "tokens": tokens,
+            "compacted": compacted,
+            "score": score,
+            "cwd": os.getcwd(),
+        }
+        with open(SESSION_OUTCOMES_PATH, "a") as f:
+            f.write(json.dumps(record) + "\n")
+    except Exception:
+        pass
+
 def collect_and_log_signals(path, tokens):
     """Phase 1: collect all signals and log score without changing decisions."""
+    start_ms = time.monotonic() * 1000
     try:
         cache_current, cache_avg, cache_dir = cache_ratio_trend(path)
         composition = content_breakdown(path)
         latencies = extract_recent_latencies(path)
+        mlx_data = load_mlx_signal()
         score, breakdown = compute_smart_score(tokens, cache_current, cache_dir, composition, latencies)
+
+        # Add MLX urgency as bonus (observation only, does not change decision)
+        mlx_addend, mlx_details = mlx_urgency_signal(mlx_data)
+        adjusted_score = min(100, score + mlx_addend)
+        breakdown["mlx"] = mlx_addend
+
+        elapsed_ms = round(time.monotonic() * 1000 - start_ms, 1)
 
         signal_data = {
             "ts": time.time(),
@@ -313,16 +379,21 @@ def collect_and_log_signals(path, tokens):
             "cache": {"current": round(cache_current, 3), "avg": cache_avg, "direction": cache_dir},
             "composition": composition,
             "latency": {"samples": len(latencies), "recent": latencies[-5:] if latencies else []},
-            "score": score,
+            "mlx": mlx_details,
+            "score": adjusted_score,
+            "base_score": score,
             "breakdown": breakdown,
+            "elapsed_ms": elapsed_ms,
+            "budget_exceeded": elapsed_ms > HOOK_TIME_BUDGET_MS,
         }
 
-        with signals_locked():
-            signals = load_signals()
-            signals["idle_compact"] = signal_data
-            save_signals(signals)
+        # Write to per-source file — no lock needed
+        save_signal("idle_compact", signal_data)
 
-        return score, breakdown
+        if elapsed_ms > HOOK_TIME_BUDGET_MS:
+            log({"event": "time_budget_exceeded", "elapsed_ms": elapsed_ms, "budget_ms": HOOK_TIME_BUDGET_MS})
+
+        return adjusted_score, breakdown
     except Exception:
         return None, None
 
