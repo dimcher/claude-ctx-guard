@@ -1,0 +1,584 @@
+#!/usr/bin/env python3
+"""Types /compact into the iTerm2 tab running this session after it has been idle for a while with a big context.
+
+Runs from a Notification hook with matcher idle_prompt, which fires about 60 seconds after the last activity.
+The hook claims the idle period (keyed on the transcript last-write time) and starts a detached worker that
+waits until IDLE_COMPACT_WAIT seconds of idle have passed. The worker gives up if the transcript changes, and
+it makes one attempt per idle period. Set IDLE_COMPACT=off to disable, IDLE_COMPACT_TOKENS to change the
+threshold. Fails open on any error.
+"""
+import contextlib
+import fcntl
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+THRESHOLD = int(os.environ.get("IDLE_COMPACT_TOKENS", "60000"))
+ABSOLUTE_CEILING = int(os.environ.get("IDLE_COMPACT_CEILING", "120000"))
+CACHE_RATIO_SKIP = float(os.environ.get("IDLE_COMPACT_CACHE_RATIO", "0.85"))
+WAIT_SECONDS = int(os.environ.get("IDLE_COMPACT_WAIT", "300"))
+MAX_WAIT_MULTIPLIER = 2
+PENDING_GRACE_SECONDS = 120
+POLL_SECONDS = 10
+TAIL_BYTES = 2_000_000
+STATE_DIR = os.path.expanduser("~/.claude/context-guard")
+STATE_PATH = os.path.join(STATE_DIR, "idle-compact.json")
+LOG_PATH = os.path.join(STATE_DIR, "log.jsonl")
+LOCK_PATH = os.path.join(STATE_DIR, "idle-compact.lock")
+STATE_KEEP_SECONDS = 24 * 3600
+SCREEN_TAIL_LINES = 14
+DIALOG_MARKERS = ("Esc to cancel", "Do you want", "Enter to select", "Enter to confirm", "-- NORMAL --", "reverse-i-search", "(esc to")
+BUSY_PATTERN = re.compile(r"esc to interrupt|\d+ (agents?|shells?|tasks?|monitors?)\b")
+PROMPT_CHAR = "❯"
+
+
+def read_tail_lines(path):
+    with open(path, "rb") as handle:
+        handle.seek(0, os.SEEK_END)
+        size = handle.tell()
+        handle.seek(max(0, size - TAIL_BYTES))
+        data = handle.read().decode("utf-8", "ignore")
+    return data.splitlines()
+
+
+def parse_entry(line):
+    try:
+        entry = json.loads(line)
+    except ValueError:
+        return None
+    return entry if isinstance(entry, dict) else None
+
+
+def is_compact_marker(entry):
+    if entry.get("isCompactSummary"):
+        return True
+    return entry.get("type") == "system" and entry.get("subtype") == "compact_boundary"
+
+
+def usage_total(entry):
+    message = entry.get("message") or {}
+    usage = message.get("usage")
+    if not usage or entry.get("isSidechain") or message.get("model") == "<synthetic>":
+        return None
+    total = (
+        usage.get("input_tokens", 0)
+        + usage.get("cache_creation_input_tokens", 0)
+        + usage.get("cache_read_input_tokens", 0)
+    )
+    return total or None
+
+
+def cache_hit_ratio(entry):
+    message = entry.get("message") or {}
+    usage = message.get("usage")
+    if not usage or entry.get("isSidechain") or message.get("model") == "<synthetic>":
+        return 0.0
+    total = (
+        usage.get("input_tokens", 0)
+        + usage.get("cache_creation_input_tokens", 0)
+        + usage.get("cache_read_input_tokens", 0)
+    )
+    if not total:
+        return 0.0
+    return usage.get("cache_read_input_tokens", 0) / total
+
+
+def context_tokens(path):
+    for line in reversed(read_tail_lines(path)):
+        entry = parse_entry(line)
+        if entry is None:
+            continue
+        if is_compact_marker(entry):
+            return 0
+        total = usage_total(entry)
+        if total is not None:
+            return total
+    return 0
+
+
+def latest_cache_ratio(path):
+    for line in reversed(read_tail_lines(path)):
+        entry = parse_entry(line)
+        if entry is None:
+            continue
+        if is_compact_marker(entry):
+            return 0.0
+        ratio = cache_hit_ratio(entry)
+        if ratio > 0:
+            return ratio
+    return 0.0
+
+
+# --- Phase 1: Signal Collection (instrumentation only, no behavior change) ---
+
+SIGNALS_PATH = os.path.join(STATE_DIR, "signals.json")
+SIGNALS_LOCK_PATH = os.path.join(STATE_DIR, "signals.lock")
+
+
+def load_signals():
+    try:
+        with open(SIGNALS_PATH) as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_signals(signals):
+    temp = SIGNALS_PATH + ".tmp"
+    with open(temp, "w") as f:
+        json.dump(signals, f)
+    os.replace(temp, SIGNALS_PATH)
+
+
+@contextlib.contextmanager
+def signals_locked():
+    os.makedirs(STATE_DIR, exist_ok=True)
+    with open(SIGNALS_LOCK_PATH, "w") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
+def cache_ratio_trend(path, n=5):
+    """Return (current_ratio, avg_last_n, direction) where direction is -1/0/+1."""
+    ratios = []
+    for line in reversed(read_tail_lines(path)):
+        entry = parse_entry(line)
+        if entry is None:
+            continue
+        if is_compact_marker(entry):
+            break
+        r = cache_hit_ratio(entry)
+        if r > 0:
+            ratios.append(r)
+        if len(ratios) >= n:
+            break
+    if not ratios:
+        return 0.0, 0.0, 0
+    current = ratios[0]
+    avg = sum(ratios) / len(ratios)
+    if len(ratios) < 2:
+        return current, avg, 0
+    direction = 1 if current > avg + 0.02 else (-1 if current < avg - 0.02 else 0)
+    return current, round(avg, 4), direction
+
+
+def content_breakdown(path):
+    """Classify recent transcript content by type. Returns fractions dict."""
+    tool_result_bytes = 0
+    text_bytes = 0
+    image_bytes = 0
+    total_bytes = 0
+    for line in reversed(read_tail_lines(path)):
+        entry = parse_entry(line)
+        if entry is None:
+            continue
+        if is_compact_marker(entry):
+            break
+        message = entry.get("message") or {}
+        content = message.get("content")
+        if not content:
+            continue
+        blocks = content if isinstance(content, list) else [content]
+        for block in blocks:
+            if isinstance(block, str):
+                sz = len(block)
+                text_bytes += sz
+            elif isinstance(block, dict):
+                btype = block.get("type", "")
+                if btype == "tool_result":
+                    inner = block.get("content", "")
+                    sz = len(json.dumps(inner, ensure_ascii=False)) if inner else 0
+                    tool_result_bytes += sz
+                elif btype == "image":
+                    image_bytes += 6000
+                elif btype == "text":
+                    text_bytes += len(block.get("text", ""))
+                elif btype == "tool_use":
+                    text_bytes += len(json.dumps(block.get("input", {}), ensure_ascii=False))
+                else:
+                    text_bytes += len(json.dumps(block, ensure_ascii=False))
+            total_bytes += sz if isinstance(block, str) else (6000 if isinstance(block, dict) and block.get("type") == "image" else len(json.dumps(block, ensure_ascii=False)))
+    if total_bytes == 0:
+        return {"tool_result_frac": 0.0, "text_frac": 0.0, "image_frac": 0.0, "total_bytes": 0}
+    return {
+        "tool_result_frac": round(tool_result_bytes / total_bytes, 3),
+        "text_frac": round(text_bytes / total_bytes, 3),
+        "image_frac": round(image_bytes / total_bytes, 3),
+        "total_bytes": total_bytes,
+    }
+
+
+def extract_recent_latencies(path, n=10):
+    """Extract turn durations from transcript timestamps. Returns list of seconds."""
+    entries_with_ts = []
+    for line in reversed(read_tail_lines(path)):
+        entry = parse_entry(line)
+        if entry is None:
+            continue
+        ts = entry.get("timestamp")
+        etype = entry.get("type")
+        if ts and etype in ("user", "assistant"):
+            entries_with_ts.append((ts, etype))
+        if len(entries_with_ts) >= n * 2:
+            break
+    entries_with_ts.reverse()
+    latencies = []
+    for i in range(len(entries_with_ts) - 1):
+        ts_cur, type_cur = entries_with_ts[i]
+        ts_next, type_next = entries_with_ts[i + 1]
+        if type_cur == "user" and type_next == "assistant":
+            delta = ts_next - ts_cur
+            if 0 < delta < 600:
+                latencies.append(round(delta, 2))
+    return latencies[-n:]
+
+
+def compute_smart_score(tokens, cache_current, cache_direction, composition, latencies):
+    """Compute 0-100 compact urgency score. Phase 1: observation only."""
+    # Latency score (35%): relative to session p50
+    latency_score = 0
+    if len(latencies) >= 5:
+        sorted_lat = sorted(latencies)
+        p50 = sorted_lat[len(sorted_lat) // 2]
+        recent_avg = sum(latencies[-3:]) / min(3, len(latencies))
+        if p50 > 0:
+            ratio = recent_avg / p50
+            latency_score = min(100, max(0, (ratio - 1.0) * 50))
+
+    # Cache trend score (25%): degrading cache = higher urgency
+    cache_score = 0
+    if cache_current >= 0.85 and cache_direction >= 0:
+        cache_score = 0
+    elif cache_current >= 0.85 and cache_direction < 0:
+        cache_score = 40
+    elif cache_current < 0.85:
+        cache_score = min(100, 60 + (0.85 - cache_current) * 200)
+
+    # Growth/composition score (15% each)
+    comp_score = composition.get("tool_result_frac", 0) * 100
+
+    # Size score (10%): baseline pressure
+    size_score = 0
+    if tokens >= ABSOLUTE_CEILING:
+        size_score = 100
+    elif tokens >= THRESHOLD:
+        size_score = 50 + (tokens - THRESHOLD) / max(1, ABSOLUTE_CEILING - THRESHOLD) * 50
+    elif tokens >= THRESHOLD * 0.5:
+        size_score = (tokens - THRESHOLD * 0.5) / (THRESHOLD * 0.5) * 50
+
+    score = (
+        latency_score * 0.35
+        + cache_score * 0.25
+        + comp_score * 0.15
+        + size_score * 0.10
+        + 0 * 0.15  # growth rate placeholder
+    )
+    breakdown = {
+        "latency": round(latency_score, 1),
+        "cache": round(cache_score, 1),
+        "composition": round(comp_score, 1),
+        "size": round(size_score, 1),
+        "growth": 0,
+    }
+    return round(score, 1), breakdown
+
+
+def collect_and_log_signals(path, tokens):
+    """Phase 1: collect all signals and log score without changing decisions."""
+    try:
+        cache_current, cache_avg, cache_dir = cache_ratio_trend(path)
+        composition = content_breakdown(path)
+        latencies = extract_recent_latencies(path)
+        score, breakdown = compute_smart_score(tokens, cache_current, cache_dir, composition, latencies)
+
+        signal_data = {
+            "ts": time.time(),
+            "tokens": tokens,
+            "cache": {"current": round(cache_current, 3), "avg": cache_avg, "direction": cache_dir},
+            "composition": composition,
+            "latency": {"samples": len(latencies), "recent": latencies[-5:] if latencies else []},
+            "score": score,
+            "breakdown": breakdown,
+        }
+
+        with signals_locked():
+            signals = load_signals()
+            signals["idle_compact"] = signal_data
+            save_signals(signals)
+
+        return score, breakdown
+    except Exception:
+        return None, None
+
+
+def transcript_mtime(path):
+    return os.stat(path).st_mtime
+
+
+@contextlib.contextmanager
+def locked():
+    os.makedirs(STATE_DIR, exist_ok=True)
+    with open(LOCK_PATH, "w") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
+def load_state():
+    try:
+        with open(STATE_PATH) as handle:
+            state = json.load(handle)
+    except (OSError, ValueError):
+        return {}
+    return state if isinstance(state, dict) else {}
+
+
+def save_state(state):
+    temp_path = STATE_PATH + ".tmp"
+    with open(temp_path, "w") as handle:
+        json.dump(state, handle)
+    os.replace(temp_path, STATE_PATH)
+
+
+def fresh_entries(state):
+    cutoff = time.time() - STATE_KEEP_SECONDS
+    return {
+        key: value
+        for key, value in state.items()
+        if isinstance(value, dict) and value.get("ts", 0) >= cutoff
+    }
+
+
+def idle_entry(status, mtime):
+    return {"status": status, "mtime": mtime, "ts": time.time()}
+
+
+def already_handled(entry, mtime):
+    if not entry or entry.get("mtime") != mtime:
+        return False
+    if entry.get("status") == "done":
+        return True
+    return time.time() - entry.get("ts", 0) < WAIT_SECONDS + PENDING_GRACE_SECONDS
+
+
+def record_idle(session_id, status, mtime):
+    state = fresh_entries(load_state())
+    state[session_id] = idle_entry(status, mtime)
+    save_state(state)
+
+
+def claim_idle(session_id, mtime):
+    with locked():
+        if already_handled(load_state().get(session_id), mtime):
+            return False
+        record_idle(session_id, "pending", mtime)
+        return True
+
+
+def recent_compact_count(state):
+    """Count compacts in the last hour to scale cooldown."""
+    cutoff = time.time() - 3600
+    return sum(
+        1 for entry in state.values()
+        if isinstance(entry, dict) and entry.get("status") == "done" and entry.get("ts", 0) >= cutoff
+    )
+
+
+def scaled_wait_seconds(state):
+    multiplier = 1 + min(MAX_WAIT_MULTIPLIER, recent_compact_count(state))
+    return WAIT_SECONDS * multiplier
+
+
+def finish_idle(session_id, mtime):
+    with locked():
+        record_idle(session_id, "done", mtime)
+
+
+def process_info(pid):
+    out = subprocess.run(
+        ["ps", "-o", "ppid=,tty=", "-p", str(pid)], capture_output=True, text=True
+    ).stdout.split()
+    if len(out) < 2:
+        return None, None
+    return int(out[0]), out[1]
+
+
+def find_tty():
+    pid = os.getppid()
+    while pid and pid > 1:
+        parent, tty = process_info(pid)
+        if tty and tty not in ("??", "-"):
+            return "/dev/" + tty
+        pid = parent
+    return None
+
+
+SEND_ACTION = 'tell s to write text "/compact"\n          return "sent"'
+READ_ACTION = "return contents of s"
+
+
+def iterm_script(tty, action):
+    return f'''
+tell application "iTerm2"
+  repeat with w in windows
+    repeat with t in tabs of w
+      repeat with s in sessions of t
+        if tty of s is "{tty}" then
+          {action}
+        end if
+      end repeat
+    end repeat
+  end repeat
+  return "no-match"
+end tell
+'''
+
+
+def run_iterm(tty, action):
+    result = subprocess.run(
+        ["osascript", "-e", iterm_script(tty, action)], capture_output=True, text=True, timeout=10
+    )
+    return result.stdout
+
+
+def screen_tail(screen):
+    lines = [line.rstrip() for line in screen.splitlines()]
+    while lines and not lines[-1]:
+        lines.pop()
+    return lines[-SCREEN_TAIL_LINES:]
+
+
+def has_dialog(lines):
+    text = "\n".join(lines)
+    return any(marker in text for marker in DIALOG_MARKERS)
+
+
+def prompt_is_empty(lines):
+    prompts = [line.strip() for line in lines if line.strip().startswith(PROMPT_CHAR)]
+    return bool(prompts) and prompts[-1] == PROMPT_CHAR
+
+
+def has_background_work(lines):
+    return bool(BUSY_PATTERN.search("\n".join(lines)))
+
+
+def screen_is_safe(tty):
+    lines = screen_tail(run_iterm(tty, READ_ACTION))
+    return prompt_is_empty(lines) and not has_dialog(lines) and not has_background_work(lines)
+
+
+def send_compact(tty):
+    return run_iterm(tty, SEND_ACTION).strip()
+
+
+def log(event):
+    os.makedirs(STATE_DIR, exist_ok=True)
+    with open(LOG_PATH, "a") as handle:
+        handle.write(json.dumps({"ts": time.time(), "hook": "idle-compact", **event}) + "\n")
+
+
+def still_idle(path, mtime):
+    return transcript_mtime(path) == mtime
+
+
+def wait_for_idle(path, mtime):
+    with locked():
+        wait = scaled_wait_seconds(load_state())
+    deadline = mtime + wait
+    while time.time() < deadline:
+        time.sleep(min(POLL_SECONDS, max(0.0, deadline - time.time())))
+        if not still_idle(path, mtime):
+            return False
+    return True
+
+
+def compact_when_idle(session_id, path, mtime, tty):
+    if not wait_for_idle(path, mtime):
+        log({"result": "activity-during-wait", "tty": tty})
+        return
+    result = send_compact(tty) if screen_is_safe(tty) else "screen-not-safe"
+    finish_idle(session_id, mtime)
+    log({"result": result, "tty": tty})
+
+
+def spawn_worker(session_id, path, mtime, tty):
+    subprocess.Popen(
+        [sys.executable, os.path.abspath(__file__), "--worker", session_id, path, repr(mtime), tty],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+
+
+def queue_compact(payload):
+    session_id = payload.get("session_id", "")
+    path = payload["transcript_path"]
+    mtime = transcript_mtime(path)
+    tty = find_tty()
+    if not tty:
+        log({"result": "no-tty"})
+    elif not claim_idle(session_id, mtime):
+        log({"result": "already-handled"})
+    else:
+        spawn_worker(session_id, path, mtime, tty)
+        log({"result": "queued", "tty": tty})
+
+
+def needs_compact(payload):
+    path = payload.get("transcript_path")
+    if not path:
+        return False
+    tokens = context_tokens(path)
+    if tokens < THRESHOLD:
+        return False
+    if tokens >= ABSOLUTE_CEILING:
+        return True
+    ratio = latest_cache_ratio(path)
+    if ratio >= CACHE_RATIO_SKIP:
+        log({"result": "skipped-cache", "tokens": tokens, "cache_ratio": round(ratio, 3)})
+        return False
+    return True
+
+
+def run(payload):
+    if payload.get("notification_type") != "idle_prompt":
+        return
+    path = payload.get("transcript_path")
+    tokens = context_tokens(path) if path else 0
+    # Phase 1: smart scoring is OBSERVATION ONLY. Existing threshold logic is the sole decision-maker.
+    # Set SMART_COMPACT=observe to enable signal collection; unset or any other value disables it entirely.
+    score, breakdown = (None, None)
+    if os.environ.get("SMART_COMPACT") == "observe" and path:
+        score, breakdown = collect_and_log_signals(path, tokens)
+    if needs_compact(payload):
+        log_extra = {"score": score, "breakdown": breakdown, "would_compact": True} if score is not None else {}
+        log({"result": "needs-compact", "tokens": tokens, **log_extra})
+        queue_compact(payload)
+    else:
+        log_extra = {"score": score, "breakdown": breakdown, "would_compact": False} if score is not None else {}
+        log({"result": "skipped", "tokens": tokens, **log_extra})
+
+
+def run_worker(args):
+    session_id, path, mtime, tty = args
+    compact_when_idle(session_id, path, float(mtime), tty)
+
+
+def main():
+    if os.environ.get("IDLE_COMPACT") == "off":
+        return
+    try:
+        if sys.argv[1:2] == ["--worker"]:
+            run_worker(sys.argv[2:6])
+        else:
+            run(json.load(sys.stdin))
+    except Exception as error:
+        log({"result": "error", "error": str(error)})
+
+
+if __name__ == "__main__":
+    main()
