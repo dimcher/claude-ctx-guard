@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""Cross-session threshold calibration from session-outcomes.jsonl.
+
+Reads accumulated session outcome records and computes optimal thresholds
+per working directory. Writes calibrated values to calibrated_thresholds.json.
+Hooks read this file on startup and use calibrated values as defaults
+(env vars still override).
+
+Usage:
+  calibrate-thresholds              # one-shot calibration
+  calibrate-thresholds --dry-run    # print results without writing
+"""
+import json
+import os
+import sys
+import time
+from collections import defaultdict
+
+OUTCOMES_PATH = os.path.expanduser("~/.claude/context-guard/session-outcomes.jsonl")
+CALIBRATED_PATH = os.path.expanduser("~/.claude/context-guard/calibrated_thresholds.json")
+MIN_SESSIONS_PER_PROJECT = 5
+DECAY_HALF_LIFE_DAYS = 30
+
+def load_outcomes():
+    """Load all session outcome records."""
+    outcomes = []
+    try:
+        with open(OUTCOMES_PATH) as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    record = json.loads(line)
+                    if isinstance(record, dict):
+                        outcomes.append(record)
+                except ValueError:
+                    continue
+    except OSError:
+        pass
+    return outcomes
+
+def decay_weight(ts):
+    """Exponential decay weight with configurable half-life."""
+    age_days = (time.time() - ts) / 86400
+    if age_days < 0:
+        return 1.0
+    return 0.5 ** (age_days / DECAY_HALF_LIFE_DAYS)
+
+def calibrate(outcomes):
+    """Compute per-project optimal thresholds from outcomes."""
+    by_project = defaultdict(list)
+    for record in outcomes:
+        cwd = record.get("cwd", "unknown")
+        by_project[cwd].append(record)
+
+    calibrated = {}
+    for project, records in by_project.items():
+        if len(records) < MIN_SESSIONS_PER_PROJECT:
+            continue
+
+        # Weight recent sessions more heavily
+        weighted_tokens = []
+        weighted_compact_tokens = []
+        weighted_noncompact_tokens = []
+
+        for r in records:
+            w = decay_weight(r.get("ts", 0))
+            tokens = r.get("tokens", 0)
+            weighted_tokens.append((tokens, w))
+            if r.get("compacted", False):
+                weighted_compact_tokens.append((tokens, w))
+            else:
+                weighted_noncompact_tokens.append((tokens, w))
+
+        if not weighted_tokens:
+            continue
+
+        # Optimal threshold: weighted median of tokens where sessions ended well
+        # (non-compacted sessions indicate the threshold was appropriate)
+        total_weight = sum(w for _, w in weighted_tokens)
+        sorted_by_tokens = sorted(weighted_tokens, key=lambda x: x[0])
+
+        cumulative = 0
+        median_tokens = sorted_by_tokens[-1][0]
+        for tokens, w in sorted_by_tokens:
+            cumulative += w
+            if cumulative >= total_weight / 2:
+                median_tokens = tokens
+                break
+
+        # Compact threshold: slightly below median (trigger before pain point)
+        compact_threshold = max(30000, int(median_tokens * 0.85))
+
+        # Ceiling: p90 of all sessions + 20% headroom
+        p90_idx = int(len(sorted_by_tokens) * 0.9)
+        p90_tokens = sorted_by_tokens[min(p90_idx, len(sorted_by_tokens) - 1)][0]
+        ceiling = max(compact_threshold * 2, int(p90_tokens * 1.2))
+
+        calibrated[project] = {
+            "compact_threshold": compact_threshold,
+            "ceiling": ceiling,
+            "median_tokens": int(median_tokens),
+            "session_count": len(records),
+            "calibrated_at": time.time(),
+        }
+
+    return calibrated
+
+def main():
+    dry_run = "--dry-run" in sys.argv
+    outcomes = load_outcomes()
+    if not outcomes:
+        print("No session outcomes found. Run sessions with auto-compact enabled first.", file=sys.stderr)
+        sys.exit(0)
+
+    calibrated = calibrate(outcomes)
+    if not calibrated:
+        print(f"Not enough data: need {MIN_SESSIONS_PER_PROJECT}+ sessions per project.", file=sys.stderr)
+        sys.exit(0)
+
+    if dry_run:
+        print(json.dumps(calibrated, indent=2))
+    else:
+        tmp = CALIBRATED_PATH + ".tmp"
+        os.makedirs(os.path.dirname(CALIBRATED_PATH), exist_ok=True)
+        with open(tmp, "w") as f:
+            json.dump(calibrated, f, indent=2)
+        os.replace(tmp, CALIBRATED_PATH)
+        print(f"Calibrated {len(calibrated)} projects -> {CALIBRATED_PATH}")
+
+if __name__ == "__main__":
+    main()
