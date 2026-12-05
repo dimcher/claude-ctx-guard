@@ -182,14 +182,14 @@ class TestCtxwarnIncrementalScanning(unittest.TestCase):
             f.write(json.dumps({
                 "message": {"usage": {"input_tokens": 1000, "cache_read_input_tokens": 0}}
             }) + "\n")
-        size1, _ = self.mod.scan_transcript_incremental(self.transcript)
+        size1, _ = self.mod.scan_transcript_incremental(self.transcript, 5000)
         self.assertEqual(size1, 1000)
 
         with open(self.transcript, "a") as f:
             f.write(json.dumps({
                 "message": {"usage": {"input_tokens": 5000, "cache_read_input_tokens": 0}}
             }) + "\n")
-        size2, _ = self.mod.scan_transcript_incremental(self.transcript)
+        size2, _ = self.mod.scan_transcript_incremental(self.transcript, 5000)
         self.assertEqual(size2, 5000)
 
     def test_incremental_scan_resets_on_truncation(self):
@@ -198,14 +198,14 @@ class TestCtxwarnIncrementalScanning(unittest.TestCase):
                 f.write(json.dumps({
                     "message": {"usage": {"input_tokens": 50000, "cache_read_input_tokens": 0}}
                 }) + "\n")
-        self.mod.scan_transcript_incremental(self.transcript)
+        self.mod.scan_transcript_incremental(self.transcript, 5000)
 
         # Truncate (simulate /clear)
         with open(self.transcript, "w") as f:
             f.write(json.dumps({
                 "message": {"usage": {"input_tokens": 500, "cache_read_input_tokens": 0}}
             }) + "\n")
-        size, _ = self.mod.scan_transcript_incremental(self.transcript)
+        size, _ = self.mod.scan_transcript_incremental(self.transcript, 5000)
         self.assertEqual(size, 500)
 
     def test_growth_rate_computation(self):

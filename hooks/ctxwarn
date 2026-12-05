@@ -15,9 +15,14 @@ THRESHOLD = int(os.environ.get('CTXWARN_TOKENS', '60000'))
 COMPACTION_LIMIT = int(os.environ.get('CTXWARN_COMPACTIONS', '2'))
 COMPACTION_MARK = 'This session is being continued'
 STATE_DIR = os.path.expanduser('~/.claude/scripts/hooks/.ctxwarn-state')
-SIGNALS_PATH = os.path.expanduser('~/.claude/context-guard/signals.json')
-SIGNALS_LOCK_PATH = os.path.expanduser('~/.claude/context-guard/signals.lock')
+SIGNALS_DIR = os.path.expanduser('~/.claude/context-guard/signals')
+HOOK_TIME_BUDGET_MS = int(os.environ.get('HOOK_TIME_BUDGET_MS', '800'))
 GROWTH_HISTORY_MAX = 20
+
+
+def remaining_ms(start):
+    elapsed = (time.monotonic() - start) * 1000
+    return max(0, HOOK_TIME_BUDGET_MS - elapsed)
 
 
 def context_size(usage):
@@ -53,7 +58,7 @@ def save_scan_state(path, state):
     os.replace(tmp, path)
 
 
-def scan_transcript_incremental(transcript):
+def scan_transcript_incremental(transcript, budget_ms):
     """Scan only new bytes since last call; reset on truncation. Also tracks growth history."""
     sf = state_file(transcript)
     state = load_scan_state(sf)
@@ -73,6 +78,8 @@ def scan_transcript_incremental(transcript):
     except OSError:
         return 0, 0
     for raw_line in chunk.splitlines():
+        if remaining_ms(time.monotonic()) <= 0:
+            break
         try:
             line = raw_line.decode("utf-8", errors="ignore")
         except Exception:
@@ -111,7 +118,7 @@ def compute_growth_rate(state):
 
 
 def write_ctxwarn_signals(size, compactions, state):
-    """Phase 1: write growth and latency proxy signals to shared signals.json."""
+    """Write ctxwarn signals to per-source file with exclusive lock."""
     try:
         growth_rate, samples = compute_growth_rate(state)
         signal_data = {
@@ -120,21 +127,15 @@ def write_ctxwarn_signals(size, compactions, state):
             "compactions": compactions,
             "growth": {"rate_per_turn": growth_rate, "samples": samples},
         }
-        os.makedirs(os.path.dirname(SIGNALS_PATH), exist_ok=True)
-        with open(SIGNALS_LOCK_PATH, "w") as lock:
+        os.makedirs(SIGNALS_DIR, exist_ok=True)
+        sig_path = os.path.join(SIGNALS_DIR, "ctxwarn.json")
+        lock_path = sig_path + ".lock"
+        with open(lock_path, "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            try:
-                with open(SIGNALS_PATH) as f:
-                    signals = json.load(f)
-                if not isinstance(signals, dict):
-                    signals = {}
-            except (OSError, ValueError):
-                signals = {}
-            signals["ctxwarn"] = signal_data
-            tmp = SIGNALS_PATH + ".tmp"
+            tmp = sig_path + ".tmp"
             with open(tmp, "w") as f:
-                json.dump(signals, f)
-            os.replace(tmp, SIGNALS_PATH)
+                json.dump(signal_data, f)
+            os.replace(tmp, sig_path)
     except Exception:
         pass
 
@@ -176,11 +177,15 @@ def messages_for(transcript, size, compactions):
 
 
 def main():
+    start = time.monotonic()
     try:
         event = json.load(sys.stdin)
         transcript = event.get('transcript_path', '')
-        size, compactions = scan_transcript_incremental(transcript)
-        # Phase 1: write signals observation-only (no behavior change)
+        budget = remaining_ms(start)
+        if budget <= 0:
+            return
+        size, compactions = scan_transcript_incremental(transcript, budget)
+        # Write signals observation-only (no behavior change)
         sf = state_file(transcript)
         state = load_scan_state(sf)
         write_ctxwarn_signals(size, compactions, state)
