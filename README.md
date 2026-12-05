@@ -1,6 +1,10 @@
 # claude-ctx-guard
 
+![Version](https://img.shields.io/github/v/tag/dimcher/claude-ctx-guard?label=version&sort=semver) ![Tests](https://github.com/dimcher/claude-ctx-guard/actions/workflows/test.yml/badge.svg) ![License](https://img.shields.io/github/license/dimcher/claude-ctx-guard)
+
 Smart auto-compaction hooks for [Claude Code](https://claude.com/claude-code) that keep context windows small without harming active sessions.
+
+See [CHANGELOG.md](CHANGELOG.md) for version history and release notes.
 
 ## Quick Install
 
