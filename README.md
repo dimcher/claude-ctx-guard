@@ -2,6 +2,37 @@
 
 Smart auto-compaction hooks for [Claude Code](https://claude.com/claude-code) that keep context windows small without harming active sessions.
 
+## Quick Install
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/dimcher/claude-auto-compact/main/install.sh | bash
+```
+
+The installer will:
+1. Check prerequisites (Python 3, git; optionally iTerm2 and MLX)
+2. Ask which features to enable (interactive mode)
+3. Copy hook scripts to `~/.claude/scripts/hooks/`
+4. Safely merge hook entries into `~/.claude/settings.json` (backs up first)
+5. Create state directories (`~/.claude/context-guard/signals/`)
+6. Set up MLX launchd agent if MLX is available and selected
+7. Add `SMART_COMPACT=observe` to your shell profile if selected
+8. Verify the installation (syntax checks, dry-run hooks, test suite)
+
+### Install Options
+
+| Flag | Description |
+|------|-------------|
+| *(none)* | Interactive mode — asks about MLX and smart scoring |
+| `--non-interactive` | Defaults: hooks only, no MLX, no smart scoring |
+| `--with-mlx` | Include MLX GPU signal collector + launchd agent |
+| `--smart-observe` | Enable `SMART_COMPACT=observe` in shell profile |
+| `--verify` | Run test suite against installed copy without reinstalling |
+| `--uninstall` | Remove all hooks, launchd agent, settings entries, and state |
+
+### Manual Installation
+
+If you prefer not to use the installer, see the [Manual Setup](#manual-setup) section below.
+
 ## Architecture Overview
 
 ```
@@ -120,7 +151,9 @@ When `SMART_COMPACT=observe`, idle-compact computes a 0–100 urgency score from
 
 Score breakdowns are logged to `log.jsonl` with `would_compact` indicating what the smart scorer would have decided. After collecting data, review logs to calibrate weights before enabling smart decisions.
 
-## Installation
+## Manual Setup
+
+If you used `install.sh` above, skip this section. These steps are for users who prefer manual configuration.
 
 ### Prerequisites
 
