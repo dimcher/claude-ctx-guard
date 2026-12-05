@@ -22,8 +22,8 @@ The installer will:
 
 | Flag | Description |
 |------|-------------|
-| *(none)* | Interactive mode — asks about MLX and smart scoring |
-| `--non-interactive` | Defaults: hooks only, no MLX, no smart scoring |
+| *(none)* | Non-interactive: installs hooks with safe defaults |
+| `--interactive` | Ask about MLX collector and smart scoring |
 | `--with-mlx` | Include MLX GPU signal collector + launchd agent |
 | `--smart-observe` | Enable `SMART_COMPACT=observe` in shell profile |
 | `--verify` | Run test suite against installed copy without reinstalling |
@@ -33,15 +33,19 @@ The installer will:
 
 ```bash
 brew install dimcher/tap/claude-ctx-guard
-claude-ctx-guard-install   # interactive setup: wires hooks, MLX, smart scoring
 ```
+
+That's it. The formula automatically installs all hooks, creates state directories, discovers your Python path, and wires hook entries into `~/.claude/settings.json`. Restart Claude Code to activate.
 
 To update later:
 
 ```bash
 brew update && brew upgrade claude-ctx-guard
-claude-ctx-guard-update    # syncs hooks to latest version
 ```
+
+Upgrading refreshes symlinks and reconciles `settings.json` automatically.
+
+For optional features (MLX collector, smart scoring), run `claude-ctx-guard-install --interactive` after installing.
 
 Tap source: [github.com/dimcher/homebrew-tap](https://github.com/dimcher/homebrew-tap)
 
