@@ -29,9 +29,29 @@ The installer will:
 | `--verify` | Run test suite against installed copy without reinstalling |
 | `--uninstall` | Remove all hooks, launchd agent, settings entries, and state |
 
+### Homebrew
+
+```bash
+brew install dimcher/tap/claude-ctx-guard
+```
+
+Or install directly from the repo without a tap:
+
+```bash
+brew install --build-from-source https://raw.githubusercontent.com/dimcher/claude-ctx-guard/main/Formula/claude-ctx-guard.rb
+```
+
+After installing via Homebrew, run the interactive setup to wire hooks into `settings.json`:
+
+```bash
+claude-ctx-guard-install
+```
+
+To update later: `brew upgrade claude-ctx-guard`
+
 ### Manual Installation
 
-If you prefer not to use the installer, see the [Manual Setup](#manual-setup) section below.
+If you prefer not to use the installer or Homebrew, see the [Manual Setup](#manual-setup) section below.
 
 ## Architecture Overview
 
