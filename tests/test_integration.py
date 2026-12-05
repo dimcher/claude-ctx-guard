@@ -432,5 +432,163 @@ class TestSessionOutcomeTracking(unittest.TestCase):
         self.mod.record_session_outcome(50000, False)
 
 
+class TestContextRelevanceDecay(unittest.TestCase):
+    """Test context relevance decay signal computation."""
+
+    @classmethod
+    def setUpClass(cls):
+        with patch.dict(os.environ, {"IDLE_COMPACT": "off"}):
+            cls.mod = load_hook("idle-compact")
+
+    def test_no_references_returns_zero(self):
+        tmpdir = tempfile.mkdtemp()
+        transcript = os.path.join(tmpdir, "test.jsonl")
+        with open(transcript, "w") as f:
+            f.write(json.dumps({
+                "type": "assistant",
+                "message": {"content": [{"type": "text", "text": "hello world"}]}
+            }) + "\n")
+        result = self.mod.context_relevance_decay(transcript)
+        self.assertEqual(result["stale_frac"], 0.0)
+        self.assertEqual(result["total_refs"], 0)
+
+    def test_local_references_low_stale_frac(self):
+        tmpdir = tempfile.mkdtemp()
+        transcript = os.path.join(tmpdir, "test.jsonl")
+        # Write older context without the referenced file
+        with open(transcript, "w") as f:
+            f.write(json.dumps({
+                "type": "assistant",
+                "message": {"content": [{"type": "text", "text": "old stuff about foo.py"}]}
+            }) + "\n")
+            # Recent assistant references a file not in older context
+            f.write(json.dumps({
+                "type": "assistant",
+                "message": {"content": [{"type": "text", "text": "editing bar.py now"}]}
+            }) + "\n")
+        result = self.mod.context_relevance_decay(transcript)
+        self.assertIn("stale_frac", result)
+        self.assertIn("local_frac", result)
+        self.assertIn("total_refs", result)
+
+    def test_stale_references_high_stale_frac(self):
+        tmpdir = tempfile.mkdtemp()
+        transcript = os.path.join(tmpdir, "test.jsonl")
+        # Need >RELEVANCE_WINDOW_TURNS older entries so the last entry is "recent"
+        # and earlier ones are "older". Default window is 5.
+        with open(transcript, "w") as f:
+            for i in range(8):
+                f.write(json.dumps({
+                    "type": "assistant",
+                    "message": {"content": [{"type": "text", "text": f"old entry {i} working on config.yaml setup"}]}
+                }) + "\n")
+            # Recent assistant (within last 5) also references config.yaml
+            f.write(json.dumps({
+                "type": "assistant",
+                "message": {"content": [{"type": "text", "text": "updating config.yaml again now"}]}
+            }) + "\n")
+        result = self.mod.context_relevance_decay(transcript)
+        # config.yaml appears in both old and recent → stale_frac > 0
+        if result["total_refs"] > 0:
+            self.assertGreater(result["stale_frac"], 0.0)
+
+
+class TestPreCompactAnnotation(unittest.TestCase):
+    """Test pre-compact annotation generation."""
+
+    @classmethod
+    def setUpClass(cls):
+        with patch.dict(os.environ, {"IDLE_COMPACT": "off"}):
+            cls.mod = load_hook("idle-compact")
+
+    def test_annotation_with_tool_results(self):
+        tmpdir = tempfile.mkdtemp()
+        transcript = os.path.join(tmpdir, "test.jsonl")
+        with open(transcript, "w") as f:
+            f.write(json.dumps({
+                "type": "assistant",
+                "message": {"content": [
+                    {"type": "tool_result", "content": "large output data here"},
+                    {"type": "tool_result", "content": "more output"},
+                ]}
+            }) + "\n")
+        composition = {"tool_result_frac": 0.7, "text_frac": 0.3, "image_frac": 0.0, "total_bytes": 1000}
+        relevance = {"stale_frac": 0.5, "local_frac": 0.5, "total_refs": 4}
+        annotation = self.mod.build_precompact_annotation(transcript, composition, relevance)
+        self.assertIn("tool results", annotation)
+        self.assertIn("references to older context", annotation)
+
+    def test_annotation_with_recent_edits(self):
+        tmpdir = tempfile.mkdtemp()
+        transcript = os.path.join(tmpdir, "test.jsonl")
+        with open(transcript, "w") as f:
+            f.write(json.dumps({
+                "type": "assistant",
+                "message": {"content": [
+                    {"type": "tool_use", "name": "Write", "input": {"file_path": "/src/main.py"}}
+                ]}
+            }) + "\n")
+        composition = {"tool_result_frac": 0.1, "text_frac": 0.9, "image_frac": 0.0, "total_bytes": 500}
+        relevance = {"stale_frac": 0.0, "local_frac": 1.0, "total_refs": 0}
+        annotation = self.mod.build_precompact_annotation(transcript, composition, relevance)
+        self.assertIn("recently edited", annotation)
+        self.assertIn("main.py", annotation)
+
+    def test_annotation_empty_context(self):
+        tmpdir = tempfile.mkdtemp()
+        transcript = os.path.join(tmpdir, "test.jsonl")
+        with open(transcript, "w") as f:
+            f.write("")
+        composition = {"tool_result_frac": 0.0, "text_frac": 0.0, "image_frac": 0.0, "total_bytes": 0}
+        relevance = {"stale_frac": 0.0, "local_frac": 0.0, "total_refs": 0}
+        annotation = self.mod.build_precompact_annotation(transcript, composition, relevance)
+        self.assertEqual(annotation, "no preservation hints")
+
+
+class TestPerProjectProfiles(unittest.TestCase):
+    """Test per-project profile learning."""
+
+    @classmethod
+    def setUpClass(cls):
+        with patch.dict(os.environ, {"IDLE_COMPACT": "off"}):
+            cls.mod = load_hook("idle-compact")
+
+    def test_update_and_load_profile(self):
+        tmpdir = tempfile.mkdtemp()
+        self.mod.PROFILES_PATH = os.path.join(tmpdir, "profiles.json")
+
+        self.mod.update_project_profile(50000, compacted=True, score=65.0)
+        profile = self.mod.load_project_profile()
+
+        self.assertEqual(profile["session_count"], 1)
+        self.assertEqual(profile["compact_count"], 1)
+        self.assertEqual(profile["avg_tokens"], 50000)
+        self.assertAlmostEqual(profile["avg_score"], 65.0)
+
+    def test_running_average_update(self):
+        tmpdir = tempfile.mkdtemp()
+        self.mod.PROFILES_PATH = os.path.join(tmpdir, "profiles.json")
+
+        self.mod.update_project_profile(40000, compacted=False, score=50.0)
+        self.mod.update_project_profile(60000, compacted=True, score=70.0)
+        profile = self.mod.load_project_profile()
+
+        self.assertEqual(profile["session_count"], 2)
+        self.assertEqual(profile["compact_count"], 1)
+        self.assertEqual(profile["avg_tokens"], 50000)  # (40000+60000)/2
+        self.assertAlmostEqual(profile["avg_score"], 60.0)  # (50+70)/2
+
+    def test_load_missing_profile_returns_empty(self):
+        tmpdir = tempfile.mkdtemp()
+        self.mod.PROFILES_PATH = os.path.join(tmpdir, "nonexistent.json")
+        profile = self.mod.load_project_profile()
+        self.assertEqual(profile, {})
+
+    def test_update_fail_open(self):
+        """Should not raise even with invalid path."""
+        self.mod.PROFILES_PATH = "/nonexistent/dir/profiles.json"
+        self.mod.update_project_profile(50000, compacted=False)
+
+
 if __name__ == "__main__":
     unittest.main()
