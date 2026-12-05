@@ -261,15 +261,181 @@ def extract_recent_latencies(path, n=10):
     return latencies[-n:]
 
 
-def load_growth_rate():
-    """Read growth rate from ctxwarn's signal in signals.json. Returns tokens/turn or 0."""
+PROFILES_PATH = os.path.join(STATE_DIR, "project-profiles.json")
+RELEVANCE_WINDOW_TURNS = int(os.environ.get("IDLE_COMPACT_RELEVANCE_WINDOW", "5"))
+
+
+def context_relevance_decay(path):
+    """Estimate what fraction of recent assistant references point to older context.
+
+    Scans the last N assistant messages for file paths, tool names, and identifiers,
+    then checks whether those references appear in context segments older than N turns.
+    Returns a dict with {stale_frac, local_frac, total_refs}. Higher stale_frac means
+    more context is being referenced that may be lost during compaction.
+    """
+    entries = []
+    for line in reversed(read_tail_lines(path)):
+        entry = parse_entry(line)
+        if entry is None:
+            continue
+        if is_compact_marker(entry):
+            break
+        etype = entry.get("type")
+        if etype == "assistant":
+            entries.append(entry)
+        if len(entries) >= RELEVANCE_WINDOW_TURNS * 2:
+            break
+    entries.reverse()
+
+    # Extract references from recent assistant messages
+    ref_pattern = re.compile(r'(?:[\w./\\-]+\.\w{1,10}|`[^`]{3,40}`)')
+    recent_refs = set()
+    for entry in entries[-RELEVANCE_WINDOW_TURNS:]:
+        message = entry.get("message") or {}
+        content = message.get("content")
+        if not content:
+            continue
+        blocks = content if isinstance(content, list) else [content]
+        for block in blocks:
+            text = ""
+            if isinstance(block, str):
+                text = block
+            elif isinstance(block, dict) and block.get("type") == "text":
+                text = block.get("text", "")
+            for match in ref_pattern.finditer(text):
+                ref = match.group().strip("`")
+                if len(ref) > 3:
+                    recent_refs.add(ref.lower())
+
+    if not recent_refs:
+        return {"stale_frac": 0.0, "local_frac": 0.0, "total_refs": 0}
+
+    # Check which references also appear in older context (beyond the window)
+    older_text_parts = []
+    for entry in entries[:-RELEVANCE_WINDOW_TURNS]:
+        message = entry.get("message") or {}
+        content = message.get("content")
+        if not content:
+            continue
+        blocks = content if isinstance(content, list) else [content]
+        for block in blocks:
+            if isinstance(block, str):
+                older_text_parts.append(block.lower())
+            elif isinstance(block, dict):
+                if block.get("type") == "text":
+                    older_text_parts.append(block.get("text", "").lower())
+                elif block.get("type") == "tool_result":
+                    inner = block.get("content", "")
+                    if isinstance(inner, str):
+                        older_text_parts.append(inner.lower())
+                    elif inner:
+                        older_text_parts.append(json.dumps(inner, ensure_ascii=False).lower())
+
+    older_text = "\n".join(older_text_parts)
+    stale_count = sum(1 for ref in recent_refs if ref in older_text)
+    total = len(recent_refs)
+    stale_frac = stale_count / total if total > 0 else 0.0
+
+    return {
+        "stale_frac": round(stale_frac, 3),
+        "local_frac": round(1.0 - stale_frac, 3),
+        "total_refs": total,
+    }
+
+
+def load_project_profile():
+    """Load per-project profile from profiles.json. Returns dict or empty."""
     try:
-        signals = load_signals()
-        ctxwarn_data = signals.get("ctxwarn", {})
-        growth = ctxwarn_data.get("growth", {})
-        return float(growth.get("rate_per_turn", 0))
+        with open(PROFILES_PATH) as f:
+            profiles = json.load(f)
+        if not isinstance(profiles, dict):
+            return {}
+        cwd = os.getcwd()
+        return profiles.get(cwd, {})
+    except (OSError, ValueError):
+        return {}
+
+
+def update_project_profile(tokens, compacted, score=None):
+    """Update per-project running statistics for adaptive threshold learning."""
+    try:
+        cwd = os.getcwd()
+        try:
+            with open(PROFILES_PATH) as f:
+                profiles = json.load(f)
+            if not isinstance(profiles, dict):
+                profiles = {}
+        except (OSError, ValueError):
+            profiles = {}
+
+        profile = profiles.get(cwd, {
+            "session_count": 0, "compact_count": 0,
+            "avg_tokens": 0, "avg_score": 0, "last_ts": 0,
+        })
+        n = profile["session_count"]
+        # Running average update
+        profile["avg_tokens"] = round((profile["avg_tokens"] * n + tokens) / (n + 1))
+        if score is not None:
+            profile["avg_score"] = round((profile["avg_score"] * n + score) / (n + 1), 1)
+        profile["session_count"] = n + 1
+        if compacted:
+            profile["compact_count"] = profile.get("compact_count", 0) + 1
+        profile["last_ts"] = time.time()
+
+        profiles[cwd] = profile
+        tmp = PROFILES_PATH + ".tmp"
+        os.makedirs(os.path.dirname(PROFILES_PATH), exist_ok=True)
+        with open(tmp, "w") as f:
+            json.dump(profiles, f)
+        os.replace(tmp, PROFILES_PATH)
     except Exception:
-        return 0.0
+        pass
+
+
+def build_precompact_annotation(path, composition, relevance):
+    """Generate a hint about what to preserve during compaction.
+
+    Returns a string suitable for logging (not injected into context —
+    the black-box /compact command doesn't accept annotations). This
+    serves as observability for future Phase 3 integration when Claude
+    Code supports pre-compact hooks.
+    """
+    parts = []
+    tool_frac = composition.get("tool_result_frac", 0)
+    if tool_frac > 0.5:
+        parts.append(f"{tool_frac:.0%} tool results (highly compressible)")
+    stale = relevance.get("stale_frac", 0)
+    if stale > 0.3:
+        parts.append(f"{stale:.0%} references to older context (preservation risk)")
+
+    # Identify recently edited files from tool_use blocks
+    recent_files = []
+    for line in reversed(read_tail_lines(path)):
+        entry = parse_entry(line)
+        if entry is None:
+            continue
+        if is_compact_marker(entry):
+            break
+        message = entry.get("message") or {}
+        content = message.get("content")
+        if not content:
+            continue
+        blocks = content if isinstance(content, list) else [content]
+        for block in blocks:
+            if isinstance(block, dict) and block.get("type") == "tool_use":
+                name = block.get("name", "")
+                inp = block.get("input", {})
+                if name in ("Write", "Edit", "write_file", "edit_file"):
+                    fp = inp.get("file_path") or inp.get("path", "")
+                    if fp and fp not in recent_files:
+                        recent_files.append(fp)
+        if len(recent_files) >= 3:
+            break
+
+    if recent_files:
+        parts.append(f"recently edited: {', '.join(recent_files[:3])}")
+
+    return "; ".join(parts) if parts else "no preservation hints"
 
 
 def compute_smart_score(tokens, cache_current, cache_direction, composition, latencies):
@@ -357,19 +523,27 @@ def record_session_outcome(tokens, compacted, score=None):
         pass
 
 def collect_and_log_signals(path, tokens):
-    """Phase 1: collect all signals and log score without changing decisions."""
+    """Collect all signals, compute smart score, and log observation-only data."""
     start_ms = time.monotonic() * 1000
     try:
         cache_current, cache_avg, cache_dir = cache_ratio_trend(path)
         composition = content_breakdown(path)
         latencies = extract_recent_latencies(path)
+        relevance = context_relevance_decay(path)
         mlx_data = load_mlx_signal()
+        profile = load_project_profile()
         score, breakdown = compute_smart_score(tokens, cache_current, cache_dir, composition, latencies)
 
         # Add MLX urgency as bonus (observation only, does not change decision)
         mlx_addend, mlx_details = mlx_urgency_signal(mlx_data)
         adjusted_score = min(100, score + mlx_addend)
         breakdown["mlx"] = mlx_addend
+
+        # Relevance decay as observation signal (not yet weighted in scorer)
+        breakdown["relevance_stale"] = relevance.get("stale_frac", 0)
+
+        # Pre-compact annotation for observability
+        annotation = build_precompact_annotation(path, composition, relevance)
 
         elapsed_ms = round(time.monotonic() * 1000 - start_ms, 1)
 
@@ -378,8 +552,11 @@ def collect_and_log_signals(path, tokens):
             "tokens": tokens,
             "cache": {"current": round(cache_current, 3), "avg": cache_avg, "direction": cache_dir},
             "composition": composition,
+            "relevance": relevance,
             "latency": {"samples": len(latencies), "recent": latencies[-5:] if latencies else []},
             "mlx": mlx_details,
+            "profile": profile,
+            "annotation": annotation,
             "score": adjusted_score,
             "base_score": score,
             "breakdown": breakdown,
@@ -632,18 +809,23 @@ def run(payload):
         return
     path = payload.get("transcript_path")
     tokens = context_tokens(path) if path else 0
-    # Phase 1: smart scoring is OBSERVATION ONLY. Existing threshold logic is the sole decision-maker.
-    # Set SMART_COMPACT=observe to enable signal collection; unset or any other value disables it entirely.
+    # Smart scoring is OBSERVATION ONLY unless SMART_COMPACT=on.
+    # Set SMART_COMPACT=observe for signal collection only; =on to also update profiles.
     score, breakdown = (None, None)
-    if os.environ.get("SMART_COMPACT") == "observe" and path:
+    smart_mode = os.environ.get("SMART_COMPACT", "")
+    if smart_mode in ("observe", "on") and path:
         score, breakdown = collect_and_log_signals(path, tokens)
     if needs_compact(payload):
         log_extra = {"score": score, "breakdown": breakdown, "would_compact": True} if score is not None else {}
         log({"result": "needs-compact", "tokens": tokens, **log_extra})
+        if smart_mode == "on":
+            update_project_profile(tokens, compacted=True, score=score)
         queue_compact(payload)
     else:
         log_extra = {"score": score, "breakdown": breakdown, "would_compact": False} if score is not None else {}
         log({"result": "skipped", "tokens": tokens, **log_extra})
+        if smart_mode == "on":
+            update_project_profile(tokens, compacted=False, score=score)
 
 
 def run_worker(args):
