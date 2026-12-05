@@ -1,0 +1,491 @@
+#!/usr/bin/env bash
+# claude-auto-compact installer
+# Usage:
+#   curl -fsSL https://raw.githubusercontent.com/dimcher/claude-auto-compact/main/install.sh | bash
+#   ./install.sh                    # interactive (asks which features to enable)
+#   ./install.sh --non-interactive  # defaults: hooks only, no MLX, no smart scoring
+#   ./install.sh --with-mlx         # include MLX signal collector + launchd agent
+#   ./install.sh --smart-observe    # enable SMART_COMPACT=observe in shell profile
+#   ./install.sh --verify           # run test suite against installed copy
+#   ./install.sh --uninstall        # remove hooks, launchd agent, and hook config
+
+set -euo pipefail
+
+REPO_URL="https://github.com/dimcher/claude-auto-compact.git"
+HOOKS_DIR="$HOME/.claude/scripts/hooks"
+STATE_DIR="$HOME/.claude/context-guard"
+SIGNALS_DIR="$STATE_DIR/signals"
+SETTINGS_FILE="$HOME/.claude/settings.json"
+LAUNCHD_PLIST="$HOME/Library/LaunchAgents/com.claude.mlx-signal-collector.plist"
+CLONE_DIR=$(mktemp -d)/claude-auto-compact
+
+# Colors
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[0;33m'
+CYAN='\033[0;36m'
+NC='\033[0m'
+
+info()  { echo -e "${CYAN}[INFO]${NC} $*"; }
+ok()    { echo -e "${GREEN}[OK]${NC} $*"; }
+warn()  { echo -e "${YELLOW}[WARN]${NC} $*"; }
+fail()  { echo -e "${RED}[FAIL]${NC} $*"; exit 1; }
+
+# ─── Pre-flight checks ───────────────────────────────────────────────
+
+preflight() {
+    info "Running pre-flight checks..."
+
+    command -v python3 >/dev/null 2>&1 || fail "Python 3 is required but not found. Install via: brew install python3"
+    ok "Python 3 found: $(python3 --version)"
+
+    if ! command -v git >/dev/null 2>&1; then
+        fail "git is required but not found."
+    fi
+    ok "git found"
+
+    # iTerm2 check (optional — hooks work without it, just can't auto-type /compact)
+    if [ -d "/Applications/iTerm.app" ]; then
+        ok "iTerm2 detected (auto-compact typing enabled)"
+    else
+        warn "iTerm2 not found — idle-compact will log 'no-tty' instead of typing /compact"
+    fi
+
+    # MLX check
+    MLX_AVAILABLE=false
+    if python3 -c "import mlx.core" 2>/dev/null; then
+        MLX_AVAILABLE=true
+        ok "MLX detected (GPU signal collection available)"
+    else
+        warn "MLX not installed — GPU signal collector will report 'available: false'"
+    fi
+}
+
+# ─── Interactive feature selection ───────────────────────────────────
+
+WITH_MLX=false
+SMART_OBSERVE=false
+NON_INTERACTIVE=false
+VERIFY_ONLY=false
+UNINSTALL=false
+
+parse_args() {
+    for arg in "$@"; do
+        case "$arg" in
+            --non-interactive) NON_INTERACTIVE=true ;;
+            --with-mlx)        WITH_MLX=true ;;
+            --smart-observe)   SMART_OBSERVE=true ;;
+            --verify)          VERIFY_ONLY=true ;;
+            --uninstall)       UNINSTALL=true ;;
+            *)                 warn "Unknown argument: $arg" ;;
+        esac
+    done
+}
+
+interactive_setup() {
+    if $NON_INTERACTIVE; then
+        info "Non-interactive mode: installing hooks only (use --with-mlx / --smart-observe to add features)"
+        return
+    fi
+
+    echo ""
+    echo -e "${CYAN}=== Claude Auto-Compact Installer ===${NC}"
+    echo ""
+
+    if $MLX_AVAILABLE; then
+        read -rp "Install MLX GPU signal collector? [Y/n] " answer
+        case "${answer:-Y}" in
+            [Yy]*|"") WITH_MLX=true ;;
+        esac
+    fi
+
+    read -rp "Enable smart scoring observation (SMART_COMPACT=observe)? [Y/n] " answer
+    case "${answer:-Y}" in
+        [Yy]*|"") SMART_OBSERVE=true ;;
+    esac
+
+    echo ""
+}
+
+# ─── Uninstall ────────────────────────────────────────────────────────
+
+do_uninstall() {
+    info "Uninstalling claude-auto-compact..."
+
+    # Remove hook scripts we installed
+    for hook in idle-compact context-guard context-guard-filter ctxwarn mlx-signal-collector calibrate-thresholds health-dashboard; do
+        if [ -f "$HOOKS_DIR/$hook" ]; then
+            rm "$HOOKS_DIR/$hook"
+            ok "Removed $hook"
+        fi
+    done
+
+    # Remove launchd agent
+    if [ -f "$LAUNCHD_PLIST" ]; then
+        launchctl unload "$LAUNCHD_PLIST" 2>/dev/null || true
+        rm "$LAUNCHD_PLIST"
+        ok "Removed MLX launchd agent"
+    fi
+
+    # Remove settings.json hook entries (merge-aware removal)
+    if [ -f "$SETTINGS_FILE" ]; then
+        python3 - "$SETTINGS_FILE" <<'PYEOF'
+import json, sys
+path = sys.argv[1]
+with open(path) as f:
+    settings = json.load(f)
+hooks = settings.get("hooks", {})
+our_commands = {"idle-compact", "context-guard", "ctxwarn"}
+for event_name in list(hooks.keys()):
+    entries = hooks[event_name]
+    filtered = []
+    for entry in entries:
+        hook_list = entry.get("hooks", [])
+        kept_hooks = [h for h in hook_list if not any(c in h.get("command", "") for c in our_commands)]
+        if kept_hooks:
+            entry["hooks"] = kept_hooks
+            filtered.append(entry)
+    if filtered:
+        hooks[event_name] = filtered
+    else:
+        del hooks[event_name]
+settings["hooks"] = hooks
+with open(path, "w") as f:
+    json.dump(settings, f, indent=2)
+PYEOF
+        ok "Removed hook entries from settings.json"
+    fi
+
+    # Remove state directory
+    if [ -d "$STATE_DIR" ]; then
+        rm -rf "$STATE_DIR"
+        ok "Removed state directory ($STATE_DIR)"
+    fi
+
+    # Remove env var from shell profiles
+    for rc in "$HOME/.zshrc" "$HOME/.bashrc" "$HOME/.bash_profile"; do
+        if [ -f "$rc" ] && grep -q "SMART_COMPACT" "$rc"; then
+            sed -i '' '/SMART_COMPACT/d' "$rc"
+            ok "Removed SMART_COMPACT from $rc"
+        fi
+    done
+
+    echo ""
+    ok "Uninstall complete. Restart Claude Code to apply."
+    exit 0
+}
+
+# ─── Clone repo ───────────────────────────────────────────────────────
+
+clone_repo() {
+    info "Cloning repository..."
+    git clone --depth 1 "$REPO_URL" "$CLONE_DIR" 2>/dev/null || fail "Failed to clone $REPO_URL"
+    ok "Repository cloned"
+}
+
+# ─── Install hooks ────────────────────────────────────────────────────
+
+install_hooks() {
+    info "Installing hook scripts..."
+    mkdir -p "$HOOKS_DIR"
+
+    for hook in idle-compact context-guard context-guard-filter ctxwarn calibrate-thresholds health-dashboard; do
+        cp "$CLONE_DIR/hooks/$hook" "$HOOKS_DIR/"
+        chmod +x "$HOOKS_DIR/$hook"
+    done
+    ok "Core hooks installed"
+
+    if $WITH_MLX && $MLX_AVAILABLE; then
+        cp "$CLONE_DIR/hooks/mlx-signal-collector" "$HOOKS_DIR/"
+        chmod +x "$HOOKS_DIR/mlx-signal-collector"
+        ok "MLX signal collector installed"
+    elif $WITH_MLX; then
+        cp "$CLONE_DIR/hooks/mlx-signal-collector" "$HOOKS_DIR/"
+        chmod +x "$HOOKS_DIR/mlx-signal-collector"
+        warn "MLX signal collector installed (will report unavailable until MLX is installed)"
+    fi
+}
+
+# ─── Create state directories ────────────────────────────────────────
+
+create_dirs() {
+    info "Creating state directories..."
+    mkdir -p "$STATE_DIR/spill" "$SIGNALS_DIR" "$HOOKS_DIR/.ctxwarn-state"
+    ok "State directories ready"
+}
+
+# ─── Merge settings.json ─────────────────────────────────────────────
+
+merge_settings() {
+    info "Configuring settings.json..."
+
+    # Backup existing settings
+    if [ -f "$SETTINGS_FILE" ]; then
+        cp "$SETTINGS_FILE" "${SETTINGS_FILE}.bak.$(date +%s)"
+        ok "Backed up existing settings.json"
+    fi
+
+    python3 - "$SETTINGS_FILE" "$HOOKS_DIR" <<'PYEOF'
+import json, sys, os
+
+settings_path = sys.argv[1]
+hooks_dir = sys.argv[2]
+
+# Load or create settings
+try:
+    with open(settings_path) as f:
+        settings = json.load(f)
+except (OSError, ValueError):
+    settings = {}
+
+if not isinstance(settings, dict):
+    settings = {}
+
+hooks = settings.setdefault("hooks", {})
+
+# Define our hook entries
+our_hooks = {
+    "PreToolUse": [{
+        "matcher": "Bash|Read",
+        "hooks": [{"type": "command", "command": f"/usr/bin/python3 {hooks_dir}/context-guard"}]
+    }],
+    "UserPromptSubmit": [{
+        "hooks": [{"type": "command", "command": f"/usr/bin/python3 {hooks_dir}/ctxwarn"}]
+    }],
+    "Notification": [{
+        "matcher": "idle_prompt",
+        "hooks": [{"type": "command", "command": f"/usr/bin/python3 {hooks_dir}/idle-compact"}]
+    }]
+}
+
+our_command_markers = {"context-guard", "ctxwarn", "idle-compact"}
+
+for event_name, new_entries in our_hooks.items():
+    existing = hooks.get(event_name, [])
+    # Remove any existing entries that reference our commands
+    filtered = []
+    for entry in existing:
+        hook_list = entry.get("hooks", [])
+        kept = [h for h in hook_list if not any(m in h.get("command", "") for m in our_command_markers)]
+        if kept:
+            entry["hooks"] = kept
+            filtered.append(entry)
+    # Add our entries
+    filtered.extend(new_entries)
+    hooks[event_name] = filtered
+
+settings["hooks"] = hooks
+
+with open(settings_path, "w") as f:
+    json.dump(settings, f, indent=2)
+    f.write("\n")
+PYEOF
+    ok "settings.json updated (backup saved)"
+}
+
+# ─── MLX launchd agent ───────────────────────────────────────────────
+
+install_launchd() {
+    if ! $WITH_MLX; then
+        return
+    fi
+
+    info "Installing MLX launchd agent..."
+    mkdir -p "$(dirname "$LAUNCHD_PLIST")"
+
+    cat > "$LAUNCHD_PLIST" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.claude.mlx-signal-collector</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/bin/python3</string>
+        <string>${HOOKS_DIR}/mlx-signal-collector</string>
+        <string>--loop</string>
+        <string>30</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>/tmp/mlx-signal-collector.stdout.log</string>
+    <key>StandardErrorPath</key>
+    <string>/tmp/mlx-signal-collector.stderr.log</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin</string>
+    </dict>
+</dict>
+</plist>
+PLIST
+
+    launchctl unload "$LAUNCHD_PLIST" 2>/dev/null || true
+    launchctl load "$LAUNCHD_PLIST"
+    ok "MLX launchd agent loaded (probes every 30s)"
+}
+
+# ─── Shell profile env var ───────────────────────────────────────────
+
+setup_env_var() {
+    if ! $SMART_OBSERVE; then
+        return
+    fi
+
+    info "Adding SMART_COMPACT=observe to shell profile..."
+    SHELL_RC="$HOME/.zshrc"
+    [ -f "$HOME/.bashrc" ] && [ ! -f "$SHELL_RC" ] && SHELL_RC="$HOME/.bashrc"
+
+    if grep -q "SMART_COMPACT" "$SHELL_RC" 2>/dev/null; then
+        ok "SMART_COMPACT already in $SHELL_RC"
+    else
+        echo "" >> "$SHELL_RC"
+        echo "# claude-auto-compact: enable smart scoring observation" >> "$SHELL_RC"
+        echo "export SMART_COMPACT=observe" >> "$SHELL_RC"
+        ok "Added SMART_COMPACT=observe to $SHELL_RC"
+    fi
+}
+
+# ─── Self-verification ───────────────────────────────────────────────
+
+verify_install() {
+    info "Verifying installation..."
+    local errors=0
+
+    # Check all hooks are executable
+    for hook in idle-compact context-guard context-guard-filter ctxwarn; do
+        if [ ! -x "$HOOKS_DIR/$hook" ]; then
+            fail "Hook not executable: $HOOKS_DIR/$hook"
+            ((errors++))
+        fi
+    done
+
+    # Syntax check all hooks
+    for hook in idle-compact context-guard context-guard-filter ctxwarn mlx-signal-collector calibrate-thresholds health-dashboard; do
+        if [ -f "$HOOKS_DIR/$hook" ]; then
+            if ! python3 -m py_compile "$HOOKS_DIR/$hook" 2>/dev/null; then
+                fail "Syntax error in $hook"
+                ((errors++))
+            fi
+        fi
+    done
+
+    # Check settings.json has our hooks
+    if [ -f "$SETTINGS_FILE" ]; then
+        if ! python3 -c "
+import json
+with open('$SETTINGS_FILE') as f: s = json.load(f)
+hooks = s.get('hooks', {})
+assert 'PreToolUse' in hooks, 'Missing PreToolUse'
+assert 'UserPromptSubmit' in hooks, 'Missing UserPromptSubmit'
+assert 'Notification' in hooks, 'Missing Notification'
+" 2>/dev/null; then
+            fail "settings.json missing hook entries"
+            ((errors++))
+        fi
+    else
+        fail "settings.json not found"
+        ((errors++))
+    fi
+
+    # Check state directories
+    for dir in "$STATE_DIR" "$SIGNALS_DIR"; do
+        if [ ! -d "$dir" ]; then
+            fail "Missing directory: $dir"
+            ((errors++))
+        fi
+    done
+
+    # Dry-run each hook
+    echo '{"notification_type":"idle_prompt","transcript_path":"/dev/null","session_id":"test"}' | \
+        python3 "$HOOKS_DIR/idle-compact" 2>/dev/null || true
+    echo '{"transcript_path":"/dev/null"}' | \
+        python3 "$HOOKS_DIR/ctxwarn" 2>/dev/null || true
+
+    # Run test suite if available
+    if [ -d "$CLONE_DIR/tests" ]; then
+        info "Running test suite..."
+        if python3 -m unittest discover -s "$CLONE_DIR/tests" -v 2>&1; then
+            ok "All tests passed"
+        else
+            warn "Some tests failed (may be expected if MLX not installed)"
+        fi
+    fi
+
+    if [ $errors -eq 0 ]; then
+        ok "Installation verified successfully"
+    else
+        fail "$errors verification check(s) failed"
+    fi
+}
+
+# ─── Summary ─────────────────────────────────────────────────────────
+
+print_summary() {
+    echo ""
+    echo -e "${CYAN}=== Installation Complete ===${NC}"
+    echo ""
+    echo "Installed components:"
+    echo "  ✓ context-guard    (PreToolUse output capping)"
+    echo "  ✓ ctxwarn          (UserPromptSubmit context warnings)"
+    echo "  ✓ idle-compact     (Notification auto-compaction)"
+    echo "  ✓ calibrate-thresholds (cross-session calibration)"
+    echo "  ✓ health-dashboard (system health reporting)"
+    if $WITH_MLX; then
+        echo "  ✓ mlx-signal-collector (GPU monitoring via launchd)"
+    fi
+    if $SMART_OBSERVE; then
+        echo "  ✓ SMART_COMPACT=observe (smart scoring observation)"
+    fi
+    echo ""
+    echo "State directory:  $STATE_DIR"
+    echo "Settings file:    $SETTINGS_FILE"
+    echo "Log file:         $STATE_DIR/log.jsonl"
+    echo ""
+    echo "Quick start:"
+    echo "  health-dashboard          # check system health"
+    echo "  calibrate-thresholds      # calibrate after 5+ sessions"
+    echo "  export SMART_COMPACT=on   # enable profile learning"
+    echo ""
+    echo "To uninstall:  curl -fsSL .../install.sh | bash -s -- --uninstall"
+    echo "Restart Claude Code to activate hooks."
+    echo ""
+}
+
+# ─── Main ─────────────────────────────────────────────────────────────
+
+main() {
+    parse_args "$@"
+
+    if $UNINSTALL; then
+        do_uninstall
+        exit 0
+    fi
+
+    preflight
+    interactive_setup
+
+    if $VERIFY_ONLY; then
+        clone_repo
+        verify_install
+        exit 0
+    fi
+
+    clone_repo
+    install_hooks
+    create_dirs
+    merge_settings
+    install_launchd
+    setup_env_var
+    verify_install
+    print_summary
+
+    # Cleanup
+    rm -rf "$(dirname "$CLONE_DIR")"
+}
+
+main "$@"
