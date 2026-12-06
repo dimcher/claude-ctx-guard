@@ -1,0 +1,137 @@
+name: Auto release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# One release at a time: two quick pushes would otherwise compute the same
+# version and race each other at tag creation.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compute next version from conventional commits
+        id: next
+        run: |
+          git fetch --tags --force
+
+          # Only consider v* tags, newest first (an ad-hoc 'test' tag must not
+          # become the version base).
+          LAST=$(git tag -l 'v*' --sort=-v:refname | head -1)
+          LAST=${LAST:-v0.0.0}
+          PREV_TAG=$LAST
+
+          # Parse MAJOR.MINOR.PATCH with parameter expansion per segment count.
+          V=${LAST#v}
+          MAJOR=${V%%.*}
+          case "$V" in
+            *.*.*) MINOR=${V#*.}; MINOR=${MINOR%%.*}; PATCH=${V##*.} ;;
+            *.*)   MINOR=${V#*.}; PATCH=0 ;;
+            *)     MINOR=0; PATCH=0 ;;
+          esac
+
+          # Classify by commit SUBJECTS only (--grep also scans bodies).
+          # --first-parent so squash-merge titles are what count.
+          SUBJECTS=$(git log --first-parent --format=%s "${LAST}..HEAD")
+          FEATS=$(echo "$SUBJECTS" | grep -Ec '^(feat|fix)(\(.+\))?!?:' || true)
+          FIXES=$(echo "$SUBJECTS" | grep -Ec '^(fix|perf)(\(.+\))?!?:' || true)
+          # feat!/fix!:/scope!:/BREAKING CHANGE: footer -> major bump, any MAJOR.
+          BREAKING=$( (echo "$SUBJECTS" | grep -Ec '^(feat|fix|refactor)(\(.+\))?!:' || true); \
+                      (git log --first-parent "${LAST}..HEAD" | grep -Ec '^BREAKING CHANGE:' || true) )
+          if [ "$BREAKING" -gt 0 ]; then
+            VERSION="$((MAJOR+1)).0.0"
+          elif [ "$FEATS" -gt 0 ]; then
+            # Minor bump: unbounded minor segment, patch dropped (2.566 -> 2.567).
+            VERSION="$MAJOR.$((MINOR+1))"
+          elif [ "$FIXES" -gt 0 ]; then
+            VERSION="$MAJOR.$MINOR.$((PATCH+1))"
+          else
+            # chore/docs/ci-only: no release.
+            echo "version=" >> "$GITHUB_OUTPUT"
+            echo "No feat/fix commits since $LAST — skipping release."
+            exit 0
+          fi
+
+          # Reuse the same previous tag for release notes.
+          echo "prev_tag=$PREV_TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Next version: $VERSION (last: $LAST, prev_tag: $PREV_TAG)"
+
+      - name: Skip if release already exists
+        id: gate
+        run: |
+          VERSION=${{ steps.next.outputs.version }}
+          [ -z "$VERSION" ] && { echo "skip=true" >> "$GITHUB_OUTPUT"; exit 0; }
+          # Gate on the RELEASE, not the tag: a tag can exist while the release
+          # or tap step failed, and this lets a retry heal it.
+          if gh release view "v$VERSION" --repo dimcher/claude-ctx-guard >/dev/null 2>&1; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "Release v$VERSION already exists — nothing to do."
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create tag and release
+        if: steps.gate.outputs.skip == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.next.outputs.version }}
+          PREV_TAG: ${{ steps.next.outputs.prev_tag }}
+        run: |
+          NOTES=$(git log --first-parent "${PREV_TAG}..HEAD" --oneline --no-decorate)
+          {
+            echo "## What changed"
+            echo "$NOTES"
+          } > notes.md
+          # --target pins the tag to this exact commit, not the branch head.
+          gh release create "v$VERSION" --target "$GITHUB_SHA" \
+            --title "v$VERSION" --notes-file notes.md --latest
+
+      - name: Update Homebrew tap formula
+        # Runs whenever the formula doesn't already point at this version —
+        # including retries after a partial failure (release made, tap stale).
+        if: steps.next.outputs.version != ''
+        env:
+          GH_TOKEN: ${{ secrets.TAP_TOKEN }}
+          VERSION: ${{ steps.next.outputs.version }}
+        run: |
+          git clone "https://x-access-token:${GH_TOKEN}@github.com/dimcher/homebrew-tap.git" /tmp/homebrew-tap
+          FORMULA=/tmp/homebrew-tap/claude-ctx-guard.rb
+          if grep -q "archive/refs/tags/v${VERSION}.tar.gz" "$FORMULA"; then
+            echo "Formula already at v$VERSION — nothing to do."
+            exit 0
+          fi
+          SHA256=$(curl -fsSL "https://github.com/dimcher/claude-ctx-guard/archive/refs/tags/v${VERSION}.tar.gz" | sha256sum | awk '{print $1}')
+          URL_NEW="https://github.com/dimcher/claude-ctx-guard/archive/refs/tags/v${VERSION}.tar.gz"
+          sed -i "s|^  url .*|  url \"${URL_NEW}\"|" "$FORMULA"
+          if grep -q '^  sha256 "' "$FORMULA"; then
+            sed -i "s|^  sha256 .*|  sha256 \"${SHA256}\"|" "$FORMULA"
+          else
+            sed -i "s|^  url .*|&\n  sha256 \"${SHA256}\"|" "$FORMULA"
+          fi
+          # Pin the version explicitly instead of relying on URL inference.
+          if grep -q '^  version "' "$FORMULA"; then
+            sed -i "s|^  version .*|  version \"${VERSION}\"|" "$FORMULA"
+          else
+            sed -i "s|^  sha256 .*|&\n  version \"${VERSION}\"|" "$FORMULA"
+          fi
+          cd /tmp/homebrew-tap
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add claude-ctx-guard.rb
+          git commit -m "claude-ctx-guard v${VERSION}"
+          git push
