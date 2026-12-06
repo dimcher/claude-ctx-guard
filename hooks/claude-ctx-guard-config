@@ -1,0 +1,177 @@
+#!︋/usr/bin/env python3
+"""CLI for managing claude-ctx-guard thresholds.
+
+Usage:
+    claude-ctx-guard-config show              Show effective values with sources
+    claude-ctx-guard-config set <key> <value> Set a threshold with validation
+    claude-ctx-guard-config reset [key]       Remove override(s) from config.json
+    claude-ctx-guard-config preset <name>     Apply conservative|balanced|aggressive
+    claude-ctx-guard-config wizard            Interactive guided setup
+"""
+import sys
+import os
+
+# Allow importing ctx_guard_config from same directory
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+from ctx_guard_config import (
+    DEFAULTS, PRESETS, CONFIG_PATH,
+    load_config, save_config, resolve, resolve_all, validate, cross_validate,
+)
+
+CYAN = "\033[36m"
+GREEN = "\033[32m"
+YELLOW = "\033[33m"
+RED = "\033[31m"
+DIM = "\033[2m"
+NC = "\033[0m"
+
+
+def cmd_show():
+    results = resolve_all()
+    print(f"\n{CYAN}=== Effective Thresholds ==={NC}\n")
+    max_key = max(len(k) for k in results)
+    for key in sorted(results):
+        value, source = results[key]
+        if source == "env":
+            tag = f"{YELLOW}[env]{NC}"
+        elif source == "config.json":
+            tag = f"{GREEN}[config.json]{NC}"
+        else:
+            tag = f"{DIM}[default]{NC}"
+        print(f"  {key:<{max_key}}  {str(value):<10}  {tag}")
+    print(f"\n{DIM}Config file: {CONFIG_PATH}{NC}\n")
+
+
+def cmd_set(key, raw_value):
+    val, err = validate(key, raw_value)
+    if err:
+        print(f"{RED}Error: {err}{NC}", file=sys.stderr)
+        sys.exit(1)
+
+    cfg = load_config()
+    cfg[key] = val
+
+    warnings = cross_validate({key: val}, cfg)
+    for w in warnings:
+        print(f"{YELLOW}Warning: {w}{NC}")
+
+    save_config(cfg)
+    effective, source = resolve(key)
+    print(f"{GREEN}Set {key} = {effective} [{source}]{NC}")
+
+
+def cmd_reset(key=None):
+    cfg = load_config()
+    if key is None:
+        if not cfg:
+            print(f"{DIM}No overrides in config.json.{NC}")
+            return
+        print(f"Keys in config.json: {', '.join(sorted(cfg))}")
+        answer = input("Clear all overrides? [y/N] ")
+        if answer.lower() not in ("y", "yes"):
+            print("Cancelled.")
+            return
+        save_config({})
+        print(f"{GREEN}Cleared all overrides.{NC}")
+    else:
+        if key not in cfg:
+            print(f"{DIM}'{key}' not in config.json (using env/default).{NC}")
+            return
+        del cfg[key]
+        save_config(cfg)
+        effective, source = resolve(key)
+        print(f"{GREEN}Reset {key} -> {effective} [{source}]{NC}")
+
+
+def cmd_preset(name):
+    name = name.lower()
+    if name not in PRESETS:
+        valid = ", ".join(sorted(PRESETS))
+        print(f"{RED}Unknown preset '{name}'. Valid: {valid}{NC}", file=sys.stderr)
+        sys.exit(1)
+
+    preset = PRESETS[name]
+    cfg = load_config()
+    cfg.update(preset)
+    save_config(cfg)
+
+    print(f"{GREEN}Applied '{name}' preset:{NC}")
+    for k, v in sorted(preset.items()):
+        print(f"  {k}: {v}")
+
+
+def cmd_wizard():
+    print(f"\n{CYAN}=== Threshold Wizard ==={NC}\n")
+    cfg = load_config()
+
+    keys = list(DEFAULTS.keys())
+    for i, key in enumerate(keys, 1):
+        current, source = resolve(key)
+        default = DEFAULTS[key]
+        print(f"  {i}) {key}")
+        print(f"     Current: {current} [{source}]  Default: {default}")
+
+    print(f"\n  5) Apply preset")
+    print(f"  6) Cancel\n")
+
+    choice = input("Choose [1-6]: ").strip()
+    if choice == "6":
+        print("Cancelled.")
+        return
+    elif choice == "5":
+        print(f"  Presets: {', '.join(sorted(PRESETS))}")
+        name = input("Preset name: ").strip().lower()
+        if name in PRESETS:
+            cmd_preset(name)
+        else:
+            print(f"{RED}Unknown preset.{NC}", file=sys.stderr)
+        return
+
+    try:
+        idx = int(choice) - 1
+        if idx < 0 or idx >= len(keys):
+            raise ValueError
+    except ValueError:
+        print(f"{RED}Invalid choice.{NC}", file=sys.stderr)
+        sys.exit(1)
+
+    key = keys[idx]
+    current, _ = resolve(key)
+    raw = input(f"New value for {key} [{current}]: ").strip()
+    if not raw:
+        print("Unchanged.")
+        return
+
+    cmd_set(key, raw)
+
+
+def main():
+    args = sys.argv[1:]
+    if not args:
+        print(__doc__)
+        sys.exit(0)
+
+    cmd = args[0]
+    if cmd == "show":
+        cmd_show()
+    elif cmd == "set":
+        if len(args) != 3:
+            print(f"Usage: {sys.argv[0]} set <key> <value>", file=sys.stderr)
+            sys.exit(1)
+        cmd_set(args[1], args[2])
+    elif cmd == "reset":
+        cmd_reset(args[1] if len(args) > 1 else None)
+    elif cmd == "preset":
+        if len(args) != 2:
+            print(f"Usage: {sys.argv[0]} preset <conservative|balanced|aggressive>", file=sys.stderr)
+            sys.exit(1)
+        cmd_preset(args[1])
+    elif cmd == "wizard":
+        cmd_wizard()
+    else:
+        print(f"{RED}Unknown command '{cmd}'. Run without args for usage.{NC}", file=sys.stderr)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
