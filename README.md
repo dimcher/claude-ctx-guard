@@ -313,6 +313,40 @@ Create `~/.claude/context-guard/config.json` to set thresholds without modifying
 
 Include only the keys you want to override; omitted keys fall back to their defaults.
 
+### CLI Config Tool
+
+After installation, manage thresholds without editing JSON directly:
+
+```bash
+# Show effective values with source attribution (env/config/default)
+claude-ctx-guard-config show
+
+# Set a single threshold with validation
+claude-ctx-guard-config set idle_compact_tokens 80000
+
+# Remove an override (revert to env/default)
+claude-ctx-guard-config reset idle_compact_tokens
+
+# Apply a named preset (conservative, balanced, aggressive)
+claude-ctx-guard-config preset conservative
+
+# Interactive guided setup
+claude-ctx-guard-config wizard
+```
+
+Validation rules: `idle_compact_tokens` (10K–200K), `idle_compact_ceiling` (20K–500K), `idle_compact_cache_ratio` (0.0–1.0), `idle_compact_wait` (30–3600). Cross-validation warns when tokens ≥ ceiling.
+
+### Installation Presets
+
+During `install.sh --interactive`, choose a preset for fresh installs:
+
+| Preset | Tokens | Ceiling | Cache Ratio | Wait | Best For |
+|--------|--------|---------|-------------|------|----------|
+| Conservative | 80K | 150K | 0.90 | 600s | Long sessions, multi-file refactors |
+| Balanced | 60K | 120K | 0.85 | 300s | Typical dev work (default) |
+| Aggressive | 40K | 80K | 0.75 | 120s | Cost-sensitive, short tasks |
+
+Existing `config.json` is never overwritten on upgrade. Non-interactive installs use balanced defaults silently.
 ### Environment Variables
 
 | Variable | Config Key | Default | Description |

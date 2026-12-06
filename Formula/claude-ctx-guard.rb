@@ -16,6 +16,14 @@ class ClaudeCtxGuard < Formula
       chmod 0755, libexec/"hooks"/hook_name
     end
 
+    # Install shared config module
+    (libexec/"hooks"/"ctx_guard_config.py").write(File.read("hooks/ctx_guard_config.py"))
+    chmod 0644, libexec/"hooks"/"ctx_guard_config.py"
+
+    # Install CLI config tool
+    bin.install "hooks/claude-ctx-guard-config" => "claude-ctx-guard-config"
+    chmod 0755, bin/"claude-ctx-guard-config"
+
     # Install utility scripts
     %w[install.sh update.sh].each do |script|
       bin.install script => "claude-ctx-guard-#{script.sub('.sh', '')}"
@@ -92,6 +100,7 @@ class ClaudeCtxGuard < Formula
     PYTHON
 
     ohai "Hooks installed and wired into settings.json"
+    ohai "Run 'claude-ctx-guard-config show' to review thresholds, or 'claude-ctx-guard-config wizard' to customize."
     ohai "Restart Claude Code to activate."
   end
 
