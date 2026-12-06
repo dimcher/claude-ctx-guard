@@ -55,9 +55,9 @@ jobs:
           # docs/test/chore/style-only pushes skip the release.
           FEATS=$(echo "$SUBJECTS" | grep -Ec '^(feat|fix|ci|build|refactor)(\(.+\))?!?:' || true)
           FIXES=$(echo "$SUBJECTS" | grep -Ec '^(fix|perf)(\(.+\))?!?:' || true)
-          # feat!/fix!:/scope!:/BREAKING CHANGE: footer -> major bump, any MAJOR.
-          BREAKING=$( (echo "$SUBJECTS" | grep -Ec '^(feat|fix|refactor)(\(.+\))?!:' || true); \
-                      (git log --first-parent "${LAST}..HEAD" | grep -Ec '^BREAKING CHANGE:' || true) )
+          # feat!/fix!:/perf!:/scope!:/BREAKING CHANGE: footer -> major bump, any MAJOR.
+          BREAKING=$( (echo "$SUBJECTS" | grep -Ec '^(feat|fix|refactor|perf)(\(.*\))?!:' || true); \
+                      (git log --first-parent --format=%b "${LAST}..HEAD" | grep -Ec '^BREAKING CHANGE:' || true) )
           if [ "$BREAKING" -gt 0 ]; then
             VERSION="$((MAJOR+1)).0.0"
           elif [ "$FEATS" -gt 0 ]; then
@@ -147,7 +147,9 @@ jobs:
           # doesn't complain about duplicate class definitions.
           CLASS=$(sed -n 's/^class \([A-Za-z0-9]*\) < Formula/\1/p' "$FORMULA" | head -1)
           NEWCLASS="${CLASS}AT$(echo "$VERSION" | tr '.' '_')"
-          sed -i "1s/^class ${CLASS} < Formula/class ${NEWCLASS} < Formula/" "$VERSIONED"
+          # No line address: the class line may not be line 1 (leading comments).
+          sed -i "s/^class ${CLASS} < Formula/class ${NEWCLASS} < Formula/" "$VERSIONED"
+          grep -q "class ${NEWCLASS}" "$VERSIONED" || { echo "Class rename failed — refusing to publish duplicate class"; exit 1; }
           cd /tmp/homebrew-tap
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
