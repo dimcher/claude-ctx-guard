@@ -116,21 +116,18 @@ jobs:
             exit 0
           fi
           SHA256=$(curl -fsSL "https://github.com/dimcher/claude-ctx-guard/archive/refs/tags/v${VERSION}.tar.gz" | sha256sum | awk '{print $1}')
-          sed -i "s|url "https://github.com/dimcher/claude-ctx-guard/archive/refs/tags/.*"|url "https://github.com/dimcher/claude-ctx-guard/archive/refs/tags/v${VERSION}.tar.gz"|" "$FORMULA"
-          if grep -q 'sha256 "' "$FORMULA"; then
-            sed -i "s|sha256 ".*"|sha256 "${SHA256}"|" "$FORMULA"
+          URL_NEW="https://github.com/dimcher/claude-ctx-guard/archive/refs/tags/v${VERSION}.tar.gz"
+          sed -i "s|^  url .*|  url \"${URL_NEW}\"|" "$FORMULA"
+          if grep -q '^  sha256 "' "$FORMULA"; then
+            sed -i "s|^  sha256 .*|  sha256 \"${SHA256}\"|" "$FORMULA"
           else
-            sed -i "/^  url /a\
-  sha256 "${SHA256}"
-" "$FORMULA"
+            sed -i "s|^  url .*|&\n  sha256 \"${SHA256}\"|" "$FORMULA"
           fi
           # Pin the version explicitly instead of relying on URL inference.
           if grep -q '^  version "' "$FORMULA"; then
-            sed -i "s|^  version ".*"|  version "${VERSION}"|" "$FORMULA"
+            sed -i "s|^  version .*|  version \"${VERSION}\"|" "$FORMULA"
           else
-            sed -i "/^  sha256 /i\
-  version "${VERSION}"
-" "$FORMULA"
+            sed -i "s|^  sha256 .*|&\n  version \"${VERSION}\"|" "$FORMULA"
           fi
           cd /tmp/homebrew-tap
           git config user.name "github-actions[bot]"
