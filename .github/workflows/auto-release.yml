@@ -34,6 +34,8 @@ jobs:
           PREV_TAG=$LAST
 
           # Parse MAJOR.MINOR.PATCH with parameter expansion per segment count.
+          # MINOR may be zero-padded (v0.001) — force base-10 with 10#, and
+          # remember the width so we can re-emit it padded.
           V=${LAST#v}
           MAJOR=${V%%.*}
           case "$V" in
@@ -41,6 +43,8 @@ jobs:
             *.*)   MINOR=${V#*.}; PATCH=0 ;;
             *)     MINOR=0; PATCH=0 ;;
           esac
+          MINOR_DIGITS=${#MINOR}
+          bump_minor() { printf '%0*d' "$MINOR_DIGITS" "$(( 10#${MINOR} + 1 ))"; }
 
           # Classify by commit SUBJECTS only (--grep also scans bodies).
           # --first-parent so squash-merge titles are what count.
@@ -53,8 +57,9 @@ jobs:
           if [ "$BREAKING" -gt 0 ]; then
             VERSION="$((MAJOR+1)).0.0"
           elif [ "$FEATS" -gt 0 ]; then
-            # Minor bump: unbounded minor segment, patch dropped (2.566 -> 2.567).
-            VERSION="$MAJOR.$((MINOR+1))"
+            # Minor bump: unbounded minor segment, patch dropped, keeping
+            # zero-padding (v0.001 -> v0.002).
+            VERSION="$MAJOR.$(bump_minor)"
           elif [ "$FIXES" -gt 0 ]; then
             VERSION="$MAJOR.$MINOR.$((PATCH+1))"
           else
