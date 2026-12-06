@@ -16,52 +16,64 @@ import subprocess
 import sys
 import time
 
-CONFIG_PATH = os.path.join(os.path.expanduser("~/.claude/context-guard"), "config.json")
+# Import shared config resolution from ctx_guard_config module.
+# Fail-open: if the module is missing or broken, fall back to inline defaults
+# so the hook never crashes and blocks tool use.
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+try:
+    from ctx_guard_config import resolve as _cfg_resolve
+    _HAS_SHARED_MODULE = True
+except Exception:
+    _HAS_SHARED_MODULE = False
+    _INLINE_DEFAULTS = {
+        "idle_compact_tokens": ("IDLE_COMPACT_TOKENS", "60000", int),
+        "idle_compact_ceiling": ("IDLE_COMPACT_CEILING", "120000", int),
+        "idle_compact_cache_ratio": ("IDLE_COMPACT_CACHE_RATIO", "0.85", float),
+        "idle_compact_wait": ("IDLE_COMPACT_WAIT", "300", int),
+    }
 
-
-def _load_config():
-    """Load manual threshold overrides from config.json. Returns dict or empty dict."""
-    try:
-        with open(CONFIG_PATH) as f:
-            data = json.load(f)
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def _resolve(name, default, cast=str):
-    """Resolve a setting: env var > config.json > hardcoded default."""
-    env_val = os.environ.get(name)
-    if env_val is not None:
-        return cast(env_val)
-    cfg = _load_config()
-    cfg_key = name.lower()  # e.g. IDLE_COMPACT_TOKENS -> idle_compact_tokens
-    if cfg_key in cfg:
-        return cast(cfg[cfg_key])
-    return cast(default)
+    def _inline_resolve(key):
+        env_name, default, cast = _INLINE_DEFAULTS[key]
+        env_val = os.environ.get(env_name)
+        if env_val is not None:
+            try:
+                return cast(env_val)
+            except (ValueError, TypeError):
+                pass
+        return cast(default)
 
 
 def get_threshold():
     """Current token threshold for idle-compact eligibility. Env > config.json > 60000."""
-    return _resolve("IDLE_COMPACT_TOKENS", "60000", int)
+    if _HAS_SHARED_MODULE:
+        val, _ = _cfg_resolve("idle_compact_tokens")
+        return val
+    return _inline_resolve("idle_compact_tokens")
 
 def get_ceiling():
     """Absolute ceiling — always compact above this. Env > config.json > 120000."""
-    return _resolve("IDLE_COMPACT_CEILING", "120000", int)
+    if _HAS_SHARED_MODULE:
+        val, _ = _cfg_resolve("idle_compact_ceiling")
+        return val
+    return _inline_resolve("idle_compact_ceiling")
 
 def get_cache_ratio_skip():
     """Skip compaction when cache hit ratio >= this value. Env > config.json > 0.85."""
-    return _resolve("IDLE_COMPACT_CACHE_RATIO", "0.85", float)
+    if _HAS_SHARED_MODULE:
+        val, _ = _cfg_resolve("idle_compact_cache_ratio")
+        return val
+    return _inline_resolve("idle_compact_cache_ratio")
 
 def get_wait_seconds():
     """Base idle wait before compacting. Env > config.json > 300."""
-    return _resolve("IDLE_COMPACT_WAIT", "300", int)
+    if _HAS_SHARED_MODULE:
+        val, _ = _cfg_resolve("idle_compact_wait")
+        return val
+    return _inline_resolve("idle_compact_wait")
 
-# Module-level aliases for backward compat with smart scoring and logging code
-THRESHOLD = get_threshold()
-ABSOLUTE_CEILING = get_ceiling()
-CACHE_RATIO_SKIP = get_cache_ratio_skip()
+# Module-level alias for backward compatibility with tests
 WAIT_SECONDS = get_wait_seconds()
+
 MAX_WAIT_MULTIPLIER = 2
 PENDING_GRACE_SECONDS = 120
 POLL_SECONDS = 10
