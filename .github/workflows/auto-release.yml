@@ -49,11 +49,16 @@ jobs:
           bump_minor() { printf '%0*d' "$MINOR_DIGITS" "$(( 10#${MINOR} + 1 ))"; }
 
           # Classify by commit SUBJECTS only (--grep also scans bodies).
-          # --first-parent so squash-merge titles are what count.
+          # --first-parent so squash-merge titles are what count; if that
+          # yields only merge commits (a true merge landed), fall back to
+          # the full log so inner feat/fix commits still classify.
           SUBJECTS=$(git log --first-parent --format=%s "${LAST}..HEAD")
+          if ! echo "$SUBJECTS" | grep -Evq '^Merge (pull request|branch)'; then
+            SUBJECTS=$(git log --format=%s "${LAST}..HEAD")
+          fi
           # feat/fix/infra (ci, build, refactor) all bump the minor; only
           # docs/test/chore/style-only pushes skip the release.
-          FEATS=$(echo "$SUBJECTS" | grep -Ec '^(feat|fix|ci|build|refactor)(\(.+\))?!?:' || true)
+          FEATS=$(echo "$SUBJECTS" | grep -Ec '^(feat|ci|build|refactor)(\(.+\))?!?:' || true)
           FIXES=$(echo "$SUBJECTS" | grep -Ec '^(fix|perf)(\(.+\))?!?:' || true)
           # feat!/fix!:/perf!:/scope!:/BREAKING CHANGE: footer -> major bump, any MAJOR.
           BREAKING=$( (echo "$SUBJECTS" | grep -Ec '^(feat|fix|refactor|perf)(\(.*\))?!:' || true); \
@@ -101,58 +106,32 @@ jobs:
           VERSION: ${{ steps.next.outputs.version }}
           PREV_TAG: ${{ steps.next.outputs.prev_tag }}
         run: |
-          NOTES=$(git log --first-parent "${PREV_TAG}..HEAD" --oneline --no-decorate)
+          # v0.0.0 is the placeholder when no tag exists — git log against it
+          # would fail; use full history instead.
+          if [ "$PREV_TAG" = "v0.0.0" ]; then
+            NOTES=$(git log --first-parent --oneline --no-decorate)
+          else
+            NOTES=$(git log --first-parent "${PREV_TAG}..HEAD" --oneline --no-decorate)
+          fi
           {
             echo "## What changed"
             echo "$NOTES"
           } > notes.md
           # --target pins the tag to this exact commit, not the branch head.
           gh release create "v$VERSION" --target "$GITHUB_SHA" \
-            --title "v$VERSION" --notes-file notes.md --latest
+            --title "v$VERSION" --notes-file notes.md
 
-      - name: Update Homebrew tap formula
-        # Runs whenever the formula doesn't already point at this version —
-        # including retries after a partial failure (release made, tap stale).
+      - name: Trigger tap update via repository_dispatch
+        # The tap repo owns its own update workflow (update-formula.yml).
+        # GITHUB_TOKEN is scoped to THIS repo and cannot dispatch cross-repo
+        # (403) — TAP_TOKEN is a fine-grained PAT with contents:write on
+        # homebrew-tap, used only here.
         if: steps.next.outputs.version != ''
         env:
           GH_TOKEN: ${{ secrets.TAP_TOKEN }}
           VERSION: ${{ steps.next.outputs.version }}
         run: |
-          git clone "https://x-access-token:${GH_TOKEN}@github.com/dimcher/homebrew-tap.git" /tmp/homebrew-tap
-          FORMULA=/tmp/homebrew-tap/claude-ctx-guard.rb
-          if grep -q "archive/refs/tags/v${VERSION}.tar.gz" "$FORMULA"; then
-            echo "Formula already at v$VERSION — nothing to do."
-            exit 0
-          fi
-          SHA256=$(curl -fsSL "https://github.com/dimcher/claude-ctx-guard/archive/refs/tags/v${VERSION}.tar.gz" | sha256sum | awk '{print $1}')
-          URL_NEW="https://github.com/dimcher/claude-ctx-guard/archive/refs/tags/v${VERSION}.tar.gz"
-          sed -i "s|^  url .*|  url \"${URL_NEW}\"|" "$FORMULA"
-          if grep -q '^  sha256 "' "$FORMULA"; then
-            sed -i "s|^  sha256 .*|  sha256 \"${SHA256}\"|" "$FORMULA"
-          else
-            sed -i "s|^  url .*|&\n  sha256 \"${SHA256}\"|" "$FORMULA"
-          fi
-          # Pin the version explicitly instead of relying on URL inference.
-          if grep -q '^  version "' "$FORMULA"; then
-            sed -i "s|^  version .*|  version \"${VERSION}\"|" "$FORMULA"
-          else
-            sed -i "s|^  sha256 .*|&\n  version \"${VERSION}\"|" "$FORMULA"
-          fi
-
-          # Keep old versions installable: publish a versioned formula copy
-          # (brew install dimcher/tap/claude-ctx-guard@VERSION).
-          VERSIONED=/tmp/homebrew-tap/claude-ctx-guard@${VERSION}.rb
-          cp "$FORMULA" "$VERSIONED"
-          # Point the versioned formula's class name at its own file so brew
-          # doesn't complain about duplicate class definitions.
-          CLASS=$(sed -n 's/^class \([A-Za-z0-9]*\) < Formula/\1/p' "$FORMULA" | head -1)
-          NEWCLASS="${CLASS}AT$(echo "$VERSION" | tr '.' '_')"
-          # No line address: the class line may not be line 1 (leading comments).
-          sed -i "s/^class ${CLASS} < Formula/class ${NEWCLASS} < Formula/" "$VERSIONED"
-          grep -q "class ${NEWCLASS}" "$VERSIONED" || { echo "Class rename failed — refusing to publish duplicate class"; exit 1; }
-          cd /tmp/homebrew-tap
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add claude-ctx-guard.rb "claude-ctx-guard@${VERSION}.rb"
-          git commit -m "claude-ctx-guard v${VERSION}"
-          git push
+          gh api repos/dimcher/homebrew-tap/dispatches \
+            -f event_type=update-formula \
+            -F "client_payload[version]=$VERSION"
+          echo "Dispatched update-formula for v$VERSION to dimcher/homebrew-tap"
