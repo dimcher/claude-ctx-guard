@@ -296,19 +296,36 @@ This enables signal collection and score logging **without changing any compact 
 
 ## Configuration Reference
 
-All thresholds are configurable via environment variables:
+All thresholds are configurable via environment variables or `~/.claude/context-guard/config.json`. Environment variables take precedence over the config file.
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `IDLE_COMPACT_TOKENS` | 60000 | Token threshold for auto-compact |
-| `IDLE_COMPACT_CEILING` | 120000 | Absolute ceiling (compacts regardless of cache) |
-| `IDLE_COMPACT_CACHE_RATIO` | 0.85 | Skip compact when cache hit rate exceeds this |
-| `IDLE_COMPACT_WAIT` | 300 | Seconds of idle before compacting |
-| `CTXWARN_TOKENS` | 60000 | Token threshold for user warning |
-| `CTXWARN_COMPACTIONS` | 2 | Compaction count before warning |
-| `CONTEXT_GUARD` | *(unset)* | Set to `off` to disable context-guard entirely |
-| `IDLE_COMPACT` | *(unset)* | Set to `off` to disable idle-compact entirely |
-| `SMART_COMPACT` | *(unset)* | Set to `observe` to enable signal collection |
+### Config File (`config.json`)
+
+Create `~/.claude/context-guard/config.json` to set thresholds without modifying your shell profile. Changes take effect on the next idle check — no restart needed.
+
+```json
+{
+  "idle_compact_tokens": 80000,
+  "idle_compact_ceiling": 100000,
+  "idle_compact_cache_ratio": 0.80,
+  "idle_compact_wait": 300
+}
+```
+
+Include only the keys you want to override; omitted keys fall back to their defaults.
+
+### Environment Variables
+
+| Variable | Config Key | Default | Description |
+|----------|------------|---------|-------------|
+| `IDLE_COMPACT_TOKENS` | `idle_compact_tokens` | 60000 | Token threshold for auto-compact |
+| `IDLE_COMPACT_CEILING` | `idle_compact_ceiling` | 120000 | Absolute ceiling (compacts regardless of cache) |
+| `IDLE_COMPACT_CACHE_RATIO` | `idle_compact_cache_ratio` | 0.85 | Skip compact when cache hit rate exceeds this |
+| `IDLE_COMPACT_WAIT` | `idle_compact_wait` | 300 | Seconds of idle before compacting |
+| `CTXWARN_TOKENS` | — | 60000 | Token threshold for user warning |
+| `CTXWARN_COMPACTIONS` | — | 2 | Compaction count before warning |
+| `CONTEXT_GUARD` | — | *(unset)* | Set to `off` to disable context-guard entirely |
+| `IDLE_COMPACT` | — | *(unset)* | Set to `off` to disable idle-compact entirely |
+| `SMART_COMPACT` | — | *(unset)* | Set to `observe` to enable signal collection |
 
 ## Safety Design
 
