@@ -1,0 +1,87 @@
+name: Auto release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compute next version from conventional commits
+        id: next
+        run: |
+          LAST=$(git describe --tags --abbrev=0 2>/dev/null || echo "v0.0.0")
+          LAST=${LAST#v}
+          MAJOR=${LAST%%.*}; REST=${LAST#*.}
+          MINOR=${REST%%.*}; PATCH=${REST#*.}
+          RANGE="${LAST}..HEAD"
+          if git log "$RANGE" --grep='^feat' -E >/dev/null 2>&1 && [ -n "$(git log "$RANGE" --grep='^feat' --oneline -E)" ]; then
+            MINOR=$((MINOR+1)); PATCH=0
+          elif [ -n "$(git log "$RANGE" --grep='^fix' --oneline -E)" ]; then
+            PATCH=$((PATCH+1))
+          fi
+          if [ "$MAJOR" = "0" ] && [ -n "$(git log "$RANGE" --grep='^feat!|^fix!' --oneline -E)" ]; then
+            MAJOR=$((MAJOR+1)); MINOR=0; PATCH=0
+          fi
+          VERSION="$MAJOR.$MINOR.$PATCH"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Next version: $VERSION (last: $LAST)"
+
+      - name: Skip if no bump or tag exists
+        id: gate
+        run: |
+          if git tag -l | grep -qx "v${{ steps.next.outputs.version }}"; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "Tag already exists — nothing to release."
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create tag and release
+        if: steps.gate.outputs.skip == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.next.outputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          NOTES=$(git log "$(git describe --tags --abbrev=0 2>/dev/null || echo HEAD~20)..HEAD" --oneline --no-decorate)
+          {
+            echo "## What changed"
+            echo "$NOTES"
+          } > notes.md
+          gh release create "v$VERSION" --title "v$VERSION" --notes-file notes.md --latest
+
+      - name: Update Homebrew tap formula
+        if: steps.gate.outputs.skip == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.TAP_TOKEN }}
+          VERSION: ${{ steps.next.outputs.version }}
+        run: |
+          git clone "https://x-access-token:${GH_TOKEN}@github.com/dimcher/homebrew-tap.git" /tmp/homebrew-tap
+          FORMULA=/tmp/homebrew-tap/claude-ctx-guard.rb
+          SHA256=$(curl -sL "https://github.com/dimcher/claude-ctx-guard/archive/refs/tags/v${VERSION}.tar.gz" | sha256sum | awk '{print $1}')
+          sed -i "s|url \".*\"|url \"https://github.com/dimcher/claude-ctx-guard/archive/refs/tags/v${VERSION}.tar.gz\"|" "$FORMULA"
+          if grep -q 'sha256 "' "$FORMULA"; then
+            sed -i "s|sha256 \".*\"|sha256 \"${SHA256}\"|" "$FORMULA"
+          else
+            sed -i "/^  url /a\\
+  sha256 \"${SHA256}\"
+" "$FORMULA"
+          fi
+          sed -i '/^  version "/d' "$FORMULA"
+          cd /tmp/homebrew-tap
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add claude-ctx-guard.rb
+          git commit -m "claude-ctx-guard v${VERSION}"
+          git push
