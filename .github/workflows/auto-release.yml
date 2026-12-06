@@ -46,6 +46,14 @@ jobs:
           # Always emit a 3-digit padded minor (v0.6 -> v0.600), starting
           # from the next release — no switch-over tag needed.
           MINOR_DIGITS=3
+          # Legacy short minors (v0.6, v0.5) mean thousandths, and the
+          # scaling itself IS the bump: v0.6 -> v0.600 (not 0.601, not
+          # 0.007). Subtract 1 so the bump_minor() +1 lands on the scaled
+          # value; already-padded minors (>= 100) pass through unchanged.
+          # 10# works only in arithmetic context (( )), not inside [ ].
+          if (( 10#${MINOR} < 100 )); then
+            MINOR=$(( 10#${MINOR} * 100 - 1 ))
+          fi
           bump_minor() { printf '%0*d' "$MINOR_DIGITS" "$(( 10#${MINOR} + 1 ))"; }
 
           # Classify by commit SUBJECTS only (--grep also scans bodies).
