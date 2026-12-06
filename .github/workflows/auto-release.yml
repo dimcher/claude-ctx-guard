@@ -58,7 +58,7 @@ jobs:
           fi
           # feat/fix/infra (ci, build, refactor) all bump the minor; only
           # docs/test/chore/style-only pushes skip the release.
-          FEATS=$(echo "$SUBJECTS" | grep -Ec '^(feat|fix|ci|build|refactor)(\(.+\))?!?:' || true)
+          FEATS=$(echo "$SUBJECTS" | grep -Ec '^(feat|ci|build|refactor)(\(.+\))?!?:' || true)
           FIXES=$(echo "$SUBJECTS" | grep -Ec '^(fix|perf)(\(.+\))?!?:' || true)
           # feat!/fix!:/perf!:/scope!:/BREAKING CHANGE: footer -> major bump, any MAJOR.
           BREAKING=$( (echo "$SUBJECTS" | grep -Ec '^(feat|fix|refactor|perf)(\(.*\))?!:' || true); \
@@ -122,12 +122,13 @@ jobs:
             --title "v$VERSION" --notes-file notes.md
 
       - name: Trigger tap update via repository_dispatch
-        # The tap repo owns its own update workflow (update-formula.yml), so no
-        # PAT is needed here and TAP_TOKEN expiry can never silently stale the
-        # tap. Dispatch with the default GITHUB_TOKEN.
+        # The tap repo owns its own update workflow (update-formula.yml).
+        # GITHUB_TOKEN is scoped to THIS repo and cannot dispatch cross-repo
+        # (403) — TAP_TOKEN is a fine-grained PAT with contents:write on
+        # homebrew-tap, used only here.
         if: steps.next.outputs.version != ''
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.TAP_TOKEN }}
           VERSION: ${{ steps.next.outputs.version }}
         run: |
           gh api repos/dimcher/homebrew-tap/dispatches \
