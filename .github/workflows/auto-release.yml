@@ -129,6 +129,17 @@ jobs:
           else
             sed -i "s|^  sha256 .*|&\n  version \"${VERSION}\"|" "$FORMULA"
           fi
+
+          # Keep old versions installable: publish a versioned formula copy
+          # (brew install dimcher/tap/claude-ctx-guard@VERSION).
+          VERSIONED=/tmp/homebrew-tap/claude-ctx-guard@${VERSION}.rb
+          cp "$FORMULA" "$VERSIONED"
+          # Point the versioned formula's class name at its own file so brew
+          # doesn't complain about duplicate class definitions.
+          CLASS=$(sed -n 's/^class \([A-Za-z0-9]*\) < Formula/\1/p' "$FORMULA" | head -1)
+          NEWCLASS="${CLASS}AT$(echo "$VERSION" | tr '.' '_')"
+          sed -i "1s/^class ${CLASS} < Formula/class ${NEWCLASS} < Formula/" "$VERSIONED"
+          git add "claude-ctx-guard@${VERSION}.rb"
           cd /tmp/homebrew-tap
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
