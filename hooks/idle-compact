@@ -16,10 +16,52 @@ import subprocess
 import sys
 import time
 
-THRESHOLD = int(os.environ.get("IDLE_COMPACT_TOKENS", "60000"))
-ABSOLUTE_CEILING = int(os.environ.get("IDLE_COMPACT_CEILING", "120000"))
-CACHE_RATIO_SKIP = float(os.environ.get("IDLE_COMPACT_CACHE_RATIO", "0.85"))
-WAIT_SECONDS = int(os.environ.get("IDLE_COMPACT_WAIT", "300"))
+CONFIG_PATH = os.path.join(os.path.expanduser("~/.claude/context-guard"), "config.json")
+
+
+def _load_config():
+    """Load manual threshold overrides from config.json. Returns dict or empty dict."""
+    try:
+        with open(CONFIG_PATH) as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _resolve(name, default, cast=str):
+    """Resolve a setting: env var > config.json > hardcoded default."""
+    env_val = os.environ.get(name)
+    if env_val is not None:
+        return cast(env_val)
+    cfg = _load_config()
+    cfg_key = name.lower()  # e.g. IDLE_COMPACT_TOKENS -> idle_compact_tokens
+    if cfg_key in cfg:
+        return cast(cfg[cfg_key])
+    return cast(default)
+
+
+def get_threshold():
+    """Current token threshold for idle-compact eligibility. Env > config.json > 60000."""
+    return _resolve("IDLE_COMPACT_TOKENS", "60000", int)
+
+def get_ceiling():
+    """Absolute ceiling — always compact above this. Env > config.json > 120000."""
+    return _resolve("IDLE_COMPACT_CEILING", "120000", int)
+
+def get_cache_ratio_skip():
+    """Skip compaction when cache hit ratio >= this value. Env > config.json > 0.85."""
+    return _resolve("IDLE_COMPACT_CACHE_RATIO", "0.85", float)
+
+def get_wait_seconds():
+    """Base idle wait before compacting. Env > config.json > 300."""
+    return _resolve("IDLE_COMPACT_WAIT", "300", int)
+
+# Module-level aliases for backward compat with smart scoring and logging code
+THRESHOLD = get_threshold()
+ABSOLUTE_CEILING = get_ceiling()
+CACHE_RATIO_SKIP = get_cache_ratio_skip()
+WAIT_SECONDS = get_wait_seconds()
 MAX_WAIT_MULTIPLIER = 2
 PENDING_GRACE_SECONDS = 120
 POLL_SECONDS = 10
@@ -463,13 +505,15 @@ def compute_smart_score(tokens, cache_current, cache_direction, composition, lat
     comp_score = composition.get("tool_result_frac", 0) * 100
 
     # Size score (10%): baseline pressure
+    threshold = get_threshold()
+    ceiling = get_ceiling()
     size_score = 0
-    if tokens >= ABSOLUTE_CEILING:
+    if tokens >= ceiling:
         size_score = 100
-    elif tokens >= THRESHOLD:
-        size_score = 50 + (tokens - THRESHOLD) / max(1, ABSOLUTE_CEILING - THRESHOLD) * 50
-    elif tokens >= THRESHOLD * 0.5:
-        size_score = (tokens - THRESHOLD * 0.5) / (THRESHOLD * 0.5) * 50
+    elif tokens >= threshold:
+        size_score = 50 + (tokens - threshold) / max(1, ceiling - threshold) * 50
+    elif tokens >= threshold * 0.5:
+        size_score = (tokens - threshold * 0.5) / (threshold * 0.5) * 50
 
     # Growth rate score (15%): tokens added per turn, 0-10K maps to 0-100
     growth_rate = load_growth_rate()
@@ -621,7 +665,7 @@ def already_handled(entry, mtime):
         return False
     if entry.get("status") == "done":
         return True
-    return time.time() - entry.get("ts", 0) < WAIT_SECONDS + PENDING_GRACE_SECONDS
+    return time.time() - entry.get("ts", 0) < get_wait_seconds() + PENDING_GRACE_SECONDS
 
 
 def record_idle(session_id, status, mtime):
@@ -649,7 +693,7 @@ def recent_compact_count(state):
 
 def scaled_wait_seconds(state):
     multiplier = 1 + min(MAX_WAIT_MULTIPLIER, recent_compact_count(state))
-    return WAIT_SECONDS * multiplier
+    return get_wait_seconds() * multiplier
 
 
 def finish_idle(session_id, mtime):
@@ -793,12 +837,15 @@ def needs_compact(payload):
     if not path:
         return False
     tokens = context_tokens(path)
-    if tokens < THRESHOLD:
+    threshold = get_threshold()
+    ceiling = get_ceiling()
+    cache_skip = get_cache_ratio_skip()
+    if tokens < threshold:
         return False
-    if tokens >= ABSOLUTE_CEILING:
+    if tokens >= ceiling:
         return True
     ratio = latest_cache_ratio(path)
-    if ratio >= CACHE_RATIO_SKIP:
+    if ratio >= cache_skip:
         log({"result": "skipped-cache", "tokens": tokens, "cache_ratio": round(ratio, 3)})
         return False
     return True
