@@ -19,20 +19,24 @@ jobs:
       - name: Compute next version from conventional commits
         id: next
         run: |
-          LAST=$(git describe --tags --abbrev=0 2>/dev/null || echo "v0.0.0")
+          LAST=$(git describe --tags --abbrev=0 2>/dev/null || echo "v0.0")
           LAST=${LAST#v}
           MAJOR=${LAST%%.*}; REST=${LAST#*.}
-          MINOR=${REST%%.*}; PATCH=${REST#*.}
+          MINOR=${REST%%.*}
+          PATCH=$(echo "$REST" | awk -F. '{print ($NF == $0 && NF == 2) ? "" : $2}')
+          [ -z "$PATCH" ] && PATCH=0
           RANGE="${LAST}..HEAD"
-          if git log "$RANGE" --grep='^feat' -E >/dev/null 2>&1 && [ -n "$(git log "$RANGE" --grep='^feat' --oneline -E)" ]; then
-            MINOR=$((MINOR+1)); PATCH=0
+          if [ -n "$(git log "$RANGE" --grep='^feat' --oneline -E)" ]; then
+            # Minor bump: grow the minor number without limit, drop the patch (e.g. 2.566 -> 2.567)
+            MINOR=$((MINOR+1)); VERSION="$MAJOR.$MINOR"
           elif [ -n "$(git log "$RANGE" --grep='^fix' --oneline -E)" ]; then
-            PATCH=$((PATCH+1))
+            VERSION="$MAJOR.$MINOR.$((PATCH+1))"
+          else
+            VERSION="$MAJOR.$MINOR.$((PATCH+1))"
           fi
           if [ "$MAJOR" = "0" ] && [ -n "$(git log "$RANGE" --grep='^feat!|^fix!' --oneline -E)" ]; then
-            MAJOR=$((MAJOR+1)); MINOR=0; PATCH=0
+            VERSION="$((MAJOR+1)).0"
           fi
-          VERSION="$MAJOR.$MINOR.$PATCH"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "Next version: $VERSION (last: $LAST)"
 
