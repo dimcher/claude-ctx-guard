@@ -460,13 +460,14 @@ class TestRegretWeighting(unittest.TestCase):
 
     def test_high_regret_raises_threshold(self):
         recs = self._base_recs('/r1')
+        ts = time.time() + 60
         recs += [
-            {'ts': time.time(), 'cwd': '/r1', 'tokens': 20000,
+            {'ts': ts, 'cwd': '/r1', 'tokens': 20000,
              'compacted': True, 'decision': 'regret', 'regret': 0.9},
-            {'ts': time.time(), 'cwd': '/r1', 'tokens': 25000,
-             'compacted': True, 'decision': 'regret', 'regret': 0.8},
-            {'ts': time.time(), 'cwd': '/r1', 'tokens': 30000,
+            {'ts': ts, 'cwd': '/r1', 'tokens': 25000,
              'compacted': True, 'decision': 'regret', 'regret': 0.85},
+            {'ts': ts, 'cwd': '/r1', 'tokens': 30000,
+             'compacted': True, 'decision': 'regret', 'regret': 0.8},
         ]
         base = self.mod.calibrate(self._base_recs('/r1'), previous_calibrated={})
         with_regret = self.mod.calibrate(recs, previous_calibrated={})
@@ -476,20 +477,27 @@ class TestRegretWeighting(unittest.TestCase):
 
     def test_low_regret_leaves_threshold_alone(self):
         recs = self._base_recs('/r2')
+        # Future timestamps: decay_weight returns exactly 1.0 for every
+        # record (age_days < 0 clamp), so the (weight, regret) tuples sort
+        # purely by regret value and the weighted median deterministically
+        # lands on the middle regret: 0.3. Near-equal real timestamps leave
+        # 1e-15 float noise in the weights, which reorders the sort run to
+        # run and makes the median flake.
+        ts = time.time() + 60
         recs += [
-            {'ts': time.time(), 'cwd': '/r2', 'tokens': 20000,
-             'compacted': True, 'decision': 'regret', 'regret': 0.3},
-            {'ts': time.time(), 'cwd': '/r2', 'tokens': 25000,
+            {'ts': ts, 'cwd': '/r2', 'tokens': 20000,
              'compacted': True, 'decision': 'regret', 'regret': 0.2},
-            {'ts': time.time(), 'cwd': '/r2', 'tokens': 30000,
+            {'ts': ts, 'cwd': '/r2', 'tokens': 25000,
              'compacted': True, 'decision': 'regret', 'regret': 0.3},
+            {'ts': ts, 'cwd': '/r2', 'tokens': 30000,
+             'compacted': True, 'decision': 'regret', 'regret': 0.9},
         ]
         base = self.mod.calibrate(self._base_recs('/r2'), previous_calibrated={})
         with_regret = self.mod.calibrate(recs, previous_calibrated={})
         self.assertEqual(
             with_regret['/r2']['compact_threshold'],
             base['/r2']['compact_threshold'])
-        # odd count of regret values: median of [0.2, 0.3, 0.3] is 0.3
+        # exact-equal decay weights make the weighted median the middle regret value
         self.assertEqual(with_regret['/r2']['median_regret'], 0.3)
 
 
