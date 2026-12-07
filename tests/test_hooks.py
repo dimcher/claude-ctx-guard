@@ -20,7 +20,18 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from tests.isolated_home import IsolatedHome
+
 HOOKS_DIR = Path(__file__).parent.parent / "hooks"
+ISOLATED_HOME = IsolatedHome()
+
+
+def setUpModule():
+    ISOLATED_HOME.start()
+
+
+def tearDownModule():
+    ISOLATED_HOME.stop()
 
 
 def load_hook(name):

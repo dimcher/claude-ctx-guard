@@ -16,7 +16,18 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from tests.isolated_home import IsolatedHome
+
 HOOKS_DIR = Path(__file__).parent.parent / "hooks"
+ISOLATED_HOME = IsolatedHome()
+
+
+def setUpModule():
+    ISOLATED_HOME.start()
+
+
+def tearDownModule():
+    ISOLATED_HOME.stop()
 
 
 def load_hook(name):
@@ -273,9 +284,6 @@ class TestCalibrationScript(unittest.TestCase):
         result = subprocess.run(
             [sys.executable, str(HOOKS_DIR / "calibrate-thresholds"), "--dry-run"],
             capture_output=True, text=True, timeout=10,
-            env={**os.environ,
-                 "HOME": tmpdir.replace("/tmp/", "/Users/dimcher/.claude/context-guard/").rsplit("/", 3)[0]
-                 if False else os.environ.get("HOME", "/tmp")},
         )
         # Script uses hardcoded paths; test via direct import instead
         spec = importlib.util.spec_from_loader(
