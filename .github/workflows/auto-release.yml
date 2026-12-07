@@ -31,30 +31,6 @@ jobs:
           # become the version base).
           LAST=$(git tag -l 'v*' --sort=-v:refname | head -1)
           LAST=${LAST:-v0.0.0}
-          PREV_TAG=$LAST
-
-          # Parse MAJOR.MINOR.PATCH with parameter expansion per segment count.
-          # MINOR may be zero-padded (v0.001) — force base-10 with 10#, and
-          # remember the width so we can re-emit it padded.
-          V=${LAST#v}
-          MAJOR=${V%%.*}
-          case "$V" in
-            *.*.*) MINOR=${V#*.}; MINOR=${MINOR%%.*}; PATCH=${V##*.} ;;
-            *.*)   MINOR=${V#*.}; PATCH=0 ;;
-            *)     MINOR=0; PATCH=0 ;;
-          esac
-          # Always emit a 3-digit padded minor (v0.6 -> v0.600), starting
-          # from the next release — no switch-over tag needed.
-          MINOR_DIGITS=3
-          # Legacy short minors (v0.6, v0.5) mean thousandths, and the
-          # scaling itself IS the bump: v0.6 -> v0.600 (not 0.601, not
-          # 0.007). Subtract 1 so the bump_minor() +1 lands on the scaled
-          # value; already-padded minors (>= 100) pass through unchanged.
-          # 10# works only in arithmetic context (( )), not inside [ ].
-          if (( 10#${MINOR} < 100 )); then
-            MINOR=$(( 10#${MINOR} * 100 - 1 ))
-          fi
-          bump_minor() { printf '%0*d' "$MINOR_DIGITS" "$(( 10#${MINOR} + 1 ))"; }
 
           # Classify by commit SUBJECTS only (--grep also scans bodies).
           # --first-parent so squash-merge titles are what count; if that
@@ -64,32 +40,22 @@ jobs:
           if ! echo "$SUBJECTS" | grep -Evq '^Merge (pull request|branch)'; then
             SUBJECTS=$(git log --format=%s "${LAST}..HEAD")
           fi
-          # feat/fix/infra (ci, build, refactor) all bump the minor; only
-          # docs/test/chore/style-only pushes skip the release.
-          FEATS=$(echo "$SUBJECTS" | grep -Ec '^(feat|ci|build|refactor)(\(.+\))?!?:' || true)
-          FIXES=$(echo "$SUBJECTS" | grep -Ec '^(fix|perf)(\(.+\))?!?:' || true)
-          # feat!/fix!:/perf!:/scope!:/BREAKING CHANGE: footer -> major bump, any MAJOR.
-          BREAKING=$( (echo "$SUBJECTS" | grep -Ec '^(feat|fix|refactor|perf)(\(.*\))?!:' || true); \
-                      (git log --first-parent --format=%b "${LAST}..HEAD" | grep -Ec '^BREAKING CHANGE:' || true) )
-          if [ "$BREAKING" -gt 0 ]; then
-            VERSION="$((MAJOR+1)).0.0"
-          elif [ "$FEATS" -gt 0 ]; then
-            # Minor bump: unbounded minor segment, patch dropped, keeping
-            # zero-padding (v0.001 -> v0.002).
-            VERSION="$MAJOR.$(bump_minor)"
-          elif [ "$FIXES" -gt 0 ]; then
-            VERSION="$MAJOR.$MINOR.$((PATCH+1))"
-          else
-            # chore/docs/ci-only: no release.
+          # The bump rules live in scripts/next-version.sh, shared with
+          # tests/test_release_version.py so they can never drift untested.
+          git log --first-parent --format=%b "${LAST}..HEAD" > /tmp/footers.txt
+          echo "$SUBJECTS" > /tmp/subjects.txt
+          VERSION=$(scripts/next-version.sh "$LAST" /tmp/subjects.txt /tmp/footers.txt)
+
+          if [ "$VERSION" = "skip" ]; then
             echo "version=" >> "$GITHUB_OUTPUT"
-            echo "No feat/fix commits since $LAST — skipping release."
+            echo "No releasable commits since $LAST — skipping release."
             exit 0
           fi
 
           # Reuse the same previous tag for release notes.
-          echo "prev_tag=$PREV_TAG" >> "$GITHUB_OUTPUT"
+          echo "prev_tag=$LAST" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "Next version: $VERSION (last: $LAST, prev_tag: $PREV_TAG)"
+          echo "Next version: $VERSION (last: $LAST, prev_tag: $LAST)"
 
       - name: Skip if release already exists
         id: gate
