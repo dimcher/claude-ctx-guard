@@ -106,11 +106,21 @@ impl<'a> Capped<'a> {
         }
     }
 
-    fn finish(&mut self, spill: &str) -> bool {
+    fn scan_partial(&mut self, re: &Regex) {
+        if self.hits.len() < MAX_HITS && re.is_match(&self.partial) {
+            let mut h = std::mem::take(&mut self.partial);
+            h.truncate(HIT_LINE_BYTES);
+            self.hits.push(h);
+        }
+        self.partial.clear();
+    }
+
+    fn finish(&mut self, spill: &str, re: &Regex) -> bool {
         if !self.overflowed() {
             let _ = self.out.write_all(&self.pending);
             return false;
         }
+        self.scan_partial(re);
         let _ = self.out.write_all(&self.note(spill));
         let _ = self.out.write_all(&self.tail);
         true
@@ -166,10 +176,41 @@ fn main() {
             }
         }
     }
-    if !capped.finish(spill) {
+    if !capped.finish(spill, &re) {
         let _ = fs::remove_file(spill);
     }
     let _ = out.flush();
     // Done marker written last so the shell can wait for the final print.
     let _ = File::create(marker);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run_filter(payload: &[u8]) -> String {
+        let re = alert_regex();
+        let mut out: Vec<u8> = Vec::new();
+        {
+            let mut capped = Capped::new(&mut out);
+            capped.feed(payload, &re);
+            capped.finish("spill.txt", &re);
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    fn payload_with_error_in_cut_line() -> Vec<u8> {
+        let mut data = vec![b'h'; HEAD];
+        data.extend(b"ok\n".repeat(2000));
+        data.extend(b"fatal boom ");
+        data.extend(vec![b'z'; TAIL]);
+        data
+    }
+
+    #[test]
+    fn leftover_partial_line_is_scanned_at_finish() {
+        let shown = run_filter(&payload_with_error_in_cut_line());
+        assert!(shown.contains("error-looking lines"));
+        assert!(shown.contains("fatal boom"));
+    }
 }

@@ -67,10 +67,16 @@ class Capped:
             if len(self.hits) < MAX_HITS and ALERT.search(line):
                 self.hits.append(line[:HIT_LINE_BYTES])
 
+    def scan_partial(self):
+        if len(self.hits) < MAX_HITS and ALERT.search(self.partial):
+            self.hits.append(self.partial[:HIT_LINE_BYTES])
+        self.partial = b""
+
     def finish(self, spill):
         if not self.overflowed():
             self.out.write(bytes(self.pending))
             return False
+        self.scan_partial()
         self.out.write(self.note(spill))
         self.out.write(bytes(self.tail))
         return True

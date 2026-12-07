@@ -27,6 +27,9 @@ jobs:
       - name: Run integration tests
         run: python3 -m unittest tests.test_integration -v
 
+      - name: Run install settings tests
+        run: python3 -m unittest tests.test_install_settings -v
+
       - name: Run release version tests
         run: python3 -m unittest tests.test_release_version -v
 

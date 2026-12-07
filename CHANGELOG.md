@@ -4,7 +4,25 @@ All notable changes to claude-ctx-guard are documented here.
 
 ## [Unreleased]
 
+### Fixes
+- Uninstall no longer fails when `ctx_guard_settings.py` is missing (older installs): it falls back to the checkout's copy, or warns and leaves `settings.json` alone.
+- idle-compact: the worker now gets its outcome JSON (`sys.argv[2:7]`, no shell quoting), so outcomes are recorded and regret scoring and calibration get real data
+- idle-compact: the effective ceiling never sits below the threshold plus 20000, so the cache rule still applies when `IDLE_COMPACT_TOKENS` is above the default ceiling
+- idle-compact: skips with `skipped-low-gain` when tokens minus the session base (first usage after the last compact) is below `IDLE_COMPACT_MIN_GAIN` (default 40000)
+- idle-compact: turn latencies parse ISO timestamps (including a trailing `Z`), so the smart score gets latency data
+- idle-compact: the log now says which screen check failed (`prompt-not-empty`, `dialog`, `background-work`, with at most an 80-character last prompt line) and, when the wait aborts, the last transcript entry type/subtype and seconds after idle
+- idle-compact: the `sent` log entry carries `session_id`
+- context-guard: `exec` is matched only in command position, so `docker exec` and `kubectl exec` are wrapped again
+- context-guard-filter (Python and Rust): the leftover partial line of the hidden middle is scanned for error-looking lines at finish
+- health-dashboard: `rapid_recompact` counts only sent compacts, per session
+- idle-compact: the low-gain skip is not applied when the transcript tail cut off the session start (base unknown) or when tokens are at or above the ceiling
+- context-guard: `exec` is also matched after env assignments such as `FOO=1 exec cmd`
+- settings merge leaves odd settings.json shapes untouched and matches our hooks by the script name (basename of the command's last token), so unrelated hooks with `context-guard` in their path are kept
+- `install.sh --uninstall` uses the same matching, so unrelated hooks survive uninstall
+- tests run with a temp `HOME` and without hook env vars, so they no longer touch the live state directory
+
 ### Install & Distribution
+- `install.sh` and the Homebrew `post_install` share one settings merge (`hooks/ctx_guard_settings.py`) that also wires SessionStart `compact` for context-guard and sets hook timeouts (PreToolUse 30, SessionStart 15, Notification 15, UserPromptSubmit 15); the merge stays idempotent
 - `install.sh` now builds the compiled Rust `context-guard-filter` automatically when `cargo` is available and installs it to `~/.claude/scripts/bin/context-guard-filter`; skipped with a warning otherwise (Python fallback stays active)
 - Rust filter source (`rust/context-guard-filter`) merged into the main branch from `perf/rust-filter`
 
