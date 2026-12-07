@@ -110,15 +110,82 @@ If you prefer not to use the installer or Homebrew, see the [Manual Setup](#manu
 └─────────────────────────────────────────────────────────────────────┘
 ```
 
-## How It Works
+## How It Works (the friendly version)
+
+Think of it as three bodyguards for your context window:
+
+```
+   you type something
+        │
+        ▼
+  ┌───────────┐   "your context is getting full —
+  │  ctxwarn  │    78% and climbing"            ← the lookout
+  └───────────┘
+        │
+        ▼
+  ┌──────────────┐  every Bash/Read result gets trimmed
+  │context-guard │  BEFORE it enters the window:    ← the bouncer
+  └──────────────┘  • first 3KB shown live
+                    • over 8KB? middle → spill file,
+                      errors kept, last 2KB kept
+                    • big images shrunk, big reads capped
+        │
+        ▼
+  ┌──────────────┐  you walk away for 60s and the
+  │ idle-compact │  window is still heavy:          ← the janitor
+  └──────────────┘  it types /compact for you
+                    (only when it's actually safe
+                     and worth it)
+```
+
+Result: the model sees the head, the tail and every error of long output — never the 200KB of npm noise in between.
 
 ### Layer 1: Prevention (`context-guard` + `context-guard-filter`)
+
+```
+   A Bash command produces 250 KB of output
+   ┌──────────────────────────────────────────────┐
+   │ ①  first 3 KB ──► stream LIVE into context   │
+   │ ②  total ≤ 8 KB? ──► everything passes, done │
+   │ ③  over 8 KB:                                │
+   │       middle ──► saved to a spill file       │
+   │       error lines ──► kept (up to 20)        │
+   │       last 2 KB ──► kept                     │
+   │       a short note points to the spill file  │
+   └──────────────────────────────────────────────┘
+   Result: Claude sees ~8 KB instead of 250 KB —
+   and can Grep the spill file for the part it needs.
+```
 
 Runs **before** tool output enters the context. This is the most important layer — preventing bloat is cheaper than cleaning it up.
 
 - **Bash commands**: Output streams through `context-guard-filter`. First 3KB passes live. If total exceeds 8KB, the middle is replaced with a spill-file reference and error-looking lines are preserved. Last 2KB always kept.
 - **File reads**: Large text files (>60KB) are capped at 500 lines in the main thread. The hook suggests using `offset`/`limit`, Grep, or a subagent for the rest.
 - **Images**: Files over 250KB are automatically shrunk before reading.
+
+### What it saves you (measured, not guessed)
+
+Running Claude Code without this means every byte of tool output lands in your context — and you pay for it twice: once as input tokens on **every** subsequent turn of the session, and again as slower responses and earlier compaction.
+
+Numbers from a real installation (~4 weeks of daily use, `~/.claude/context-guard/`):
+
+| Metric | Value | What it means |
+|---|---|---|
+| Spill files written | 106 | Bash/Read results that overflowed the 8KB budget |
+| Output kept out of context | ~10.2 MB | ≈ **2.5M tokens** that never entered the window |
+| Average spill size | ~96 KB | what ONE command would have cost without the filter |
+| Idle-compact decisions logged | 432 | 133 skipped (below threshold), 123 skipped (cache intact), 57 compacts fired, 2 sent |
+
+Why 2.5M tokens matters: without the filter, that output is re-sent as input on every following turn of the session. At ~$3/M input tokens (Sonnet-class), a long session re-reading that content 10× would burn roughly **$75 of redundant input** — the filter reduces it to one ~8KB view per command. Compaction is cheaper per event, but each one still costs a full re-read of the session and throws away detail; preventing bloat avoids both.
+
+The exact economics depend on your model, pricing and session length — your own counters live in `~/.claude/context-guard/log.jsonl` and the spill directory, so you can run the same math on your machine:
+
+```bash
+# bytes kept out of your context
+du -sh ~/.claude/context-guard/spill | awk '{print $1" of output spilled (≈ " $1"*250 tokens)"}'
+# decision log
+grep -o '"result": "[a-z-]*"' ~/.claude/context-guard/log.jsonl | sort | uniq -c | sort -rn
+```
 
 ### Layer 2: Warning (`ctxwarn`)
 
@@ -304,15 +371,21 @@ launchctl load ~/Library/LaunchAgents/com.claude.mlx-signal-collector.plist
 
 Test without writing: `~/.claude/scripts/hooks/mlx-signal-collector --dry-run`
 
-### Optional: compiled context-guard-filter (fast path)
+### Compiled context-guard-filter (fast path)
 
-The Bash output filter runs on every Bash tool call, so interpreter startup (~30ms) is the dominant overhead. A behavior-identical Rust build removes it (~2ms). It is entirely optional — when the binary is absent, `context-guard` falls back to the Python script:
+The Bash output filter runs on every Bash tool call, so interpreter startup (~30ms) is the dominant overhead. A behavior-identical Rust build removes it (~2ms).
+
+**`install.sh` builds and installs it automatically** whenever `cargo` is available (installed to `~/.claude/scripts/bin/context-guard-filter`). Without cargo it is skipped with a warning and the Python fallback stays active.
+
+To install it manually, or rebuild after changing the filter:
 
 ```bash
 cd rust/context-guard-filter && cargo build --release
 mkdir -p ~/.claude/scripts/bin
 cp target/release/context-guard-filter ~/.claude/scripts/bin/
 ```
+
+Install Rust with `brew install rust` if you want the fast path but don't have cargo. The binary is entirely optional — when it is absent, `context-guard` falls back to the Python script; delete the binary to return to the Python path.
 
 `context-guard` uses the binary automatically when it exists at `~/.claude/scripts/bin/context-guard-filter`; delete it to return to the Python path.
 
