@@ -27,6 +27,7 @@ SPILL_KEEP_SECONDS = 3 * 24 * 3600
 TRANSCRIPT_TAIL = 400
 TOP_RESULTS = 5
 FILTER = os.path.expanduser("~/.claude/scripts/hooks/context-guard-filter")
+FILTER_BIN = os.path.expanduser("~/.claude/scripts/bin/context-guard-filter")
 WAIT_TICKS = 100
 
 
@@ -84,7 +85,11 @@ def bash_wrapper(command, path):
         f"while [ ! -e {marker} ] && [ $__cg_i -lt {WAIT_TICKS} ]; do sleep 0.05; __cg_i=$((__cg_i + 1)); done; "
         f"rm -f {marker}; return $__cg_ec; }}"
     )
-    stream = f"{shlex.quote(sys.executable)} -I {shlex.quote(FILTER)} {spill} {marker}"
+    if os.path.isfile(FILTER_BIN) and os.access(FILTER_BIN, os.X_OK):
+        # Compiled filter: no interpreter startup in the Bash hot path.
+        stream = f"{shlex.quote(FILTER_BIN)} {spill} {marker}"
+    else:
+        stream = f"{shlex.quote(sys.executable)} -I {shlex.quote(FILTER)} {spill} {marker}"
     return f"__cg_f={spill}\nexec 8>&1 9>&2\n{wait}\ntrap __cg_wait EXIT\ntrap '__cg_wait; exit 143' TERM HUP INT\n{{\n{command}\n}} > >({stream}) 2>&1\n__cg_wait"
 
 

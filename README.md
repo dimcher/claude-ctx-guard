@@ -304,6 +304,18 @@ launchctl load ~/Library/LaunchAgents/com.claude.mlx-signal-collector.plist
 
 Test without writing: `~/.claude/scripts/hooks/mlx-signal-collector --dry-run`
 
+### Optional: compiled context-guard-filter (fast path)
+
+The Bash output filter runs on every Bash tool call, so interpreter startup (~30ms) is the dominant overhead. A behavior-identical Rust build removes it (~2ms). It is entirely optional — when the binary is absent, `context-guard` falls back to the Python script:
+
+```bash
+cd rust/context-guard-filter && cargo build --release
+mkdir -p ~/.claude/scripts/bin
+cp target/release/context-guard-filter ~/.claude/scripts/bin/
+```
+
+`context-guard` uses the binary automatically when it exists at `~/.claude/scripts/bin/context-guard-filter`; delete it to return to the Python path.
+
 ### Step 4 (Optional): Enable Smart Scoring Observation
 
 ```bash
