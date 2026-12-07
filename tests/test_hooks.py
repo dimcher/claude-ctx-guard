@@ -738,3 +738,41 @@ class TestIdleCompactBaseGuard(unittest.TestCase):
     def test_bad_min_gain_env_falls_back_to_default(self):
         with patch.dict(os.environ, {"IDLE_COMPACT_MIN_GAIN": "lots"}):
             self.assertEqual(self.mod.get_min_gain(), 40000)
+
+
+class TestIdleCompactLatencies(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        with patch.dict(os.environ, {"IDLE_COMPACT": "off"}):
+            cls.mod = load_hook("idle-compact")
+
+    def write_lines(self, entries):
+        path = os.path.join(tempfile.mkdtemp(), "t.jsonl")
+        with open(path, "w") as handle:
+            for entry in entries:
+                handle.write(json.dumps(entry) + "\n")
+        return path
+
+    def test_latencies_from_iso_timestamps_with_z(self):
+        path = self.write_lines([
+            {"type": "user", "timestamp": "2026-01-01T10:00:00.000Z"},
+            {"type": "assistant", "timestamp": "2026-01-01T10:00:12.500Z"},
+            {"type": "user", "timestamp": "2026-01-01T10:01:00.000Z"},
+            {"type": "assistant", "timestamp": "2026-01-01T10:01:30.000Z"},
+        ])
+        self.assertEqual(self.mod.extract_recent_latencies(path), [12.5, 30.0])
+
+    def test_latencies_from_offset_timestamps(self):
+        path = self.write_lines([
+            {"type": "user", "timestamp": "2026-01-01T10:00:00+00:00"},
+            {"type": "assistant", "timestamp": "2026-01-01T10:00:05+00:00"},
+        ])
+        self.assertEqual(self.mod.extract_recent_latencies(path), [5.0])
+
+    def test_bad_timestamps_are_ignored(self):
+        path = self.write_lines([
+            {"type": "user", "timestamp": "not a time"},
+            {"type": "assistant", "timestamp": 12},
+        ])
+        self.assertEqual(self.mod.extract_recent_latencies(path), [])

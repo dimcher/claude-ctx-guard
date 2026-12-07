@@ -8,6 +8,7 @@ it makes one attempt per idle period. Set IDLE_COMPACT=off to disable, IDLE_COMP
 threshold. Fails open on any error.
 """
 import contextlib
+import datetime
 import fcntl
 import json
 import os
@@ -350,6 +351,15 @@ def content_breakdown(path):
     }
 
 
+def parse_timestamp(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
 def extract_recent_latencies(path, n=10):
     """Extract turn durations from transcript timestamps. Returns list of seconds."""
     entries_with_ts = []
@@ -357,9 +367,9 @@ def extract_recent_latencies(path, n=10):
         entry = parse_entry(line)
         if entry is None:
             continue
-        ts = entry.get("timestamp")
+        ts = parse_timestamp(entry.get("timestamp"))
         etype = entry.get("type")
-        if ts and etype in ("user", "assistant"):
+        if ts is not None and etype in ("user", "assistant"):
             entries_with_ts.append((ts, etype))
         if len(entries_with_ts) >= n * 2:
             break
