@@ -295,7 +295,20 @@ Add to `~/.claude/settings.json`:
         "hooks": [
           {
             "type": "command",
-            "command": "/usr/bin/python3 ~/.claude/scripts/hooks/context-guard"
+            "command": "/usr/bin/python3 ~/.claude/scripts/hooks/context-guard",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 ~/.claude/scripts/hooks/context-guard",
+            "timeout": 15
           }
         ]
       }
@@ -305,7 +318,8 @@ Add to `~/.claude/settings.json`:
         "hooks": [
           {
             "type": "command",
-            "command": "/usr/bin/python3 ~/.claude/scripts/hooks/ctxwarn"
+            "command": "/usr/bin/python3 ~/.claude/scripts/hooks/ctxwarn",
+            "timeout": 15
           }
         ]
       }
@@ -316,7 +330,8 @@ Add to `~/.claude/settings.json`:
         "hooks": [
           {
             "type": "command",
-            "command": "/usr/bin/python3 ~/.claude/scripts/hooks/idle-compact"
+            "command": "/usr/bin/python3 ~/.claude/scripts/hooks/idle-compact",
+            "timeout": 15
           }
         ]
       }
