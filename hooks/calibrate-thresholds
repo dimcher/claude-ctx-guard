@@ -76,6 +76,22 @@ def calibrate(outcomes, previous_calibrated=None):
         weighted_compact_tokens = []
         weighted_noncompact_tokens = []
 
+        # Regret records (decision="regret") carry quality labels for past
+        # compacts: regret in [0,1], post-compact context re-accumulation.
+        # Median regret over recent compacts shifts the threshold: high regret
+        # means compacts fired too early, so the threshold moves up; low regret
+        # with sessions reaching the ceiling means it can move down.
+        regret_records = [
+            r["regret"] for r in records
+            if r.get("decision") == "regret"
+            and isinstance(r.get("regret"), (int, float))
+        ]
+        median_regret = None
+        if regret_records:
+            regret_records.sort()
+            mid = len(regret_records) // 2
+            median_regret = regret_records[mid]
+
         for r in records:
             w = decay_weight(r.get("ts", 0))
             tokens = r.get("tokens", 0)
@@ -122,6 +138,13 @@ def calibrate(outcomes, previous_calibrated=None):
         # Compact threshold: slightly below median (trigger before pain point)
         compact_threshold = max(30000, int(median_tokens * 0.85))
 
+        # Quality adjustment: regretful compacts pull the threshold UP (they
+        # fired too early and the context re-accumulated anyway); clean
+        # compacts leave it alone. Capped at 15% of the base threshold.
+        if median_regret is not None and median_regret > 0.6:
+            bump = int(compact_threshold * min(0.15, median_regret - 0.6))
+            compact_threshold += bump
+
         # Ceiling: p90 of all sessions + 20% headroom
         sorted_by_tokens = sorted(weighted_tokens, key=lambda x: x[0])
         p90_idx = int(len(sorted_by_tokens) * 0.9)
@@ -144,6 +167,7 @@ def calibrate(outcomes, previous_calibrated=None):
             "compact_threshold": compact_threshold,
             "ceiling": ceiling,
             "median_tokens": int(median_tokens),
+            "median_regret": median_regret,
             "session_count": len(records),
             "calibrated_at": time.time(),
         }

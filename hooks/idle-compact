@@ -581,7 +581,7 @@ def mlx_urgency_signal(mlx_data):
 
 def record_session_outcome(tokens, compacted, score=None, threshold=None,
                            ceiling=None, threshold_source=None, would_compact=None,
-                           decision=None, cwd=None):
+                           decision=None, regret=None, cwd=None):
     """Append a session outcome record for cross-session learning.
 
     Records the decision context (threshold/ceiling active at decision time,
@@ -612,6 +612,8 @@ def record_session_outcome(tokens, compacted, score=None, threshold=None,
             record["would_compact"] = would_compact
         if decision is not None:
             record["decision"] = decision
+        if regret is not None:
+            record["regret"] = regret
         with open(SESSION_OUTCOMES_PATH, "a") as f:
             f.write(json.dumps(record) + "\n")
     except Exception:
@@ -911,6 +913,76 @@ def queue_compact(payload, outcome_kwargs=None):
         log({"result": "queued", "tty": tty})
 
 
+REGRET_MIN_TURNS = 5
+
+
+def count_post_boundary_turns(path):
+    """Return (usage_turns_after_boundary, boundary_found)."""
+    turns = 0
+    boundary_found = False
+    for line in read_tail_lines(path):
+        entry = parse_entry(line)
+        if entry is None:
+            continue
+        if is_compact_marker(entry):
+            boundary_found = True
+            turns = 0
+            continue
+        if boundary_found and usage_total(entry) is not None:
+            turns += 1
+    return turns, boundary_found
+
+
+def measure_regret(path, session_id):
+    """Score the most recent compact's regret and append a quality record.
+
+    Regret proxy: post-boundary context re-accumulation, current tokens /
+    pre-compact tokens, capped to [0, 1]. Measured once per compact, after
+    REGRET_MIN_TURNS post-boundary usage turns, tracked per session in the
+    state file. Fails open.
+    """
+    try:
+        if not path:
+            return
+        turns, boundary_found = count_post_boundary_turns(path)
+        if not boundary_found or turns < REGRET_MIN_TURNS:
+            return
+        state = fresh_entries(load_state())
+        entry = state.get(session_id) or {}
+        if turns <= entry.get("regret_turns", 0):
+            return  # already measured at this depth
+        # pre-compact tokens from the most recent authoritative sent record
+        pre_tokens = None
+        try:
+            with open(SESSION_OUTCOMES_PATH) as f:
+                for line in f:
+                    try:
+                        r = json.loads(line)
+                    except ValueError:
+                        continue
+                    if (r.get("decision") == "sent"
+                            and isinstance(r.get("tokens"), (int, float))
+                            and r["tokens"] > 0):
+                        pre_tokens = r["tokens"]
+        except OSError:
+            return
+        if not pre_tokens:
+            return
+        current = context_tokens(path)
+        regret = min(1.0, max(0.0, current / pre_tokens))
+        record_session_outcome(current, compacted=True, would_compact=True,
+                               decision="regret", regret=round(regret, 3))
+        with locked():
+            st = fresh_entries(load_state())
+            st[session_id] = dict(st.get(session_id) or idle_entry("done", 0))
+            st[session_id]["regret_turns"] = turns
+            save_state(st)
+        log({"event": "regret", "regret": round(regret, 3),
+             "pre_tokens": pre_tokens, "post_tokens": current})
+    except Exception:
+        pass
+
+
 CALIBRATE_MIN_RECORDS = 5
 CALIBRATE_COOLDOWN_SECONDS = 86400  # at most once per day
 CALIBRATE_PATH = os.path.expanduser(
@@ -976,6 +1048,7 @@ def run(payload):
     tokens = context_tokens(path) if path else 0
     # Smart scoring is OBSERVATION ONLY unless SMART_COMPACT=on.
     # Set SMART_COMPACT=observe for signal collection only; =on to also update profiles.
+    measure_regret(path, payload.get("session_id"))
     score, breakdown = (None, None)
     smart_mode = os.environ.get("SMART_COMPACT", "")
     if smart_mode in ("observe", "on") and path:

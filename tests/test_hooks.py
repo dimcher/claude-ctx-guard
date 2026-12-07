@@ -432,6 +432,63 @@ class TestCalibrateLoopClosure(unittest.TestCase):
         self.assertGreater(cal['/r']['ceiling'], thr)
 
 
+class TestRegretWeighting(unittest.TestCase):
+    """Regretful compacts pull the calibrated threshold up."""
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, os.path.join(
+            os.path.dirname(os.path.dirname(os.path.realpath(__file__))), 'hooks'))
+        import importlib.util
+        import importlib.machinery
+        name = 'ccg_calibrate_test3'
+        spec = importlib.util.spec_from_loader(
+            name,
+            importlib.machinery.SourceFileLoader(name, os.path.join(
+                os.path.dirname(os.path.dirname(os.path.realpath(__file__))),
+                'hooks', 'calibrate-thresholds')))
+        cls.mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.mod)
+
+    def _base_recs(self, cwd):
+        now = time.time()
+        return [
+            {'ts': now, 'cwd': cwd, 'tokens': t, 'compacted': False,
+             'threshold': 40000}
+            for t in (45000, 50000, 55000, 60000, 65000)
+        ]
+
+    def test_high_regret_raises_threshold(self):
+        recs = self._base_recs('/r1')
+        recs += [
+            {'ts': time.time(), 'cwd': '/r1', 'tokens': 20000,
+             'compacted': True, 'decision': 'regret', 'regret': 0.9},
+            {'ts': time.time(), 'cwd': '/r1', 'tokens': 25000,
+             'compacted': True, 'decision': 'regret', 'regret': 0.8},
+        ]
+        base = self.mod.calibrate(self._base_recs('/r1'), previous_calibrated={})
+        with_regret = self.mod.calibrate(recs, previous_calibrated={})
+        self.assertGreater(
+            with_regret['/r1']['compact_threshold'],
+            base['/r1']['compact_threshold'])
+
+    def test_low_regret_leaves_threshold_alone(self):
+        recs = self._base_recs('/r2')
+        recs += [
+            {'ts': time.time(), 'cwd': '/r2', 'tokens': 20000,
+             'compacted': True, 'decision': 'regret', 'regret': 0.3},
+            {'ts': time.time(), 'cwd': '/r2', 'tokens': 25000,
+             'compacted': True, 'decision': 'regret', 'regret': 0.2},
+        ]
+        base = self.mod.calibrate(self._base_recs('/r2'), previous_calibrated={})
+        with_regret = self.mod.calibrate(recs, previous_calibrated={})
+        self.assertEqual(
+            with_regret['/r2']['compact_threshold'],
+            base['/r2']['compact_threshold'])
+        # even count of regret values: upper median of [0.2, 0.3] is 0.3
+        self.assertEqual(with_regret['/r2']['median_regret'], 0.3)
+
+
 class TestCalibrateIgnoresPending(unittest.TestCase):
     """calibrate-thresholds: compacted=None records enter no pool."""
 
