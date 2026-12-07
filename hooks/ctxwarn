@@ -13,6 +13,9 @@ import os
 import sys
 import time
 
+DEFAULT_THRESHOLD = int(os.environ.get('CTXWARN_TOKENS', '60000'))
+
+
 def get_threshold():
     """Resolve warning threshold via shared config (env > config.json > calibrated > default)."""
     try:
@@ -22,7 +25,7 @@ def get_threshold():
             return value
     except Exception:
         pass
-    return int(os.environ.get('CTXWARN_TOKENS', '60000'))
+    return DEFAULT_THRESHOLD
 
 
 THRESHOLD = get_threshold()
