@@ -465,7 +465,7 @@ class TestRegretWeighting(unittest.TestCase):
              'compacted': True, 'decision': 'regret', 'regret': 0.9},
             {'ts': time.time(), 'cwd': '/r1', 'tokens': 25000,
              'compacted': True, 'decision': 'regret', 'regret': 0.8},
-            {'ts': time.time(), 'cwd': '/r1', 'tokens': 22000,
+            {'ts': time.time(), 'cwd': '/r1', 'tokens': 30000,
              'compacted': True, 'decision': 'regret', 'regret': 0.85},
         ]
         base = self.mod.calibrate(self._base_recs('/r1'), previous_calibrated={})
@@ -481,7 +481,7 @@ class TestRegretWeighting(unittest.TestCase):
              'compacted': True, 'decision': 'regret', 'regret': 0.3},
             {'ts': time.time(), 'cwd': '/r2', 'tokens': 25000,
              'compacted': True, 'decision': 'regret', 'regret': 0.2},
-            {'ts': time.time(), 'cwd': '/r2', 'tokens': 22000,
+            {'ts': time.time(), 'cwd': '/r2', 'tokens': 30000,
              'compacted': True, 'decision': 'regret', 'regret': 0.3},
         ]
         base = self.mod.calibrate(self._base_recs('/r2'), previous_calibrated={})
@@ -489,7 +489,7 @@ class TestRegretWeighting(unittest.TestCase):
         self.assertEqual(
             with_regret['/r2']['compact_threshold'],
             base['/r2']['compact_threshold'])
-        # weighted median of [0.2, 0.3, 0.3] is 0.3
+        # odd count of regret values: median of [0.2, 0.3, 0.3] is 0.3
         self.assertEqual(with_regret['/r2']['median_regret'], 0.3)
 
 
