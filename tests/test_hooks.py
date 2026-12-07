@@ -9,6 +9,7 @@ Tests cover:
 """
 import fcntl
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -850,3 +851,29 @@ class TestContextGuardExecWord(unittest.TestCase):
 
     def test_bare_exec_is_skipped(self):
         self.assertTrue(self.mod.bash_should_skip({"command": "exec foo"}))
+
+
+class TestFilterPartialLineScan(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = load_hook("context-guard-filter")
+
+    def run_filter(self, payload):
+        out = io.BytesIO()
+        capped = self.mod.Capped(out)
+        capped.feed(payload)
+        capped.finish("spill.txt")
+        return out.getvalue().decode()
+
+    def payload_with_error_in_cut_line(self):
+        return b"h" * self.mod.HEAD + b"ok\n" * 2000 + b"fatal boom " + b"z" * self.mod.TAIL
+
+    def test_leftover_partial_line_is_scanned_at_finish(self):
+        shown = self.run_filter(self.payload_with_error_in_cut_line())
+        self.assertIn("error-looking lines", shown)
+        self.assertIn("fatal boom", shown)
+
+    def test_clean_partial_line_adds_no_hit(self):
+        payload = b"h" * self.mod.HEAD + b"ok\n" * 2000 + b"all fine " + b"z" * self.mod.TAIL
+        self.assertNotIn("error-looking lines", self.run_filter(payload))
