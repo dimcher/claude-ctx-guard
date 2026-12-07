@@ -101,6 +101,7 @@ class TestIdleCompactCacheRatio(unittest.TestCase):
         tmpdir = tempfile.mkdtemp()
         transcript = os.path.join(tmpdir, "transcript.jsonl")
         with open(transcript, "w") as f:
+            f.write(json.dumps({"message": {"usage": {"input_tokens": 5000}}}) + "\n")
             f.write(json.dumps({
                 "message": {
                     "usage": {
@@ -660,6 +661,7 @@ class TestIdleCompactEffectiveCeiling(unittest.TestCase):
         usage = {"input_tokens": input_tokens, "cache_read_input_tokens": cache_read,
                  "cache_creation_input_tokens": 0}
         with open(path, "w") as handle:
+            handle.write(json.dumps({"message": {"usage": {"input_tokens": 5000}}}) + "\n")
             handle.write(json.dumps({"message": {"usage": usage}}) + "\n")
         return path
 
@@ -679,3 +681,60 @@ class TestIdleCompactEffectiveCeiling(unittest.TestCase):
         path = self.write_transcript(180000, 5000)
         with patch.dict(os.environ, {"IDLE_COMPACT_TOKENS": "170000"}), patch.object(self.mod, "log"):
             self.assertTrue(self.mod.needs_compact({"transcript_path": path}))
+
+
+class TestIdleCompactBaseGuard(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        with patch.dict(os.environ, {"IDLE_COMPACT": "off"}):
+            cls.mod = load_hook("idle-compact")
+
+    def write_lines(self, entries):
+        path = os.path.join(tempfile.mkdtemp(), "t.jsonl")
+        with open(path, "w") as handle:
+            for entry in entries:
+                handle.write(json.dumps(entry) + "\n")
+        return path
+
+    def usage(self, tokens):
+        return {"type": "assistant", "message": {"usage": {"input_tokens": tokens}}}
+
+    def boundary(self):
+        return {"type": "system", "subtype": "compact_boundary"}
+
+    def test_base_is_first_usage_when_no_compact(self):
+        path = self.write_lines([self.usage(100000), self.usage(120000)])
+        self.assertEqual(self.mod.session_base_tokens(path), 100000)
+
+    def test_base_is_first_usage_after_last_boundary(self):
+        entries = [self.usage(50000), self.boundary(), self.usage(100000), self.boundary(),
+                   self.usage(110000), self.usage(150000)]
+        self.assertEqual(self.mod.session_base_tokens(self.write_lines(entries)), 110000)
+
+    def test_high_base_session_is_skipped_with_reason(self):
+        path = self.write_lines([self.boundary(), self.usage(100000), self.usage(125000)])
+        logged = []
+        with patch.dict(os.environ, {"IDLE_COMPACT_TOKENS": "60000"}), \
+                patch.object(self.mod, "log", logged.append):
+            self.assertFalse(self.mod.needs_compact({"transcript_path": path}))
+        self.assertEqual(logged[0]["result"], "skipped-low-gain")
+        self.assertEqual(logged[0]["base"], 100000)
+        self.assertEqual(logged[0]["gain"], 25000)
+
+    def test_enough_gain_compacts(self):
+        path = self.write_lines([self.boundary(), self.usage(100000), self.usage(150000)])
+        with patch.dict(os.environ, {"IDLE_COMPACT_TOKENS": "60000", "IDLE_COMPACT_CACHE_RATIO": "1.1"}), \
+                patch.object(self.mod, "log"):
+            self.assertTrue(self.mod.needs_compact({"transcript_path": path}))
+
+    def test_min_gain_env_overrides_default(self):
+        path = self.write_lines([self.boundary(), self.usage(100000), self.usage(125000)])
+        env = {"IDLE_COMPACT_TOKENS": "60000", "IDLE_COMPACT_MIN_GAIN": "20000",
+               "IDLE_COMPACT_CACHE_RATIO": "1.1"}
+        with patch.dict(os.environ, env), patch.object(self.mod, "log"):
+            self.assertTrue(self.mod.needs_compact({"transcript_path": path}))
+
+    def test_bad_min_gain_env_falls_back_to_default(self):
+        with patch.dict(os.environ, {"IDLE_COMPACT_MIN_GAIN": "lots"}):
+            self.assertEqual(self.mod.get_min_gain(), 40000)

@@ -64,6 +64,7 @@ def get_ceiling():
     return _inline_resolve("idle_compact_ceiling")
 
 CEILING_MARGIN_TOKENS = 20000
+DEFAULT_MIN_GAIN = 40000
 
 
 def effective_ceiling(threshold, ceiling):
@@ -176,6 +177,40 @@ def context_tokens(path):
         if total is not None:
             return total
     return 0
+
+
+def session_base_tokens(path):
+    """First usage after the last compact marker in the tail, or the first usage seen when there is none."""
+    base = None
+    for line in read_tail_lines(path):
+        entry = parse_entry(line)
+        if entry is None:
+            continue
+        if is_compact_marker(entry):
+            base = None
+            continue
+        total = usage_total(entry)
+        if base is None and total is not None:
+            base = total
+    return base or 0
+
+
+def get_min_gain():
+    """Minimum tokens a session must have grown past its base before idle compaction pays off. Env IDLE_COMPACT_MIN_GAIN, default 40000."""
+    try:
+        return int(os.environ.get("IDLE_COMPACT_MIN_GAIN", DEFAULT_MIN_GAIN))
+    except ValueError:
+        return DEFAULT_MIN_GAIN
+
+
+def gain_is_too_small(path, tokens):
+    base = session_base_tokens(path)
+    gain = tokens - base
+    min_gain = get_min_gain()
+    if gain >= min_gain:
+        return False
+    log({"result": "skipped-low-gain", "tokens": tokens, "base": base, "gain": gain, "min_gain": min_gain})
+    return True
 
 
 def latest_cache_ratio(path):
@@ -1058,6 +1093,8 @@ def needs_compact(payload):
     ceiling = effective_ceiling(threshold, get_ceiling())
     cache_skip = get_cache_ratio_skip()
     if tokens < threshold:
+        return False
+    if gain_is_too_small(path, tokens):
         return False
     if tokens >= ceiling:
         return True
