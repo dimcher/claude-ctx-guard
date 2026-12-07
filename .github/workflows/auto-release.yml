@@ -69,8 +69,12 @@ jobs:
           FEATS=$(echo "$SUBJECTS" | grep -Ec '^(feat|ci|build|refactor)(\(.+\))?!?:' || true)
           FIXES=$(echo "$SUBJECTS" | grep -Ec '^(fix|perf)(\(.+\))?!?:' || true)
           # feat!/fix!:/perf!:/scope!:/BREAKING CHANGE: footer -> major bump, any MAJOR.
-          BREAKING=$( (echo "$SUBJECTS" | grep -Ec '^(feat|fix|refactor|perf)(\(.*\))?!:' || true); \
-                      (git log --first-parent --format=%b "${LAST}..HEAD" | grep -Ec '^BREAKING CHANGE:' || true) )
+          # Two grep counts must be ADDED as integers; concatenating them
+          # (old: `$(a); $(b)`) produced a multiline string and made
+          # `[ "$BREAKING" -gt 0 ]` fail with 'integer expected'.
+          BREAKING_SUBJECTS=$(echo "$SUBJECTS" | grep -Ec '^(feat|fix|refactor|perf)(\(.*\))?!:' || true)
+          BREAKING_FOOTERS=$(git log --first-parent --format=%b "${LAST}..HEAD" | grep -Ec '^BREAKING CHANGE:' || true)
+          BREAKING=$(( 10#$BREAKING_SUBJECTS + 10#$BREAKING_FOOTERS ))
           if [ "$BREAKING" -gt 0 ]; then
             VERSION="$((MAJOR+1)).0.0"
           elif [ "$FEATS" -gt 0 ]; then
@@ -79,10 +83,16 @@ jobs:
             VERSION="$MAJOR.$(bump_minor)"
           elif [ "$FIXES" -gt 0 ]; then
             VERSION="$MAJOR.$MINOR.$((PATCH+1))"
+          elif [ -n "$(echo "$SUBJECTS" | tr -d '[:space:]')" ] && echo "$SUBJECTS" | grep -Evq '^(docs|test|chore|style)(\(.+\))?!?:|^Merge (pull request|branch)'; then
+            # Fallback: squash-merge titles that never got a conventional
+            # prefix (e.g. "Wire calibrated thresholds... (#8)") used to fall
+            # through to here and silently stall releases at the last tag.
+            # Give them a patch bump so the version always moves.
+            VERSION="$MAJOR.$MINOR.$((PATCH+1))"
           else
-            # chore/docs/ci-only: no release.
+            # docs/test/chore-only: no release.
             echo "version=" >> "$GITHUB_OUTPUT"
-            echo "No feat/fix commits since $LAST — skipping release."
+            echo "No releasable commits since $LAST — skipping release."
             exit 0
           fi
 
