@@ -646,3 +646,36 @@ class TestIdleCompactWorkerArgs(unittest.TestCase):
     def test_bad_outcome_json_becomes_none(self):
         self.assertIsNone(self.mod.parse_outcome_kwargs("{not json"))
         self.assertIsNone(self.mod.parse_outcome_kwargs("[1]"))
+
+
+class TestIdleCompactEffectiveCeiling(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        with patch.dict(os.environ, {"IDLE_COMPACT": "off"}):
+            cls.mod = load_hook("idle-compact")
+
+    def write_transcript(self, input_tokens, cache_read):
+        path = os.path.join(tempfile.mkdtemp(), "t.jsonl")
+        usage = {"input_tokens": input_tokens, "cache_read_input_tokens": cache_read,
+                 "cache_creation_input_tokens": 0}
+        with open(path, "w") as handle:
+            handle.write(json.dumps({"message": {"usage": usage}}) + "\n")
+        return path
+
+    def test_ceiling_is_lifted_above_threshold(self):
+        self.assertEqual(self.mod.effective_ceiling(170000, 120000), 190000)
+
+    def test_ceiling_unchanged_when_already_above(self):
+        self.assertEqual(self.mod.effective_ceiling(60000, 120000), 120000)
+
+    def test_cache_rule_applies_when_threshold_is_above_default_ceiling(self):
+        path = self.write_transcript(10000, 175000)
+        env = {"IDLE_COMPACT_TOKENS": "170000"}
+        with patch.dict(os.environ, env), patch.object(self.mod, "log"):
+            self.assertFalse(self.mod.needs_compact({"transcript_path": path}))
+
+    def test_low_cache_between_threshold_and_lifted_ceiling_compacts(self):
+        path = self.write_transcript(180000, 5000)
+        with patch.dict(os.environ, {"IDLE_COMPACT_TOKENS": "170000"}), patch.object(self.mod, "log"):
+            self.assertTrue(self.mod.needs_compact({"transcript_path": path}))

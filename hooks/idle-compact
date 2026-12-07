@@ -63,6 +63,14 @@ def get_ceiling():
         return val
     return _inline_resolve("idle_compact_ceiling")
 
+CEILING_MARGIN_TOKENS = 20000
+
+
+def effective_ceiling(threshold, ceiling):
+    """Ceiling never sits below threshold plus a margin, so the cache rule stays reachable."""
+    return max(ceiling, threshold + CEILING_MARGIN_TOKENS)
+
+
 def get_ceiling_with_source():
     if _HAS_SHARED_MODULE:
         return _cfg_resolve("idle_compact_ceiling")
@@ -1047,7 +1055,7 @@ def needs_compact(payload):
         return False
     tokens = context_tokens(path)
     threshold = get_threshold()
-    ceiling = get_ceiling()
+    ceiling = effective_ceiling(threshold, get_ceiling())
     cache_skip = get_cache_ratio_skip()
     if tokens < threshold:
         return False
@@ -1074,6 +1082,7 @@ def run(payload):
         score, breakdown = collect_and_log_signals(path, tokens)
     threshold, threshold_source = _resolve_threshold_with_source()
     ceiling, _ceiling_source = _resolve_ceiling_with_source()
+    ceiling = effective_ceiling(threshold, ceiling)
     outcome_kwargs = {
         "threshold": threshold,
         "ceiling": ceiling,
