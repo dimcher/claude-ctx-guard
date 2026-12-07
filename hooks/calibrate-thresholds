@@ -95,7 +95,9 @@ def calibrate(outcomes, previous_calibrated=None):
         # Gate: at least MIN_REGRET_SAMPLES records; decay-weighted median so
         # stale regret from weeks ago has less say.
         if len(regret_records) >= MIN_REGRET_SAMPLES:
-            regret_records.sort()
+            # sort by regret value, not by (weight, regret) tuple which
+            # would order by weight first
+            regret_records.sort(key=lambda item: item[1])
             total_w = sum(w for w, _ in regret_records)
             cum = 0.0
             median_regret = regret_records[-1][1]
@@ -108,19 +110,6 @@ def calibrate(outcomes, previous_calibrated=None):
         for r in records:
             if r.get("decision") == "regret":
                 continue
-            w = decay_weight(r.get("ts", 0))
-            tokens = r.get("tokens", 0)
-            weighted_tokens.append((tokens, w))
-            # Label integrity: compacted=True/False are authoritative labels
-            # (worker-appended or skipped decision). compacted=None means the
-            # decision-time record is still pending a worker result - it is
-            # not evidence either way and must not enter either pool.
-            if r.get("compacted") is True:
-                weighted_compact_tokens.append((tokens, w))
-            elif r.get("compacted") is False:
-                weighted_noncompact_tokens.append((tokens, w))
-
-        for r in records:
             w = decay_weight(r.get("ts", 0))
             tokens = r.get("tokens", 0)
             weighted_tokens.append((tokens, w))
