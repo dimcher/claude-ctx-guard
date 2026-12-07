@@ -57,8 +57,10 @@ def load_calibrated():
         return {}
 
 
-def calibrate(outcomes):
+def calibrate(outcomes, previous_calibrated=None):
     """Compute per-project optimal thresholds from outcomes."""
+    if previous_calibrated is None:
+        previous_calibrated = load_calibrated()
     by_project = defaultdict(list)
     for record in outcomes:
         cwd = record.get("cwd", "unknown")
@@ -117,23 +119,22 @@ def calibrate(outcomes):
         sorted_by_tokens = sorted(weighted_tokens, key=lambda x: x[0])
         p90_idx = int(len(sorted_by_tokens) * 0.9)
         p90_tokens = sorted_by_tokens[min(p90_idx, len(sorted_by_tokens) - 1)][0]
-        ceiling = max(compact_threshold * 2, int(p90_tokens * 1.2))
-        ceiling = max(ceiling, int(compact_threshold * 1.25))
-        # Invariant: threshold must stay below ceiling (mirrors cross_validate)
-        ceiling = max(ceiling, int(compact_threshold * 1.25))
+        # Invariant: threshold must stay comfortably below ceiling
+        # (mirrors cross_validate()'s rule for config.json)
+        ceiling = max(compact_threshold * 2, int(p90_tokens * 1.2),
+                      int(compact_threshold * 1.25))
 
         # Damping: apply large moves gradually to avoid oscillation
-        prev = load_calibrated().get(project)
-        applied = compact_threshold
+        # (low threshold -> more compacts -> lower median -> lower threshold)
+        prev = previous_calibrated.get(project)
         if prev and prev.get("compact_threshold"):
             old = prev["compact_threshold"]
-            delta = compact_threshold - old
-            if abs(delta) > old * 0.25:
-                applied = int(old + delta * 0.5)
+            if old > 0 and abs(compact_threshold - old) / old > 0.25:
+                compact_threshold = max(30000, int(old + 0.5 * (compact_threshold - old)))
+                ceiling = max(ceiling, int(compact_threshold * 1.25))
 
         calibrated[project] = {
-            "compact_threshold": applied,
-            "raw_compact_threshold": compact_threshold,
+            "compact_threshold": compact_threshold,
             "ceiling": ceiling,
             "median_tokens": int(median_tokens),
             "session_count": len(records),
