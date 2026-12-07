@@ -544,3 +544,62 @@ class TestCalibrateIgnoresPending(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestRegretPoolExclusion(unittest.TestCase):
+    """Regret records are quality labels, never token-pool samples."""
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, os.path.join(
+            os.path.dirname(os.path.dirname(os.path.realpath(__file__))), 'hooks'))
+        import importlib.util
+        import importlib.machinery
+        name = 'ccg_calibrate_test4'
+        spec = importlib.util.spec_from_loader(
+            name,
+            importlib.machinery.SourceFileLoader(name, os.path.join(
+                os.path.dirname(os.path.dirname(os.path.realpath(__file__))),
+                'hooks', 'calibrate-thresholds')))
+        cls.mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.mod)
+
+    def test_regret_records_excluded_from_ceiling_pool(self):
+        now = time.time()
+        recs = [
+            {'ts': now, 'cwd': '/c', 'tokens': t, 'compacted': False,
+             'threshold': 40000}
+            for t in (45000, 50000, 55000, 60000, 65000)
+        ]
+        # small post-compact regret records would drag the p90 ceiling down
+        # if they leaked into the token pools
+        recs += [
+            {'ts': now, 'cwd': '/c', 'tokens': 8000, 'compacted': True,
+             'decision': 'regret', 'regret': 0.4},
+            {'ts': now, 'cwd': '/c', 'tokens': 9000, 'compacted': True,
+             'decision': 'regret', 'regret': 0.5},
+            {'ts': now, 'cwd': '/c', 'tokens': 7000, 'compacted': True,
+             'decision': 'regret', 'regret': 0.4},
+        ]
+        base = self.mod.calibrate(recs[:5], previous_calibrated={})
+        with_regret = self.mod.calibrate(recs, previous_calibrated={})
+        self.assertEqual(
+            with_regret['/c']['ceiling'], base['/c']['ceiling'])
+        self.assertIsNone(base['/c']['median_regret'])
+        self.assertIsNotNone(with_regret['/c']['median_regret'])
+
+    def test_single_regret_sample_does_not_bump(self):
+        now = time.time()
+        recs = [
+            {'ts': now, 'cwd': '/d', 'tokens': t, 'compacted': False,
+             'threshold': 40000}
+            for t in (45000, 50000, 55000, 60000, 65000)
+        ]
+        recs.append({'ts': now, 'cwd': '/d', 'tokens': 20000,
+                     'compacted': True, 'decision': 'regret', 'regret': 0.95})
+        base = self.mod.calibrate(recs[:5], previous_calibrated={})
+        with_regret = self.mod.calibrate(recs, previous_calibrated={})
+        self.assertEqual(
+            with_regret['/d']['compact_threshold'],
+            base['/d']['compact_threshold'])
+        self.assertIsNone(with_regret['/d']['median_regret'])

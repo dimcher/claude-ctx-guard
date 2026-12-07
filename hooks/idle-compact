@@ -581,7 +581,7 @@ def mlx_urgency_signal(mlx_data):
 
 def record_session_outcome(tokens, compacted, score=None, threshold=None,
                            ceiling=None, threshold_source=None, would_compact=None,
-                           decision=None, regret=None, cwd=None):
+                           decision=None, regret=None, cwd=None, session_id=None):
     """Append a session outcome record for cross-session learning.
 
     Records the decision context (threshold/ceiling active at decision time,
@@ -614,6 +614,8 @@ def record_session_outcome(tokens, compacted, score=None, threshold=None,
             record["decision"] = decision
         if regret is not None:
             record["regret"] = regret
+        if session_id is not None:
+            record["session_id"] = session_id
         with open(SESSION_OUTCOMES_PATH, "a") as f:
             f.write(json.dumps(record) + "\n")
     except Exception:
@@ -874,16 +876,22 @@ def _record_worker_outcome(path, outcome_kwargs, compacted, decision):
     """
     if outcome_kwargs is None:
         return
-    try:
-        tokens = context_tokens(path) if path else 0
-    except Exception:
-        tokens = 0
+    # Use the decision-time tokens: the compact lands in the transcript
+    # asynchronously, so re-reading after send_compact() may already see the
+    # post-compact summary. The decision-time value is the true pre-compact size.
+    tokens = outcome_kwargs.get("tokens")
+    if not isinstance(tokens, (int, float)) or tokens <= 0:
+        try:
+            tokens = context_tokens(path) if path else 0
+        except Exception:
+            tokens = 0
     record_session_outcome(tokens, compacted=compacted, would_compact=True,
                            decision=decision,
                            threshold=outcome_kwargs.get("threshold"),
                            ceiling=outcome_kwargs.get("ceiling"),
                            threshold_source=outcome_kwargs.get("threshold_source"),
-                           cwd=outcome_kwargs.get("cwd"))
+                           cwd=outcome_kwargs.get("cwd"),
+                           session_id=outcome_kwargs.get("session_id"))
 
 
 def spawn_worker(session_id, path, mtime, tty, outcome_kwargs=None):
@@ -951,7 +959,8 @@ def measure_regret(path, session_id):
         entry = state.get(session_id) or {}
         if turns <= entry.get("regret_turns", 0):
             return  # already measured at this depth
-        # pre-compact tokens from the most recent authoritative sent record
+        # pre-compact tokens from THIS session's records only - a concurrent
+        # session's compact must never become this session's baseline.
         pre_tokens = None
         try:
             with open(SESSION_OUTCOMES_PATH) as f:
@@ -962,16 +971,23 @@ def measure_regret(path, session_id):
                         continue
                     if (r.get("decision") == "sent"
                             and isinstance(r.get("tokens"), (int, float))
-                            and r["tokens"] > 0):
+                            and r["tokens"] > 0
+                            and session_id
+                            and r.get("session_id") == session_id):
                         pre_tokens = r["tokens"]
         except OSError:
             return
         if not pre_tokens:
             return
         current = context_tokens(path)
-        regret = min(1.0, max(0.0, current / pre_tokens))
+        # Turn normalization: regret is measured at a fixed turn window so a
+        # merely long session does not trend to 1.0 regardless of quality.
+        window = max(turns, REGRET_MIN_TURNS)
+        regret = min(1.0, max(0.0,
+                     (current / pre_tokens) * (REGRET_MIN_TURNS / window)))
         record_session_outcome(current, compacted=True, would_compact=True,
-                               decision="regret", regret=round(regret, 3))
+                               decision="regret", regret=round(regret, 3),
+                               session_id=session_id)
         with locked():
             st = fresh_entries(load_state())
             st[session_id] = dict(st.get(session_id) or idle_entry("done", 0))
@@ -1060,6 +1076,8 @@ def run(payload):
         "ceiling": ceiling,
         "threshold_source": threshold_source,
         "cwd": payload.get("cwd"),
+        "session_id": payload.get("session_id"),
+        "tokens": tokens,
     }
     if needs_compact(payload):
         log_extra = {"score": score, "breakdown": breakdown, "would_compact": True} if score is not None else {}
