@@ -145,3 +145,36 @@ class TestMergeShapes(unittest.TestCase):
         settings = merged({"hooks": {"UserPromptSubmit": [{"hooks": [old]}]}})
         commands = [h["command"] for e in settings["hooks"]["UserPromptSubmit"] for h in e["hooks"]]
         self.assertEqual(commands, ["/usr/bin/python3 /h/ctxwarn"])
+
+
+def uninstall_function():
+    text = INSTALL_SH.read_text()
+    return re.search(r"^do_uninstall\(\) \{.*?^\}", text, re.S | re.M).group(0)
+
+
+class TestUninstallSettings(unittest.TestCase):
+
+    def run_uninstall_removal(self, settings):
+        home = tempfile.mkdtemp()
+        settings_path = Path(home) / "settings.json"
+        settings_path.write_text(json.dumps(settings))
+        removal = re.search(r'python3 "\$HOOKS_DIR/ctx_guard_settings.py" --remove "\$SETTINGS_FILE"',
+                            uninstall_function()).group(0)
+        subprocess.run(["bash", "-c", f'HOOKS_DIR="{HOOKS_DIR}"; SETTINGS_FILE="{settings_path}"; {removal}'],
+                       check=True, capture_output=True, env={**os.environ, "HOME": home})
+        return json.loads(settings_path.read_text())
+
+    def test_unrelated_hook_with_marker_in_path_survives_uninstall(self):
+        other = {"type": "command", "command": "/opt/context-guard-tools/audit.sh"}
+        ours = {"type": "command", "command": "/usr/bin/python3 /h/context-guard"}
+        result = self.run_uninstall_removal({"hooks": {"PreToolUse": [{"hooks": [other, ours]}]}})
+        self.assertEqual(result["hooks"]["PreToolUse"], [{"hooks": [other]}])
+
+    def test_our_hooks_and_empty_events_are_removed(self):
+        ours = {"type": "command", "command": "/usr/bin/python3 /h/idle-compact"}
+        result = self.run_uninstall_removal({"hooks": {"Notification": [{"hooks": [ours]}]}})
+        self.assertEqual(result["hooks"], {})
+
+    def test_odd_shapes_survive_uninstall(self):
+        result = self.run_uninstall_removal({"hooks": {"Stop": "x"}})
+        self.assertEqual(result["hooks"], {"Stop": "x"})

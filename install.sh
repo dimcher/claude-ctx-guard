@@ -154,32 +154,10 @@ do_uninstall() {
 
     # Remove settings.json hook entries (merge-aware removal)
     if [ -f "$SETTINGS_FILE" ]; then
-        python3 - "$SETTINGS_FILE" <<'PYEOF'
-import json, sys
-path = sys.argv[1]
-with open(path) as f:
-    settings = json.load(f)
-hooks = settings.get("hooks", {})
-our_commands = {"idle-compact", "context-guard", "ctxwarn"}
-for event_name in list(hooks.keys()):
-    entries = hooks[event_name]
-    filtered = []
-    for entry in entries:
-        hook_list = entry.get("hooks", [])
-        kept_hooks = [h for h in hook_list if not any(c in h.get("command", "") for c in our_commands)]
-        if kept_hooks:
-            entry["hooks"] = kept_hooks
-            filtered.append(entry)
-    if filtered:
-        hooks[event_name] = filtered
-    else:
-        del hooks[event_name]
-settings["hooks"] = hooks
-with open(path, "w") as f:
-    json.dump(settings, f, indent=2)
-PYEOF
+        python3 "$HOOKS_DIR/ctx_guard_settings.py" --remove "$SETTINGS_FILE"
         ok "Removed hook entries from settings.json"
     fi
+    rm -f "$HOOKS_DIR/ctx_guard_settings.py"
 
     # Remove state directory
     if [ -d "$STATE_DIR" ]; then

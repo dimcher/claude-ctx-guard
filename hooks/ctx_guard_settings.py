@@ -1,6 +1,7 @@
 """Merges the claude-ctx-guard hook entries into a Claude Code settings.json.
 
 Usage: ctx_guard_settings.py <settings.json> <hooks-dir> <python>
+       ctx_guard_settings.py --remove <settings.json>
 Entries that already point at our hooks are replaced, so running it again changes nothing.
 """
 import json
@@ -83,6 +84,26 @@ def merge_hooks(settings, hooks_dir, python):
     return settings
 
 
+def remove_event(hooks, event):
+    entries = hooks[event]
+    if not isinstance(entries, list):
+        return
+    kept = without_our_hooks(entries)
+    if kept:
+        hooks[event] = kept
+    else:
+        del hooks[event]
+
+
+def remove_hooks(settings):
+    hooks = settings.get("hooks")
+    if not isinstance(hooks, dict):
+        return settings
+    for event in list(hooks):
+        remove_event(hooks, event)
+    return settings
+
+
 def write_settings(path, settings):
     with open(path, "w") as handle:
         json.dump(settings, handle, indent=2)
@@ -90,6 +111,9 @@ def write_settings(path, settings):
 
 
 def main(argv):
+    if argv[1] == "--remove":
+        write_settings(argv[2], remove_hooks(load_settings(argv[2])))
+        return
     path, hooks_dir, python = argv[1:4]
     write_settings(path, merge_hooks(load_settings(path), hooks_dir, python))
 
