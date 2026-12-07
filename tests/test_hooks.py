@@ -367,3 +367,66 @@ class TestCalibratedThresholdTier(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestCalibrateLoopClosure(unittest.TestCase):
+    """calibrate-thresholds: non-compacted pool, ceiling invariant, damping."""
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, os.path.join(
+            os.path.dirname(os.path.dirname(os.path.realpath(__file__))), 'hooks'))
+        import importlib.util
+        import importlib.machinery
+        name = 'ccg_calibrate_test'
+        spec = importlib.util.spec_from_loader(
+            name,
+            importlib.machinery.SourceFileLoader(name, os.path.join(
+                os.path.dirname(os.path.dirname(os.path.realpath(__file__))),
+                'hooks', 'calibrate-thresholds')))
+        cls.mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.mod)
+
+    def test_uses_noncompact_pool_and_envelope(self):
+        now = time.time()
+        recs = [
+            {'ts': now, 'cwd': '/p', 'tokens': 50000, 'compacted': False,
+             'threshold': 40000},
+            {'ts': now, 'cwd': '/p', 'tokens': 55000, 'compacted': False,
+             'threshold': 40000},
+            {'ts': now, 'cwd': '/p', 'tokens': 60000, 'compacted': False,
+             'threshold': 40000},
+            {'ts': now, 'cwd': '/p', 'tokens': 90000, 'compacted': False,
+             'threshold': 40000},
+            {'ts': now, 'cwd': '/p', 'tokens': 100000, 'compacted': False,
+             'threshold': 40000},
+        ]
+        cal = self.mod.calibrate(recs, previous_calibrated={})
+        proj = cal['/p']
+        # non-compacted at-threshold median is 60000 -> threshold 51000
+        self.assertEqual(proj['compact_threshold'], 51000)
+        # envelope: ceiling >= threshold * 2 and >= threshold * 1.25
+        self.assertGreaterEqual(proj['ceiling'], proj['compact_threshold'] * 2)
+
+    def test_falls_back_to_all_sessions_without_threshold_field(self):
+        now = time.time()
+        recs = [
+            {'ts': now, 'cwd': '/q', 'tokens': t, 'compacted': False}
+            for t in (20000, 25000, 30000, 35000, 40000)
+        ]
+        cal = self.mod.calibrate(recs, previous_calibrated={})
+        self.assertIn('/q', cal)
+
+    def test_damping_limits_big_jump(self):
+        now = time.time()
+        recs = [
+            {'ts': now, 'cwd': '/r', 'tokens': t, 'compacted': False,
+             'threshold': 40000}
+            for t in (50000, 55000, 60000, 90000, 100000)
+        ]
+        prev = {'/r': {'compact_threshold': 40000, 'ceiling': 80000}}
+        cal = self.mod.calibrate(recs, previous_calibrated=prev)
+        thr = cal['/r']['compact_threshold']
+        # raw 51000 is a >25% jump from 40000 -> damped to 40000 + 0.5*11000
+        self.assertEqual(thr, 45500)
+        self.assertGreater(cal['/r']['ceiling'], thr)
