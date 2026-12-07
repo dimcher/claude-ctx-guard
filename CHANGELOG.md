@@ -2,6 +2,17 @@
 
 All notable changes to claude-ctx-guard are documented here.
 
+## [Unreleased]
+
+### Calibration Loop (self-tuning thresholds)
+- Session outcomes recorded at every idle-compact decision point, carrying decision context (`threshold`, `ceiling`, `threshold_source`, `would_compact`, `cwd`)
+- `calibrate-thresholds` runs automatically in the background when 5+ new outcomes accumulate (at most once per day)
+- Threshold median computed over non-compacted at-threshold sessions (rightly-skipped), with fallthrough when decision-time threshold is absent
+- Ceiling invariant: always ≥ max(threshold × 2, threshold × 1.25), mirroring `cross_validate()`
+- Damping: threshold jumps >25% applied at 50% of the delta to prevent oscillation
+- `calibrated_thresholds.json` wired into config resolution as a per-project tier: env > config.json > calibrated[cwd] > default, clamped to validation bounds
+- `ctxwarn` resolves its threshold through the shared config path so warner and compactor agree
+
 ## [v0.2.0] — 2026-12-05
 
 ### Install & Distribution
