@@ -20,7 +20,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from tests.isolated_home import IsolatedHome
+sys.path.insert(0, str(Path(__file__).parent))
+
+from isolated_home import IsolatedHome  # noqa: E402
 
 HOOKS_DIR = Path(__file__).parent.parent / "hooks"
 ISOLATED_HOME = IsolatedHome()

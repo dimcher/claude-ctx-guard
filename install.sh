@@ -222,6 +222,8 @@ install_hooks() {
     # Shared config module (not executable, required by hooks and CLI)
     cp "$CLONE_DIR/hooks/ctx_guard_config.py" "$HOOKS_DIR/"
     chmod 644 "$HOOKS_DIR/ctx_guard_config.py"
+    cp "$CLONE_DIR/hooks/ctx_guard_settings.py" "$HOOKS_DIR/"
+    chmod 644 "$HOOKS_DIR/ctx_guard_settings.py"
 
     # CLI config tool
     cp "$CLONE_DIR/hooks/claude-ctx-guard-config" "$HOOKS_DIR/"
@@ -284,61 +286,8 @@ merge_settings() {
         ok "Backed up existing settings.json"
     fi
 
-    python3 - "$SETTINGS_FILE" "$HOOKS_DIR" <<'PYEOF'
-import json, sys, os
-
-settings_path = sys.argv[1]
-hooks_dir = sys.argv[2]
-
-# Load or create settings
-try:
-    with open(settings_path) as f:
-        settings = json.load(f)
-except (OSError, ValueError):
-    settings = {}
-
-if not isinstance(settings, dict):
-    settings = {}
-
-hooks = settings.setdefault("hooks", {})
-
-# Define our hook entries
-our_hooks = {
-    "PreToolUse": [{
-        "matcher": "Bash|Read",
-        "hooks": [{"type": "command", "command": f"/usr/bin/python3 {hooks_dir}/context-guard"}]
-    }],
-    "UserPromptSubmit": [{
-        "hooks": [{"type": "command", "command": f"/usr/bin/python3 {hooks_dir}/ctxwarn"}]
-    }],
-    "Notification": [{
-        "matcher": "idle_prompt",
-        "hooks": [{"type": "command", "command": f"/usr/bin/python3 {hooks_dir}/idle-compact"}]
-    }]
-}
-
-our_command_markers = {"context-guard", "ctxwarn", "idle-compact"}
-
-for event_name, new_entries in our_hooks.items():
-    existing = hooks.get(event_name, [])
-    # Remove any existing entries that reference our commands
-    filtered = []
-    for entry in existing:
-        hook_list = entry.get("hooks", [])
-        kept = [h for h in hook_list if not any(m in h.get("command", "") for m in our_command_markers)]
-        if kept:
-            entry["hooks"] = kept
-            filtered.append(entry)
-    # Add our entries
-    filtered.extend(new_entries)
-    hooks[event_name] = filtered
-
-settings["hooks"] = hooks
-
-with open(settings_path, "w") as f:
-    json.dump(settings, f, indent=2)
-    f.write("\n")
-PYEOF
+    mkdir -p "$(dirname "$SETTINGS_FILE")"
+    python3 "$HOOKS_DIR/ctx_guard_settings.py" "$SETTINGS_FILE" "$HOOKS_DIR" /usr/bin/python3
     ok "settings.json updated (backup saved)"
 }
 
