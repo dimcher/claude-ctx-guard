@@ -240,6 +240,31 @@ install_hooks() {
     fi
 }
 
+# ─── Optional compiled Rust filter ────────────────────────────────────
+
+install_rust_filter() {
+    # Optional fast path: context-guard uses ~/.claude/scripts/bin/context-guard-filter
+    # if present, else falls back to the Python filter. Skip silently without cargo.
+    if [ ! -f "$CLONE_DIR/rust/context-guard-filter/Cargo.toml" ]; then
+        info "No Rust filter source in this checkout — skipping"
+        return 0
+    fi
+    if ! command -v cargo >/dev/null 2>&1; then
+        warn "cargo not found — skipping compiled Rust filter (Python fallback stays active). Install with: brew install rust"
+        return 0
+    fi
+    info "Building compiled Rust context-guard-filter..."
+    (cd "$CLONE_DIR/rust/context-guard-filter" && cargo build --release --quiet) || {
+        warn "Rust build failed — continuing with Python filter fallback"
+        return 0
+    }
+    mkdir -p "$HOME/.claude/scripts/bin"
+    cp "$CLONE_DIR/rust/context-guard-filter/target/release/context-guard-filter" \
+       "$HOME/.claude/scripts/bin/context-guard-filter"
+    chmod 755 "$HOME/.claude/scripts/bin/context-guard-filter"
+    ok "Compiled Rust filter installed to $HOME/.claude/scripts/bin/context-guard-filter"
+}
+
 # ─── Create state directories ────────────────────────────────────────
 
 create_dirs() {
@@ -511,6 +536,7 @@ main() {
 
     clone_repo
     install_hooks
+    install_rust_filter
     create_dirs
     merge_settings
     install_launchd
