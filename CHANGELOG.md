@@ -14,6 +14,10 @@ All notable changes to claude-ctx-guard are documented here.
 - context-guard: `exec` is matched only in command position, so `docker exec` and `kubectl exec` are wrapped again
 - context-guard-filter (Python and Rust): the leftover partial line of the hidden middle is scanned for error-looking lines at finish
 - health-dashboard: `rapid_recompact` counts only sent compacts, per session
+- idle-compact: the low-gain skip is not applied when the transcript tail cut off the session start (base unknown) or when tokens are at or above the ceiling
+- context-guard: `exec` is also matched after env assignments such as `FOO=1 exec cmd`
+- settings merge leaves odd settings.json shapes untouched and matches our hooks by the script name (basename of the command's last token), so unrelated hooks with `context-guard` in their path are kept
+- `install.sh --uninstall` uses the same matching, so unrelated hooks survive uninstall
 - tests run with a temp `HOME` and without hook env vars, so they no longer touch the live state directory
 
 ### Install & Distribution
