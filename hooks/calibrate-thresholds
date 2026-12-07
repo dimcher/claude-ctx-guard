@@ -122,19 +122,6 @@ def calibrate(outcomes, previous_calibrated=None):
             elif r.get("compacted") is False:
                 weighted_noncompact_tokens.append((tokens, w))
 
-        for r in records:
-            w = decay_weight(r.get("ts", 0))
-            tokens = r.get("tokens", 0)
-            weighted_tokens.append((tokens, w))
-            # Label integrity: compacted=True/False are authoritative labels
-            # (worker-appended or skipped decision). compacted=None means the
-            # decision-time record is still pending a worker result - it is
-            # not evidence either way and must not enter either pool.
-            if r.get("compacted") is True:
-                weighted_compact_tokens.append((tokens, w))
-            elif r.get("compacted") is False:
-                weighted_noncompact_tokens.append((tokens, w))
-
         if not weighted_tokens:
             continue
 
