@@ -17,23 +17,25 @@ FOOTERS=$(cat "$3")
 
 V=${LAST#v}
 MAJOR=${V%%.*}
+# Two-segment tags (v0.6, v1.2) are the LEGACY short-minor form: the minor
+# means thousandths (v0.6 == v0.600). Three-segment tags use their minor
+# as-is (v0.001 feat -> 0.002 per the zero-padding rule; v1.2.3 stays 1.x.y).
+SCALED=0
 case "$V" in
   *.*.*) MINOR=${V#*.}; MINOR=${MINOR%%.*}; PATCH=${V##*.} ;;
-  *.*)   MINOR=${V#*.}; PATCH=0 ;;
-  *)     MINOR=0; PATCH=0 ;;
+  *.*)   MINOR=${V#*.}; PATCH=0; SCALED=1 ;;
+  *)     MINOR=0; PATCH=0; SCALED=1 ;;
 esac
-# Always emit a 3-digit padded minor (v0.6 -> v0.600). Legacy short minors
-# (v0.6, v0.5) mean thousandths, and the scaling itself IS the bump:
-# subtract 1 so the bump_minor() +1 lands on the scaled value; already-
-# padded minors (>= 100) pass through unchanged.
+# Always emit a 3-digit padded minor (v0.6 -> v0.600). Scale only UNPADDED
+# legacy minors (v0.6, v1.2): a minor with a leading zero (v0.001) is already
+# in padded form and bumps as written (v0.001 feat -> 0.002). The scaling
+# itself IS the bump on a minor bump; a patch bump must land on the scaled
+# value (v0.4 -> 0.400.1, not 0.399.1).
 MINOR_DIGITS=3
-SCALED=0
-if (( 10#${MINOR} < 100 )); then
-  # Legacy short minors (v0.6) mean thousandths and the scaling itself IS
-  # the bump on a minor bump; a patch bump must land on the scaled value
-  # (v0.4 -> 0.400.1, not 0.399.1).
-  SCALED=1
+if [ "$SCALED" = 1 ] && [[ ! "$MINOR" =~ ^0 ]] && (( 10#${MINOR} < 100 )); then
   MINOR=$(( 10#${MINOR} * 100 - 1 ))
+else
+  SCALED=0
 fi
 bump_minor() { printf '%0*d' "$MINOR_DIGITS" "$(( 10#${MINOR} + 1 ))"; }
 # MINOR for the patch-bump path: unscaled (already padded) or scaled+1.

@@ -74,9 +74,16 @@ class NextVersionTests(unittest.TestCase):
         self.write("fix: x\n")
         self.assertEqual(self.run_script("v0.4"), "0.400.1")
 
-    def test_padded_minor_below_100_pads_to_three_digits(self):
+    def test_three_segment_padded_tag_minor_bumps_as_written(self):
+        # Three-segment tags (v0.001) use their minor as-is: v0.001 -> 0.002
+        # per the documented zero-padding rule, no legacy scaling.
         self.write("feat: x\n")
-        self.assertEqual(self.run_script("v0.001"), "0.100")
+        self.assertEqual(self.run_script("v0.001"), "0.002")
+
+    def test_two_segment_short_minor_still_scales(self):
+        # Two-segment legacy tags (v1.2) scale the minor to thousandths.
+        self.write("feat: x\n")
+        self.assertEqual(self.run_script("v1.2"), "1.200")
 
     # --- skip rules ---
 
@@ -110,6 +117,48 @@ class NextVersionTests(unittest.TestCase):
         # A real feat among un-prefixed titles must still win the minor bump.
         self.write("feat: thing\nSome un-prefixed title (#11)\n")
         self.assertEqual(self.run_script("v0.600"), "0.601")
+
+    # --- more tag-base edge cases ---
+
+    def test_major_version_tag_feat_bumps_minor(self):
+        self.write("feat: x\n")
+        self.assertEqual(self.run_script("v1.2"), "1.200")
+
+    def test_full_semver_tag_feat_drops_patch_and_pads(self):
+        # feat on v1.2.3 -> minor-only bump, patch dropped, padded to 3
+        # digits (minor 2 -> 003), same rule as every other tag form.
+        self.write("feat: x\n")
+        self.assertEqual(self.run_script("v1.2.3"), "1.003")
+
+    def test_placeholder_tag_v0_0_0_feat(self):
+        # No tags yet: first release from the v0.0.0 placeholder -> 0.001
+        # (minor 0 + 1, padded to three digits).
+        self.write("feat: first\n")
+        self.assertEqual(self.run_script("v0.0.0"), "0.001")
+
+    def test_full_semver_tag_fix_bumps_patch(self):
+        self.write("fix: x\n")
+        self.assertEqual(self.run_script("v1.2.3"), "1.2.4")
+
+    def test_unprefixed_before_docs_prefix_order_independent(self):
+        # The fallback must work regardless of subject ordering.
+        self.write("docs: readme\nSome un-prefixed title (#11)\n")
+        self.assertEqual(self.run_script("v0.600"), "0.600.1")
+
+    # --- wiring guards: workflow must stay bound to the shared script ---
+
+    def test_workflow_calls_shared_script(self):
+        wf = open(os.path.join(REPO, ".github/workflows/auto-release.yml")).read()
+        self.assertIn("scripts/next-version.sh", wf)
+
+    def test_workflow_has_no_inline_bump_logic_left(self):
+        # The stall shipped as duplicated inline logic; ensure it stays gone.
+        wf = open(os.path.join(REPO, ".github/workflows/auto-release.yml")).read()
+        self.assertNotIn("bump_minor()", wf)
+
+    def test_ci_runs_release_version_tests(self):
+        ci = open(os.path.join(REPO, ".github/workflows/test.yml")).read()
+        self.assertIn("tests.test_release_version", ci)
 
     # --- script hygiene ---
 
