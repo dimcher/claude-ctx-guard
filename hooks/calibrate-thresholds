@@ -80,9 +80,13 @@ def calibrate(outcomes, previous_calibrated=None):
             w = decay_weight(r.get("ts", 0))
             tokens = r.get("tokens", 0)
             weighted_tokens.append((tokens, w))
-            if r.get("compacted", False):
+            # Label integrity: compacted=True/False are authoritative labels
+            # (worker-appended or skipped decision). compacted=None means the
+            # decision-time record is still pending a worker result - it is
+            # not evidence either way and must not enter either pool.
+            if r.get("compacted") is True:
                 weighted_compact_tokens.append((tokens, w))
-            else:
+            elif r.get("compacted") is False:
                 weighted_noncompact_tokens.append((tokens, w))
 
         if not weighted_tokens:
@@ -92,12 +96,15 @@ def calibrate(outcomes, previous_calibrated=None):
         # the threshold and were NOT compacted (skipped) — i.e. sessions that
         # genuinely reached decision territory and ended well. Sessions that
         # never reached the old threshold say nothing about where it should sit.
-        threshold_at = min(
-            r.get("threshold") for r in records if r.get("threshold") is not None
-        ) if any(r.get("threshold") is not None for r in records) else 0
+        # Per-record comparison: a session counts as at-threshold only when its
+        # own tokens reached ITS OWN decision-time threshold (using the project
+        # minimum would wrongly admit sessions far below their threshold).
         at_threshold_noncompact = [
-            (tokens, w) for tokens, w in weighted_noncompact_tokens
-            if tokens >= threshold_at
+            (r.get("tokens", 0), decay_weight(r.get("ts", 0)))
+            for r in records
+            if r.get("compacted") is False
+            and r.get("threshold") is not None
+            and r.get("tokens", 0) >= r.get("threshold")
         ]
         pool = at_threshold_noncompact or weighted_noncompact_tokens or weighted_tokens
 

@@ -581,13 +581,17 @@ def mlx_urgency_signal(mlx_data):
 
 def record_session_outcome(tokens, compacted, score=None, threshold=None,
                            ceiling=None, threshold_source=None, would_compact=None,
-                           cwd=None):
+                           decision=None, cwd=None):
     """Append a session outcome record for cross-session learning.
 
     Records the decision context (threshold/ceiling active at decision time,
     whether a compact was would_compact vs actually done) so calibrate-
     thresholds can filter to genuinely at-threshold sessions and bind its
     labels to what actually happened.
+
+    compacted label semantics: True = compact actually sent, False = decision
+    made not to compact, None = intent recorded, actual result pending (the
+    worker appends the authoritative record afterwards).
     """
     try:
         os.makedirs(os.path.dirname(SESSION_OUTCOMES_PATH), exist_ok=True)
@@ -606,6 +610,8 @@ def record_session_outcome(tokens, compacted, score=None, threshold=None,
             record["threshold_source"] = threshold_source
         if would_compact is not None:
             record["would_compact"] = would_compact
+        if decision is not None:
+            record["decision"] = decision
         with open(SESSION_OUTCOMES_PATH, "a") as f:
             f.write(json.dumps(record) + "\n")
     except Exception:
@@ -844,18 +850,45 @@ def wait_for_idle(path, mtime):
     return True
 
 
-def compact_when_idle(session_id, path, mtime, tty):
+def compact_when_idle(session_id, path, mtime, tty, outcome_kwargs=None):
     if not wait_for_idle(path, mtime):
         log({"result": "activity-during-wait", "tty": tty})
+        _record_worker_outcome(path, outcome_kwargs, compacted=False,
+                               decision="activity-during-wait")
         return
     result = send_compact(tty) if screen_is_safe(tty) else "screen-not-safe"
     finish_idle(session_id, mtime)
     log({"result": result, "tty": tty})
+    # Authoritative label: compacted only when the /compact write was accepted.
+    _record_worker_outcome(path, outcome_kwargs, compacted=(result == "sent"),
+                           decision=result)
 
 
-def spawn_worker(session_id, path, mtime, tty):
+def _record_worker_outcome(path, outcome_kwargs, compacted, decision):
+    """Append the authoritative outcome from the worker process.
+
+    The decision-time record (run()) marks compacted=None as pending; this
+    is the ground-truth label calibrate-thresholds trains on.
+    """
+    if outcome_kwargs is None:
+        return
+    try:
+        tokens = context_tokens(path) if path else 0
+    except Exception:
+        tokens = 0
+    record_session_outcome(tokens, compacted=compacted, would_compact=True,
+                           decision=decision,
+                           threshold=outcome_kwargs.get("threshold"),
+                           ceiling=outcome_kwargs.get("ceiling"),
+                           threshold_source=outcome_kwargs.get("threshold_source"),
+                           cwd=outcome_kwargs.get("cwd"))
+
+
+def spawn_worker(session_id, path, mtime, tty, outcome_kwargs=None):
+    import shlex
+    kwargs_json = shlex.quote(json.dumps(outcome_kwargs or {}))
     subprocess.Popen(
-        [sys.executable, os.path.abspath(__file__), "--worker", session_id, path, repr(mtime), tty],
+        [sys.executable, os.path.abspath(__file__), "--worker", session_id, path, repr(mtime), tty, kwargs_json],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -863,17 +896,18 @@ def spawn_worker(session_id, path, mtime, tty):
     )
 
 
-def queue_compact(payload):
+def queue_compact(payload, outcome_kwargs=None):
     session_id = payload.get("session_id", "")
     path = payload["transcript_path"]
     mtime = transcript_mtime(path)
     tty = find_tty()
     if not tty:
         log({"result": "no-tty"})
+        _record_worker_outcome(path, outcome_kwargs, compacted=False, decision="no-tty")
     elif not claim_idle(session_id, mtime):
         log({"result": "already-handled"})
     else:
-        spawn_worker(session_id, path, mtime, tty)
+        spawn_worker(session_id, path, mtime, tty, outcome_kwargs)
         log({"result": "queued", "tty": tty})
 
 
@@ -959,8 +993,12 @@ def run(payload):
         log({"result": "needs-compact", "tokens": tokens, **log_extra})
         if smart_mode == "on":
             update_project_profile(tokens, compacted=True, score=score)
-        record_session_outcome(tokens, compacted=True, score=score, would_compact=True, **outcome_kwargs)
-        queue_compact(payload)
+        # Label integrity: the actual compact result is only known after the
+        # worker runs (screen-not-safe / activity-during-wait are common).
+        # Record intent here (compacted=None = pending); compact_when_idle
+        # appends the authoritative outcome record.
+        record_session_outcome(tokens, compacted=None, score=score, would_compact=True, **outcome_kwargs)
+        queue_compact(payload, outcome_kwargs)
     else:
         log_extra = {"score": score, "breakdown": breakdown, "would_compact": False} if score is not None else {}
         log({"result": "skipped", "tokens": tokens, **log_extra})
@@ -971,8 +1009,15 @@ def run(payload):
 
 
 def run_worker(args):
-    session_id, path, mtime, tty = args
-    compact_when_idle(session_id, path, float(mtime), tty)
+    session_id, path, mtime, tty = args[:4]
+    outcome_kwargs = None
+    if len(args) > 5:
+        try:
+            loaded = json.loads(args[5])
+            outcome_kwargs = loaded if isinstance(loaded, dict) else None
+        except ValueError:
+            outcome_kwargs = None
+    compact_when_idle(session_id, path, float(mtime), tty, outcome_kwargs)
 
 
 def main():

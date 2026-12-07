@@ -430,3 +430,60 @@ class TestCalibrateLoopClosure(unittest.TestCase):
         # raw 51000 is a >25% jump from 40000 -> damped to 40000 + 0.5*11000
         self.assertEqual(thr, 45500)
         self.assertGreater(cal['/r']['ceiling'], thr)
+
+
+class TestCalibrateIgnoresPending(unittest.TestCase):
+    """calibrate-thresholds: compacted=None records enter no pool."""
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, os.path.join(
+            os.path.dirname(os.path.dirname(os.path.realpath(__file__))), 'hooks'))
+        import importlib.util
+        import importlib.machinery
+        name = 'ccg_calibrate_test2'
+        spec = importlib.util.spec_from_loader(
+            name,
+            importlib.machinery.SourceFileLoader(name, os.path.join(
+                os.path.dirname(os.path.dirname(os.path.realpath(__file__))),
+                'hooks', 'calibrate-thresholds')))
+        cls.mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.mod)
+
+    def test_pending_records_excluded(self):
+        now = time.time()
+        recs = [
+            {'ts': now, 'cwd': '/z', 'tokens': 99000, 'compacted': None,
+             'would_compact': True, 'threshold': 40000},
+        ] + [
+            {'ts': now, 'cwd': '/z', 'tokens': t, 'compacted': False,
+             'threshold': 40000}
+            for t in (45000, 50000, 55000, 60000, 65000)
+        ]
+        cal = self.mod.calibrate(recs, previous_calibrated={})
+        # median of at-threshold non-compacted pool (45000..65000) is 55000;
+        # if the pending 99000 leaked in, the median would shift upward
+        self.assertEqual(cal['/z']['median_tokens'], 55000)
+
+    def test_per_record_threshold_comparison(self):
+        now = time.time()
+        # session A ran with threshold 30000, session B with threshold 80000;
+        # the old min() logic would admit B's 50000 tokens as at-threshold
+        recs = [
+            {'ts': now, 'cwd': '/w', 'tokens': 32000, 'compacted': False,
+             'threshold': 30000},
+            {'ts': now, 'cwd': '/w', 'tokens': 50000, 'compacted': False,
+             'threshold': 80000},  # never reached its own threshold
+        ] + [
+            {'ts': now, 'cwd': '/w', 'tokens': t, 'compacted': False,
+             'threshold': 40000}
+            for t in (45000, 50000, 55000, 60000, 65000)
+        ]
+        cal = self.mod.calibrate(recs, previous_calibrated={})
+        # 50000 (threshold 80000) must be excluded: pool is 32000..65000 (6
+        # records), weighted median is 50000
+        self.assertEqual(cal['/w']['median_tokens'], 50000)
+
+
+if __name__ == "__main__":
+    unittest.main()
