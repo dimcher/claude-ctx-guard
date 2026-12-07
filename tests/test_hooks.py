@@ -776,3 +776,51 @@ class TestIdleCompactLatencies(unittest.TestCase):
             {"type": "assistant", "timestamp": 12},
         ])
         self.assertEqual(self.mod.extract_recent_latencies(path), [])
+
+
+class TestIdleCompactScreenReasons(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        with patch.dict(os.environ, {"IDLE_COMPACT": "off"}):
+            cls.mod = load_hook("idle-compact")
+
+    def test_empty_prompt_is_safe(self):
+        self.assertIsNone(self.mod.screen_unsafe_reason(["output", "❯"]))
+
+    def test_typed_prompt_is_reported(self):
+        self.assertEqual(self.mod.screen_unsafe_reason(["❯ half typed"]), "prompt-not-empty")
+
+    def test_missing_prompt_is_reported(self):
+        self.assertEqual(self.mod.screen_unsafe_reason(["just output"]), "prompt-not-empty")
+
+    def test_dialog_is_reported(self):
+        self.assertEqual(self.mod.screen_unsafe_reason(["Do you want to proceed?", "❯"]), "dialog")
+
+    def test_background_work_is_reported(self):
+        self.assertEqual(self.mod.screen_unsafe_reason(["2 shells running", "❯"]), "background-work")
+
+    def test_last_prompt_line_is_cut_to_80_chars(self):
+        line = "❯ " + "x" * 200
+        self.assertEqual(len(self.mod.last_prompt_line([line])), 80)
+
+    def test_last_prompt_line_empty_without_prompt(self):
+        self.assertEqual(self.mod.last_prompt_line(["nothing"]), "")
+
+    def test_unsafe_screen_logs_reason_without_extra_text(self):
+        with patch.object(self.mod, "run_iterm", return_value="Do you want to go\n❯\n"):
+            result, details = self.mod.attempt_compact("/dev/ttys001")
+        self.assertEqual(result, "screen-not-safe")
+        self.assertEqual(details["failed_check"], "dialog")
+        self.assertEqual(set(details), {"failed_check", "last_prompt_line"})
+
+    def test_wait_abort_details_name_last_entry_and_delay(self):
+        path = os.path.join(tempfile.mkdtemp(), "t.jsonl")
+        with open(path, "w") as handle:
+            handle.write(json.dumps({"type": "user", "message": {"content": "secret text"}}) + "\n")
+            handle.write(json.dumps({"type": "system", "subtype": "turn_duration"}) + "\n")
+        mtime = os.stat(path).st_mtime
+        os.utime(path, (mtime + 42, mtime + 42))
+        details = self.mod.wait_abort_details(path, mtime)
+        self.assertEqual(details, {"seconds_after_idle": 42.0, "last_type": "system",
+                                   "last_subtype": "turn_duration"})

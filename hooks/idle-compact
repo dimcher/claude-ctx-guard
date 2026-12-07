@@ -111,6 +111,7 @@ LOG_PATH = os.path.join(STATE_DIR, "log.jsonl")
 LOCK_PATH = os.path.join(STATE_DIR, "idle-compact.lock")
 STATE_KEEP_SECONDS = 24 * 3600
 SCREEN_TAIL_LINES = 14
+PROMPT_LINE_LOG_CHARS = 80
 DIALOG_MARKERS = ("Esc to cancel", "Do you want", "Enter to select", "Enter to confirm", "-- NORMAL --", "reverse-i-search", "(esc to")
 BUSY_PATTERN = re.compile(r"esc to interrupt|\d+ (agents?|shells?|tasks?|monitors?)\b")
 PROMPT_CHAR = "❯"
@@ -877,9 +878,29 @@ def has_background_work(lines):
     return bool(BUSY_PATTERN.search("\n".join(lines)))
 
 
-def screen_is_safe(tty):
+def last_prompt_line(lines):
+    prompts = [line.strip() for line in lines if line.strip().startswith(PROMPT_CHAR)]
+    return prompts[-1][:PROMPT_LINE_LOG_CHARS] if prompts else ""
+
+
+def screen_unsafe_reason(lines):
+    if not prompt_is_empty(lines):
+        return "prompt-not-empty"
+    if has_dialog(lines):
+        return "dialog"
+    if has_background_work(lines):
+        return "background-work"
+    return None
+
+
+def screen_check(tty):
     lines = screen_tail(run_iterm(tty, READ_ACTION))
-    return prompt_is_empty(lines) and not has_dialog(lines) and not has_background_work(lines)
+    reason = screen_unsafe_reason(lines)
+    return reason, last_prompt_line(lines)
+
+
+def screen_is_safe(tty):
+    return screen_check(tty)[0] is None
 
 
 def send_compact(tty):
@@ -907,15 +928,39 @@ def wait_for_idle(path, mtime):
     return True
 
 
+def wait_abort_details(path, mtime):
+    details = {"seconds_after_idle": round(transcript_mtime(path) - mtime, 1)}
+    lines = read_tail_lines(path)
+    last = parse_entry(lines[-1]) if lines else None
+    if last:
+        details["last_type"] = last.get("type")
+        details["last_subtype"] = last.get("subtype")
+    return details
+
+
+def safe_wait_abort_details(path, mtime):
+    try:
+        return wait_abort_details(path, mtime)
+    except Exception:
+        return {}
+
+
+def attempt_compact(tty):
+    reason, prompt_line = screen_check(tty)
+    if reason is None:
+        return send_compact(tty), {}
+    return "screen-not-safe", {"failed_check": reason, "last_prompt_line": prompt_line}
+
+
 def compact_when_idle(session_id, path, mtime, tty, outcome_kwargs=None):
     if not wait_for_idle(path, mtime):
-        log({"result": "activity-during-wait", "tty": tty})
+        log({"result": "activity-during-wait", "tty": tty, **safe_wait_abort_details(path, mtime)})
         _record_worker_outcome(path, outcome_kwargs, compacted=False,
                                decision="activity-during-wait")
         return
-    result = send_compact(tty) if screen_is_safe(tty) else "screen-not-safe"
+    result, details = attempt_compact(tty)
     finish_idle(session_id, mtime)
-    log({"result": result, "tty": tty})
+    log({"result": result, "tty": tty, **details})
     # Authoritative label: compacted only when the /compact write was accepted.
     _record_worker_outcome(path, outcome_kwargs, compacted=(result == "sent"),
                            decision=result)
