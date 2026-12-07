@@ -305,3 +305,65 @@ class TestCooldownScaling(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TestCalibratedThresholdTier(unittest.TestCase):
+    """Calibrated thresholds act as a per-project tier between config.json and default."""
+
+    def setUp(self):
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), 'hooks'))
+        import ctx_guard_config as m
+        self.mod = m
+        fd, self.path = tempfile.mkstemp(suffix='.json')
+        os.close(fd)
+        self.mod.CALIBRATED_PATH = self.path
+        self._cwd = os.getcwd()
+
+    def tearDown(self):
+        os.unlink(self.path)
+        os.chdir(self._cwd)
+
+    def write(self, data):
+        with open(self.path, 'w') as f:
+            json.dump(data, f)
+
+    def test_calibrated_wins_over_default(self):
+        os.chdir(tempfile.mkdtemp())
+        self.write({os.getcwd(): {
+            'compact_threshold': 45000,
+            'ceiling': 90000,
+        }})
+        value, source = self.mod.resolve('idle_compact_tokens')
+        self.assertEqual((value, source), (45000, 'calibrated'))
+        value, source = self.mod.resolve('idle_compact_ceiling')
+        self.assertEqual((value, source), (90000, 'calibrated'))
+
+    def test_calibrated_clamped_to_validation(self):
+        os.chdir(tempfile.mkdtemp())
+        self.write({os.getcwd(): {'compact_threshold': 999999}})
+        value, source = self.mod.resolve('idle_compact_tokens')
+        self.assertEqual(source, 'calibrated')
+        self.assertEqual(value, self.mod.VALIDATION['idle_compact_tokens']['max'])
+
+    def test_missing_or_corrupt_falls_through(self):
+        os.chdir(tempfile.mkdtemp())
+        with open(self.path, 'w') as f:
+            f.write('not json{')
+        value, source = self.mod.resolve('idle_compact_tokens')
+        self.assertEqual(source, 'default')
+        self.assertEqual(value, self.mod.DEFAULTS['idle_compact_tokens'])
+
+    def test_other_project_ignored(self):
+        os.chdir(tempfile.mkdtemp())
+        self.write({'/some/other/project': {'compact_threshold': 45000}})
+        value, source = self.mod.resolve('idle_compact_tokens')
+        self.assertEqual(source, 'default')
+
+    def test_keys_without_calibration_go_to_default(self):
+        os.chdir(tempfile.mkdtemp())
+        self.write({os.getcwd(): {'compact_threshold': 45000}})
+        value, source = self.mod.resolve('idle_compact_wait')
+        self.assertEqual(source, 'default')
+
+
+if __name__ == "__main__":
+    unittest.main()
