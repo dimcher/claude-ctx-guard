@@ -615,3 +615,34 @@ class TestRegretPoolExclusion(unittest.TestCase):
             with_regret['/d']['compact_threshold'],
             base['/d']['compact_threshold'])
         self.assertIsNone(with_regret['/d']['median_regret'])
+
+
+class TestIdleCompactWorkerArgs(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        with patch.dict(os.environ, {"IDLE_COMPACT": "off"}):
+            cls.mod = load_hook("idle-compact")
+
+    def run_main_with_command(self, command):
+        with patch.object(sys, "argv", command[1:]), \
+                patch.object(self.mod, "compact_when_idle") as compact:
+            self.mod.main()
+        return compact
+
+    def test_spawn_command_round_trips_through_main(self):
+        outcome = {"tokens": 90000, "cwd": "/a b/c", "session_id": "s1", "threshold": 60000}
+        command = self.mod.worker_command("s1", "/t/x.jsonl", 123.5, "/dev/ttys001", outcome)
+        with patch.dict(os.environ, {"IDLE_COMPACT": ""}):
+            compact = self.run_main_with_command(command)
+        compact.assert_called_once_with("s1", "/t/x.jsonl", 123.5, "/dev/ttys001", outcome)
+
+    def test_empty_outcome_round_trips_as_empty_dict(self):
+        command = self.mod.worker_command("s1", "/t/x.jsonl", 1.0, "/dev/ttys001")
+        with patch.dict(os.environ, {"IDLE_COMPACT": ""}):
+            compact = self.run_main_with_command(command)
+        self.assertEqual(compact.call_args[0][4], {})
+
+    def test_bad_outcome_json_becomes_none(self):
+        self.assertIsNone(self.mod.parse_outcome_kwargs("{not json"))
+        self.assertIsNone(self.mod.parse_outcome_kwargs("[1]"))
