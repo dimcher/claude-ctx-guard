@@ -592,3 +592,43 @@ class TestPerProjectProfiles(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TestHealthDashboardRapidRecompact(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_loader(
+            "dashboard",
+            importlib.machinery.SourceFileLoader("dashboard", str(HOOKS_DIR / "health-dashboard")),
+        )
+        cls.mod = importlib.util.module_from_spec(spec)
+        with patch.object(sys, "argv", ["health-dashboard"]):
+            spec.loader.exec_module(cls.mod)
+
+    def sent(self, ts, session_id):
+        return {"ts": ts, "hook": "idle-compact", "result": "sent", "session_id": session_id}
+
+    def test_needs_compact_is_not_a_compact(self):
+        entries = [{"ts": 1000, "result": "needs-compact", "session_id": "a"},
+                   {"ts": 1100, "result": "needs-compact", "session_id": "a"}]
+        self.assertEqual(self.mod.count_rapid_compacts(entries), 0)
+
+    def test_compacts_in_different_sessions_do_not_count(self):
+        entries = [self.sent(1000, "a"), self.sent(1100, "b")]
+        self.assertEqual(self.mod.count_rapid_compacts(entries), 0)
+
+    def test_two_sent_compacts_in_one_session_count_once(self):
+        entries = [self.sent(1100, "a"), self.sent(1000, "a"), self.sent(5000, "a")]
+        self.assertEqual(self.mod.count_rapid_compacts(entries), 1)
+
+    def test_entries_without_session_id_group_by_tty(self):
+        entries = [{"ts": 1000, "result": "sent", "tty": "/dev/ttys1"},
+                   {"ts": 1200, "result": "sent", "tty": "/dev/ttys1"},
+                   {"ts": 1300, "result": "sent", "tty": "/dev/ttys2"}]
+        self.assertEqual(self.mod.count_rapid_compacts(entries), 1)
+
+    def test_anomaly_reported_only_for_real_rapid_compacts(self):
+        entries = [self.sent(1000, "a"), self.sent(1100, "a")]
+        types = [a["type"] for a in self.mod.detect_anomalies(entries)]
+        self.assertIn("rapid_recompact", types)
+        self.assertNotIn("rapid_recompact", [a["type"] for a in self.mod.detect_anomalies([self.sent(1, "a")])])

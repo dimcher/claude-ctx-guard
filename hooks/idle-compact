@@ -960,7 +960,7 @@ def compact_when_idle(session_id, path, mtime, tty, outcome_kwargs=None):
         return
     result, details = attempt_compact(tty)
     finish_idle(session_id, mtime)
-    log({"result": result, "tty": tty, **details})
+    log({"result": result, "tty": tty, "session_id": session_id, **details})
     # Authoritative label: compacted only when the /compact write was accepted.
     _record_worker_outcome(path, outcome_kwargs, compacted=(result == "sent"),
                            decision=result)
