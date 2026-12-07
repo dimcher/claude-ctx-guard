@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+"""Tests for the settings.json merge done by install.sh and the Homebrew formula."""
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).parent.parent
+HOOKS_DIR = ROOT / "hooks"
+INSTALL_SH = ROOT / "install.sh"
+SETTINGS_SCRIPT = HOOKS_DIR / "ctx_guard_settings.py"
+
+EXPECTED_TIMEOUTS = {
+    "PreToolUse": 30,
+    "SessionStart": 15,
+    "Notification": 15,
+    "UserPromptSubmit": 15,
+}
+
+
+def merge_settings_function():
+    text = INSTALL_SH.read_text()
+    return re.search(r"^merge_settings\(\) \{.*?^\}", text, re.S | re.M).group(0)
+
+
+def run_install_merge(home):
+    script = "\n".join([
+        "set -e",
+        "info() { :; }",
+        "ok() { :; }",
+        f'HOME="{home}"',
+        f'SETTINGS_FILE="{home}/.claude/settings.json"',
+        f'HOOKS_DIR="{HOOKS_DIR}"',
+        merge_settings_function(),
+        "merge_settings",
+    ])
+    subprocess.run(["bash", "-c", script], check=True, capture_output=True, text=True,
+                   env={**os.environ, "HOME": str(home)})
+    return json.loads((Path(home) / ".claude" / "settings.json").read_text())
+
+
+def our_entries(settings, event):
+    return [e for e in settings["hooks"][event]
+            if any("context-guard" in h["command"] or "ctxwarn" in h["command"]
+                   or "idle-compact" in h["command"] for h in e["hooks"])]
+
+
+class TestInstallMergeSettings(unittest.TestCase):
+
+    def setUp(self):
+        self.home = tempfile.mkdtemp()
+
+    def test_wires_session_start_compact(self):
+        settings = run_install_merge(self.home)
+        entry = our_entries(settings, "SessionStart")[0]
+        self.assertEqual(entry["matcher"], "compact")
+        self.assertTrue(entry["hooks"][0]["command"].endswith("/context-guard"))
+
+    def test_sets_timeouts_on_every_event(self):
+        settings = run_install_merge(self.home)
+        for event, timeout in EXPECTED_TIMEOUTS.items():
+            with self.subTest(event=event):
+                self.assertEqual(our_entries(settings, event)[0]["hooks"][0]["timeout"], timeout)
+
+    def test_keeps_existing_matchers(self):
+        settings = run_install_merge(self.home)
+        self.assertEqual(our_entries(settings, "PreToolUse")[0]["matcher"], "Bash|Read")
+        self.assertEqual(our_entries(settings, "Notification")[0]["matcher"], "idle_prompt")
+        self.assertNotIn("matcher", our_entries(settings, "UserPromptSubmit")[0])
+
+    def test_second_run_changes_nothing(self):
+        first = run_install_merge(self.home)
+        second = run_install_merge(self.home)
+        self.assertEqual(first, second)
+
+    def test_old_entries_are_replaced_and_foreign_hooks_kept(self):
+        settings_path = Path(self.home) / ".claude" / "settings.json"
+        settings_path.parent.mkdir(parents=True)
+        old = {"hooks": {
+            "PreToolUse": [
+                {"matcher": "Bash|Read", "hooks": [{"type": "command", "command": "/usr/bin/python3 /old/context-guard"}]},
+                {"matcher": "Edit", "hooks": [{"type": "command", "command": "/bin/other"}]},
+            ],
+            "Stop": [{"hooks": [{"type": "command", "command": "/bin/stop"}]}],
+        }}
+        settings_path.write_text(json.dumps(old))
+        settings = run_install_merge(self.home)
+        commands = [h["command"] for e in settings["hooks"]["PreToolUse"] for h in e["hooks"]]
+        self.assertNotIn("/usr/bin/python3 /old/context-guard", commands)
+        self.assertIn("/bin/other", commands)
+        self.assertEqual(len(our_entries(settings, "PreToolUse")), 1)
+        self.assertEqual(settings["hooks"]["Stop"], old["hooks"]["Stop"])
+
+    def test_script_takes_python_path_from_argument(self):
+        settings_path = Path(self.home) / "settings.json"
+        subprocess.run([sys.executable, str(SETTINGS_SCRIPT), str(settings_path), "/h", "/opt/py"],
+                       check=True, env={**os.environ, "HOME": self.home})
+        settings = json.loads(settings_path.read_text())
+        self.assertEqual(settings["hooks"]["Notification"][0]["hooks"][0]["command"], "/opt/py /h/idle-compact")
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+def merged(settings):
+    sys.path.insert(0, str(HOOKS_DIR))
+    import ctx_guard_settings
+    return ctx_guard_settings.merge_hooks(settings, "/h", "/usr/bin/python3")
+
+
+class TestMergeShapes(unittest.TestCase):
+
+    def test_hooks_as_list_is_left_alone(self):
+        self.assertEqual(merged({"hooks": []}), {"hooks": []})
+
+    def test_hooks_as_string_is_left_alone(self):
+        self.assertEqual(merged({"hooks": "x"}), {"hooks": "x"})
+
+    def test_event_value_not_a_list_is_left_alone(self):
+        settings = merged({"hooks": {"PreToolUse": "weird", "Stop": 3}})
+        self.assertEqual(settings["hooks"]["PreToolUse"], "weird")
+        self.assertEqual(settings["hooks"]["Stop"], 3)
+        self.assertIn("SessionStart", settings["hooks"])
+
+    def test_odd_entries_are_kept_without_crashing(self):
+        odd = ["text", {"hooks": "nope"}, {"hooks": [None, "x"]}]
+        settings = merged({"hooks": {"Notification": list(odd)}})
+        self.assertEqual(settings["hooks"]["Notification"][:3], odd)
+        self.assertEqual(len(settings["hooks"]["Notification"]), 4)
+
+    def test_unrelated_hook_with_marker_in_path_is_kept(self):
+        mine = {"type": "command", "command": "/opt/context-guard-tools/audit.sh"}
+        settings = merged({"hooks": {"PreToolUse": [{"hooks": [mine]}]}})
+        commands = [h["command"] for e in settings["hooks"]["PreToolUse"] for h in e["hooks"]]
+        self.assertIn(mine["command"], commands)
+        self.assertEqual(len(commands), 2)
+
+    def test_our_hook_is_matched_by_basename(self):
+        old = {"type": "command", "command": "python3 /any/where/ctxwarn"}
+        settings = merged({"hooks": {"UserPromptSubmit": [{"hooks": [old]}]}})
+        commands = [h["command"] for e in settings["hooks"]["UserPromptSubmit"] for h in e["hooks"]]
+        self.assertEqual(commands, ["/usr/bin/python3 /h/ctxwarn"])
+
+
+def shell_function(name):
+    text = INSTALL_SH.read_text()
+    return re.search(rf"^{name}\(\) \{{.*?^\}}", text, re.S | re.M).group(0)
+
+
+def run_settings_removal(settings_path, hooks_dir, home):
+    script = "\n".join([
+        "set -e",
+        "ok() { echo OK; }",
+        "warn() { echo WARN; }",
+        f'HOOKS_DIR="{hooks_dir}"',
+        f'SETTINGS_FILE="{settings_path}"',
+        shell_function("settings_module"),
+        shell_function("remove_settings_entries"),
+        "remove_settings_entries",
+    ])
+    return subprocess.run(["bash", "-c", script], check=True, capture_output=True, text=True,
+                          cwd=home, env={**os.environ, "HOME": home}).stdout
+
+
+class TestUninstallSettings(unittest.TestCase):
+
+    def run_uninstall_removal(self, settings):
+        home = tempfile.mkdtemp()
+        settings_path = Path(home) / "settings.json"
+        settings_path.write_text(json.dumps(settings))
+        run_settings_removal(settings_path, HOOKS_DIR, home)
+        return json.loads(settings_path.read_text())
+
+    def test_unrelated_hook_with_marker_in_path_survives_uninstall(self):
+        other = {"type": "command", "command": "/opt/context-guard-tools/audit.sh"}
+        ours = {"type": "command", "command": "/usr/bin/python3 /h/context-guard"}
+        result = self.run_uninstall_removal({"hooks": {"PreToolUse": [{"hooks": [other, ours]}]}})
+        self.assertEqual(result["hooks"]["PreToolUse"], [{"hooks": [other]}])
+
+    def test_our_hooks_and_empty_events_are_removed(self):
+        ours = {"type": "command", "command": "/usr/bin/python3 /h/idle-compact"}
+        result = self.run_uninstall_removal({"hooks": {"Notification": [{"hooks": [ours]}]}})
+        self.assertEqual(result["hooks"], {})
+
+    def test_odd_shapes_survive_uninstall(self):
+        result = self.run_uninstall_removal({"hooks": {"Stop": "x"}})
+        self.assertEqual(result["hooks"], {"Stop": "x"})
+
+    def test_missing_module_warns_and_keeps_settings(self):
+        home = tempfile.mkdtemp()
+        settings_path = Path(home) / "settings.json"
+        original = {"hooks": {"Notification": [{"hooks": [{"type": "command", "command": "/h/idle-compact"}]}]}}
+        settings_path.write_text(json.dumps(original))
+        output = run_settings_removal(settings_path, Path(home) / "no-hooks", home)
+        self.assertIn("WARN", output)
+        self.assertEqual(json.loads(settings_path.read_text()), original)
+
