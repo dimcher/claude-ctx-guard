@@ -849,13 +849,13 @@ class TestContextGuardExecWord(unittest.TestCase):
 
     def test_command_position_matches(self):
         for command in ("exec foo", "a; exec b", "a && exec b", "(exec z)", "then exec y", "a\nexec b",
-                        "if x; then exec y", "a | exec b"):
+                        "if x; then exec y", "a | exec b", "FOO=1 exec cmd", "A=1 B=\"x\" exec cmd"):
             with self.subTest(command=command):
                 self.assertTrue(self.mod.EXEC_WORD.search(command))
 
     def test_argument_position_does_not_match(self):
         for command in ("docker exec x", "echo \"run exec now\"", "kubectl exec -it pod -- sh",
-                        "git exec-path", "ls execs"):
+                        "git exec-path", "ls execs", "FOO=1 docker exec x"):
             with self.subTest(command=command):
                 self.assertFalse(self.mod.EXEC_WORD.search(command))
 

@@ -64,7 +64,7 @@ def spill_path():
     return os.path.join(SPILL_DIR, f"bash-{int(time.time() * 1000)}-{os.getpid()}.txt")
 
 
-EXEC_WORD = re.compile(r"(^|[;&|(`{]|\b(?:then|do|else)\s)\s*exec(\s|$)", re.MULTILINE)
+EXEC_WORD = re.compile(r"(^|[;&|(`{]|\b(?:then|do|else)\s)\s*(?:\w+=\S*\s+)*exec(\s|$)", re.MULTILINE)
 
 
 def bash_should_skip(tool_input):
