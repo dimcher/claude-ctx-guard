@@ -24,6 +24,7 @@ LOG_PATH = os.path.join(STATE_DIR, "log.jsonl")
 SIGNALS_DIR = os.path.join(STATE_DIR, "signals")
 OUTCOMES_PATH = os.path.join(STATE_DIR, "session-outcomes.jsonl")
 DEFAULT_DAYS = 7
+RAPID_COMPACT_SECONDS = 600
 
 
 def load_log_entries(days):
@@ -112,6 +113,22 @@ def check_signal_staleness():
     return staleness
 
 
+def compact_times_by_session(entries):
+    times = defaultdict(list)
+    for entry in entries:
+        if entry.get("result") == "sent":
+            times[entry.get("session_id") or entry.get("tty") or "unknown"].append(entry["ts"])
+    return times
+
+
+def count_rapid_compacts(entries):
+    rapid = 0
+    for times in compact_times_by_session(entries).values():
+        times.sort()
+        rapid += sum(1 for i in range(1, len(times)) if times[i] - times[i - 1] < RAPID_COMPACT_SECONDS)
+    return rapid
+
+
 def detect_anomalies(entries):
     """Detect patterns that warrant investigation."""
     anomalies = []
@@ -126,8 +143,7 @@ def detect_anomalies(entries):
         })
 
     # Rapid re-compacts (<10 min apart)
-    compact_times = sorted([e["ts"] for e in entries if e.get("result") in ("sent", "needs-compact")])
-    rapid_compacts = sum(1 for i in range(1, len(compact_times)) if compact_times[i] - compact_times[i - 1] < 600)
+    rapid_compacts = count_rapid_compacts(entries)
     if rapid_compacts:
         anomalies.append({
             "type": "rapid_recompact",

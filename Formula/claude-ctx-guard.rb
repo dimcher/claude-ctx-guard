@@ -19,6 +19,8 @@ class ClaudeCtxGuard < Formula
     # Install shared config module
     (libexec/"hooks"/"ctx_guard_config.py").write(File.read("hooks/ctx_guard_config.py"))
     chmod 0644, libexec/"hooks"/"ctx_guard_config.py"
+    (libexec/"hooks"/"ctx_guard_settings.py").write(File.read("hooks/ctx_guard_settings.py"))
+    chmod 0644, libexec/"hooks"/"ctx_guard_settings.py"
 
     # Install CLI config tool
     bin.install "hooks/claude-ctx-guard-config" => "claude-ctx-guard-config"
@@ -65,39 +67,7 @@ class ClaudeCtxGuard < Formula
       ohai "Backed up settings.json to #{backup}"
     end
 
-    system py, "-c", <<~PYTHON
-      import json, os
-      settings_path = "#{settings_file}"
-      hooks_dir = "#{hooks_dir}"
-      py = "#{py}"
-      try:
-          with open(settings_path) as f:
-              settings = json.load(f)
-      except (OSError, ValueError):
-          settings = {}
-      if not isinstance(settings, dict):
-          settings = {}
-      hooks = settings.setdefault("hooks", {})
-      our_hooks = {
-          "PreToolUse": [{"matcher": "Bash|Read", "hooks": [{"type": "command", "command": f"{py} {hooks_dir}/context-guard"}]}],
-          "UserPromptSubmit": [{"hooks": [{"type": "command", "command": f"{py} {hooks_dir}/ctxwarn"}]}],
-          "Notification": [{"matcher": "idle_prompt", "hooks": [{"type": "command", "command": f"{py} {hooks_dir}/idle-compact"}]}]
-      }
-      markers = {"context-guard", "ctxwarn", "idle-compact"}
-      for event_name, new_entries in our_hooks.items():
-          existing = hooks.get(event_name, [])
-          filtered = []
-          for entry in existing:
-              kept = [h for h in entry.get("hooks", []) if not any(m in h.get("command", "") for m in markers)]
-              if kept:
-                  entry["hooks"] = kept
-                  filtered.append(entry)
-          filtered.extend(new_entries)
-          hooks[event_name] = filtered
-      with open(settings_path, "w") as f:
-          json.dump(settings, f, indent=2)
-          f.write("\\n")
-    PYTHON
+    system py, (hooks_dir/"ctx_guard_settings.py").to_s, settings_file.to_s, hooks_dir.to_s, py
 
     ohai "Hooks installed and wired into settings.json"
     ohai "Run 'claude-ctx-guard-config show' to review thresholds, or 'claude-ctx-guard-config wizard' to customize."
