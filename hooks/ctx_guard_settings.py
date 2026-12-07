@@ -4,9 +4,10 @@ Usage: ctx_guard_settings.py <settings.json> <hooks-dir> <python>
 Entries that already point at our hooks are replaced, so running it again changes nothing.
 """
 import json
+import os
 import sys
 
-OUR_MARKERS = ("context-guard", "ctxwarn", "idle-compact")
+OUR_SCRIPTS = ("context-guard", "ctxwarn", "idle-compact")
 
 HOOK_SPECS = (
     ("PreToolUse", "Bash|Read", "context-guard", 30),
@@ -35,25 +36,50 @@ def build_entry(spec, hooks_dir, python):
     return entry
 
 
+def command_basename(hook):
+    command = hook.get("command", "")
+    tokens = command.split() if isinstance(command, str) else []
+    return os.path.basename(tokens[-1]) if tokens else ""
+
+
 def is_ours(hook):
-    return any(marker in hook.get("command", "") for marker in OUR_MARKERS)
+    return isinstance(hook, dict) and command_basename(hook) in OUR_SCRIPTS
+
+
+def without_our_hooks_in_entry(entry):
+    if not isinstance(entry, dict) or not isinstance(entry.get("hooks"), list):
+        return entry
+    kept = [hook for hook in entry["hooks"] if not is_ours(hook)]
+    if not kept:
+        return None
+    entry["hooks"] = kept
+    return entry
 
 
 def without_our_hooks(entries):
-    kept_entries = []
-    for entry in entries:
-        kept = [hook for hook in entry.get("hooks", []) if not is_ours(hook)]
-        if kept:
-            entry["hooks"] = kept
-            kept_entries.append(entry)
-    return kept_entries
+    cleaned = (without_our_hooks_in_entry(entry) for entry in entries)
+    return [entry for entry in cleaned if entry is not None]
+
+
+def hooks_section(settings):
+    hooks = settings.setdefault("hooks", {})
+    return hooks if isinstance(hooks, dict) else None
+
+
+def merge_event(hooks, spec, hooks_dir, python):
+    event = spec[0]
+    existing = hooks.get(event, [])
+    if not isinstance(existing, list):
+        return
+    hooks[event] = without_our_hooks(existing) + [build_entry(spec, hooks_dir, python)]
 
 
 def merge_hooks(settings, hooks_dir, python):
-    hooks = settings.setdefault("hooks", {})
+    hooks = hooks_section(settings)
+    if hooks is None:
+        return settings
     for spec in HOOK_SPECS:
-        event = spec[0]
-        hooks[event] = without_our_hooks(hooks.get(event, [])) + [build_entry(spec, hooks_dir, python)]
+        merge_event(hooks, spec, hooks_dir, python)
     return settings
 
 

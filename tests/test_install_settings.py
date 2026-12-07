@@ -105,3 +105,43 @@ class TestInstallMergeSettings(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def merged(settings):
+    sys.path.insert(0, str(HOOKS_DIR))
+    import ctx_guard_settings
+    return ctx_guard_settings.merge_hooks(settings, "/h", "/usr/bin/python3")
+
+
+class TestMergeShapes(unittest.TestCase):
+
+    def test_hooks_as_list_is_left_alone(self):
+        self.assertEqual(merged({"hooks": []}), {"hooks": []})
+
+    def test_hooks_as_string_is_left_alone(self):
+        self.assertEqual(merged({"hooks": "x"}), {"hooks": "x"})
+
+    def test_event_value_not_a_list_is_left_alone(self):
+        settings = merged({"hooks": {"PreToolUse": "weird", "Stop": 3}})
+        self.assertEqual(settings["hooks"]["PreToolUse"], "weird")
+        self.assertEqual(settings["hooks"]["Stop"], 3)
+        self.assertIn("SessionStart", settings["hooks"])
+
+    def test_odd_entries_are_kept_without_crashing(self):
+        odd = ["text", {"hooks": "nope"}, {"hooks": [None, "x"]}]
+        settings = merged({"hooks": {"Notification": list(odd)}})
+        self.assertEqual(settings["hooks"]["Notification"][:3], odd)
+        self.assertEqual(len(settings["hooks"]["Notification"]), 4)
+
+    def test_unrelated_hook_with_marker_in_path_is_kept(self):
+        mine = {"type": "command", "command": "/opt/context-guard-tools/audit.sh"}
+        settings = merged({"hooks": {"PreToolUse": [{"hooks": [mine]}]}})
+        commands = [h["command"] for e in settings["hooks"]["PreToolUse"] for h in e["hooks"]]
+        self.assertIn(mine["command"], commands)
+        self.assertEqual(len(commands), 2)
+
+    def test_our_hook_is_matched_by_basename(self):
+        old = {"type": "command", "command": "python3 /any/where/ctxwarn"}
+        settings = merged({"hooks": {"UserPromptSubmit": [{"hooks": [old]}]}})
+        commands = [h["command"] for e in settings["hooks"]["UserPromptSubmit"] for h in e["hooks"]]
+        self.assertEqual(commands, ["/usr/bin/python3 /h/ctxwarn"])
