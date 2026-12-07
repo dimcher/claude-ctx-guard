@@ -581,13 +581,17 @@ def mlx_urgency_signal(mlx_data):
 
 def record_session_outcome(tokens, compacted, score=None, threshold=None,
                            ceiling=None, threshold_source=None, would_compact=None,
-                           cwd=None):
+                           decision=None, regret=None, cwd=None, session_id=None):
     """Append a session outcome record for cross-session learning.
 
     Records the decision context (threshold/ceiling active at decision time,
     whether a compact was would_compact vs actually done) so calibrate-
     thresholds can filter to genuinely at-threshold sessions and bind its
     labels to what actually happened.
+
+    compacted label semantics: True = compact actually sent, False = decision
+    made not to compact, None = intent recorded, actual result pending (the
+    worker appends the authoritative record afterwards).
     """
     try:
         os.makedirs(os.path.dirname(SESSION_OUTCOMES_PATH), exist_ok=True)
@@ -606,6 +610,12 @@ def record_session_outcome(tokens, compacted, score=None, threshold=None,
             record["threshold_source"] = threshold_source
         if would_compact is not None:
             record["would_compact"] = would_compact
+        if decision is not None:
+            record["decision"] = decision
+        if regret is not None:
+            record["regret"] = regret
+        if session_id is not None:
+            record["session_id"] = session_id
         with open(SESSION_OUTCOMES_PATH, "a") as f:
             f.write(json.dumps(record) + "\n")
     except Exception:
@@ -844,18 +854,51 @@ def wait_for_idle(path, mtime):
     return True
 
 
-def compact_when_idle(session_id, path, mtime, tty):
+def compact_when_idle(session_id, path, mtime, tty, outcome_kwargs=None):
     if not wait_for_idle(path, mtime):
         log({"result": "activity-during-wait", "tty": tty})
+        _record_worker_outcome(path, outcome_kwargs, compacted=False,
+                               decision="activity-during-wait")
         return
     result = send_compact(tty) if screen_is_safe(tty) else "screen-not-safe"
     finish_idle(session_id, mtime)
     log({"result": result, "tty": tty})
+    # Authoritative label: compacted only when the /compact write was accepted.
+    _record_worker_outcome(path, outcome_kwargs, compacted=(result == "sent"),
+                           decision=result)
 
 
-def spawn_worker(session_id, path, mtime, tty):
+def _record_worker_outcome(path, outcome_kwargs, compacted, decision):
+    """Append the authoritative outcome from the worker process.
+
+    The decision-time record (run()) marks compacted=None as pending; this
+    is the ground-truth label calibrate-thresholds trains on.
+    """
+    if outcome_kwargs is None:
+        return
+    # Use the decision-time tokens: the compact lands in the transcript
+    # asynchronously, so re-reading after send_compact() may already see the
+    # post-compact summary. The decision-time value is the true pre-compact size.
+    tokens = outcome_kwargs.get("tokens")
+    if not isinstance(tokens, (int, float)) or tokens <= 0:
+        try:
+            tokens = context_tokens(path) if path else 0
+        except Exception:
+            tokens = 0
+    record_session_outcome(tokens, compacted=compacted, would_compact=True,
+                           decision=decision,
+                           threshold=outcome_kwargs.get("threshold"),
+                           ceiling=outcome_kwargs.get("ceiling"),
+                           threshold_source=outcome_kwargs.get("threshold_source"),
+                           cwd=outcome_kwargs.get("cwd"),
+                           session_id=outcome_kwargs.get("session_id"))
+
+
+def spawn_worker(session_id, path, mtime, tty, outcome_kwargs=None):
+    import shlex
+    kwargs_json = shlex.quote(json.dumps(outcome_kwargs or {}))
     subprocess.Popen(
-        [sys.executable, os.path.abspath(__file__), "--worker", session_id, path, repr(mtime), tty],
+        [sys.executable, os.path.abspath(__file__), "--worker", session_id, path, repr(mtime), tty, kwargs_json],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -863,18 +906,97 @@ def spawn_worker(session_id, path, mtime, tty):
     )
 
 
-def queue_compact(payload):
+def queue_compact(payload, outcome_kwargs=None):
     session_id = payload.get("session_id", "")
     path = payload["transcript_path"]
     mtime = transcript_mtime(path)
     tty = find_tty()
     if not tty:
         log({"result": "no-tty"})
+        _record_worker_outcome(path, outcome_kwargs, compacted=False, decision="no-tty")
     elif not claim_idle(session_id, mtime):
         log({"result": "already-handled"})
     else:
-        spawn_worker(session_id, path, mtime, tty)
+        spawn_worker(session_id, path, mtime, tty, outcome_kwargs)
         log({"result": "queued", "tty": tty})
+
+
+REGRET_MIN_TURNS = 5
+
+
+def count_post_boundary_turns(path):
+    """Return (usage_turns_after_boundary, boundary_found)."""
+    turns = 0
+    boundary_found = False
+    for line in read_tail_lines(path):
+        entry = parse_entry(line)
+        if entry is None:
+            continue
+        if is_compact_marker(entry):
+            boundary_found = True
+            turns = 0
+            continue
+        if boundary_found and usage_total(entry) is not None:
+            turns += 1
+    return turns, boundary_found
+
+
+def measure_regret(path, session_id):
+    """Score the most recent compact's regret and append a quality record.
+
+    Regret proxy: post-boundary context re-accumulation, current tokens /
+    pre-compact tokens, capped to [0, 1]. Measured once per compact, after
+    REGRET_MIN_TURNS post-boundary usage turns, tracked per session in the
+    state file. Fails open.
+    """
+    try:
+        if not path:
+            return
+        turns, boundary_found = count_post_boundary_turns(path)
+        if not boundary_found or turns < REGRET_MIN_TURNS:
+            return
+        state = fresh_entries(load_state())
+        entry = state.get(session_id) or {}
+        if turns <= entry.get("regret_turns", 0):
+            return  # already measured at this depth
+        # pre-compact tokens from THIS session's records only - a concurrent
+        # session's compact must never become this session's baseline.
+        pre_tokens = None
+        try:
+            with open(SESSION_OUTCOMES_PATH) as f:
+                for line in f:
+                    try:
+                        r = json.loads(line)
+                    except ValueError:
+                        continue
+                    if (r.get("decision") == "sent"
+                            and isinstance(r.get("tokens"), (int, float))
+                            and r["tokens"] > 0
+                            and session_id
+                            and r.get("session_id") == session_id):
+                        pre_tokens = r["tokens"]
+        except OSError:
+            return
+        if not pre_tokens:
+            return
+        current = context_tokens(path)
+        # Turn normalization: regret is measured at a fixed turn window so a
+        # merely long session does not trend to 1.0 regardless of quality.
+        window = max(turns, REGRET_MIN_TURNS)
+        regret = min(1.0, max(0.0,
+                     (current / pre_tokens) * (REGRET_MIN_TURNS / window)))
+        record_session_outcome(current, compacted=True, would_compact=True,
+                               decision="regret", regret=round(regret, 3),
+                               session_id=session_id)
+        with locked():
+            st = fresh_entries(load_state())
+            st[session_id] = dict(st.get(session_id) or idle_entry("done", 0))
+            st[session_id]["regret_turns"] = turns
+            save_state(st)
+        log({"event": "regret", "regret": round(regret, 3),
+             "pre_tokens": pre_tokens, "post_tokens": current})
+    except Exception:
+        pass
 
 
 CALIBRATE_MIN_RECORDS = 5
@@ -942,6 +1064,7 @@ def run(payload):
     tokens = context_tokens(path) if path else 0
     # Smart scoring is OBSERVATION ONLY unless SMART_COMPACT=on.
     # Set SMART_COMPACT=observe for signal collection only; =on to also update profiles.
+    measure_regret(path, payload.get("session_id"))
     score, breakdown = (None, None)
     smart_mode = os.environ.get("SMART_COMPACT", "")
     if smart_mode in ("observe", "on") and path:
@@ -953,14 +1076,20 @@ def run(payload):
         "ceiling": ceiling,
         "threshold_source": threshold_source,
         "cwd": payload.get("cwd"),
+        "session_id": payload.get("session_id"),
+        "tokens": tokens,
     }
     if needs_compact(payload):
         log_extra = {"score": score, "breakdown": breakdown, "would_compact": True} if score is not None else {}
         log({"result": "needs-compact", "tokens": tokens, **log_extra})
         if smart_mode == "on":
             update_project_profile(tokens, compacted=True, score=score)
-        record_session_outcome(tokens, compacted=True, score=score, would_compact=True, **outcome_kwargs)
-        queue_compact(payload)
+        # Label integrity: the actual compact result is only known after the
+        # worker runs (screen-not-safe / activity-during-wait are common).
+        # Record intent here (compacted=None = pending); compact_when_idle
+        # appends the authoritative outcome record.
+        record_session_outcome(tokens, compacted=None, score=score, would_compact=True, **outcome_kwargs)
+        queue_compact(payload, outcome_kwargs)
     else:
         log_extra = {"score": score, "breakdown": breakdown, "would_compact": False} if score is not None else {}
         log({"result": "skipped", "tokens": tokens, **log_extra})
@@ -971,8 +1100,15 @@ def run(payload):
 
 
 def run_worker(args):
-    session_id, path, mtime, tty = args
-    compact_when_idle(session_id, path, float(mtime), tty)
+    session_id, path, mtime, tty = args[:4]
+    outcome_kwargs = None
+    if len(args) > 5:
+        try:
+            loaded = json.loads(args[5])
+            outcome_kwargs = loaded if isinstance(loaded, dict) else None
+        except ValueError:
+            outcome_kwargs = None
+    compact_when_idle(session_id, path, float(mtime), tty, outcome_kwargs)
 
 
 def main():

@@ -19,6 +19,7 @@ from collections import defaultdict
 OUTCOMES_PATH = os.path.expanduser("~/.claude/context-guard/session-outcomes.jsonl")
 CALIBRATED_PATH = os.path.expanduser("~/.claude/context-guard/calibrated_thresholds.json")
 MIN_SESSIONS_PER_PROJECT = 5
+MIN_REGRET_SAMPLES = 3
 DECAY_HALF_LIFE_DAYS = 30
 
 def load_outcomes():
@@ -76,13 +77,60 @@ def calibrate(outcomes, previous_calibrated=None):
         weighted_compact_tokens = []
         weighted_noncompact_tokens = []
 
+        # Regret records (decision="regret") carry quality labels for past
+        # compacts: regret in [0,1], post-compact context re-accumulation.
+        # Median regret over recent compacts shifts the threshold: high regret
+        # means compacts fired too early, so the threshold moves up; low regret
+        # with sessions reaching the ceiling means it can move down.
+        # Regret records are quality labels, not context-size samples: they
+        # must never enter the token pools (ceiling p90 included) or one
+        # post-compact record drags the ceiling down and spirals compacts.
+        regret_records = [
+            (decay_weight(r.get("ts", 0)), r["regret"])
+            for r in records
+            if r.get("decision") == "regret"
+            and isinstance(r.get("regret"), (int, float))
+        ]
+        median_regret = None
+        # Gate: at least MIN_REGRET_SAMPLES records; decay-weighted median so
+        # stale regret from weeks ago has less say.
+        if len(regret_records) >= MIN_REGRET_SAMPLES:
+            regret_records.sort()
+            total_w = sum(w for w, _ in regret_records)
+            cum = 0.0
+            median_regret = regret_records[-1][1]
+            for w, reg in regret_records:
+                cum += w
+                if cum >= total_w / 2:
+                    median_regret = reg
+                    break
+
+        for r in records:
+            if r.get("decision") == "regret":
+                continue
+            w = decay_weight(r.get("ts", 0))
+            tokens = r.get("tokens", 0)
+            weighted_tokens.append((tokens, w))
+            # Label integrity: compacted=True/False are authoritative labels
+            # (worker-appended or skipped decision). compacted=None means the
+            # decision-time record is still pending a worker result - it is
+            # not evidence either way and must not enter either pool.
+            if r.get("compacted") is True:
+                weighted_compact_tokens.append((tokens, w))
+            elif r.get("compacted") is False:
+                weighted_noncompact_tokens.append((tokens, w))
+
         for r in records:
             w = decay_weight(r.get("ts", 0))
             tokens = r.get("tokens", 0)
             weighted_tokens.append((tokens, w))
-            if r.get("compacted", False):
+            # Label integrity: compacted=True/False are authoritative labels
+            # (worker-appended or skipped decision). compacted=None means the
+            # decision-time record is still pending a worker result - it is
+            # not evidence either way and must not enter either pool.
+            if r.get("compacted") is True:
                 weighted_compact_tokens.append((tokens, w))
-            else:
+            elif r.get("compacted") is False:
                 weighted_noncompact_tokens.append((tokens, w))
 
         if not weighted_tokens:
@@ -92,12 +140,15 @@ def calibrate(outcomes, previous_calibrated=None):
         # the threshold and were NOT compacted (skipped) — i.e. sessions that
         # genuinely reached decision territory and ended well. Sessions that
         # never reached the old threshold say nothing about where it should sit.
-        threshold_at = min(
-            r.get("threshold") for r in records if r.get("threshold") is not None
-        ) if any(r.get("threshold") is not None for r in records) else 0
+        # Per-record comparison: a session counts as at-threshold only when its
+        # own tokens reached ITS OWN decision-time threshold (using the project
+        # minimum would wrongly admit sessions far below their threshold).
         at_threshold_noncompact = [
-            (tokens, w) for tokens, w in weighted_noncompact_tokens
-            if tokens >= threshold_at
+            (r.get("tokens", 0), decay_weight(r.get("ts", 0)))
+            for r in records
+            if r.get("compacted") is False
+            and r.get("threshold") is not None
+            and r.get("tokens", 0) >= r.get("threshold")
         ]
         pool = at_threshold_noncompact or weighted_noncompact_tokens or weighted_tokens
 
@@ -114,6 +165,13 @@ def calibrate(outcomes, previous_calibrated=None):
 
         # Compact threshold: slightly below median (trigger before pain point)
         compact_threshold = max(30000, int(median_tokens * 0.85))
+
+        # Quality adjustment: regretful compacts pull the threshold UP (they
+        # fired too early and the context re-accumulated anyway); clean
+        # compacts leave it alone. Capped at 15% of the base threshold.
+        if median_regret is not None and median_regret > 0.6:
+            bump = int(compact_threshold * min(0.15, median_regret - 0.6))
+            compact_threshold += bump
 
         # Ceiling: p90 of all sessions + 20% headroom
         sorted_by_tokens = sorted(weighted_tokens, key=lambda x: x[0])
@@ -137,6 +195,7 @@ def calibrate(outcomes, previous_calibrated=None):
             "compact_threshold": compact_threshold,
             "ceiling": ceiling,
             "median_tokens": int(median_tokens),
+            "median_regret": median_regret,
             "session_count": len(records),
             "calibrated_at": time.time(),
         }
