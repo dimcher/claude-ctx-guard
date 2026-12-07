@@ -47,6 +47,16 @@ def decay_weight(ts):
         return 1.0
     return 0.5 ** (age_days / DECAY_HALF_LIFE_DAYS)
 
+def load_calibrated():
+    """Load existing calibrated thresholds (for damping and auto-run guards)."""
+    try:
+        with open(CALIBRATED_PATH) as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
 def calibrate(outcomes):
     """Compute per-project optimal thresholds from outcomes."""
     by_project = defaultdict(list)
@@ -76,16 +86,27 @@ def calibrate(outcomes):
         if not weighted_tokens:
             continue
 
-        # Optimal threshold: weighted median of tokens where sessions ended well
-        # (non-compacted sessions indicate the threshold was appropriate)
-        total_weight = sum(w for _, w in weighted_tokens)
-        sorted_by_tokens = sorted(weighted_tokens, key=lambda x: x[0])
+        # Optimal threshold: weighted median of tokens among sessions that hit
+        # the threshold and were NOT compacted (skipped) — i.e. sessions that
+        # genuinely reached decision territory and ended well. Sessions that
+        # never reached the old threshold say nothing about where it should sit.
+        threshold_at = min(
+            r.get("threshold") for r in records if r.get("threshold") is not None
+        ) if any(r.get("threshold") is not None for r in records) else 0
+        at_threshold_noncompact = [
+            (tokens, w) for tokens, w in weighted_noncompact_tokens
+            if tokens >= threshold_at
+        ]
+        pool = at_threshold_noncompact or weighted_noncompact_tokens or weighted_tokens
+
+        pool_weight = sum(w for _, w in pool)
+        sorted_pool = sorted(pool, key=lambda x: x[0])
 
         cumulative = 0
-        median_tokens = sorted_by_tokens[-1][0]
-        for tokens, w in sorted_by_tokens:
+        median_tokens = sorted_pool[-1][0]
+        for tokens, w in sorted_pool:
             cumulative += w
-            if cumulative >= total_weight / 2:
+            if cumulative >= pool_weight / 2:
                 median_tokens = tokens
                 break
 
@@ -93,12 +114,26 @@ def calibrate(outcomes):
         compact_threshold = max(30000, int(median_tokens * 0.85))
 
         # Ceiling: p90 of all sessions + 20% headroom
+        sorted_by_tokens = sorted(weighted_tokens, key=lambda x: x[0])
         p90_idx = int(len(sorted_by_tokens) * 0.9)
         p90_tokens = sorted_by_tokens[min(p90_idx, len(sorted_by_tokens) - 1)][0]
         ceiling = max(compact_threshold * 2, int(p90_tokens * 1.2))
+        ceiling = max(ceiling, int(compact_threshold * 1.25))
+        # Invariant: threshold must stay below ceiling (mirrors cross_validate)
+        ceiling = max(ceiling, int(compact_threshold * 1.25))
+
+        # Damping: apply large moves gradually to avoid oscillation
+        prev = load_calibrated().get(project)
+        applied = compact_threshold
+        if prev and prev.get("compact_threshold"):
+            old = prev["compact_threshold"]
+            delta = compact_threshold - old
+            if abs(delta) > old * 0.25:
+                applied = int(old + delta * 0.5)
 
         calibrated[project] = {
-            "compact_threshold": compact_threshold,
+            "compact_threshold": applied,
+            "raw_compact_threshold": compact_threshold,
             "ceiling": ceiling,
             "median_tokens": int(median_tokens),
             "session_count": len(records),
