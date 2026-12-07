@@ -8,6 +8,7 @@ it makes one attempt per idle period. Set IDLE_COMPACT=off to disable, IDLE_COMP
 threshold. Fails open on any error.
 """
 import contextlib
+import datetime
 import fcntl
 import json
 import os
@@ -63,6 +64,15 @@ def get_ceiling():
         return val
     return _inline_resolve("idle_compact_ceiling")
 
+CEILING_MARGIN_TOKENS = 20000
+DEFAULT_MIN_GAIN = 40000
+
+
+def effective_ceiling(threshold, ceiling):
+    """Ceiling never sits below threshold plus a margin, so the cache rule stays reachable."""
+    return max(ceiling, threshold + CEILING_MARGIN_TOKENS)
+
+
 def get_ceiling_with_source():
     if _HAS_SHARED_MODULE:
         return _cfg_resolve("idle_compact_ceiling")
@@ -101,6 +111,7 @@ LOG_PATH = os.path.join(STATE_DIR, "log.jsonl")
 LOCK_PATH = os.path.join(STATE_DIR, "idle-compact.lock")
 STATE_KEEP_SECONDS = 24 * 3600
 SCREEN_TAIL_LINES = 14
+PROMPT_LINE_LOG_CHARS = 80
 DIALOG_MARKERS = ("Esc to cancel", "Do you want", "Enter to select", "Enter to confirm", "-- NORMAL --", "reverse-i-search", "(esc to")
 BUSY_PATTERN = re.compile(r"esc to interrupt|\d+ (agents?|shells?|tasks?|monitors?)\b")
 PROMPT_CHAR = "❯"
@@ -168,6 +179,40 @@ def context_tokens(path):
         if total is not None:
             return total
     return 0
+
+
+def session_base_tokens(path):
+    """First usage after the last compact marker in the tail, or the first usage seen when there is none."""
+    base = None
+    for line in read_tail_lines(path):
+        entry = parse_entry(line)
+        if entry is None:
+            continue
+        if is_compact_marker(entry):
+            base = None
+            continue
+        total = usage_total(entry)
+        if base is None and total is not None:
+            base = total
+    return base or 0
+
+
+def get_min_gain():
+    """Minimum tokens a session must have grown past its base before idle compaction pays off. Env IDLE_COMPACT_MIN_GAIN, default 40000."""
+    try:
+        return int(os.environ.get("IDLE_COMPACT_MIN_GAIN", DEFAULT_MIN_GAIN))
+    except ValueError:
+        return DEFAULT_MIN_GAIN
+
+
+def gain_is_too_small(path, tokens):
+    base = session_base_tokens(path)
+    gain = tokens - base
+    min_gain = get_min_gain()
+    if gain >= min_gain:
+        return False
+    log({"result": "skipped-low-gain", "tokens": tokens, "base": base, "gain": gain, "min_gain": min_gain})
+    return True
 
 
 def latest_cache_ratio(path):
@@ -307,6 +352,15 @@ def content_breakdown(path):
     }
 
 
+def parse_timestamp(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
 def extract_recent_latencies(path, n=10):
     """Extract turn durations from transcript timestamps. Returns list of seconds."""
     entries_with_ts = []
@@ -314,9 +368,9 @@ def extract_recent_latencies(path, n=10):
         entry = parse_entry(line)
         if entry is None:
             continue
-        ts = entry.get("timestamp")
+        ts = parse_timestamp(entry.get("timestamp"))
         etype = entry.get("type")
-        if ts and etype in ("user", "assistant"):
+        if ts is not None and etype in ("user", "assistant"):
             entries_with_ts.append((ts, etype))
         if len(entries_with_ts) >= n * 2:
             break
@@ -824,9 +878,29 @@ def has_background_work(lines):
     return bool(BUSY_PATTERN.search("\n".join(lines)))
 
 
-def screen_is_safe(tty):
+def last_prompt_line(lines):
+    prompts = [line.strip() for line in lines if line.strip().startswith(PROMPT_CHAR)]
+    return prompts[-1][:PROMPT_LINE_LOG_CHARS] if prompts else ""
+
+
+def screen_unsafe_reason(lines):
+    if not prompt_is_empty(lines):
+        return "prompt-not-empty"
+    if has_dialog(lines):
+        return "dialog"
+    if has_background_work(lines):
+        return "background-work"
+    return None
+
+
+def screen_check(tty):
     lines = screen_tail(run_iterm(tty, READ_ACTION))
-    return prompt_is_empty(lines) and not has_dialog(lines) and not has_background_work(lines)
+    reason = screen_unsafe_reason(lines)
+    return reason, last_prompt_line(lines)
+
+
+def screen_is_safe(tty):
+    return screen_check(tty)[0] is None
 
 
 def send_compact(tty):
@@ -854,15 +928,39 @@ def wait_for_idle(path, mtime):
     return True
 
 
+def wait_abort_details(path, mtime):
+    details = {"seconds_after_idle": round(transcript_mtime(path) - mtime, 1)}
+    lines = read_tail_lines(path)
+    last = parse_entry(lines[-1]) if lines else None
+    if last:
+        details["last_type"] = last.get("type")
+        details["last_subtype"] = last.get("subtype")
+    return details
+
+
+def safe_wait_abort_details(path, mtime):
+    try:
+        return wait_abort_details(path, mtime)
+    except Exception:
+        return {}
+
+
+def attempt_compact(tty):
+    reason, prompt_line = screen_check(tty)
+    if reason is None:
+        return send_compact(tty), {}
+    return "screen-not-safe", {"failed_check": reason, "last_prompt_line": prompt_line}
+
+
 def compact_when_idle(session_id, path, mtime, tty, outcome_kwargs=None):
     if not wait_for_idle(path, mtime):
-        log({"result": "activity-during-wait", "tty": tty})
+        log({"result": "activity-during-wait", "tty": tty, **safe_wait_abort_details(path, mtime)})
         _record_worker_outcome(path, outcome_kwargs, compacted=False,
                                decision="activity-during-wait")
         return
-    result = send_compact(tty) if screen_is_safe(tty) else "screen-not-safe"
+    result, details = attempt_compact(tty)
     finish_idle(session_id, mtime)
-    log({"result": result, "tty": tty})
+    log({"result": result, "tty": tty, "session_id": session_id, **details})
     # Authoritative label: compacted only when the /compact write was accepted.
     _record_worker_outcome(path, outcome_kwargs, compacted=(result == "sent"),
                            decision=result)
@@ -894,11 +992,14 @@ def _record_worker_outcome(path, outcome_kwargs, compacted, decision):
                            session_id=outcome_kwargs.get("session_id"))
 
 
+def worker_command(session_id, path, mtime, tty, outcome_kwargs=None):
+    kwargs_json = json.dumps(outcome_kwargs or {})
+    return [sys.executable, os.path.abspath(__file__), "--worker", session_id, path, repr(mtime), tty, kwargs_json]
+
+
 def spawn_worker(session_id, path, mtime, tty, outcome_kwargs=None):
-    import shlex
-    kwargs_json = shlex.quote(json.dumps(outcome_kwargs or {}))
     subprocess.Popen(
-        [sys.executable, os.path.abspath(__file__), "--worker", session_id, path, repr(mtime), tty, kwargs_json],
+        worker_command(session_id, path, mtime, tty, outcome_kwargs),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -1044,9 +1145,11 @@ def needs_compact(payload):
         return False
     tokens = context_tokens(path)
     threshold = get_threshold()
-    ceiling = get_ceiling()
+    ceiling = effective_ceiling(threshold, get_ceiling())
     cache_skip = get_cache_ratio_skip()
     if tokens < threshold:
+        return False
+    if gain_is_too_small(path, tokens):
         return False
     if tokens >= ceiling:
         return True
@@ -1071,6 +1174,7 @@ def run(payload):
         score, breakdown = collect_and_log_signals(path, tokens)
     threshold, threshold_source = _resolve_threshold_with_source()
     ceiling, _ceiling_source = _resolve_ceiling_with_source()
+    ceiling = effective_ceiling(threshold, ceiling)
     outcome_kwargs = {
         "threshold": threshold,
         "ceiling": ceiling,
@@ -1099,15 +1203,17 @@ def run(payload):
         maybe_auto_calibrate()
 
 
+def parse_outcome_kwargs(raw):
+    try:
+        loaded = json.loads(raw)
+    except ValueError:
+        return None
+    return loaded if isinstance(loaded, dict) else None
+
+
 def run_worker(args):
     session_id, path, mtime, tty = args[:4]
-    outcome_kwargs = None
-    if len(args) > 5:
-        try:
-            loaded = json.loads(args[5])
-            outcome_kwargs = loaded if isinstance(loaded, dict) else None
-        except ValueError:
-            outcome_kwargs = None
+    outcome_kwargs = parse_outcome_kwargs(args[4]) if len(args) > 4 else None
     compact_when_idle(session_id, path, float(mtime), tty, outcome_kwargs)
 
 
@@ -1116,7 +1222,7 @@ def main():
         return
     try:
         if sys.argv[1:2] == ["--worker"]:
-            run_worker(sys.argv[2:6])
+            run_worker(sys.argv[2:7])
         else:
             run(json.load(sys.stdin))
     except Exception as error:
