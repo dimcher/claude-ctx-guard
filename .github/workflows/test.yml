@@ -26,3 +26,13 @@ jobs:
 
       - name: Run integration tests
         run: python3 -m unittest tests.test_integration -v
+
+      - name: Run release version tests
+        run: python3 -m unittest tests.test_release_version -v
+
+      - name: Validate workflow YAML and bash syntax
+        run: |
+          python3 -m pip install --quiet pyyaml
+          python3 -c "import yaml; [yaml.safe_load(open(f)) for f in ('.github/workflows/auto-release.yml', '.github/workflows/test.yml')]"
+          bash -n scripts/next-version.sh
+          echo 'YAML and bash syntax OK'
