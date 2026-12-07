@@ -824,3 +824,29 @@ class TestIdleCompactScreenReasons(unittest.TestCase):
         details = self.mod.wait_abort_details(path, mtime)
         self.assertEqual(details, {"seconds_after_idle": 42.0, "last_type": "system",
                                    "last_subtype": "turn_duration"})
+
+
+class TestContextGuardExecWord(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        with patch.dict(os.environ, {"CONTEXT_GUARD": "off"}):
+            cls.mod = load_hook("context-guard")
+
+    def test_command_position_matches(self):
+        for command in ("exec foo", "a; exec b", "a && exec b", "(exec z)", "then exec y", "a\nexec b",
+                        "if x; then exec y", "a | exec b"):
+            with self.subTest(command=command):
+                self.assertTrue(self.mod.EXEC_WORD.search(command))
+
+    def test_argument_position_does_not_match(self):
+        for command in ("docker exec x", "echo \"run exec now\"", "kubectl exec -it pod -- sh",
+                        "git exec-path", "ls execs"):
+            with self.subTest(command=command):
+                self.assertFalse(self.mod.EXEC_WORD.search(command))
+
+    def test_docker_exec_gets_wrapped(self):
+        self.assertFalse(self.mod.bash_should_skip({"command": "docker exec x ls"}))
+
+    def test_bare_exec_is_skipped(self):
+        self.assertTrue(self.mod.bash_should_skip({"command": "exec foo"}))
