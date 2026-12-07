@@ -1,0 +1,34 @@
+# context-guard — the PreToolUse bouncer
+
+**Role:** a PreToolUse hook (`matcher: Bash|Read`) that inspects every tool call *before* it runs and rewrites it so its output can't flood the context window. It is the entry point for the whole filtering pipeline.
+
+## What it intercepts
+
+| Tool | Action |
+|---|---|
+| **Bash** | wraps the command in a shell harness that pipes all output (stdout+stderr) through `context-guard-filter` — first 3KB live, overflow capped at 8KB with the middle spilled to disk |
+| **Read** | text files over ~60KB are capped at 500 lines in the main thread, with a suggestion to use `offset`/`limit`, Grep, or a subagent for the rest |
+| **Image reads** | files over 250KB are shrunk before Claude sees them |
+
+## The Bash wrapper mechanics
+
+For a guarded Bash command the hook emits a shell snippet that:
+
+1. redirects stdout+stderr into a process substitution running the filter (Rust binary if present at `~/.claude/scripts/bin/context-guard-filter`, else `python3 -I` on the Python script);
+2. writes a **done marker** file when the filter finishes;
+3. a `trap ... EXIT` waiter polls for the marker (up to `WAIT_TICKS` × 50ms) so the tool result includes the filter's final capped print;
+4. cleans up the marker afterwards.
+
+## Skips (what it deliberately doesn't touch)
+
+Certain commands bypass the guard (see `bash_should_skip`) — e.g. commands whose output the harness itself consumes — so the guard never breaks tool plumbing.
+
+## Housekeeping
+
+- `prune_spill()` — old spill files are cleaned so `~/.claude/context-guard/spill` doesn't grow forever.
+- Every decision is appended to `~/.claude/context-guard/log.jsonl` (`log_event`) for the statistics you see in the README.
+- `TRANSCRIPT_TAIL` / `TOP_RESULTS` — the hook can read the session transcript tail to describe the biggest context consumers when it blocks or caps something.
+
+## Config
+
+Thresholds come from the shared resolution chain in `ctx_guard_config.py`: env var → `config.json` → calibrated thresholds → defaults. See [ctx_guard_config.md](ctx_guard_config.md).
