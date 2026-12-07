@@ -295,7 +295,20 @@ Add to `~/.claude/settings.json`:
         "hooks": [
           {
             "type": "command",
-            "command": "/usr/bin/python3 ~/.claude/scripts/hooks/context-guard"
+            "command": "/usr/bin/python3 ~/.claude/scripts/hooks/context-guard",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 ~/.claude/scripts/hooks/context-guard",
+            "timeout": 15
           }
         ]
       }
@@ -305,7 +318,8 @@ Add to `~/.claude/settings.json`:
         "hooks": [
           {
             "type": "command",
-            "command": "/usr/bin/python3 ~/.claude/scripts/hooks/ctxwarn"
+            "command": "/usr/bin/python3 ~/.claude/scripts/hooks/ctxwarn",
+            "timeout": 15
           }
         ]
       }
@@ -316,7 +330,8 @@ Add to `~/.claude/settings.json`:
         "hooks": [
           {
             "type": "command",
-            "command": "/usr/bin/python3 ~/.claude/scripts/hooks/idle-compact"
+            "command": "/usr/bin/python3 ~/.claude/scripts/hooks/idle-compact",
+            "timeout": 15
           }
         ]
       }
@@ -459,6 +474,7 @@ Existing `config.json` is never overwritten on upgrade. Non-interactive installs
 | `IDLE_COMPACT_CEILING` | `idle_compact_ceiling` | 120000 | Absolute ceiling (compacts regardless of cache) |
 | `IDLE_COMPACT_CACHE_RATIO` | `idle_compact_cache_ratio` | 0.85 | Skip compact when cache hit rate exceeds this |
 | `IDLE_COMPACT_WAIT` | `idle_compact_wait` | 300 | Seconds of idle before compacting |
+| `IDLE_COMPACT_MIN_GAIN` | — | 40000 | Skip idle compact when tokens minus the session base (first usage after the last compact) is below this |
 | `CTXWARN_TOKENS` | — | 60000 | Token threshold for user warning |
 | `CTXWARN_COMPACTIONS` | — | 2 | Compaction count before warning |
 | `CONTEXT_GUARD` | — | *(unset)* | Set to `off` to disable context-guard entirely |

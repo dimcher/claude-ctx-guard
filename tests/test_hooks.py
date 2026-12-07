@@ -9,6 +9,7 @@ Tests cover:
 """
 import fcntl
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -19,7 +20,20 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).parent))
+
+from isolated_home import IsolatedHome  # noqa: E402
+
 HOOKS_DIR = Path(__file__).parent.parent / "hooks"
+ISOLATED_HOME = IsolatedHome()
+
+
+def setUpModule():
+    ISOLATED_HOME.start()
+
+
+def tearDownModule():
+    ISOLATED_HOME.stop()
 
 
 def load_hook(name):
@@ -101,6 +115,7 @@ class TestIdleCompactCacheRatio(unittest.TestCase):
         tmpdir = tempfile.mkdtemp()
         transcript = os.path.join(tmpdir, "transcript.jsonl")
         with open(transcript, "w") as f:
+            f.write(json.dumps({"message": {"usage": {"input_tokens": 5000}}}) + "\n")
             f.write(json.dumps({
                 "message": {
                     "usage": {
@@ -615,3 +630,263 @@ class TestRegretPoolExclusion(unittest.TestCase):
             with_regret['/d']['compact_threshold'],
             base['/d']['compact_threshold'])
         self.assertIsNone(with_regret['/d']['median_regret'])
+
+
+class TestIdleCompactWorkerArgs(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        with patch.dict(os.environ, {"IDLE_COMPACT": "off"}):
+            cls.mod = load_hook("idle-compact")
+
+    def run_main_with_command(self, command):
+        with patch.object(sys, "argv", command[1:]), \
+                patch.object(self.mod, "compact_when_idle") as compact:
+            self.mod.main()
+        return compact
+
+    def test_spawn_command_round_trips_through_main(self):
+        outcome = {"tokens": 90000, "cwd": "/a b/c", "session_id": "s1", "threshold": 60000}
+        command = self.mod.worker_command("s1", "/t/x.jsonl", 123.5, "/dev/ttys001", outcome)
+        with patch.dict(os.environ, {"IDLE_COMPACT": ""}):
+            compact = self.run_main_with_command(command)
+        compact.assert_called_once_with("s1", "/t/x.jsonl", 123.5, "/dev/ttys001", outcome)
+
+    def test_empty_outcome_round_trips_as_empty_dict(self):
+        command = self.mod.worker_command("s1", "/t/x.jsonl", 1.0, "/dev/ttys001")
+        with patch.dict(os.environ, {"IDLE_COMPACT": ""}):
+            compact = self.run_main_with_command(command)
+        self.assertEqual(compact.call_args[0][4], {})
+
+    def test_bad_outcome_json_becomes_none(self):
+        self.assertIsNone(self.mod.parse_outcome_kwargs("{not json"))
+        self.assertIsNone(self.mod.parse_outcome_kwargs("[1]"))
+
+
+class TestIdleCompactEffectiveCeiling(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        with patch.dict(os.environ, {"IDLE_COMPACT": "off"}):
+            cls.mod = load_hook("idle-compact")
+
+    def write_transcript(self, input_tokens, cache_read):
+        path = os.path.join(tempfile.mkdtemp(), "t.jsonl")
+        usage = {"input_tokens": input_tokens, "cache_read_input_tokens": cache_read,
+                 "cache_creation_input_tokens": 0}
+        with open(path, "w") as handle:
+            handle.write(json.dumps({"message": {"usage": {"input_tokens": 5000}}}) + "\n")
+            handle.write(json.dumps({"message": {"usage": usage}}) + "\n")
+        return path
+
+    def test_ceiling_is_lifted_above_threshold(self):
+        self.assertEqual(self.mod.effective_ceiling(170000, 120000), 190000)
+
+    def test_ceiling_unchanged_when_already_above(self):
+        self.assertEqual(self.mod.effective_ceiling(60000, 120000), 120000)
+
+    def test_cache_rule_applies_when_threshold_is_above_default_ceiling(self):
+        path = self.write_transcript(10000, 175000)
+        env = {"IDLE_COMPACT_TOKENS": "170000"}
+        with patch.dict(os.environ, env), patch.object(self.mod, "log"):
+            self.assertFalse(self.mod.needs_compact({"transcript_path": path}))
+
+    def test_low_cache_between_threshold_and_lifted_ceiling_compacts(self):
+        path = self.write_transcript(180000, 5000)
+        with patch.dict(os.environ, {"IDLE_COMPACT_TOKENS": "170000"}), patch.object(self.mod, "log"):
+            self.assertTrue(self.mod.needs_compact({"transcript_path": path}))
+
+
+class TestIdleCompactBaseGuard(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        with patch.dict(os.environ, {"IDLE_COMPACT": "off"}):
+            cls.mod = load_hook("idle-compact")
+
+    def write_lines(self, entries):
+        path = os.path.join(tempfile.mkdtemp(), "t.jsonl")
+        with open(path, "w") as handle:
+            for entry in entries:
+                handle.write(json.dumps(entry) + "\n")
+        return path
+
+    def usage(self, tokens):
+        return {"type": "assistant", "message": {"usage": {"input_tokens": tokens}}}
+
+    def boundary(self):
+        return {"type": "system", "subtype": "compact_boundary"}
+
+    def test_base_is_first_usage_when_no_compact(self):
+        path = self.write_lines([self.usage(100000), self.usage(120000)])
+        self.assertEqual(self.mod.session_base_tokens(path), 100000)
+
+    def test_base_is_first_usage_after_last_boundary(self):
+        entries = [self.usage(50000), self.boundary(), self.usage(100000), self.boundary(),
+                   self.usage(110000), self.usage(150000)]
+        self.assertEqual(self.mod.session_base_tokens(self.write_lines(entries)), 110000)
+
+    def test_high_base_session_is_skipped_with_reason(self):
+        path = self.write_lines([self.boundary(), self.usage(100000), self.usage(125000)])
+        logged = []
+        with patch.dict(os.environ, {"IDLE_COMPACT_TOKENS": "60000"}), \
+                patch.object(self.mod, "log", logged.append):
+            self.assertFalse(self.mod.needs_compact({"transcript_path": path}))
+        self.assertEqual(logged[0]["result"], "skipped-low-gain")
+        self.assertEqual(logged[0]["base"], 100000)
+        self.assertEqual(logged[0]["gain"], 25000)
+
+    def test_enough_gain_compacts(self):
+        path = self.write_lines([self.boundary(), self.usage(100000), self.usage(150000)])
+        with patch.dict(os.environ, {"IDLE_COMPACT_TOKENS": "60000", "IDLE_COMPACT_CACHE_RATIO": "1.1"}), \
+                patch.object(self.mod, "log"):
+            self.assertTrue(self.mod.needs_compact({"transcript_path": path}))
+
+    def test_min_gain_env_overrides_default(self):
+        path = self.write_lines([self.boundary(), self.usage(100000), self.usage(125000)])
+        env = {"IDLE_COMPACT_TOKENS": "60000", "IDLE_COMPACT_MIN_GAIN": "20000",
+               "IDLE_COMPACT_CACHE_RATIO": "1.1"}
+        with patch.dict(os.environ, env), patch.object(self.mod, "log"):
+            self.assertTrue(self.mod.needs_compact({"transcript_path": path}))
+
+    def test_bad_min_gain_env_falls_back_to_default(self):
+        with patch.dict(os.environ, {"IDLE_COMPACT_MIN_GAIN": "lots"}):
+            self.assertEqual(self.mod.get_min_gain(), 40000)
+
+
+class TestIdleCompactLatencies(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        with patch.dict(os.environ, {"IDLE_COMPACT": "off"}):
+            cls.mod = load_hook("idle-compact")
+
+    def write_lines(self, entries):
+        path = os.path.join(tempfile.mkdtemp(), "t.jsonl")
+        with open(path, "w") as handle:
+            for entry in entries:
+                handle.write(json.dumps(entry) + "\n")
+        return path
+
+    def test_latencies_from_iso_timestamps_with_z(self):
+        path = self.write_lines([
+            {"type": "user", "timestamp": "2026-01-01T10:00:00.000Z"},
+            {"type": "assistant", "timestamp": "2026-01-01T10:00:12.500Z"},
+            {"type": "user", "timestamp": "2026-01-01T10:01:00.000Z"},
+            {"type": "assistant", "timestamp": "2026-01-01T10:01:30.000Z"},
+        ])
+        self.assertEqual(self.mod.extract_recent_latencies(path), [12.5, 30.0])
+
+    def test_latencies_from_offset_timestamps(self):
+        path = self.write_lines([
+            {"type": "user", "timestamp": "2026-01-01T10:00:00+00:00"},
+            {"type": "assistant", "timestamp": "2026-01-01T10:00:05+00:00"},
+        ])
+        self.assertEqual(self.mod.extract_recent_latencies(path), [5.0])
+
+    def test_bad_timestamps_are_ignored(self):
+        path = self.write_lines([
+            {"type": "user", "timestamp": "not a time"},
+            {"type": "assistant", "timestamp": 12},
+        ])
+        self.assertEqual(self.mod.extract_recent_latencies(path), [])
+
+
+class TestIdleCompactScreenReasons(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        with patch.dict(os.environ, {"IDLE_COMPACT": "off"}):
+            cls.mod = load_hook("idle-compact")
+
+    def test_empty_prompt_is_safe(self):
+        self.assertIsNone(self.mod.screen_unsafe_reason(["output", "❯"]))
+
+    def test_typed_prompt_is_reported(self):
+        self.assertEqual(self.mod.screen_unsafe_reason(["❯ half typed"]), "prompt-not-empty")
+
+    def test_missing_prompt_is_reported(self):
+        self.assertEqual(self.mod.screen_unsafe_reason(["just output"]), "prompt-not-empty")
+
+    def test_dialog_is_reported(self):
+        self.assertEqual(self.mod.screen_unsafe_reason(["Do you want to proceed?", "❯"]), "dialog")
+
+    def test_background_work_is_reported(self):
+        self.assertEqual(self.mod.screen_unsafe_reason(["2 shells running", "❯"]), "background-work")
+
+    def test_last_prompt_line_is_cut_to_80_chars(self):
+        line = "❯ " + "x" * 200
+        self.assertEqual(len(self.mod.last_prompt_line([line])), 80)
+
+    def test_last_prompt_line_empty_without_prompt(self):
+        self.assertEqual(self.mod.last_prompt_line(["nothing"]), "")
+
+    def test_unsafe_screen_logs_reason_without_extra_text(self):
+        with patch.object(self.mod, "run_iterm", return_value="Do you want to go\n❯\n"):
+            result, details = self.mod.attempt_compact("/dev/ttys001")
+        self.assertEqual(result, "screen-not-safe")
+        self.assertEqual(details["failed_check"], "dialog")
+        self.assertEqual(set(details), {"failed_check", "last_prompt_line"})
+
+    def test_wait_abort_details_name_last_entry_and_delay(self):
+        path = os.path.join(tempfile.mkdtemp(), "t.jsonl")
+        with open(path, "w") as handle:
+            handle.write(json.dumps({"type": "user", "message": {"content": "secret text"}}) + "\n")
+            handle.write(json.dumps({"type": "system", "subtype": "turn_duration"}) + "\n")
+        mtime = os.stat(path).st_mtime
+        os.utime(path, (mtime + 42, mtime + 42))
+        details = self.mod.wait_abort_details(path, mtime)
+        self.assertEqual(details, {"seconds_after_idle": 42.0, "last_type": "system",
+                                   "last_subtype": "turn_duration"})
+
+
+class TestContextGuardExecWord(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        with patch.dict(os.environ, {"CONTEXT_GUARD": "off"}):
+            cls.mod = load_hook("context-guard")
+
+    def test_command_position_matches(self):
+        for command in ("exec foo", "a; exec b", "a && exec b", "(exec z)", "then exec y", "a\nexec b",
+                        "if x; then exec y", "a | exec b", "FOO=1 exec cmd", "A=1 B=\"x\" exec cmd"):
+            with self.subTest(command=command):
+                self.assertTrue(self.mod.EXEC_WORD.search(command))
+
+    def test_argument_position_does_not_match(self):
+        for command in ("docker exec x", "echo \"run exec now\"", "kubectl exec -it pod -- sh",
+                        "git exec-path", "ls execs", "FOO=1 docker exec x"):
+            with self.subTest(command=command):
+                self.assertFalse(self.mod.EXEC_WORD.search(command))
+
+    def test_docker_exec_gets_wrapped(self):
+        self.assertFalse(self.mod.bash_should_skip({"command": "docker exec x ls"}))
+
+    def test_bare_exec_is_skipped(self):
+        self.assertTrue(self.mod.bash_should_skip({"command": "exec foo"}))
+
+
+class TestFilterPartialLineScan(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = load_hook("context-guard-filter")
+
+    def run_filter(self, payload):
+        out = io.BytesIO()
+        capped = self.mod.Capped(out)
+        capped.feed(payload)
+        capped.finish("spill.txt")
+        return out.getvalue().decode()
+
+    def payload_with_error_in_cut_line(self):
+        return b"h" * self.mod.HEAD + b"ok\n" * 2000 + b"fatal boom " + b"z" * self.mod.TAIL
+
+    def test_leftover_partial_line_is_scanned_at_finish(self):
+        shown = self.run_filter(self.payload_with_error_in_cut_line())
+        self.assertIn("error-looking lines", shown)
+        self.assertIn("fatal boom", shown)
+
+    def test_clean_partial_line_adds_no_hit(self):
+        payload = b"h" * self.mod.HEAD + b"ok\n" * 2000 + b"all fine " + b"z" * self.mod.TAIL
+        self.assertNotIn("error-looking lines", self.run_filter(payload))
