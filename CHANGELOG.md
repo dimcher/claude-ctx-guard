@@ -5,6 +5,7 @@ All notable changes to claude-ctx-guard are documented here.
 ## [Unreleased]
 
 ### Fixes
+- Uninstall no longer fails when `ctx_guard_settings.py` is missing (older installs): it falls back to the checkout's copy, or warns and leaves `settings.json` alone.
 - idle-compact: the worker now gets its outcome JSON (`sys.argv[2:7]`, no shell quoting), so outcomes are recorded and regret scoring and calibration get real data
 - idle-compact: the effective ceiling never sits below the threshold plus 20000, so the cache rule still applies when `IDLE_COMPACT_TOKENS` is above the default ceiling
 - idle-compact: skips with `skipped-low-gain` when tokens minus the session base (first usage after the last compact) is below `IDLE_COMPACT_MIN_GAIN` (default 40000)

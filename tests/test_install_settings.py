@@ -147,9 +147,24 @@ class TestMergeShapes(unittest.TestCase):
         self.assertEqual(commands, ["/usr/bin/python3 /h/ctxwarn"])
 
 
-def uninstall_function():
+def shell_function(name):
     text = INSTALL_SH.read_text()
-    return re.search(r"^do_uninstall\(\) \{.*?^\}", text, re.S | re.M).group(0)
+    return re.search(rf"^{name}\(\) \{{.*?^\}}", text, re.S | re.M).group(0)
+
+
+def run_settings_removal(settings_path, hooks_dir, home):
+    script = "\n".join([
+        "set -e",
+        "ok() { echo OK; }",
+        "warn() { echo WARN; }",
+        f'HOOKS_DIR="{hooks_dir}"',
+        f'SETTINGS_FILE="{settings_path}"',
+        shell_function("settings_module"),
+        shell_function("remove_settings_entries"),
+        "remove_settings_entries",
+    ])
+    return subprocess.run(["bash", "-c", script], check=True, capture_output=True, text=True,
+                          cwd=home, env={**os.environ, "HOME": home}).stdout
 
 
 class TestUninstallSettings(unittest.TestCase):
@@ -158,10 +173,7 @@ class TestUninstallSettings(unittest.TestCase):
         home = tempfile.mkdtemp()
         settings_path = Path(home) / "settings.json"
         settings_path.write_text(json.dumps(settings))
-        removal = re.search(r'python3 "\$HOOKS_DIR/ctx_guard_settings.py" --remove "\$SETTINGS_FILE"',
-                            uninstall_function()).group(0)
-        subprocess.run(["bash", "-c", f'HOOKS_DIR="{HOOKS_DIR}"; SETTINGS_FILE="{settings_path}"; {removal}'],
-                       check=True, capture_output=True, env={**os.environ, "HOME": home})
+        run_settings_removal(settings_path, HOOKS_DIR, home)
         return json.loads(settings_path.read_text())
 
     def test_unrelated_hook_with_marker_in_path_survives_uninstall(self):
@@ -178,3 +190,13 @@ class TestUninstallSettings(unittest.TestCase):
     def test_odd_shapes_survive_uninstall(self):
         result = self.run_uninstall_removal({"hooks": {"Stop": "x"}})
         self.assertEqual(result["hooks"], {"Stop": "x"})
+
+    def test_missing_module_warns_and_keeps_settings(self):
+        home = tempfile.mkdtemp()
+        settings_path = Path(home) / "settings.json"
+        original = {"hooks": {"Notification": [{"hooks": [{"type": "command", "command": "/h/idle-compact"}]}]}}
+        settings_path.write_text(json.dumps(original))
+        output = run_settings_removal(settings_path, Path(home) / "no-hooks", home)
+        self.assertIn("WARN", output)
+        self.assertEqual(json.loads(settings_path.read_text()), original)
+

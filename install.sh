@@ -134,6 +134,27 @@ write_config() {
 
 # ─── Uninstall ────────────────────────────────────────────────────────
 
+settings_module() {
+    local candidate
+    for candidate in "$HOOKS_DIR/ctx_guard_settings.py" "$(dirname "$0")/hooks/ctx_guard_settings.py"; do
+        if [ -f "$candidate" ]; then
+            echo "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
+remove_settings_entries() {
+    local module
+    if module=$(settings_module); then
+        python3 "$module" --remove "$SETTINGS_FILE"
+        ok "Removed hook entries from settings.json"
+    else
+        warn "ctx_guard_settings.py not found; remove the claude-ctx-guard hook entries from $SETTINGS_FILE by hand"
+    fi
+}
+
 do_uninstall() {
     info "Uninstalling claude-ctx-guard..."
 
@@ -154,8 +175,7 @@ do_uninstall() {
 
     # Remove settings.json hook entries (merge-aware removal)
     if [ -f "$SETTINGS_FILE" ]; then
-        python3 "$HOOKS_DIR/ctx_guard_settings.py" --remove "$SETTINGS_FILE"
-        ok "Removed hook entries from settings.json"
+        remove_settings_entries
     fi
     rm -f "$HOOKS_DIR/ctx_guard_settings.py"
 
