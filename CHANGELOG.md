@@ -4,6 +4,10 @@ All notable changes to claude-ctx-guard are documented here.
 
 ## [Unreleased]
 
+### Install & Distribution
+- `install.sh` now builds the compiled Rust `context-guard-filter` automatically when `cargo` is available and installs it to `~/.claude/scripts/bin/context-guard-filter`; skipped with a warning otherwise (Python fallback stays active)
+- Rust filter source (`rust/context-guard-filter`) merged into the main branch from `perf/rust-filter`
+
 ### Calibration Loop (self-tuning thresholds)
 - Session outcomes recorded at every idle-compact decision point, carrying decision context (`threshold`, `ceiling`, `threshold_source`, `would_compact`, `cwd`)
 - `calibrate-thresholds` runs automatically in the background when 5+ new outcomes accumulate (at most once per day)
