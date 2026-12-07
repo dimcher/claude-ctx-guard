@@ -13,7 +13,22 @@ import os
 import sys
 import time
 
-THRESHOLD = int(os.environ.get('CTXWARN_TOKENS', '60000'))
+DEFAULT_THRESHOLD = int(os.environ.get('CTXWARN_TOKENS', '60000'))
+
+
+def get_threshold():
+    """Resolve warning threshold via shared config (env > config.json > calibrated > default)."""
+    try:
+        import ctx_guard_config
+        value, _source = ctx_guard_config.resolve("idle_compact_tokens")
+        if value:
+            return value
+    except Exception:
+        pass
+    return DEFAULT_THRESHOLD
+
+
+THRESHOLD = get_threshold()
 COMPACTION_LIMIT = int(os.environ.get('CTXWARN_COMPACTIONS', '2'))
 COMPACTION_MARK = 'This session is being continued'
 STATE_DIR = os.path.expanduser('~/.claude/scripts/hooks/.ctxwarn-state')
