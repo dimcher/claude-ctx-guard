@@ -148,16 +148,19 @@ class NextVersionTests(unittest.TestCase):
     # --- wiring guards: workflow must stay bound to the shared script ---
 
     def test_workflow_calls_shared_script(self):
-        wf = open(os.path.join(REPO, ".github/workflows/auto-release.yml")).read()
+        with open(os.path.join(REPO, ".github/workflows/auto-release.yml")) as fh:
+            wf = fh.read()
         self.assertIn("scripts/next-version.sh", wf)
 
     def test_workflow_has_no_inline_bump_logic_left(self):
         # The stall shipped as duplicated inline logic; ensure it stays gone.
-        wf = open(os.path.join(REPO, ".github/workflows/auto-release.yml")).read()
+        with open(os.path.join(REPO, ".github/workflows/auto-release.yml")) as fh:
+            wf = fh.read()
         self.assertNotIn("bump_minor()", wf)
 
     def test_ci_runs_release_version_tests(self):
-        ci = open(os.path.join(REPO, ".github/workflows/test.yml")).read()
+        with open(os.path.join(REPO, ".github/workflows/test.yml")) as fh:
+            ci = fh.read()
         self.assertIn("tests.test_release_version", ci)
 
     # --- script hygiene ---
