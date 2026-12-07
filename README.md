@@ -175,6 +175,25 @@ When `SMART_COMPACT=observe`, idle-compact computes a 0–100 urgency score from
 
 Score breakdowns are logged to `log.jsonl` with `would_compact` indicating what the smart scorer would have decided. After collecting data, review logs to calibrate weights before enabling smart decisions.
 
+### Threshold Calibration (Phase 3 — Self-Tuning)
+
+The system closes the loop on its own decisions. Every idle check records a session outcome to `~/.claude/context-guard/session-outcomes.jsonl` — the token size, whether a compact was queued, and the threshold/ceiling active at decision time.
+
+When 5+ new outcomes have accumulated since the last calibration (and at most once per day), `calibrate-thresholds` runs automatically in the background. It computes per-project thresholds and writes them to `~/.claude/context-guard/calibrated_thresholds.json`:
+
+- **Threshold**: weighted median of tokens among sessions that reached the threshold and were *rightly skipped* (non-compacted), with 30-day exponential recency decay
+- **Ceiling**: p90 of all sessions + 20% headroom, always ≥ threshold × 1.25
+- **Damping**: threshold jumps greater than 25% are applied at 50% of the delta to prevent oscillation
+- **Clamping**: calibrated values are clamped to the same bounds as `config.json`
+
+Calibrated values slot into config resolution as a per-project tier:
+
+```
+env var > config.json > calibrated_thresholds.json[cwd] > default
+```
+
+Run `calibrate-thresholds --dry-run` to preview what would be written, or delete `calibrated_thresholds.json` to return to fixed defaults.
+
 ## Manual Setup
 
 If you used `install.sh` above, skip this section. These steps are for users who prefer manual configuration.
@@ -360,6 +379,18 @@ Existing `config.json` is never overwritten on upgrade. Non-interactive installs
 | `CONTEXT_GUARD` | — | *(unset)* | Set to `off` to disable context-guard entirely |
 | `IDLE_COMPACT` | — | *(unset)* | Set to `off` to disable idle-compact entirely |
 | `SMART_COMPACT` | — | *(unset)* | Set to `observe` to enable signal collection |
+
+### Calibrated thresholds
+
+Calibration requires no configuration — it runs automatically once session outcomes accumulate. To inspect or manage it:
+
+```bash
+~/.claude/scripts/hooks/calibrate-thresholds --dry-run   # preview per-project values
+cat ~/.claude/context-guard/calibrated_thresholds.json   # what is currently applied
+rm ~/.claude/context-guard/calibrated_thresholds.json    # disable: back to fixed defaults
+```
+
+Config.json entries and environment variables always override calibrated values.
 
 ## Safety Design
 

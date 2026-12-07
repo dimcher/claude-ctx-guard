@@ -44,18 +44,35 @@ except Exception:
 
 
 def get_threshold():
-    """Current token threshold for idle-compact eligibility. Env > config.json > 60000."""
+    """Current token threshold for idle-compact eligibility. Env > config.json > calibrated > 60000."""
     if _HAS_SHARED_MODULE:
         val, _ = _cfg_resolve("idle_compact_tokens")
         return val
     return _inline_resolve("idle_compact_tokens")
 
+def get_threshold_with_source():
+    """(threshold, source) — source is 'env', 'config.json', 'calibrated' or 'default'."""
+    if _HAS_SHARED_MODULE:
+        return _cfg_resolve("idle_compact_tokens")
+    return _inline_resolve("idle_compact_tokens"), "inline"
+
 def get_ceiling():
-    """Absolute ceiling — always compact above this. Env > config.json > 120000."""
+    """Absolute ceiling — always compact above this. Env > config.json > calibrated > 120000."""
     if _HAS_SHARED_MODULE:
         val, _ = _cfg_resolve("idle_compact_ceiling")
         return val
     return _inline_resolve("idle_compact_ceiling")
+
+def get_ceiling_with_source():
+    if _HAS_SHARED_MODULE:
+        return _cfg_resolve("idle_compact_ceiling")
+    return _inline_resolve("idle_compact_ceiling"), "inline"
+
+def _resolve_threshold_with_source():
+    return get_threshold_with_source()
+
+def _resolve_ceiling_with_source():
+    return get_ceiling_with_source()
 
 def get_cache_ratio_skip():
     """Skip compaction when cache hit ratio >= this value. Env > config.json > 0.85."""
@@ -562,8 +579,16 @@ def mlx_urgency_signal(mlx_data):
     total = mem_score + buf_score
     return round(total, 1), {"mem_frac": round(mem_frac, 3), "buffers": buffers}
 
-def record_session_outcome(tokens, compacted, score=None):
-    """Append a session outcome record for cross-session learning."""
+def record_session_outcome(tokens, compacted, score=None, threshold=None,
+                           ceiling=None, threshold_source=None, would_compact=None,
+                           cwd=None):
+    """Append a session outcome record for cross-session learning.
+
+    Records the decision context (threshold/ceiling active at decision time,
+    whether a compact was would_compact vs actually done) so calibrate-
+    thresholds can filter to genuinely at-threshold sessions and bind its
+    labels to what actually happened.
+    """
     try:
         os.makedirs(os.path.dirname(SESSION_OUTCOMES_PATH), exist_ok=True)
         record = {
@@ -571,8 +596,16 @@ def record_session_outcome(tokens, compacted, score=None):
             "tokens": tokens,
             "compacted": compacted,
             "score": score,
-            "cwd": os.getcwd(),
+            "cwd": cwd or os.getcwd(),
         }
+        if threshold is not None:
+            record["threshold"] = threshold
+        if ceiling is not None:
+            record["ceiling"] = ceiling
+        if threshold_source is not None:
+            record["threshold_source"] = threshold_source
+        if would_compact is not None:
+            record["would_compact"] = would_compact
         with open(SESSION_OUTCOMES_PATH, "a") as f:
             f.write(json.dumps(record) + "\n")
     except Exception:
@@ -844,6 +877,45 @@ def queue_compact(payload):
         log({"result": "queued", "tty": tty})
 
 
+CALIBRATE_MIN_RECORDS = 5
+CALIBRATE_COOLDOWN_SECONDS = 86400  # at most once per day
+CALIBRATE_PATH = os.path.expanduser(
+    "~/.claude/context-guard/calibrated_thresholds.json")
+
+
+def maybe_auto_calibrate():
+    """Run calibrate-thresholds detached when enough new outcomes accumulated.
+
+    Fires when the outcomes file has grown by CALIBRATE_MIN_RECORDS since the
+    last calibration, and at most once per day. Fails open silently.
+    """
+    try:
+        try:
+            cal_at = os.stat(CALIBRATE_PATH).st_mtime
+        except OSError:
+            cal_at = 0
+        if time.time() - cal_at < CALIBRATE_COOLDOWN_SECONDS:
+            return
+        try:
+            with open(SESSION_OUTCOMES_PATH) as f:
+                recent = sum(
+                    1 for line in f
+                    if line.strip() and json.loads(line).get("ts", 0) > cal_at)
+        except (OSError, ValueError):
+            return
+        if recent < CALIBRATE_MIN_RECORDS:
+            return
+        script = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                              "calibrate-thresholds")
+        subprocess.Popen(
+            [sys.executable, script],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, start_new_session=True)
+        log({"event": "auto-calibrate", "new_records": recent})
+    except Exception:
+        pass
+
+
 def needs_compact(payload):
     path = payload.get("transcript_path")
     if not path:
@@ -874,17 +946,28 @@ def run(payload):
     smart_mode = os.environ.get("SMART_COMPACT", "")
     if smart_mode in ("observe", "on") and path:
         score, breakdown = collect_and_log_signals(path, tokens)
+    threshold, threshold_source = _resolve_threshold_with_source()
+    ceiling, _ceiling_source = _resolve_ceiling_with_source()
+    outcome_kwargs = {
+        "threshold": threshold,
+        "ceiling": ceiling,
+        "threshold_source": threshold_source,
+        "cwd": payload.get("cwd"),
+    }
     if needs_compact(payload):
         log_extra = {"score": score, "breakdown": breakdown, "would_compact": True} if score is not None else {}
         log({"result": "needs-compact", "tokens": tokens, **log_extra})
         if smart_mode == "on":
             update_project_profile(tokens, compacted=True, score=score)
+        record_session_outcome(tokens, compacted=True, score=score, would_compact=True, **outcome_kwargs)
         queue_compact(payload)
     else:
         log_extra = {"score": score, "breakdown": breakdown, "would_compact": False} if score is not None else {}
         log({"result": "skipped", "tokens": tokens, **log_extra})
         if smart_mode == "on":
             update_project_profile(tokens, compacted=False, score=score)
+        record_session_outcome(tokens, compacted=False, score=score, would_compact=False, **outcome_kwargs)
+        maybe_auto_calibrate()
 
 
 def run_worker(args):
