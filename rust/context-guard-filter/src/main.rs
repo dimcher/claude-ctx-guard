@@ -76,7 +76,7 @@ impl<'a> Capped<'a> {
         self.total > BUDGET
     }
 
-    fn keep_tail(&mut self, mut data: Vec<u8>, re: &Regex) {
+    fn keep_tail(&mut self, data: Vec<u8>, re: &Regex) {
         self.tail.extend_from_slice(&data);
         if self.tail.len() > TAIL {
             let dropped = self.tail[..self.tail.len() - TAIL].to_vec();
@@ -89,7 +89,7 @@ impl<'a> Capped<'a> {
     fn scan_middle(&mut self, dropped: &[u8], re: &Regex) {
         let mut buf = std::mem::take(&mut self.partial);
         buf.extend_from_slice(dropped);
-        let mut lines = buf.split(|b| *b == b'\n').peekable();
+        let lines = buf.split(|b| *b == b'\n').peekable();
         // last element is the partial line
         let last_is_partial = !buf.ends_with(b"\n");
         let n = lines.clone().count();
