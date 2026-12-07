@@ -1,12 +1,20 @@
 """Shared configuration resolution for claude-ctx-guard.
 
 Used by both hook scripts and the CLI config tool. Resolution order:
-env var > config.json > hardcoded default. Fails open on any error.
+env var > config.json > calibrated_thresholds.json (per-project) > hardcoded
+default. Fails open on any error.
 """
 import json
 import os
 
 CONFIG_PATH = os.path.join(os.path.expanduser("~/.claude/context-guard"), "config.json")
+CALIBRATED_PATH = os.path.join(os.path.expanduser("~/.claude/context-guard"), "calibrated_thresholds.json")
+
+# Maps ctx_guard_config keys to the keys calibrate-thresholds writes.
+PROJECT_KEY_MAP = {
+    "idle_compact_tokens": "compact_threshold",
+    "idle_compact_ceiling": "ceiling",
+}
 
 DEFAULTS = {
     "idle_compact_tokens": 60000,
@@ -82,11 +90,27 @@ def save_config(cfg):
         raise
 
 
+def load_calibrated():
+    """Load calibrated_thresholds.json. Returns dict or empty dict on any error."""
+    try:
+        with open(CALIBRATED_PATH) as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def cwd_key():
+    """Project key for calibrated thresholds (calibrate-thresholds uses cwd)."""
+    return os.getcwd()
+
+
 def resolve(key):
     """Resolve a single config key. Returns (value, source_label).
 
-    Source label is one of: 'env', 'config.json', 'default'.
-    Falls back through env > config.json > default silently.
+    Source label is one of: 'env', 'config.json', 'calibrated', 'default'.
+    Falls back through env > config.json > calibrated > default silently.
+    Calibrated values are clamped to the same VALIDATION bounds as config.json.
     """
     env_name = ENV_MAP.get(key)
     cast = TYPES.get(key, str)
@@ -106,6 +130,23 @@ def resolve(key):
             return cast(cfg[key]), "config.json"
         except (ValueError, TypeError):
             pass
+
+    cal = load_calibrated()
+    cal_key = PROJECT_KEY_MAP.get(key)
+    if cal_key is not None:
+        proj = cal.get(cwd_key())
+        if isinstance(proj, dict) and cal_key in proj:
+            try:
+                value = cast(proj[cal_key])
+                lo = VALIDATION.get(key, {}).get("min")
+                hi = VALIDATION.get(key, {}).get("max")
+                if lo is not None:
+                    value = max(lo, value)
+                if hi is not None:
+                    value = min(hi, value)
+                return value, "calibrated"
+            except (ValueError, TypeError):
+                pass
 
     return cast(default) if default is not None else None, "default"
 
