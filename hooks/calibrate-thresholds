@@ -95,7 +95,9 @@ def calibrate(outcomes, previous_calibrated=None):
         # Gate: at least MIN_REGRET_SAMPLES records; decay-weighted median so
         # stale regret from weeks ago has less say.
         if len(regret_records) >= MIN_REGRET_SAMPLES:
-            regret_records.sort()
+            # sort by regret value, not by (weight, regret) tuple which
+            # would order by weight first
+            regret_records.sort(key=lambda item: item[1])
             total_w = sum(w for w, _ in regret_records)
             cum = 0.0
             median_regret = regret_records[-1][1]
