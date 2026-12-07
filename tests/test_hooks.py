@@ -478,18 +478,18 @@ class TestRegretWeighting(unittest.TestCase):
         recs = self._base_recs('/r2')
         recs += [
             {'ts': time.time(), 'cwd': '/r2', 'tokens': 20000,
-             'compacted': True, 'decision': 'regret', 'regret': 0.3},
-            {'ts': time.time(), 'cwd': '/r2', 'tokens': 25000,
              'compacted': True, 'decision': 'regret', 'regret': 0.2},
-            {'ts': time.time(), 'cwd': '/r2', 'tokens': 30000,
+            {'ts': time.time(), 'cwd': '/r2', 'tokens': 25000,
              'compacted': True, 'decision': 'regret', 'regret': 0.3},
+            {'ts': time.time(), 'cwd': '/r2', 'tokens': 30000,
+             'compacted': True, 'decision': 'regret', 'regret': 0.9},
         ]
         base = self.mod.calibrate(self._base_recs('/r2'), previous_calibrated={})
         with_regret = self.mod.calibrate(recs, previous_calibrated={})
         self.assertEqual(
             with_regret['/r2']['compact_threshold'],
             base['/r2']['compact_threshold'])
-        # odd count of regret values: median of [0.2, 0.3, 0.3] is 0.3
+        # weighted median of [0.2, 0.3, 0.9] is 0.3 regardless of tie-break
         self.assertEqual(with_regret['/r2']['median_regret'], 0.3)
 
 
