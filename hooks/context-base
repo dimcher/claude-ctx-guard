@@ -1,0 +1,292 @@
+#!/usr/bin/env python3
+"""Report what fills the context before any real work: the start of a session and the base after a compact.
+
+Reads the main-thread transcripts under ~/.claude/projects and reports:
+- tokens on the first call of each session (the fixed cost of system prompt, tools, skills, instructions)
+- tokens on the first call after each compact, split by trigger (auto or manual)
+- what Claude Code attaches again after a compact, by attachment type (estimated tokens, chars / 4)
+- which invoked skills are attached again most
+- deferred tools in the newest session, per server, and the servers listed but not connected
+
+Usage:
+  context-base               # text report, last 7 days
+  context-base --days 14
+  context-base --json
+  context-base --projects <dir>
+"""
+import glob
+import json
+import os
+import statistics
+import sys
+import time
+from collections import Counter
+
+DEFAULT_DAYS = 7
+DEFAULT_PROJECTS = os.path.expanduser("~/.claude/projects")
+CHARS_PER_TOKEN = 4
+TOP_ITEMS = 10
+META_KEYS = {"type", "uuid", "parentUuid", "timestamp", "sessionId", "cwd", "version", "gitBranch",
+             "addedNames", "removedNames", "readdedNames", "wireHiddenNames"}
+LOGIN_STUB_SUFFIXES = ("__authenticate", "__complete_authentication")
+
+
+def transcript_paths(projects_dir, days):
+    """Main-thread transcripts changed in the last N days, oldest first."""
+    cutoff = time.time() - days * 86400
+    paths = [path for path in glob.glob(os.path.join(projects_dir, "**", "*.jsonl"), recursive=True)
+             if "/subagents/" not in path and os.path.getmtime(path) >= cutoff]
+    return sorted(paths, key=os.path.getmtime)
+
+
+def read_entries(path):
+    """Parsed transcript lines; lines that do not parse are skipped."""
+    try:
+        with open(path, errors="ignore") as handle:
+            for line in handle:
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(entry, dict):
+                    yield entry
+    except OSError:
+        return
+
+
+def usage_tokens(entry):
+    """Prompt tokens of an assistant call (input plus cache read and write), or 0."""
+    if entry.get("type") != "assistant":
+        return 0
+    usage = (entry.get("message") or {}).get("usage") or {}
+    return sum(usage.get(key) or 0 for key in
+               ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+
+
+def text_size(value):
+    """Characters of text in a nested value, leaving out bookkeeping keys."""
+    if isinstance(value, str):
+        return len(value)
+    if isinstance(value, list):
+        return sum(text_size(item) for item in value)
+    if isinstance(value, dict):
+        return sum(text_size(item) for key, item in value.items() if key not in META_KEYS)
+    return 0
+
+
+def attachment_kind(entry):
+    """Attachment type, 'summary' for the compact summary, or None for anything else."""
+    attachment = entry.get("attachment")
+    if isinstance(attachment, dict):
+        return attachment.get("type") or "unknown"
+    if entry.get("isCompactSummary"):
+        return "summary"
+    return None
+
+
+def attachment_chars(entry):
+    """Characters the model sees for this attachment or summary."""
+    attachment = entry.get("attachment")
+    if isinstance(attachment, dict):
+        return text_size(attachment)
+    return text_size((entry.get("message") or {}).get("content"))
+
+
+def invoked_skill_chars(entry):
+    """Characters per skill in an invoked_skills attachment."""
+    attachment = entry.get("attachment") or {}
+    sizes = Counter()
+    for skill in attachment.get("skills") or attachment.get("content") or []:
+        if isinstance(skill, dict):
+            sizes[skill.get("name") or skill.get("skillName") or "unknown"] += text_size(skill)
+    return sizes
+
+
+def compact_trigger(entry):
+    """'auto' or 'manual' for a compact boundary, None for any other entry."""
+    if entry.get("type") != "system" or entry.get("subtype") != "compact_boundary":
+        return None
+    return (entry.get("compactMetadata") or {}).get("trigger") or "unknown"
+
+
+def new_compact(trigger):
+    return {"trigger": trigger, "tokens": None, "parts": Counter(), "skills": Counter()}
+
+
+def note_attachment(compact, entry):
+    """Adds one post-compact attachment to the open compact record."""
+    kind = attachment_kind(entry)
+    if kind is None:
+        return
+    compact["parts"][kind] += attachment_chars(entry)
+    if kind == "invoked_skills":
+        compact["skills"].update(invoked_skill_chars(entry))
+
+
+def scan_transcript(path):
+    """First-call tokens and one record per compact for one transcript."""
+    first_call = None
+    compacts = []
+    open_compact = None
+    for entry in read_entries(path):
+        trigger = compact_trigger(entry)
+        if trigger:
+            open_compact = new_compact(trigger)
+            compacts.append(open_compact)
+            continue
+        tokens = usage_tokens(entry)
+        if tokens and first_call is None:
+            first_call = tokens
+        if open_compact is None:
+            continue
+        if tokens:
+            open_compact["tokens"] = tokens
+            open_compact = None
+        else:
+            note_attachment(open_compact, entry)
+    return {"first_call": first_call, "compacts": [c for c in compacts if c["tokens"]]}
+
+
+def deferred_tools(path):
+    """Deferred tool names in effect at the end of a transcript."""
+    names = set()
+    for entry in read_entries(path):
+        attachment = entry.get("attachment")
+        if not isinstance(attachment, dict) or attachment.get("type") != "deferred_tools_delta":
+            continue
+        names.update(attachment.get("addedNames") or [])
+        names.update(attachment.get("readdedNames") or [])
+        names.difference_update(attachment.get("removedNames") or [])
+    return names
+
+
+def server_of(name):
+    return name.split("__")[1] if name.startswith("mcp__") and name.count("__") >= 2 else "built-in"
+
+
+def unconnected_servers(names):
+    """Servers whose only deferred tools are login stubs."""
+    tools_by_server = {}
+    for name in names:
+        tools_by_server.setdefault(server_of(name), []).append(name)
+    return sorted(server for server, tools in tools_by_server.items()
+                  if server != "built-in" and all(tool.endswith(LOGIN_STUB_SUFFIXES) for tool in tools))
+
+
+def deferred_summary(names):
+    """Deferred tools per server, and the servers that are listed but not connected."""
+    per_server = Counter(server_of(name) for name in names)
+    unconnected = unconnected_servers(names)
+    return {"total": len(names),
+            "unconnected_servers": len(unconnected),
+            "unconnected_tools": sum(per_server[server] for server in unconnected),
+            "per_server": per_server.most_common(TOP_ITEMS)}
+
+
+def spread(values):
+    if not values:
+        return None
+    return {"count": len(values), "min": min(values), "median": int(statistics.median(values)),
+            "max": max(values)}
+
+
+def estimated_tokens(chars):
+    return round(chars / CHARS_PER_TOKEN)
+
+
+def average_parts(compacts):
+    """Average estimated tokens per attachment type per compact, biggest first."""
+    total = Counter()
+    for compact in compacts:
+        total.update(compact["parts"])
+    count = max(1, len(compacts))
+    return [(kind, estimated_tokens(chars / count)) for kind, chars in total.most_common()]
+
+
+def skill_totals(compacts):
+    total = Counter()
+    for compact in compacts:
+        total.update(compact["skills"])
+    return [(name, estimated_tokens(chars)) for name, chars in total.most_common(TOP_ITEMS)]
+
+
+def after_compact_by_trigger(compacts):
+    triggers = sorted({compact["trigger"] for compact in compacts})
+    return {trigger: spread([c["tokens"] for c in compacts if c["trigger"] == trigger]) for trigger in triggers}
+
+
+def newest_with_deferred(paths):
+    """Deferred tools from the newest transcript that lists any."""
+    for path in reversed(paths):
+        names = deferred_tools(path)
+        if names:
+            return names
+    return set()
+
+
+def generate_report(projects_dir, days):
+    paths = transcript_paths(projects_dir, days)
+    scans = [scan_transcript(path) for path in paths]
+    compacts = [compact for scan in scans for compact in scan["compacts"]]
+    return {
+        "days": days,
+        "sessions": len(paths),
+        "session_start": spread([scan["first_call"] for scan in scans if scan["first_call"]]),
+        "after_compact": spread([compact["tokens"] for compact in compacts]),
+        "after_compact_by_trigger": after_compact_by_trigger(compacts),
+        "reattached_per_compact": average_parts(compacts),
+        "reattached_skills_total": skill_totals(compacts),
+        "deferred_tools": deferred_summary(newest_with_deferred(paths)),
+    }
+
+
+def format_spread(value):
+    if not value:
+        return "no data"
+    return f"{value['count']} calls, min {value['min']:,}, median {value['median']:,}, max {value['max']:,}"
+
+
+def print_rows(rows, unit):
+    for name, amount in rows:
+        print(f"  {name:32} {amount:>8,} {unit}")
+
+
+def print_report(report):
+    print(f"=== Context base (last {report['days']} days, {report['sessions']} sessions) ===")
+    print(f"Session start tokens: {format_spread(report['session_start'])}")
+    print(f"After compact tokens: {format_spread(report['after_compact'])}")
+    for trigger, value in report["after_compact_by_trigger"].items():
+        print(f"  {trigger:8} {format_spread(value)}")
+    print("\nAttached again after each compact (estimated tokens, average):")
+    print_rows(report["reattached_per_compact"][:TOP_ITEMS], "tok")
+    print("\nInvoked skills attached again (estimated tokens, all compacts):")
+    print_rows(report["reattached_skills_total"], "tok")
+    deferred = report["deferred_tools"]
+    print(f"\nDeferred tools in the newest session: {deferred['total']}; "
+          f"{deferred['unconnected_servers']} servers are listed but not connected "
+          f"({deferred['unconnected_tools']} login tools)")
+    print_rows(deferred["per_server"], "tools")
+
+
+def argument_value(flag, default):
+    if flag in sys.argv:
+        index = sys.argv.index(flag)
+        if index + 1 < len(sys.argv):
+            return sys.argv[index + 1]
+    return default
+
+
+def main():
+    try:
+        days = int(argument_value("--days", DEFAULT_DAYS))
+    except ValueError:
+        days = DEFAULT_DAYS
+    report = generate_report(argument_value("--projects", DEFAULT_PROJECTS), days)
+    if "--json" in sys.argv:
+        print(json.dumps(report, indent=2))
+    else:
+        print_report(report)
+
+
+if __name__ == "__main__":
+    main()

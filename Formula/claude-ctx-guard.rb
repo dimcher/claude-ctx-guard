@@ -11,7 +11,7 @@ class ClaudeCtxGuard < Formula
     # Install hook scripts with correct filenames
     (libexec/"hooks").mkpath
     %w[idle-compact context-guard context-guard-filter ctxwarn bash-budget output-budget
-       mlx-signal-collector calibrate-thresholds health-dashboard].each do |hook_name|
+       mlx-signal-collector calibrate-thresholds health-dashboard context-base].each do |hook_name|
       (libexec/"hooks"/hook_name).write(File.read("hooks/#{hook_name}"))
       chmod 0755, libexec/"hooks"/hook_name
     end

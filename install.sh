@@ -14,7 +14,7 @@ set -euo pipefail
 REPO_URL="https://github.com/dimcher/claude-ctx-guard.git"
 HOOKS_DIR="$HOME/.claude/scripts/hooks"
 BIN_DIR="$HOME/.claude/scripts/bin"
-CORE_HOOKS=(idle-compact context-guard context-guard-filter ctxwarn bash-budget output-budget calibrate-thresholds health-dashboard)
+CORE_HOOKS=(idle-compact context-guard context-guard-filter ctxwarn bash-budget output-budget calibrate-thresholds health-dashboard context-base)
 BIN_SCRIPTS=(shrink claude-roomy)
 SHARED_FILES=(ctx_guard_config.py ctx_guard_settings.py ctx_guard_trim_check.py ctx_guard_compact_points.py claude-ctx-guard-config)
 PYTHON_BIN=""
@@ -503,6 +503,7 @@ print_summary() {
     echo "  ✓ idle-compact     (Notification auto-compaction)"
     echo "  ✓ calibrate-thresholds (cross-session calibration)"
     echo "  ✓ health-dashboard (system health reporting)"
+    echo "  ✓ context-base     (what fills the context at start and after a compact)"
     if $WITH_MLX; then
         echo "  ✓ mlx-signal-collector (GPU monitoring via launchd)"
     fi
@@ -516,6 +517,7 @@ print_summary() {
     echo ""
     echo "Quick start:"
     echo "  health-dashboard          # check system health"
+    echo "  context-base              # what fills the context before any work"
     echo "  calibrate-thresholds      # calibrate after 5+ sessions"
     echo "  export SMART_COMPACT=on   # enable profile learning"
     echo ""

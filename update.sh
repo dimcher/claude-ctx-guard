@@ -38,7 +38,7 @@ git clone --depth 1 "$REPO_URL" "$CLONE_DIR" 2>/dev/null || {
   echo -e "${RED}[FAIL]${NC} Could not fetch repository" >&2; exit 1
 }
 
-HOOK_NAMES=(idle-compact context-guard context-guard-filter ctxwarn bash-budget output-budget mlx-signal-collector calibrate-thresholds health-dashboard)
+HOOK_NAMES=(idle-compact context-guard context-guard-filter ctxwarn bash-budget output-budget mlx-signal-collector calibrate-thresholds health-dashboard context-base)
 OUTDATED=0; UPDATED=0; NEW=0
 
 for hook in "${HOOK_NAMES[@]}"; do
