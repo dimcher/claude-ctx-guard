@@ -1329,7 +1329,10 @@ def maybe_auto_calibrate():
 
     Fires when the outcomes file has grown by CALIBRATE_MIN_RECORDS since the
     last calibration, and at most once per day. Fails open silently.
+    IDLE_COMPACT_AUTO_CALIBRATE=off turns it off; calibrate-thresholds can still be run by hand.
     """
+    if os.environ.get("IDLE_COMPACT_AUTO_CALIBRATE", "").strip().lower() == "off":
+        return
     try:
         try:
             cal_at = os.stat(CALIBRATE_PATH).st_mtime
@@ -1410,14 +1413,14 @@ def run(payload):
         # worker runs (screen-not-safe / activity-during-wait are common).
         # Record intent here (compacted=None = pending); compact_when_idle
         # appends the authoritative outcome record.
-        record_session_outcome(tokens, compacted=None, score=score, would_compact=True, **outcome_kwargs)
+        record_session_outcome(compacted=None, score=score, would_compact=True, **outcome_kwargs)
         queue_compact(payload, outcome_kwargs)
     else:
         log_extra = {"score": score, "breakdown": breakdown, "would_compact": False} if score is not None else {}
         log({"result": "skipped", "tokens": tokens, **log_extra})
         if smart_mode == "on":
             update_project_profile(tokens, compacted=False, score=score)
-        record_session_outcome(tokens, compacted=False, score=score, would_compact=False, **outcome_kwargs)
+        record_session_outcome(compacted=False, score=score, would_compact=False, **outcome_kwargs)
         maybe_auto_calibrate()
 
 
