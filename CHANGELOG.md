@@ -8,6 +8,22 @@ All notable changes to claude-ctx-guard are documented here.
 - The "smart score" and MLX feature: the `mlx-signal-collector` hook, `SMART_COMPACT`, `install.sh --with-mlx` and `--smart-observe`, the score fields in logs and session outcomes, and the score parts of health-dashboard. It only watched and never changed a compact decision. `install.sh --uninstall` still removes an old collector, its launchd agent and `SMART_COMPACT` lines from earlier installs, and `update.sh` removes the old collector file. Running `install.sh` or `update.sh` again, or `brew upgrade`, also unloads and deletes the old launchd agent and collector, and deletes the stale `signals/mlx.json` and `signals/idle_compact.json`.
 - ctxwarn's cache-drop and slow-response warnings. They read a signal file that only the smart score wrote, so they could not fire. The growth, size and compaction warnings stay. `CTXWARN_SMART_THRESHOLD` is gone.
 
+### Fixes
+- idle-compact: every idle prompt failed with `record_session_outcome() got multiple values for argument 'tokens'` before it could queue a compact or record an outcome, so it never compacted and calibration got no data. The token count is now passed once.
+
+### Features
+- `tests/test_entry_points.py`: every hook and report is started as its own process with a JSON payload on stdin and a temp HOME, and must exit 0 with no error line in the log. It runs in CI.
+- health-dashboard: a `hook_failing` anomaly when 3 or more of a hook's last 10 log lines are errors. A hook that crashes after logging its decision writes a normal line and an error line each run, so a count of errors in a row would miss it.
+- `IDLE_COMPACT_AUTO_CALIBRATE=off` stops idle-compact from starting `calibrate-thresholds` by itself. `calibrate-thresholds` now logs each value it changes per project as a `calibrated` event.
+
+### Speed
+- install.sh picks the newest Python on the PATH (`python3.14` down to `python3.10`, then `python3`), or `CTX_GUARD_PYTHON`. context-guard took 105 ms on 3.7 and 63 ms on 3.13 on one Mac.
+- The four hooks that run on every prompt or tool call start with `-S`.
+- With `CONTEXT_GUARD_BASH_WRAP=off` in settings.json, context-guard is wired for `Read` only, so Bash calls start one hook (bash-budget) instead of two.
+- context-guard imports `subprocess` and `shlex` only when it shrinks an image or wraps a command.
+
+## [0.601.0] - 2026-12-08
+
 ### Changed defaults
 - MCP results over 20 KB in the main thread are cut to their first 6 KB and last 2 KB, with the full copy in a spill file (new `output-budget` hook). Old behaviour: `OUTPUT_BUDGET=off`.
 - Bash output is trimmed after the call (new `bash-budget` hook) instead of by rewriting the command, on Claude Code 2.1.339 and newer. Older or unknown versions keep the PreToolUse wrapper, and a version where a trim is seen ignored gets it back. Old behaviour everywhere: `CONTEXT_GUARD_BASH_WRAP=on BASH_BUDGET=off`.

@@ -274,6 +274,8 @@ cp bin/shrink bin/claude-roomy ~/.claude/scripts/bin/
 
 Use the path of your real interpreter (`python3 -c 'import sys; print(sys.executable)'`) in the commands below. `/usr/bin/python3` on a Mac without the command line tools is a stub that opens an install dialog.
 
+The newer the Python, the faster each hook starts: on one Mac, context-guard took 105 ms on 3.7 and 63 ms on 3.13. install.sh picks the newest of `python3.14` … `python3.10` on your PATH, then plain `python3`; set `CTX_GUARD_PYTHON` to choose one. It also starts the four hooks that run on every prompt or tool call with `-S`, which skips the site module (they use only the standard library) and saves about 10 ms more.
+
 ### Step 2: Wire Hooks in settings.json
 
 Add to `~/.claude/settings.json`:
@@ -437,8 +439,9 @@ Existing `config.json` is never overwritten on upgrade. Non-interactive installs
 | `CTXWARN_TOKENS` | — | 60000 | Token threshold for user warning |
 | `CTXWARN_COMPACTIONS` | — | 2 | Compaction count before warning |
 | `IDLE_COMPACT_CACHE_WAIT` | — | `log` | `on` waits 3000s on 1-hour-cache sessions; `log` only records it; `off` neither |
+| `IDLE_COMPACT_AUTO_CALIBRATE` | — | *(unset)* | `off` stops idle-compact from starting `calibrate-thresholds` by itself; you can still run it by hand. Every value it changes is logged as a `calibrated` event |
 | `CONTEXT_GUARD` | — | *(unset)* | Set to `off` to disable context-guard, bash-budget and output-budget |
-| `CONTEXT_GUARD_BASH_WRAP` | — | `auto` | `auto` wraps Bash only where the after-call trim is not known to work; `on` always (old behaviour); `off` never |
+| `CONTEXT_GUARD_BASH_WRAP` | — | `auto` | `auto` wraps Bash only where the after-call trim is not known to work; `on` always (old behaviour); `off` never. With `off` in settings.json, install.sh wires context-guard for `Read` only, so no process starts on Bash calls; run install.sh again after changing it |
 | `BASH_BUDGET` | — | `trim` | `off` disables bash-budget; `log` only records the response shape |
 | `OUTPUT_BUDGET` | — | `trim` | `off` disables output-budget; `log` records what it would cut |
 | `OUTPUT_BUDGET_BYTES` | — | 20000 | MCP results above this many bytes are cut (main thread only) |
@@ -475,7 +478,7 @@ The system is designed to **never harm active sessions**:
 All hooks write to `~/.claude/context-guard/log.jsonl`:
 
 ```json
-{"ts": 1796487725.3, "hook": "idle-compact", "result": "skipped", "tokens": 45000}
+{"ts": 1796487725.3, "hook": "idle-compact", "result": "skipped", "tokens": 45000, "would_compact": false}
 {"ts": 1796487725.4, "hook": "context-guard", "event": "read", "path": "/large/file.txt", "bytes": 120000}
 ```
 
@@ -515,7 +518,7 @@ cd /path/to/claude-ctx-guard
 python3 -m unittest discover -s tests -v
 ```
 
-The suite runs with a temp `HOME`. `tests/test_budgets.py` covers bash-budget, output-budget, the Bash wrapper modes and the trim self-check, learned compact points, the settings merge (two PostToolUse hooks, unparseable settings left alone), and the transcript-reading fixes in ctxwarn and idle-compact. `tests/test_context_base.py` covers the context-base report on fake transcripts.
+The suite runs with a temp `HOME`. `tests/test_budgets.py` covers bash-budget, output-budget, the Bash wrapper modes and the trim self-check, learned compact points, the settings merge (two PostToolUse hooks, unparseable settings left alone), and the transcript-reading fixes in ctxwarn and idle-compact. `tests/test_context_base.py` covers the context-base report on fake transcripts. `tests/test_entry_points.py` starts every hook and report as its own process with a JSON payload on stdin, the way Claude Code does, and fails on any error line in the log.
 
 ## Versioning
 
