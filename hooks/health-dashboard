@@ -111,6 +111,43 @@ def count_rapid_compacts(entries):
     return rapid
 
 
+RECENT_ENTRIES_PER_HOOK = 10
+RECENT_ERRORS_ALERT = 3
+
+
+def is_error_entry(entry):
+    return entry.get("result") == "error" or str(entry.get("event", "")).endswith("_error")
+
+
+def recent_entries_by_hook(entries):
+    recent = {}
+    for entry in entries:
+        recent.setdefault(entry.get("hook") or "?", []).append(entry)
+    return {hook: rows[-RECENT_ENTRIES_PER_HOOK:] for hook, rows in recent.items()}
+
+
+def failing_hooks(entries):
+    """Hooks with RECENT_ERRORS_ALERT or more errors among their last RECENT_ENTRIES_PER_HOOK log lines.
+
+    Counted over a window, not as a run of errors in a row: a hook that crashes after logging its
+    decision writes a normal line and then an error line on every run.
+    """
+    failing = {}
+    for hook, rows in recent_entries_by_hook(entries).items():
+        errors = [row for row in rows if is_error_entry(row)]
+        if len(errors) >= RECENT_ERRORS_ALERT:
+            failing[hook] = (len(errors), len(rows), errors[-1].get("error", "?"))
+    return failing
+
+
+def failing_hook_anomalies(entries):
+    return [{
+        "type": "hook_failing",
+        "count": errors,
+        "description": f"{hook}: {errors} of its last {rows} log lines are errors, so it may be doing nothing. The last error: {error}",
+    } for hook, (errors, rows, error) in sorted(failing_hooks(entries).items())]
+
+
 def detect_anomalies(entries):
     """Detect patterns that warrant investigation."""
     anomalies = []
@@ -158,6 +195,7 @@ def detect_anomalies(entries):
             "description": f"Claude Code {not_honored[-1].get('version', '?')} ignored bash-budget's trimmed output. context-guard wraps Bash again for that version.",
         })
 
+    anomalies.extend(failing_hook_anomalies(entries))
     return anomalies
 
 

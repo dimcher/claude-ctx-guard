@@ -277,11 +277,129 @@ class TestSessionOutcomeTracking(unittest.TestCase):
         self.assertIn("ts", record)
         self.assertIn("cwd", record)
 
+    def run_idle_prompt(self, needs):
+        tmpdir = tempfile.mkdtemp()
+        self.mod.SESSION_OUTCOMES_PATH = os.path.join(tmpdir, "outcomes.jsonl")
+        queued = []
+        payload = {"notification_type": "idle_prompt", "session_id": "s1", "cwd": tmpdir}
+        with patch.object(self.mod, "log", lambda entry: None), \
+             patch.object(self.mod, "measure_regret", lambda *a: None), \
+             patch.object(self.mod, "maybe_auto_calibrate", lambda: None), \
+             patch.object(self.mod, "needs_compact", lambda p: needs), \
+             patch.object(self.mod, "queue_compact", lambda p, kw: queued.append(kw)):
+            self.mod.run(payload)
+        with open(self.mod.SESSION_OUTCOMES_PATH) as f:
+            return json.loads(f.readline()), queued
+
+    def test_idle_prompt_skip_records_outcome(self):
+        record, queued = self.run_idle_prompt(needs=False)
+        self.assertFalse(record["compacted"])
+        self.assertEqual(record["session_id"], "s1")
+        self.assertEqual(queued, [])
+
+    def test_idle_prompt_compact_records_outcome_and_queues(self):
+        record, queued = self.run_idle_prompt(needs=True)
+        self.assertIsNone(record["compacted"])
+        self.assertEqual(len(queued), 1)
+        self.assertIn("tokens", queued[0])
+
     def test_record_outcome_fail_open(self):
         """Should not raise even with invalid path."""
         self.mod.SESSION_OUTCOMES_PATH = "/nonexistent/dir/outcomes.jsonl"
         # Should not raise
         self.mod.record_session_outcome(50000, False)
+
+
+class TestFailingHookAnomaly(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = load_hook("health-dashboard")
+
+    def failing(self, entries):
+        return [a for a in self.mod.detect_anomalies(entries) if a["type"] == "hook_failing"]
+
+    def test_crash_after_each_decision_is_flagged(self):
+        entries = []
+        for _ in range(4):
+            entries += [{"hook": "idle-compact", "result": "skipped"},
+                        {"hook": "idle-compact", "result": "error", "error": "boom"}]
+        found = self.failing(entries)
+        self.assertEqual(len(found), 1)
+        self.assertIn("idle-compact", found[0]["description"])
+        self.assertIn("boom", found[0]["description"])
+
+    def test_old_errors_outside_the_window_are_not_flagged(self):
+        entries = [{"hook": "bash-budget", "event": "bash_error", "error": "x"}] * 3
+        entries += [{"hook": "bash-budget", "event": "bash_spill"}] * 10
+        self.assertEqual(self.failing(entries), [])
+
+    def test_two_errors_are_not_flagged(self):
+        entries = [{"hook": "output-budget", "event": "mcp_error"}] * 2
+        self.assertEqual(self.failing(entries), [])
+
+
+class TestCalibrationChangeLog(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = load_hook("calibrate-thresholds")
+
+    def test_only_moved_values_are_reported(self):
+        before = {"/p": {"compact_threshold": 150000, "ceiling": 200000, "session_count": 4, "calibrated_at": 1}}
+        after = {"/p": {"compact_threshold": 160000, "ceiling": 200000, "session_count": 5, "calibrated_at": 2}}
+        self.assertEqual(self.mod.changed_values(before, after), {"/p": {"compact_threshold": [150000, 160000]}})
+
+    def test_counts_alone_are_not_reported(self):
+        before = {"/p": {"compact_threshold": 1, "ceiling": 2, "median_tokens": 3, "session_count": 4}}
+        after = {"/p": {"compact_threshold": 1, "ceiling": 2, "median_tokens": 9, "session_count": 5}}
+        self.assertEqual(self.mod.changed_values(before, after), {})
+
+    def test_new_project_is_reported(self):
+        self.assertEqual(self.mod.changed_values({}, {"/q": {"ceiling": 1}}), {"/q": {"ceiling": [None, 1]}})
+
+    def test_changes_are_written_to_the_log(self):
+        tmpdir = tempfile.mkdtemp()
+        self.mod.LOG_PATH = os.path.join(tmpdir, "log.jsonl")
+        self.mod.log_changes({"/p": {"ceiling": [1, 2]}})
+        with open(self.mod.LOG_PATH) as f:
+            record = json.loads(f.readline())
+        self.assertEqual(record["event"], "calibrated")
+        self.assertEqual(record["changes"], {"/p": {"ceiling": [1, 2]}})
+
+
+class TestAutoCalibrateSwitch(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        with patch.dict(os.environ, {"IDLE_COMPACT": "off"}):
+            cls.mod = load_hook("idle-compact")
+
+    def test_off_switch_never_starts_the_calibrator(self):
+        tmpdir = tempfile.mkdtemp()
+        self.mod.SESSION_OUTCOMES_PATH = os.path.join(tmpdir, "outcomes.jsonl")
+        self.mod.CALIBRATE_PATH = os.path.join(tmpdir, "calibrated.json")
+        with open(self.mod.SESSION_OUTCOMES_PATH, "w") as f:
+            for _ in range(10):
+                f.write(json.dumps({"ts": time.time()}) + "\n")
+        with patch.dict(os.environ, {"IDLE_COMPACT_AUTO_CALIBRATE": "off"}), \
+             patch.object(self.mod.subprocess, "Popen") as popen:
+            self.mod.maybe_auto_calibrate()
+        popen.assert_not_called()
+
+    def test_calibrator_starts_when_switch_is_unset(self):
+        tmpdir = tempfile.mkdtemp()
+        self.mod.SESSION_OUTCOMES_PATH = os.path.join(tmpdir, "outcomes.jsonl")
+        self.mod.CALIBRATE_PATH = os.path.join(tmpdir, "calibrated.json")
+        with open(self.mod.SESSION_OUTCOMES_PATH, "w") as f:
+            for _ in range(10):
+                f.write(json.dumps({"ts": time.time()}) + "\n")
+        env = {k: v for k, v in os.environ.items() if k != "IDLE_COMPACT_AUTO_CALIBRATE"}
+        with patch.dict(os.environ, env, clear=True), \
+             patch.object(self.mod, "log", lambda entry: None), \
+             patch.object(self.mod.subprocess, "Popen") as popen:
+            self.mod.maybe_auto_calibrate()
+        popen.assert_called_once()
 
 
 class TestHealthDashboardRapidRecompact(unittest.TestCase):
