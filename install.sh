@@ -13,6 +13,11 @@ set -euo pipefail
 
 REPO_URL="https://github.com/dimcher/claude-ctx-guard.git"
 HOOKS_DIR="$HOME/.claude/scripts/hooks"
+BIN_DIR="$HOME/.claude/scripts/bin"
+CORE_HOOKS=(idle-compact context-guard context-guard-filter ctxwarn calibrate-thresholds health-dashboard)
+BIN_SCRIPTS=(shrink)
+SHARED_FILES=(ctx_guard_config.py ctx_guard_settings.py claude-ctx-guard-config)
+PYTHON_BIN=""
 STATE_DIR="$HOME/.claude/context-guard"
 SIGNALS_DIR="$STATE_DIR/signals"
 SETTINGS_FILE="$HOME/.claude/settings.json"
@@ -38,6 +43,7 @@ preflight() {
 
     command -v python3 >/dev/null 2>&1 || fail "Python 3 is required but not found. Install via: brew install python3"
     ok "Python 3 found: $(python3 --version)"
+    resolve_python
 
     if ! command -v git >/dev/null 2>&1; then
         fail "git is required but not found."
@@ -73,6 +79,7 @@ parse_args() {
     for arg in "$@"; do
         case "$arg" in
             --interactive)     INTERACTIVE=true ;;
+            --non-interactive) INTERACTIVE=false ;;
             --with-mlx)        WITH_MLX=true ;;
             --smart-observe)   SMART_OBSERVE=true ;;
             --verify)          VERIFY_ONLY=true ;;
@@ -132,6 +139,15 @@ write_config() {
     ok "Wrote threshold config to $STATE_DIR/config.json"
 }
 
+resolve_python() {
+    PYTHON_BIN=$(python3 -c 'import sys; print(getattr(sys, "_base_executable", "") or sys.executable)')
+    [ -x "$PYTHON_BIN" ] || fail "Could not resolve the python3 interpreter path (got '$PYTHON_BIN')"
+    if [ -n "${VIRTUAL_ENV:-}" ]; then
+        warn "A virtualenv is active; hooks will use its base interpreter $PYTHON_BIN"
+    fi
+    ok "Hooks will run with $PYTHON_BIN"
+}
+
 # ─── Uninstall ────────────────────────────────────────────────────────
 
 settings_module() {
@@ -148,21 +164,42 @@ settings_module() {
 remove_settings_entries() {
     local module
     if module=$(settings_module); then
-        python3 "$module" --remove "$SETTINGS_FILE"
-        ok "Removed hook entries from settings.json"
+        if python3 "$module" --remove "$SETTINGS_FILE"; then
+            ok "Removed hook entries from settings.json"
+        else
+            warn "settings.json does not parse, so it was left as is; remove the claude-ctx-guard hook entries by hand"
+        fi
     else
         warn "ctx_guard_settings.py not found; remove the claude-ctx-guard hook entries from $SETTINGS_FILE by hand"
     fi
+}
+
+remove_shared_files() {
+    for file in "${SHARED_FILES[@]}"; do
+        rm -f "$HOOKS_DIR/$file"
+    done
+    rm -f "$HOOKS_DIR"/__pycache__/ctx_guard_*.pyc
+    for hook in "${CORE_HOOKS[@]}" mlx-signal-collector; do
+        rm -f "$HOOKS_DIR/__pycache__/${hook}"cpython-*.pyc
+    done
+    rmdir "$HOOKS_DIR/__pycache__" 2>/dev/null || true
+    rm -rf "$HOOKS_DIR/.ctxwarn-state"
 }
 
 do_uninstall() {
     info "Uninstalling claude-ctx-guard..."
 
     # Remove hook scripts we installed
-    for hook in idle-compact context-guard context-guard-filter ctxwarn mlx-signal-collector calibrate-thresholds health-dashboard; do
+    for hook in "${CORE_HOOKS[@]}" mlx-signal-collector; do
         if [ -f "$HOOKS_DIR/$hook" ]; then
             rm "$HOOKS_DIR/$hook"
             ok "Removed $hook"
+        fi
+    done
+    for script in "${BIN_SCRIPTS[@]}"; do
+        if [ -f "$BIN_DIR/$script" ] && grep -q "claude-ctx-guard" "$BIN_DIR/$script"; then
+            rm "$BIN_DIR/$script"
+            ok "Removed $script"
         fi
     done
 
@@ -177,7 +214,7 @@ do_uninstall() {
     if [ -f "$SETTINGS_FILE" ]; then
         remove_settings_entries
     fi
-    rm -f "$HOOKS_DIR/ctx_guard_settings.py"
+    remove_shared_files
 
     # Remove state directory
     if [ -d "$STATE_DIR" ]; then
@@ -212,7 +249,7 @@ install_hooks() {
     info "Installing hook scripts..."
     mkdir -p "$HOOKS_DIR"
 
-    for hook in idle-compact context-guard context-guard-filter ctxwarn calibrate-thresholds health-dashboard; do
+    for hook in "${CORE_HOOKS[@]}"; do
         cp "$CLONE_DIR/hooks/$hook" "$HOOKS_DIR/"
         chmod +x "$HOOKS_DIR/$hook"
     done
@@ -229,6 +266,8 @@ install_hooks() {
 
     ok "Core hooks installed"
 
+    install_bin_scripts
+
     if $WITH_MLX && $MLX_AVAILABLE; then
         cp "$CLONE_DIR/hooks/mlx-signal-collector" "$HOOKS_DIR/"
         chmod +x "$HOOKS_DIR/mlx-signal-collector"
@@ -238,6 +277,20 @@ install_hooks() {
         chmod +x "$HOOKS_DIR/mlx-signal-collector"
         warn "MLX signal collector installed (will report unavailable until MLX is installed)"
     fi
+}
+
+install_bin_scripts() {
+    mkdir -p "$BIN_DIR"
+    local script
+    for script in "${BIN_SCRIPTS[@]}"; do
+        if [ -f "$BIN_DIR/$script" ] && ! grep -q "claude-ctx-guard" "$BIN_DIR/$script"; then
+            warn "$BIN_DIR/$script exists and is not ours; left as is"
+            continue
+        fi
+        cp "$CLONE_DIR/bin/$script" "$BIN_DIR/"
+        chmod 755 "$BIN_DIR/$script"
+    done
+    ok "Helper scripts installed to $BIN_DIR (shrink)"
 }
 
 # ─── Optional compiled Rust filter ────────────────────────────────────
@@ -285,7 +338,9 @@ merge_settings() {
     fi
 
     mkdir -p "$(dirname "$SETTINGS_FILE")"
-    python3 "$HOOKS_DIR/ctx_guard_settings.py" "$SETTINGS_FILE" "$HOOKS_DIR" /usr/bin/python3
+    if ! "$PYTHON_BIN" "$HOOKS_DIR/ctx_guard_settings.py" "$SETTINGS_FILE" "$HOOKS_DIR" "$PYTHON_BIN"; then
+        fail "settings.json was not changed: it does not parse as JSON. Fix it, then run the installer again"
+    fi
     ok "settings.json updated (backup saved)"
 }
 
@@ -308,7 +363,7 @@ install_launchd() {
     <string>com.claude.mlx-signal-collector</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/usr/bin/python3</string>
+        <string>${PYTHON_BIN}</string>
         <string>${HOOKS_DIR}/mlx-signal-collector</string>
         <string>--loop</string>
         <string>30</string>
@@ -363,7 +418,7 @@ verify_install() {
     local errors=0
 
     # Check all hooks are executable
-    for hook in idle-compact context-guard context-guard-filter ctxwarn; do
+    for hook in "${CORE_HOOKS[@]}"; do
         if [ ! -x "$HOOKS_DIR/$hook" ]; then
             fail "Hook not executable: $HOOKS_DIR/$hook"
             ((errors++))
@@ -371,7 +426,7 @@ verify_install() {
     done
 
     # Syntax check all hooks
-    for hook in idle-compact context-guard context-guard-filter ctxwarn mlx-signal-collector calibrate-thresholds health-dashboard; do
+    for hook in "${CORE_HOOKS[@]}" mlx-signal-collector; do
         if [ -f "$HOOKS_DIR/$hook" ]; then
             if ! python3 -m py_compile "$HOOKS_DIR/$hook" 2>/dev/null; then
                 fail "Syntax error in $hook"

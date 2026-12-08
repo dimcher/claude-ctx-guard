@@ -3,7 +3,8 @@ import shutil
 import tempfile
 from unittest.mock import patch
 
-HOOK_ENV_PREFIXES = ("IDLE_COMPACT", "CTXWARN", "SMART_COMPACT", "CONTEXT_GUARD")
+HOOK_ENV_PREFIXES = ("IDLE_COMPACT", "CTXWARN", "SMART_COMPACT", "CONTEXT_GUARD", "BASH_BUDGET", "OUTPUT_BUDGET",
+                     "CLAUDE_CODE_AUTO_COMPACT_WINDOW", "BASH_MAX_OUTPUT_LENGTH")
 
 
 class IsolatedHome:

@@ -12,6 +12,8 @@ set -euo pipefail
 
 REPO_URL="https://github.com/dimcher/claude-ctx-guard.git"
 HOOKS_DIR="$HOME/.claude/scripts/hooks"
+BIN_DIR="$HOME/.claude/scripts/bin"
+SETTINGS_FILE="$HOME/.claude/settings.json"
 CLONE_DIR=$(mktemp -d)/claude-ctx-guard-update
 CHECK_ONLY=false
 DRY_RUN=false
@@ -62,6 +64,53 @@ for hook in "${HOOK_NAMES[@]}"; do
     fi
   fi
 done
+
+sync_file() {
+  local remote=$1 local=$2 mode=$3 label=$4
+  [ ! -f "$remote" ] && return 0
+  if [ -f "$local" ] && diff -q "$remote" "$local" >/dev/null 2>&1; then
+    return 0
+  fi
+  if [ -f "$local" ] && [ "$mode" = 755 ] && ! grep -q "claude-ctx-guard" "$local"; then
+    warn "$label: $local exists and is not ours; left as is"
+    return 0
+  fi
+  warn "$label: outdated or missing"
+  OUTDATED=$((OUTDATED + 1))
+  if ! $CHECK_ONLY && ! $DRY_RUN; then
+    mkdir -p "$(dirname "$local")"
+    cp "$remote" "$local"; chmod "$mode" "$local"
+    ok "$label: updated"; UPDATED=$((UPDATED + 1))
+  fi
+}
+
+for module in ctx_guard_config.py ctx_guard_settings.py; do
+  sync_file "$CLONE_DIR/hooks/$module" "$HOOKS_DIR/$module" 644 "$module"
+done
+for script in shrink; do
+  sync_file "$CLONE_DIR/bin/$script" "$BIN_DIR/$script" 755 "$script"
+done
+
+rewire_settings() {
+  local python_bin
+  python_bin=$(python3 -c 'import sys; print(getattr(sys, "_base_executable", "") or sys.executable)')
+  if [ ! -f "$HOOKS_DIR/ctx_guard_settings.py" ]; then
+    warn "ctx_guard_settings.py missing; run install.sh to wire new hooks into settings.json"
+    return 0
+  fi
+  if [ -f "$SETTINGS_FILE" ]; then
+    cp "$SETTINGS_FILE" "${SETTINGS_FILE}.bak.$(date +%s)"
+  fi
+  if "$python_bin" "$HOOKS_DIR/ctx_guard_settings.py" "$SETTINGS_FILE" "$HOOKS_DIR" "$python_bin"; then
+    ok "settings.json hook entries refreshed (backup saved)"
+  else
+    warn "settings.json does not parse, so the hook entries were NOT refreshed; fix it and run update.sh again"
+  fi
+}
+
+if [ $OUTDATED -gt 0 ] && ! $CHECK_ONLY && ! $DRY_RUN; then
+  rewire_settings
+fi
 
 echo ""
 if [ $OUTDATED -eq 0 ]; then

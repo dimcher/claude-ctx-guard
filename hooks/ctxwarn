@@ -90,8 +90,19 @@ def is_compact_marker(line):
     return entry.get("type") == "system" and entry.get("subtype") == "compact_boundary"
 
 
+def complete_lines(chunk):
+    """Splits on newline bytes only and holds back a trailing line Claude Code is still writing."""
+    end = chunk.rfind(b"\n") + 1
+    return chunk[:end].split(b"\n")[:-1] if end else []
+
+
 def scan_transcript_incremental(transcript, budget_ms):
-    """Scan only new bytes since last call; reset on truncation. Also tracks growth history."""
+    """Scan only new bytes since last call; reset on truncation. Also tracks growth history.
+
+    The offset only moves past lines that were really read: a line still being written, or lines
+    left over when the time budget runs out, are read again on the next prompt.
+    """
+    started = time.monotonic()
     sf = state_file(transcript)
     state = load_scan_state(sf)
     try:
@@ -103,36 +114,34 @@ def scan_transcript_incremental(transcript, budget_ms):
                  "growth_history": [], "warning_cooldowns": {}}
     offset = state.get("offset", 0)
     compactions = state.get("compactions", 0)
-    size = 0
+    size = state.get("tokens", 0)
     try:
         with open(transcript, "rb") as f:
             f.seek(offset)
             chunk = f.read()
     except OSError:
         return 0, 0
-    for raw_line in chunk.splitlines():
-        if remaining_ms(time.monotonic()) <= 0:
+    consumed = 0
+    saw_usage = False
+    for raw_line in complete_lines(chunk):
+        if remaining_ms(started) <= 0:
             break
-        try:
-            line = raw_line.decode("utf-8", errors="ignore")
-        except Exception:
-            continue
+        consumed += len(raw_line) + 1
+        line = raw_line.decode("utf-8", errors="ignore")
         if is_compact_marker(line) or (COMPACTION_MARK in line and '"type":"user"' in line.replace(" ", "")):
             compactions += 1
-            # Reported size resets at the boundary so a preserved pre-compact
-            # usage entry cannot leak into the post-compact size. The byte
-            # offset keeps advancing, so incremental state stays compatible.
             size = 0
         elif '"usage"' in line:
             sz = last_usage_size(line)
             if sz is not None:
                 size = sz
-    new_offset = offset + len(chunk)
-    state["offset"] = new_offset
-    state["size"] = current_size
+                saw_usage = True
+    state["tokens"] = size
+    state["offset"] = offset + consumed
+    state["size"] = offset + consumed
     state["compactions"] = compactions
     history = state.get("growth_history", [])
-    if size > 0:
+    if saw_usage and size > 0:
         history.append({"ts": time.time(), "tokens": size})
         if len(history) > GROWTH_HISTORY_MAX:
             history = history[-GROWTH_HISTORY_MAX:]

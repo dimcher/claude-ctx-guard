@@ -30,6 +30,9 @@ jobs:
       - name: Run install settings tests
         run: python3 -m unittest tests.test_install_settings -v
 
+      - name: Run budget, self-check and compact-point tests
+        run: python3 -m unittest tests.test_budgets -v
+
       - name: Run release version tests
         run: python3 -m unittest tests.test_release_version -v
 
