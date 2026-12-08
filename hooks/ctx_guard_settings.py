@@ -45,9 +45,15 @@ def load_settings(path):
     return settings
 
 
-def hook_command(python, hooks_dir, script):
+def python_call(python, hook, script):
     flags = " -S" if script in FAST_START_SCRIPTS else ""
-    return f"{shlex.quote(python)}{flags} {shlex.quote(f'{hooks_dir}/{script}')}"
+    return f"{shlex.quote(python)}{flags} {hook}"
+
+
+def hook_command(python, hooks_dir, script):
+    """Skips a missing script with exit 0: Python exits 2 on it, and exit 2 blocks the prompt or tool."""
+    hook = shlex.quote(f"{hooks_dir}/{script}")
+    return f"[ -f {hook} ] || exit 0; exec {python_call(python, hook, script)}"
 
 
 def bash_wrap_off(settings):
