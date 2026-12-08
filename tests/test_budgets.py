@@ -315,7 +315,7 @@ class TestSettingsMerge(unittest.TestCase):
     def test_both_post_tool_hooks_survive_one_merge(self):
         self.merge()
         self.assertEqual(self.post_tool_scripts(),
-                         [("Bash", "/opt/py /h/bash-budget"), ("mcp__.*", "/opt/py /h/output-budget")])
+                         [("Bash", "/opt/py -S /h/bash-budget"), ("mcp__.*", "/opt/py -S /h/output-budget")])
 
     def test_second_merge_changes_nothing(self):
         self.merge()

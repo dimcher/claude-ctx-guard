@@ -146,7 +146,27 @@ class TestMergeShapes(unittest.TestCase):
         old = {"type": "command", "command": "python3 /any/where/ctxwarn"}
         settings = merged({"hooks": {"UserPromptSubmit": [{"hooks": [old]}]}})
         commands = [h["command"] for e in settings["hooks"]["UserPromptSubmit"] for h in e["hooks"]]
-        self.assertEqual(commands, ["/usr/bin/python3 /h/ctxwarn"])
+        self.assertEqual(commands, ["/usr/bin/python3 -S /h/ctxwarn"])
+
+    def test_idle_compact_starts_without_s(self):
+        settings = merged({})
+        commands = [h["command"] for e in settings["hooks"]["Notification"] for h in e["hooks"]]
+        self.assertEqual(commands, ["/usr/bin/python3 /h/idle-compact"])
+
+    def test_context_guard_covers_bash_and_read_by_default(self):
+        settings = merged({})
+        self.assertEqual(self.pre_tool_matchers(settings), ["Bash|Read"])
+
+    def test_context_guard_skips_bash_when_wrapper_is_off(self):
+        settings = merged({"env": {"CONTEXT_GUARD_BASH_WRAP": "off"}})
+        self.assertEqual(self.pre_tool_matchers(settings), ["Read"])
+
+    def test_context_guard_keeps_bash_when_wrapper_is_auto(self):
+        settings = merged({"env": {"CONTEXT_GUARD_BASH_WRAP": "auto"}})
+        self.assertEqual(self.pre_tool_matchers(settings), ["Bash|Read"])
+
+    def pre_tool_matchers(self, settings):
+        return [e.get("matcher") for e in settings["hooks"]["PreToolUse"]]
 
 
 def shell_function(name):
@@ -167,6 +187,39 @@ def run_settings_removal(settings_path, hooks_dir, home):
     ])
     return subprocess.run(["bash", "-c", script], check=True, capture_output=True, text=True,
                           cwd=home, env={**os.environ, "HOME": home}).stdout
+
+
+def python_search_functions():
+    text = INSTALL_SH.read_text()
+    return re.search(r"^PYTHON_CANDIDATES=.*?(?=^resolve_python\(\) \{)", text, re.S | re.M).group(0)
+
+
+def fake_python(folder, name):
+    path = Path(folder) / name
+    path.write_text(f"#!/bin/sh\necho {path}\n")
+    path.chmod(0o755)
+    return path
+
+
+def newest_python_on(path_dir):
+    script = python_search_functions() + "\nnewest_python\n"
+    result = subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True,
+                            env={"PATH": str(path_dir)})
+    return result.stdout.strip()
+
+
+class TestPythonChoice(unittest.TestCase):
+    def test_newest_versioned_python_wins_over_plain_python3(self):
+        with tempfile.TemporaryDirectory() as folder:
+            fake_python(folder, "python3")
+            fake_python(folder, "python3.11")
+            newest = fake_python(folder, "python3.13")
+            self.assertEqual(newest_python_on(folder), str(newest))
+
+    def test_plain_python3_is_the_fallback(self):
+        with tempfile.TemporaryDirectory() as folder:
+            plain = fake_python(folder, "python3")
+            self.assertEqual(newest_python_on(folder), str(plain))
 
 
 class TestUninstallSettings(unittest.TestCase):

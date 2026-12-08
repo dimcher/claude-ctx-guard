@@ -139,9 +139,29 @@ write_config() {
     ok "Wrote threshold config to $STATE_DIR/config.json"
 }
 
+PYTHON_CANDIDATES=(python3.14 python3.13 python3.12 python3.11 python3.10 python3)
+
+real_interpreter() {
+    "$1" -c 'import sys; print(getattr(sys, "_base_executable", "") or sys.executable)' 2>/dev/null
+}
+
+newest_python() {
+    local candidate path
+    for candidate in "${PYTHON_CANDIDATES[@]}"; do
+        command -v "$candidate" >/dev/null 2>&1 || continue
+        path=$(real_interpreter "$candidate") || continue
+        [ -x "$path" ] && { echo "$path"; return 0; }
+    done
+    return 1
+}
+
 resolve_python() {
-    PYTHON_BIN=$(python3 -c 'import sys; print(getattr(sys, "_base_executable", "") or sys.executable)')
-    [ -x "$PYTHON_BIN" ] || fail "Could not resolve the python3 interpreter path (got '$PYTHON_BIN')"
+    if [ -n "${CTX_GUARD_PYTHON:-}" ]; then
+        PYTHON_BIN=$(real_interpreter "$CTX_GUARD_PYTHON") || PYTHON_BIN=""
+    else
+        PYTHON_BIN=$(newest_python) || PYTHON_BIN=""
+    fi
+    [ -x "$PYTHON_BIN" ] || fail "Could not resolve a python3 interpreter path (got '$PYTHON_BIN')"
     if [ -n "${VIRTUAL_ENV:-}" ]; then
         warn "A virtualenv is active; hooks will use its base interpreter $PYTHON_BIN"
     fi
@@ -432,7 +452,7 @@ verify_install() {
     # Syntax check all hooks
     for hook in "${CORE_HOOKS[@]}" mlx-signal-collector; do
         if [ -f "$HOOKS_DIR/$hook" ]; then
-            if ! python3 -m py_compile "$HOOKS_DIR/$hook" 2>/dev/null; then
+            if ! "$PYTHON_BIN" -m py_compile "$HOOKS_DIR/$hook" 2>/dev/null; then
                 fail "Syntax error in $hook"
                 ((errors++))
             fi
@@ -441,7 +461,7 @@ verify_install() {
 
     # Check settings.json has our hooks
     if [ -f "$SETTINGS_FILE" ]; then
-        if ! python3 -c "
+        if ! "$PYTHON_BIN" -c "
 import json
 with open('$SETTINGS_FILE') as f: s = json.load(f)
 hooks = s.get('hooks', {})
@@ -468,14 +488,14 @@ assert 'Notification' in hooks, 'Missing Notification'
 
     # Dry-run each hook
     echo '{"notification_type":"idle_prompt","transcript_path":"/dev/null","session_id":"test"}' | \
-        python3 "$HOOKS_DIR/idle-compact" 2>/dev/null || true
+        "$PYTHON_BIN" "$HOOKS_DIR/idle-compact" 2>/dev/null || true
     echo '{"transcript_path":"/dev/null"}' | \
-        python3 "$HOOKS_DIR/ctxwarn" 2>/dev/null || true
+        "$PYTHON_BIN" "$HOOKS_DIR/ctxwarn" 2>/dev/null || true
 
     # Run test suite if available
     if [ -d "$CLONE_DIR/tests" ]; then
         info "Running test suite..."
-        if python3 -m unittest discover -s "$CLONE_DIR/tests" -v 2>&1; then
+        if "$PYTHON_BIN" -m unittest discover -s "$CLONE_DIR/tests" -v 2>&1; then
             ok "All tests passed"
         else
             warn "Some tests failed (may be expected if MLX not installed)"

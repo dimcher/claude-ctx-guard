@@ -12,6 +12,11 @@ import sys
 import tempfile
 
 OUR_SCRIPTS = ("context-guard", "ctxwarn", "idle-compact", "bash-budget", "output-budget")
+FAST_START_SCRIPTS = ("context-guard", "ctxwarn", "bash-budget", "output-budget")
+"""Hooks that run on every prompt or tool call. They import only the standard library, so they
+start with -S (no site module), which saves about 10 ms per call."""
+READ_ONLY_MATCHER = "Read"
+"""context-guard does nothing on Bash when CONTEXT_GUARD_BASH_WRAP=off, so it is not started for Bash."""
 
 HOOK_SPECS = (
     ("PreToolUse", "Bash|Read", "context-guard", 30),
@@ -40,12 +45,31 @@ def load_settings(path):
     return settings
 
 
-def build_entry(spec, hooks_dir, python):
-    _event, matcher, script, timeout = spec
+def hook_command(python, hooks_dir, script):
+    flags = " -S" if script in FAST_START_SCRIPTS else ""
+    return f"{shlex.quote(python)}{flags} {shlex.quote(f'{hooks_dir}/{script}')}"
+
+
+def bash_wrap_off(settings):
+    env = settings.get("env") if isinstance(settings, dict) else None
+    value = env.get("CONTEXT_GUARD_BASH_WRAP", "") if isinstance(env, dict) else ""
+    return str(value).strip().lower() == "off"
+
+
+def spec_matcher(spec, settings):
+    event, matcher, script, _timeout = spec
+    if event == "PreToolUse" and script == "context-guard" and bash_wrap_off(settings):
+        return READ_ONLY_MATCHER
+    return matcher
+
+
+def build_entry(spec, hooks_dir, python, settings=None):
+    _event, _matcher, script, timeout = spec
     entry = {}
+    matcher = spec_matcher(spec, settings or {})
     if matcher:
         entry["matcher"] = matcher
-    command = {"type": "command", "command": f"{shlex.quote(python)} {shlex.quote(f'{hooks_dir}/{script}')}", "timeout": timeout}
+    command = {"type": "command", "command": hook_command(python, hooks_dir, script), "timeout": timeout}
     entry["hooks"] = [command]
     return entry
 
@@ -95,11 +119,11 @@ def specs_by_event():
     return grouped
 
 
-def merge_event(hooks, event, specs, hooks_dir, python):
+def merge_event(hooks, event, specs, hooks_dir, python, settings):
     existing = hooks.get(event, [])
     if not isinstance(existing, list):
         return
-    hooks[event] = without_our_hooks(existing) + [build_entry(spec, hooks_dir, python) for spec in specs]
+    hooks[event] = without_our_hooks(existing) + [build_entry(spec, hooks_dir, python, settings) for spec in specs]
 
 
 def merge_hooks(settings, hooks_dir, python):
@@ -107,7 +131,7 @@ def merge_hooks(settings, hooks_dir, python):
     if hooks is None:
         return settings
     for event, specs in specs_by_event().items():
-        merge_event(hooks, event, specs, hooks_dir, python)
+        merge_event(hooks, event, specs, hooks_dir, python, settings)
     return settings
 
 
