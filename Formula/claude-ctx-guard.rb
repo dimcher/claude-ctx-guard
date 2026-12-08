@@ -19,12 +19,16 @@ class ClaudeCtxGuard < Formula
     # Install shared config module
     (libexec/"hooks"/"ctx_guard_config.py").write(File.read("hooks/ctx_guard_config.py"))
     chmod 0644, libexec/"hooks"/"ctx_guard_config.py"
-    (libexec/"hooks"/"ctx_guard_settings.py").write(File.read("hooks/ctx_guard_settings.py"))
-    chmod 0644, libexec/"hooks"/"ctx_guard_settings.py"
+    %w[ctx_guard_settings.py].each do |mod|
+      (libexec/"hooks"/mod).write(File.read("hooks/#{mod}"))
+      chmod 0644, libexec/"hooks"/mod
+    end
 
     # Install CLI config tool
     bin.install "hooks/claude-ctx-guard-config" => "claude-ctx-guard-config"
     chmod 0755, bin/"claude-ctx-guard-config"
+
+    (libexec/"bin").install "bin/shrink"
 
     # Install utility scripts
     %w[install.sh update.sh].each do |script|
@@ -60,6 +64,16 @@ class ClaudeCtxGuard < Formula
       target.make_symlink(hook)
     end
 
+    scripts_bin = Pathname.new(ENV["HOME"])/".claude/scripts/bin"
+    scripts_bin.mkpath
+    shrink_target = scripts_bin/"shrink"
+    if shrink_target.symlink? || !shrink_target.exist?
+      shrink_target.unlink if shrink_target.symlink?
+      shrink_target.make_symlink(libexec/"bin/shrink")
+    else
+      opoo "#{shrink_target} exists and is not ours; left as is"
+    end
+
     # Merge hook entries into settings.json (self-contained, no follow-up needed)
     if settings_file.exist?
       backup = settings_file.to_s + ".bak.#{Time.now.to_i}"
@@ -67,7 +81,10 @@ class ClaudeCtxGuard < Formula
       ohai "Backed up settings.json to #{backup}"
     end
 
-    system py, (hooks_dir/"ctx_guard_settings.py").to_s, settings_file.to_s, hooks_dir.to_s, py
+    unless system py, (hooks_dir/"ctx_guard_settings.py").to_s, settings_file.to_s, hooks_dir.to_s, py
+      opoo "settings.json was not changed: it does not parse as JSON. Fix it, then run 'brew postinstall claude-ctx-guard'"
+      return
+    end
 
     ohai "Hooks installed and wired into settings.json"
     ohai "Run 'claude-ctx-guard-config show' to review thresholds, or 'claude-ctx-guard-config wizard' to customize."
