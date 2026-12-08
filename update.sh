@@ -84,7 +84,7 @@ sync_file() {
   fi
 }
 
-for module in ctx_guard_config.py ctx_guard_settings.py ctx_guard_trim_check.py; do
+for module in ctx_guard_config.py ctx_guard_settings.py ctx_guard_trim_check.py ctx_guard_compact_points.py; do
   sync_file "$CLONE_DIR/hooks/$module" "$HOOKS_DIR/$module" 644 "$module"
 done
 for script in shrink claude-roomy; do

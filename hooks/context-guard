@@ -228,10 +228,23 @@ def biggest_results(transcript):
     return [f"- {size // 1000}KB: {describe_use(uses.get(use_id))}" for use_id, size in ranked if size > BASH_BUDGET]
 
 
+def record_compact_point(transcript):
+    """Feeds idle-compact the token count where this automatic compact fired."""
+    try:
+        import ctx_guard_compact_points
+        tokens = ctx_guard_compact_points.record(transcript)
+    except Exception as error:
+        log_event("compact_point_error", {"error": str(error)[:200]})
+        return
+    if tokens:
+        log_event("compact_point", {"tokens": tokens, "window": ctx_guard_compact_points.window_key()})
+
+
 def after_compact(payload):
     transcript = payload.get("transcript_path")
     if payload.get("source") != "compact" or not transcript or not os.path.isfile(transcript):
         return None
+    record_compact_point(transcript)
     rows = biggest_results(transcript)
     if not rows:
         return None

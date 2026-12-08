@@ -408,7 +408,40 @@ class TestCtxwarnTranscriptReading(unittest.TestCase):
         self.assertEqual(self.mod.scan_transcript_incremental(self.transcript, 5000)[0], 70000)
 
 
-class TestIdleCompactTranscriptAndClaims(unittest.TestCase):
+class TestCompactPoints(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp()
+        sys.path.insert(0, str(HOOKS_DIR))
+        import ctx_guard_compact_points
+        self.points = ctx_guard_compact_points
+        remove_if_present(Path(self.points.POINTS_PATH))
+
+    def boundary(self, trigger, tokens, uuid):
+        meta = {"trigger": trigger, "preTokens": tokens}
+        return json.dumps({"type": "system", "subtype": "compact_boundary", "uuid": uuid, "compactMetadata": meta}) + "\n"
+
+    def transcript(self, text):
+        path = os.path.join(self.tmpdir, "t.jsonl")
+        Path(path).write_text(text)
+        return path
+
+    def test_only_automatic_compacts_are_recorded_once(self):
+        path = self.transcript(self.boundary("auto", 210000, "a") + self.boundary("manual", 90000, "b"))
+        self.assertEqual(self.points.record(path), 210000)
+        self.assertIsNone(self.points.record(path))
+
+    def test_too_few_samples_learn_nothing(self):
+        for index, tokens in enumerate((210000, 220000)):
+            self.points.record(self.transcript(self.boundary("auto", tokens, str(index))))
+        self.assertIsNone(self.points.learned_trigger())
+
+    def test_context_guard_records_at_session_start_after_a_compact(self):
+        path = self.transcript(self.boundary("auto", 215000, "c"))
+        load_hook("context-guard").decide({"hook_event_name": "SessionStart", "source": "compact", "transcript_path": path})
+        self.assertIn("compact_point", [event.get("event") for event in log_events()])
+
+
+class TestIdleCompactTriggerAndCache(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         with patch.dict(os.environ, {"IDLE_COMPACT": "off"}):
@@ -422,20 +455,78 @@ class TestIdleCompactTranscriptAndClaims(unittest.TestCase):
         with open(self.transcript, "w", encoding="utf-8") as handle:
             handle.write(text)
 
+    def test_ceiling_unchanged_without_a_window(self):
+        self.assertEqual(self.mod.effective_ceiling(60000, 120000), 120000)
+
+    def test_ceiling_stays_below_claude_codes_own_compact_point(self):
+        with patch.dict(os.environ, {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "250000"}):
+            self.assertEqual(self.mod.effective_ceiling(190000, 340000), 250000 - 32000 - 20000)
+
+    def test_clamped_ceiling_never_drops_below_the_threshold(self):
+        with patch.dict(os.environ, {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "150000"}):
+            self.assertEqual(self.mod.effective_ceiling(110000, 120000), 110000)
+
     def test_tail_lines_split_on_newline_only(self):
         entry = json.loads(usage_line(80000))
-        entry["message"]["content"] = "a b\u0085c"
+        entry["message"]["content"] = "a b\u0085c"
         self.write(json.dumps(entry, ensure_ascii=False) + "\n")
         self.assertEqual(self.mod.context_tokens(self.transcript), 80000)
 
-    def test_claim_lasts_as_long_as_the_backed_off_wait(self):
-        self.assertEqual(self.mod.claim_wait_seconds(), 900)
+    def test_ceiling_follows_learned_compact_points(self):
+        points = Path(os.environ["HOME"]) / ".claude" / "context-guard" / "compact-points.json"
+        points.parent.mkdir(parents=True, exist_ok=True)
+        samples = [{"id": str(tokens), "tokens": tokens, "ts": 0} for tokens in (205000, 210000, 230000, 240000)]
+        points.write_text(json.dumps({"250000": samples}))
+        try:
+            with patch.dict(os.environ, {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "250000"}):
+                self.assertEqual(self.mod.autocompact_trigger_with_source(), (205000, "learned"))
+                self.assertEqual(self.mod.effective_ceiling(150000, 340000), 185000)
+            with patch.dict(os.environ, {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "300000"}):
+                self.assertEqual(self.mod.autocompact_trigger_with_source(), (268000, "window"))
+        finally:
+            points.unlink()
+
+    def test_cache_wait_is_only_logged_by_default(self):
+        self.write(usage_line(150000, long_cache=4000))
+        self.assertEqual(self.mod.session_wait_seconds(self.transcript), (300, False))
+        self.mod.log_cache_wait_candidate(self.transcript, 300)
+        self.assertEqual(log_events()[-1]["would_wait"], 3000)
+
+    def test_long_cache_session_waits_until_just_before_expiry(self):
+        self.write(usage_line(150000, long_cache=4000) + usage_line(151000))
+        with patch.dict(os.environ, {"IDLE_COMPACT_CACHE_WAIT": "on"}):
+            self.assertEqual(self.mod.session_wait_seconds(self.transcript), (3000, True))
+
+    def test_short_cache_session_keeps_the_default_wait(self):
+        self.write(usage_line(150000, short_cache=4000))
+        self.assertEqual(self.mod.session_wait_seconds(self.transcript), (300, False))
+
+    def test_explicit_wait_wins_over_the_cache_rule(self):
+        self.write(usage_line(150000, long_cache=4000))
+        with patch.dict(os.environ, {"IDLE_COMPACT_WAIT": "900", "IDLE_COMPACT_CACHE_WAIT": "on"}):
+            self.assertEqual(self.mod.session_wait_seconds(self.transcript), (900, False))
+
+    def test_cache_timed_wait_is_not_backed_off(self):
+        self.write(usage_line(150000, long_cache=4000))
+        with patch.object(self.mod, "recent_compact_count", lambda _state: 5), \
+                patch.dict(os.environ, {"IDLE_COMPACT_CACHE_WAIT": "on"}):
+            self.assertEqual(self.mod.scaled_wait_seconds({}, self.transcript), 3000)
+            self.assertEqual(self.mod.scaled_wait_seconds({}, None), 900)
 
     def test_old_pending_claim_outlives_the_longest_wait(self):
-        entry = {"status": "pending", "mtime": 1, "ts": time.time() - 800}
-        self.assertTrue(self.mod.already_handled(entry, 1))
+        entry = {"status": "pending", "mtime": 1, "ts": time.time() - 4000}
+        with patch.dict(os.environ, {"IDLE_COMPACT_CACHE_WAIT": "on"}):
+            self.assertTrue(self.mod.already_handled(entry, 1))
+        self.assertFalse(self.mod.already_handled(entry, 1))
 
-    def test_claim_expires_after_its_own_wait(self):
+    def test_claim_lifetime_follows_the_session(self):
+        self.write(usage_line(150000, short_cache=4000))
+        self.assertEqual(self.mod.claim_wait_seconds(self.transcript), 900)
+        self.write(usage_line(150000, long_cache=4000))
+        with patch.dict(os.environ, {"IDLE_COMPACT_CACHE_WAIT": "on"}):
+            self.assertEqual(self.mod.claim_wait_seconds(self.transcript), 3000)
+
+    def test_short_cache_claim_expires_after_its_own_wait(self):
         entry = {"status": "pending", "mtime": 1, "ts": time.time() - 1100, "wait": 900}
         self.assertFalse(self.mod.already_handled(entry, 1))
 

@@ -19,7 +19,7 @@ class ClaudeCtxGuard < Formula
     # Install shared config module
     (libexec/"hooks"/"ctx_guard_config.py").write(File.read("hooks/ctx_guard_config.py"))
     chmod 0644, libexec/"hooks"/"ctx_guard_config.py"
-    %w[ctx_guard_settings.py ctx_guard_trim_check.py].each do |mod|
+    %w[ctx_guard_settings.py ctx_guard_trim_check.py ctx_guard_compact_points.py].each do |mod|
       (libexec/"hooks"/mod).write(File.read("hooks/#{mod}"))
       chmod 0644, libexec/"hooks"/mod
     end

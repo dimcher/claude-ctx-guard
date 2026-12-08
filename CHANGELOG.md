@@ -7,6 +7,7 @@ All notable changes to claude-ctx-guard are documented here.
 ### Changed defaults
 - MCP results over 20 KB in the main thread are cut to their first 6 KB and last 2 KB, with the full copy in a spill file (new `output-budget` hook). Old behaviour: `OUTPUT_BUDGET=off`.
 - Bash output is trimmed after the call (new `bash-budget` hook) instead of by rewriting the command, on Claude Code 2.1.339 and newer. Older or unknown versions keep the PreToolUse wrapper, and a version where a trim is seen ignored gets it back. Old behaviour everywhere: `CONTEXT_GUARD_BASH_WRAP=on BASH_BUDGET=off`.
+- idle-compact: the ceiling stays 20000 below Claude Code's own compact point. The point is learned from this machine's automatic compacts (context-guard records `preTokens` at SessionStart per window setting; the low 10th percentile of the last 20 is used after 3), with the window minus ~32000 as the fallback. The ceiling can only go down. With `CLAUDE_CODE_AUTO_COMPACT_WINDOW` set it applies right away; without it, after 3 automatic compacts. There is no switch to turn it off.
 
 ### Features
 - `bash-budget` (PostToolUse Bash): over 8000 characters, Claude sees the first ~3000 and last ~2000 (cut at line breaks) plus up to 20 error-looking lines from the hidden middle; the full output goes to a spill file. Output at or over `BASH_MAX_OUTPUT_LENGTH` is left to Claude Code. `BASH_BUDGET=off|log`.
@@ -14,7 +15,8 @@ All notable changes to claude-ctx-guard are documented here.
 - `output-budget` (PostToolUse `mcp__.*`): a text result over `OUTPUT_BUDGET_BYTES` (20000) in the main thread keeps `OUTPUT_BUDGET_HEAD` (6000) and `OUTPUT_BUDGET_TAIL` (2000) bytes, so paging cursors survive, and says when the cut result was JSON. Subagents, `OUTPUT_BUDGET_EXEMPT` prefixes and results with image blocks are left alone. `OUTPUT_BUDGET=off|log`.
 - `CONTEXT_GUARD=off` also turns off bash-budget and output-budget.
 - `bin/claude-roomy`: one run with a bigger compact window, settings.json untouched.
-- health-dashboard: an Output Budgets section (trims, bytes kept out, trim verdicts per Claude Code version) and a `budget_hook_error` anomaly.
+- idle-compact: `IDLE_COMPACT_CACHE_WAIT=on` waits 3000s (no backoff) on sessions that use the 1-hour prompt cache, so a compact lands just before the cache expires. The default, `log`, keeps the 300s wait and logs `cache-wait-candidate` with `would_wait`.
+- health-dashboard: an Output Budgets section (trims, bytes kept out, trim verdicts, compact points, cache-wait candidates) and a `budget_hook_error` anomaly.
 
 ### Fixes
 - `bin/shrink` is shipped and installed to `~/.claude/scripts/bin/shrink`. context-guard has always called it to shrink big images, but it was never installed, so image shrinking silently did nothing. It now also validates its arguments and writes to `~/.claude/context-guard/shrink/` when the image's folder is read-only.

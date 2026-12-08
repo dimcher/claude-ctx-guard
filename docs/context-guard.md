@@ -33,3 +33,6 @@ Certain commands bypass the guard (see `bash_should_skip`) — e.g. commands who
 
 Thresholds come from the shared resolution chain in `ctx_guard_config.py`: env var → `config.json` → calibrated thresholds → defaults. See [ctx_guard_config.md](ctx_guard_config.md).
 
+## After a compact
+
+At SessionStart with `source: compact`, context-guard names the biggest tool results from before the compact, and records where an automatic compact fired (`compactMetadata.preTokens`) in `~/.claude/context-guard/compact-points.json`, per `CLAUDE_CODE_AUTO_COMPACT_WINDOW` value. idle-compact reads it to learn Claude Code's own compact point.
