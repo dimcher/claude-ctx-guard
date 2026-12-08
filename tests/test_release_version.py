@@ -21,11 +21,10 @@ class NextVersionTests(unittest.TestCase):
         self.footers = os.path.join(self.tmp, "footers.txt")
 
     def run_script(self, last_tag):
-        with open(self.subjects) as s, open(self.footers) as f:
-            proc = subprocess.run(
-                ["bash", SCRIPT, last_tag, self.subjects, self.footers],
-                capture_output=True, text=True,
-            )
+        proc = subprocess.run(
+            ["bash", SCRIPT, last_tag, self.subjects, self.footers],
+            capture_output=True, text=True,
+        )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         return proc.stdout.strip()
 
@@ -39,7 +38,7 @@ class NextVersionTests(unittest.TestCase):
 
     def test_feat_bumps_padded_minor(self):
         self.write("feat: new thing\n")
-        self.assertEqual(self.run_script("v0.600"), "0.601")
+        self.assertEqual(self.run_script("v0.600"), "0.601.0")
 
     def test_fix_bumps_patch(self):
         self.write("fix: bug\n")
@@ -48,27 +47,32 @@ class NextVersionTests(unittest.TestCase):
     def test_ci_build_refactor_bump_minor(self):
         for subject in ("ci: pipeline", "build: toolchain", "refactor: tidy"):
             self.write(subject + "\n")
-            self.assertEqual(self.run_script("v0.600"), "0.601", subject)
+            self.assertEqual(self.run_script("v0.600"), "0.601.0", subject)
 
     def test_feat_bang_bumps_major(self):
         self.write("feat!: break api\n")
-        self.assertEqual(self.run_script("v0.600"), "1.0.0")
+        self.assertEqual(self.run_script("v0.600"), "1.000.0")
 
     def test_breaking_change_footer_bumps_major(self):
         # Regression: BREAKING was a multiline concatenation of two grep
         # counts and made [ "$BREAKING" -gt 0 ] throw 'integer expected'.
         self.write("perf: speed up\n", "BREAKING CHANGE: config format\n")
-        self.assertEqual(self.run_script("v0.600"), "1.0.0")
+        self.assertEqual(self.run_script("v0.600"), "1.000.0")
 
     def test_scoped_bang_bumps_major(self):
         self.write("fix(api)!: new format\n")
-        self.assertEqual(self.run_script("v0.600"), "1.0.0")
+        self.assertEqual(self.run_script("v0.600"), "1.000.0")
+
+    def test_bang_on_any_type_bumps_major(self):
+        for subject in ("ci!: x", "docs!: x", "chore!: x", "build(deps)!: x"):
+            self.write(subject + "\n")
+            self.assertEqual(self.run_script("v0.600.12"), "1.000.0", subject)
 
     # --- legacy tag scaling ---
 
     def test_legacy_short_minor_scales_on_feat(self):
         self.write("feat: x\n")
-        self.assertEqual(self.run_script("v0.6"), "0.600")
+        self.assertEqual(self.run_script("v0.6"), "0.600.0")
 
     def test_legacy_short_minor_scales_on_fix(self):
         self.write("fix: x\n")
@@ -78,18 +82,22 @@ class NextVersionTests(unittest.TestCase):
         # Three-segment tags (v0.001) use their minor as-is: v0.001 -> 0.002
         # per the documented zero-padding rule, no legacy scaling.
         self.write("feat: x\n")
-        self.assertEqual(self.run_script("v0.001"), "0.002")
+        self.assertEqual(self.run_script("v0.001"), "0.002.0")
 
     def test_two_segment_short_minor_still_scales(self):
         # Two-segment legacy tags (v1.2) scale the minor to thousandths.
         self.write("feat: x\n")
-        self.assertEqual(self.run_script("v1.2"), "1.200")
+        self.assertEqual(self.run_script("v1.2"), "1.200.0")
 
     # --- skip rules ---
 
-    def test_docs_chore_only_skips(self):
-        self.write("docs: readme\nchore: tidy\ntest: add cases\nstyle: fmt\n")
+    def test_test_chore_style_only_skips(self):
+        self.write("chore: tidy\ntest: add cases\nstyle: fmt\n")
         self.assertEqual(self.run_script("v0.600"), "skip")
+
+    def test_docs_only_bumps_patch(self):
+        self.write("docs: readme\nchore: tidy\n")
+        self.assertEqual(self.run_script("v0.600"), "0.600.1")
 
     def test_empty_range_skips(self):
         # Regression: empty subjects made grep -Evq match the empty line
@@ -116,34 +124,56 @@ class NextVersionTests(unittest.TestCase):
     def test_unprefixed_mixed_with_conventional_uses_best_bump(self):
         # A real feat among un-prefixed titles must still win the minor bump.
         self.write("feat: thing\nSome un-prefixed title (#11)\n")
-        self.assertEqual(self.run_script("v0.600"), "0.601")
+        self.assertEqual(self.run_script("v0.600"), "0.601.0")
 
     # --- more tag-base edge cases ---
 
     def test_major_version_tag_feat_bumps_minor(self):
         self.write("feat: x\n")
-        self.assertEqual(self.run_script("v1.2"), "1.200")
+        self.assertEqual(self.run_script("v1.2"), "1.200.0")
 
     def test_full_semver_tag_feat_drops_patch_and_pads(self):
         # feat on v1.2.3 -> minor-only bump, patch dropped, padded to 3
         # digits (minor 2 -> 003), same rule as every other tag form.
         self.write("feat: x\n")
-        self.assertEqual(self.run_script("v1.2.3"), "1.003")
+        self.assertEqual(self.run_script("v1.2.3"), "1.003.0")
 
     def test_placeholder_tag_v0_0_0_feat(self):
         # No tags yet: first release from the v0.0.0 placeholder -> 0.001
         # (minor 0 + 1, padded to three digits).
         self.write("feat: first\n")
-        self.assertEqual(self.run_script("v0.0.0"), "0.001")
+        self.assertEqual(self.run_script("v0.0.0"), "0.001.0")
 
     def test_full_semver_tag_fix_bumps_patch(self):
         self.write("fix: x\n")
-        self.assertEqual(self.run_script("v1.2.3"), "1.2.4")
+        self.assertEqual(self.run_script("v1.2.3"), "1.002.4")
 
     def test_unprefixed_before_docs_prefix_order_independent(self):
         # The fallback must work regardless of subject ordering.
         self.write("docs: readme\nSome un-prefixed title (#11)\n")
         self.assertEqual(self.run_script("v0.600"), "0.600.1")
+
+    # --- patch cap ---
+
+    def test_patch_counts_up_to_nine(self):
+        self.write("fix: x\n")
+        self.assertEqual(self.run_script("v0.600.8"), "0.600.9")
+
+    def test_patch_after_nine_rolls_to_next_minor(self):
+        self.write("fix: x\n")
+        self.assertEqual(self.run_script("v0.600.9"), "0.601.0")
+
+    def test_patch_already_over_nine_rolls_to_next_minor(self):
+        self.write("fix: x\n")
+        self.assertEqual(self.run_script("v0.600.12"), "0.601.0")
+
+    def test_unprefixed_title_on_nine_rolls_to_next_minor(self):
+        self.write("Some un-prefixed title (#11)\n")
+        self.assertEqual(self.run_script("v0.600.9"), "0.601.0")
+
+    def test_feat_after_patches_resets_patch(self):
+        self.write("feat: x\n")
+        self.assertEqual(self.run_script("v0.601.4"), "0.602.0")
 
     # --- wiring guards: workflow must stay bound to the shared script ---
 
