@@ -5,6 +5,16 @@ All notable changes to claude-ctx-guard are documented here.
 ## [Unreleased]
 
 ### Fixes
+- `bin/shrink` is shipped and installed to `~/.claude/scripts/bin/shrink`. context-guard has always called it to shrink big images, but it was never installed, so image shrinking silently did nothing. It now also validates its arguments and writes to `~/.claude/context-guard/shrink/` when the image's folder is read-only.
+- Settings merge: two specs on one event no longer remove each other (needed before a second PostToolUse hook can be added); a settings.json that exists but does not parse is never overwritten (exit 2, the installer stops); the file is written through a temp file and a rename and keeps its mode; hook paths with spaces are quoted; `--remove` no longer creates a missing file.
+- `install.sh` pins the interpreter it really found (`sys._base_executable`) for hooks and the launchd agent instead of `/usr/bin/python3`, which is an install-dialog stub on Macs without the command line tools. One `CORE_HOOKS` list drives install, uninstall, verify and update. `--non-interactive` is accepted.
+- `update.sh` now re-wires settings.json after copying hooks, so an upgrade picks up new hook entries.
+- ctxwarn: the per-prompt time budget was never applied (`remaining_ms` got the current time as its start), so a huge first scan could run past it. It now counts from the start of the scan.
+- ctxwarn: the incremental scan no longer swallows a line Claude Code is still writing, and no longer skips the lines left over when its time budget runs out (the offset only moves past lines it read). The last token count is kept across a prompt with no new usage.
+- idle-compact: transcript tails are split on newline bytes only, so a U+2028/U+0085 inside a JSON string no longer breaks a line in two.
+- idle-compact: a pending idle claim stores how long its worker can wait and lasts that long, so a second worker cannot start for the same idle period while the first one still waits, and a short wait no longer holds a claim for the longest possible wait.
+- README manual setup copies the shared `ctx_guard_*.py` modules and `bin/shrink`. Uninstall removes the shared modules, their caches and ctxwarn's state.
+- CI runs `tests/test_budgets.py`.
 - idle-compact: the idle wait no longer ends on any transcript write. Claude Code appends bookkeeping lines while the user is away (`system/away_summary` about 3 minutes in, `cost-state`, `turn_duration`, `ai-title`, ...), which aborted almost every wait with `activity-during-wait`. The worker now follows the transcript from a byte offset and stops only on real activity (`user`, `assistant`, `attachment`, `queue-operation`, `progress`, `api-request*`, `system/local_command`, `system/compact_boundary`, unparsed lines, truncation, or a half-written line at the deadline). Ignored line types are logged as `ignored`.
 - idle-compact: `/compact` is typed in the same AppleScript call that checks the screen is unchanged since it was judged safe (`screen-changed` otherwise). The tty and screen are passed as `argv`, and the script returns `no-iterm` instead of launching iTerm2.
 - Uninstall no longer fails when `ctx_guard_settings.py` is missing (older installs): it falls back to the checkout's copy, or warns and leaves `settings.json` alone.

@@ -1,0 +1,24 @@
+#!/bin/zsh
+set -e
+CTX_GUARD_TOOL=claude-ctx-guard
+src=$1; max=${2:-1000}; crop=$3
+[[ -n $src ]] || { print -u2 "usage: shrink <image> [max-px=1000] [crop WxH+X+Y]  writes <image>-small.png and prints its path"; exit 1; }
+[[ -f $src ]] || { print -u2 "shrink: no file $src"; exit 1; }
+[[ $max == <-> ]] || { print -u2 "shrink: max-px must be a number, got $max"; exit 1; }
+command -v sips >/dev/null || { print -u2 "shrink: sips not found (macOS only)"; exit 1; }
+out=${src:r}-small.png
+if [[ ! -w ${src:h} ]]; then
+  fallback=$HOME/.claude/context-guard/shrink
+  mkdir -p $fallback
+  out=$fallback/${${src:t}:r}-small.png
+fi
+cp "$src" "$out"
+if [[ -n $crop ]]; then
+  [[ $crop =~ '^[0-9]+x[0-9]+\+[0-9]+\+[0-9]+$' ]] || { print -u2 "shrink: crop must look like WxH+X+Y, got $crop"; exit 1; }
+  w=${crop%%x*}; rest=${crop#*x}; h=${rest%%+*}; xy=${rest#*+}; x=${xy%%+*}; y=${xy#*+}
+  sips --cropOffset $y $x -c $h $w "$out" >/dev/null
+fi
+dims=(${(f)"$(sips -g pixelWidth -g pixelHeight "$out" | awk 'NR>1{print $2}')"})
+(( dims[1] > max || dims[2] > max )) && sips -Z $max "$out" >/dev/null
+sips -s format png "$out" >/dev/null
+print $out

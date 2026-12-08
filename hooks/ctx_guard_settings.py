@@ -3,10 +3,13 @@
 Usage: ctx_guard_settings.py <settings.json> <hooks-dir> <python>
        ctx_guard_settings.py --remove <settings.json>
 Entries that already point at our hooks are replaced, so running it again changes nothing.
+A settings.json that exists but does not parse is never overwritten: the script exits with status 2.
 """
 import json
 import os
+import shlex
 import sys
+import tempfile
 
 OUR_SCRIPTS = ("context-guard", "ctxwarn", "idle-compact")
 
@@ -18,13 +21,21 @@ HOOK_SPECS = (
 )
 
 
+class UnreadableSettings(Exception):
+    """settings.json exists but is not a JSON object; writing would wipe the user's settings."""
+
+
 def load_settings(path):
+    if not os.path.exists(path):
+        return {}
     try:
         with open(path) as handle:
             settings = json.load(handle)
-    except (OSError, ValueError):
-        return {}
-    return settings if isinstance(settings, dict) else {}
+    except (OSError, ValueError) as error:
+        raise UnreadableSettings(f"{path}: {error}") from error
+    if not isinstance(settings, dict):
+        raise UnreadableSettings(f"{path}: top level is not an object")
+    return settings
 
 
 def build_entry(spec, hooks_dir, python):
@@ -32,15 +43,22 @@ def build_entry(spec, hooks_dir, python):
     entry = {}
     if matcher:
         entry["matcher"] = matcher
-    command = {"type": "command", "command": f"{python} {hooks_dir}/{script}", "timeout": timeout}
+    command = {"type": "command", "command": f"{shlex.quote(python)} {shlex.quote(f'{hooks_dir}/{script}')}", "timeout": timeout}
     entry["hooks"] = [command]
     return entry
 
 
 def command_basename(hook):
     command = hook.get("command", "")
-    tokens = command.split() if isinstance(command, str) else []
+    tokens = split_command(command) if isinstance(command, str) else []
     return os.path.basename(tokens[-1]) if tokens else ""
+
+
+def split_command(command):
+    try:
+        return shlex.split(command)
+    except ValueError:
+        return command.split()
 
 
 def is_ours(hook):
@@ -67,20 +85,27 @@ def hooks_section(settings):
     return hooks if isinstance(hooks, dict) else None
 
 
-def merge_event(hooks, spec, hooks_dir, python):
-    event = spec[0]
+def specs_by_event():
+    """Groups the specs per event, so two specs on one event do not remove each other."""
+    grouped = {}
+    for spec in HOOK_SPECS:
+        grouped.setdefault(spec[0], []).append(spec)
+    return grouped
+
+
+def merge_event(hooks, event, specs, hooks_dir, python):
     existing = hooks.get(event, [])
     if not isinstance(existing, list):
         return
-    hooks[event] = without_our_hooks(existing) + [build_entry(spec, hooks_dir, python)]
+    hooks[event] = without_our_hooks(existing) + [build_entry(spec, hooks_dir, python) for spec in specs]
 
 
 def merge_hooks(settings, hooks_dir, python):
     hooks = hooks_section(settings)
     if hooks is None:
         return settings
-    for spec in HOOK_SPECS:
-        merge_event(hooks, spec, hooks_dir, python)
+    for event, specs in specs_by_event().items():
+        merge_event(hooks, event, specs, hooks_dir, python)
     return settings
 
 
@@ -105,17 +130,38 @@ def remove_hooks(settings):
 
 
 def write_settings(path, settings):
-    with open(path, "w") as handle:
-        json.dump(settings, handle, indent=2)
-        handle.write("\n")
+    """Writes through a temp file and a rename, so a crash never leaves a half-written settings.json."""
+    directory = os.path.dirname(os.path.abspath(path))
+    os.makedirs(directory, exist_ok=True)
+    mode = os.stat(path).st_mode & 0o777 if os.path.exists(path) else 0o644
+    fd, tmp_path = tempfile.mkstemp(dir=directory, prefix=".settings.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as handle:
+            json.dump(settings, handle, indent=2)
+            handle.write("\n")
+        os.chmod(tmp_path, mode)
+        os.replace(tmp_path, path)
+    except BaseException:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
 
 
-def main(argv):
+def run(argv):
     if argv[1] == "--remove":
-        write_settings(argv[2], remove_hooks(load_settings(argv[2])))
+        if os.path.exists(argv[2]):
+            write_settings(argv[2], remove_hooks(load_settings(argv[2])))
         return
     path, hooks_dir, python = argv[1:4]
     write_settings(path, merge_hooks(load_settings(path), hooks_dir, python))
+
+
+def main(argv):
+    try:
+        run(argv)
+    except UnreadableSettings as error:
+        print(f"ctx_guard_settings: not touching settings.json, it does not parse ({error})", file=sys.stderr)
+        sys.exit(2)
 
 
 if __name__ == "__main__":
