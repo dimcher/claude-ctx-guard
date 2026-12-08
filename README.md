@@ -578,6 +578,17 @@ Cross-hook signals live in `~/.claude/context-guard/signals.json`:
 }
 ```
 
+### What fills the context (`context-base`)
+
+The hooks above cap what a tool adds. Most of the context after a compact is not tool output, though: it is what Claude Code attaches again (skill list, invoked skills, deferred tool list, instructions). `context-base` reads the transcripts and shows it:
+
+```bash
+~/.claude/scripts/hooks/context-base            # last 7 days
+~/.claude/scripts/hooks/context-base --days 14 --json
+```
+
+It reports the tokens on the first call of each session and on the first call after each compact (by trigger), the average estimated tokens per attachment type after a compact, the invoked skills attached again most, and the deferred tools per MCP server, with the servers that are listed but not connected. Token counts per attachment are estimates (characters / 4); the session-start and after-compact numbers are the real usage from the API.
+
 ### Disabling Individual Components
 
 ```bash
@@ -601,7 +612,7 @@ cd /path/to/claude-ctx-guard
 python3 -m unittest discover -s tests -v
 ```
 
-The suite runs with a temp `HOME`. `tests/test_budgets.py` covers bash-budget, output-budget, the Bash wrapper modes and the trim self-check, learned compact points, the settings merge (two PostToolUse hooks, unparseable settings left alone), and the transcript-reading fixes in ctxwarn and idle-compact.
+The suite runs with a temp `HOME`. `tests/test_budgets.py` covers bash-budget, output-budget, the Bash wrapper modes and the trim self-check, learned compact points, the settings merge (two PostToolUse hooks, unparseable settings left alone), and the transcript-reading fixes in ctxwarn and idle-compact. `tests/test_context_base.py` covers the context-base report on fake transcripts.
 
 ## Files
 
@@ -613,6 +624,7 @@ hooks/
 ├── ctxwarn               # User-facing context warnings
 ├── bash-budget           # PostToolUse Bash output capping
 ├── output-budget         # PostToolUse MCP result capping
+├── context-base          # Report: what fills the context at start and after a compact
 └── mlx-signal-collector  # MLX/Metal GPU signal probe
 bin/
 ├── shrink                # Image shrink/crop (sips), used by context-guard
@@ -620,6 +632,7 @@ bin/
 tests/
 ├── test_hooks.py
 ├── test_budgets.py
+├── test_context_base.py
 └── ...
 ```
 

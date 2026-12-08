@@ -17,6 +17,7 @@ All notable changes to claude-ctx-guard are documented here.
 - `bin/claude-roomy`: one run with a bigger compact window, settings.json untouched.
 - idle-compact: `IDLE_COMPACT_CACHE_WAIT=on` waits 3000s (no backoff) on sessions that use the 1-hour prompt cache, so a compact lands just before the cache expires. The default, `log`, keeps the 300s wait and logs `cache-wait-candidate` with `would_wait`.
 - health-dashboard: an Output Budgets section (trims, bytes kept out, trim verdicts, compact points, cache-wait candidates) and a `budget_hook_error` anomaly.
+- `context-base`: a report of what fills the context before any work. Tokens on the first call of each session and after each compact (by trigger), what Claude Code attaches again after a compact by type, the invoked skills attached again most, and the deferred tools per MCP server with the servers listed but not connected. `--days`, `--json`, `--projects`.
 
 ### Fixes
 - `bin/shrink` is shipped and installed to `~/.claude/scripts/bin/shrink`. context-guard has always called it to shrink big images, but it was never installed, so image shrinking silently did nothing. It now also validates its arguments and writes to `~/.claude/context-guard/shrink/` when the image's folder is read-only.
