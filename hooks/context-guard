@@ -12,8 +12,6 @@ Set CONTEXT_GUARD=off to disable. Fails open on any error.
 import json
 import os
 import re
-import shlex
-import subprocess
 import sys
 import time
 
@@ -83,6 +81,7 @@ def bash_should_skip(tool_input):
 
 
 def bash_wrapper(command, path):
+    import shlex
     spill, marker = shlex.quote(path), shlex.quote(path + ".done")
     wait = (
         "__cg_wait() { __cg_ec=$?; [ -n \"$__cg_done\" ] && return $__cg_ec; __cg_done=1; "
@@ -137,6 +136,7 @@ def file_size(path):
 
 
 def shrink_image(path):
+    import subprocess
     result = subprocess.run([SHRINK, path], capture_output=True, text=True, timeout=20)
     small = result.stdout.strip().splitlines()[-1] if result.stdout.strip() else ""
     return small if result.returncode == 0 and os.path.isfile(small) else None
