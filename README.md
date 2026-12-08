@@ -475,7 +475,7 @@ The system is designed to **never harm active sessions**:
 All hooks write to `~/.claude/context-guard/log.jsonl`:
 
 ```json
-{"ts": 1796487725.3, "hook": "idle-compact", "result": "skipped", "tokens": 45000, "score": 32.5, "breakdown": {"latency": 10.0, "cache": 0.0, "composition": 15.0, "size": 7.5, "growth": 0}, "would_compact": false}
+{"ts": 1796487725.3, "hook": "idle-compact", "result": "skipped", "tokens": 45000, "would_compact": false}
 {"ts": 1796487725.4, "hook": "context-guard", "event": "read", "path": "/large/file.txt", "bytes": 120000}
 ```
 
