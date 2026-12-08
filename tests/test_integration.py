@@ -435,6 +435,32 @@ class TestSessionOutcomeTracking(unittest.TestCase):
         self.assertIn("ts", record)
         self.assertIn("cwd", record)
 
+    def run_idle_prompt(self, needs):
+        tmpdir = tempfile.mkdtemp()
+        self.mod.SESSION_OUTCOMES_PATH = os.path.join(tmpdir, "outcomes.jsonl")
+        queued = []
+        payload = {"notification_type": "idle_prompt", "session_id": "s1", "cwd": tmpdir}
+        with patch.object(self.mod, "log", lambda entry: None), \
+             patch.object(self.mod, "measure_regret", lambda *a: None), \
+             patch.object(self.mod, "maybe_auto_calibrate", lambda: None), \
+             patch.object(self.mod, "needs_compact", lambda p: needs), \
+             patch.object(self.mod, "queue_compact", lambda p, kw: queued.append(kw)):
+            self.mod.run(payload)
+        with open(self.mod.SESSION_OUTCOMES_PATH) as f:
+            return json.loads(f.readline()), queued
+
+    def test_idle_prompt_skip_records_outcome(self):
+        record, queued = self.run_idle_prompt(needs=False)
+        self.assertFalse(record["compacted"])
+        self.assertEqual(record["session_id"], "s1")
+        self.assertEqual(queued, [])
+
+    def test_idle_prompt_compact_records_outcome_and_queues(self):
+        record, queued = self.run_idle_prompt(needs=True)
+        self.assertIsNone(record["compacted"])
+        self.assertEqual(len(queued), 1)
+        self.assertIn("tokens", queued[0])
+
     def test_record_outcome_fail_open(self):
         """Should not raise even with invalid path."""
         self.mod.SESSION_OUTCOMES_PATH = "/nonexistent/dir/outcomes.jsonl"
