@@ -110,6 +110,9 @@ STATE_PATH = os.path.join(STATE_DIR, "idle-compact.json")
 LOG_PATH = os.path.join(STATE_DIR, "log.jsonl")
 LOCK_PATH = os.path.join(STATE_DIR, "idle-compact.lock")
 STATE_KEEP_SECONDS = 24 * 3600
+ACTIVITY_TYPES = frozenset({"user", "assistant", "attachment", "queue-operation", "progress"})
+ACTIVITY_TYPE_PREFIX = "api-request"
+ACTIVITY_SYSTEM_SUBTYPES = frozenset({"local_command", "compact_boundary"})
 SCREEN_TAIL_LINES = 14
 PROMPT_LINE_LOG_CHARS = 80
 DIALOG_MARKERS = ("Esc to cancel", "Do you want", "Enter to select", "Enter to confirm", "-- NORMAL --", "reverse-i-search", "(esc to")
@@ -829,32 +832,53 @@ def find_tty():
     return None
 
 
-SEND_ACTION = 'tell s to write text "/compact"\n          return "sent"'
-READ_ACTION = "return contents of s"
-
-
-def iterm_script(tty, action):
-    return f'''
-tell application "iTerm2"
-  repeat with w in windows
-    repeat with t in tabs of w
-      repeat with s in sessions of t
-        if tty of s is "{tty}" then
-          {action}
-        end if
+ITERM_SCRIPT = '''
+on run argv
+  set ttyName to item 1 of argv
+  set action to item 2 of argv
+  set expected to item 3 of argv
+  if application "iTerm2" is not running then return "no-iterm"
+  tell application "iTerm2"
+    repeat with w in windows
+      repeat with t in tabs of w
+        repeat with s in sessions of t
+          if tty of s is ttyName then
+            set screenText to contents of s
+            if action is "read" then return screenText
+            considering case, white space and punctuation
+              set unchanged to (screenText is expected)
+            end considering
+            if not unchanged then return "screen-changed"
+            if action is "send" then
+              tell s to write text "/compact"
+              return "sent"
+            end if
+            return "same"
+          end if
+        end repeat
       end repeat
     end repeat
-  end repeat
-  return "no-match"
-end tell
+    return "no-match"
+  end tell
+end run
 '''
 
 
-def run_iterm(tty, action):
+def run_iterm(tty, action, expected=""):
+    """Runs one iTerm2 action (read, check or send) for the session on tty.
+
+    The tty and the expected screen go in as argv, never into the script text. check and send compare the
+    live screen with expected in the same AppleScript call, so a key pressed after the screen was judged
+    safe makes send return screen-changed instead of appending /compact to the user's prompt.
+    """
     result = subprocess.run(
-        ["osascript", "-e", iterm_script(tty, action)], capture_output=True, text=True, timeout=10
+        ["osascript", "-e", ITERM_SCRIPT, tty, action, expected], capture_output=True, text=True, timeout=10
     )
-    return result.stdout
+    return strip_osascript_newline(result.stdout)
+
+
+def strip_osascript_newline(text):
+    return text[:-1] if text.endswith("\n") else text
 
 
 def screen_tail(screen):
@@ -893,18 +917,18 @@ def screen_unsafe_reason(lines):
     return None
 
 
-def screen_check(tty):
-    lines = screen_tail(run_iterm(tty, READ_ACTION))
+def screen_check(screen):
+    lines = screen_tail(screen)
     reason = screen_unsafe_reason(lines)
     return reason, last_prompt_line(lines)
 
 
 def screen_is_safe(tty):
-    return screen_check(tty)[0] is None
+    return screen_check(run_iterm(tty, "read"))[0] is None
 
 
-def send_compact(tty):
-    return run_iterm(tty, SEND_ACTION).strip()
+def send_compact(tty, screen):
+    return run_iterm(tty, "send", screen).strip()
 
 
 def log(event):
@@ -913,54 +937,125 @@ def log(event):
         handle.write(json.dumps({"ts": time.time(), "hook": "idle-compact", **event}) + "\n")
 
 
-def still_idle(path, mtime):
-    return transcript_mtime(path) == mtime
+def is_activity(entry):
+    if entry is None:
+        return True
+    kind = str(entry.get("type", ""))
+    if kind in ACTIVITY_TYPES or kind.startswith(ACTIVITY_TYPE_PREFIX):
+        return True
+    return kind == "system" and entry.get("subtype") in ACTIVITY_SYSTEM_SUBTYPES
 
 
-def wait_for_idle(path, mtime):
+def entry_label(entry):
+    if not entry:
+        return "unparsed"
+    return entry.get("subtype") or entry.get("operation") or entry.get("type") or "unknown"
+
+
+def read_new_lines(path, offset):
+    """Returns the complete lines appended after offset and the offset just past the last newline."""
+    with open(path, "rb") as handle:
+        handle.seek(offset)
+        data = handle.read()
+    end = data.rfind(b"\n") + 1
+    lines = [chunk.decode("utf-8", "ignore") for chunk in data[:end].split(b"\n")]
+    return [line for line in lines if line.strip()], offset + end
+
+
+def starts_mid_line(path, offset):
+    if offset == 0:
+        return False
+    with open(path, "rb") as handle:
+        handle.seek(offset - 1)
+        return handle.read(1) != b"\n"
+
+
+class IdleWatch:
+    """Follows the transcript from a byte offset and tells real activity apart from idle bookkeeping lines.
+
+    Claude Code appends lines while the user is away (system/away_summary about 3 minutes in, cost-state,
+    turn_duration, ai-title, ...). Treating every write as activity aborted nearly every wait.
+    """
+
+    def __init__(self, path, offset, start):
+        self.path = path
+        self.offset = offset
+        self.start = start
+        self.ignored = {}
+        self.activity = None
+        self.skip_fragment = starts_mid_line(path, offset)
+
+    def check(self):
+        if os.path.getsize(self.path) < self.offset:
+            return self.stop({"last_type": "truncated", "last_subtype": None})
+        lines, self.offset = read_new_lines(self.path, self.offset)
+        if self.skip_fragment and lines:
+            lines, self.skip_fragment = lines[1:], False
+        return all(self.accept(parse_entry(line)) for line in lines)
+
+    def settled(self):
+        if os.path.getsize(self.path) > self.offset:
+            return self.stop({"last_type": "partial-line", "last_subtype": None})
+        return True
+
+    def accept(self, entry):
+        if is_activity(entry):
+            return self.stop({"last_type": (entry or {}).get("type", "unparsed"), "last_subtype": (entry or {}).get("subtype")})
+        label = entry_label(entry)
+        self.ignored[label] = self.ignored.get(label, 0) + 1
+        return True
+
+    def stop(self, activity):
+        self.activity = activity
+        return False
+
+    def details(self):
+        found = {"ignored": self.ignored} if self.ignored else {}
+        if self.activity:
+            found.update(self.activity, seconds_after_idle=round(time.time() - self.start, 1))
+        return found
+
+
+def start_offset(path, offset):
+    return os.path.getsize(path) if offset is None else offset
+
+
+def wait_for_idle(watch, mtime):
     with locked():
         wait = scaled_wait_seconds(load_state())
     deadline = mtime + wait
     while time.time() < deadline:
         time.sleep(min(POLL_SECONDS, max(0.0, deadline - time.time())))
-        if not still_idle(path, mtime):
+        if not watch.check():
             return False
-    return True
+    return watch.check() and watch.settled()
 
 
-def wait_abort_details(path, mtime):
-    details = {"seconds_after_idle": round(transcript_mtime(path) - mtime, 1)}
-    lines = read_tail_lines(path)
-    last = parse_entry(lines[-1]) if lines else None
-    if last:
-        details["last_type"] = last.get("type")
-        details["last_subtype"] = last.get("subtype")
-    return details
-
-
-def safe_wait_abort_details(path, mtime):
+def safe_watch_details(watch):
     try:
-        return wait_abort_details(path, mtime)
+        return watch.details()
     except Exception:
         return {}
 
 
 def attempt_compact(tty):
-    reason, prompt_line = screen_check(tty)
+    screen = run_iterm(tty, "read")
+    reason, prompt_line = screen_check(screen)
     if reason is None:
-        return send_compact(tty), {}
+        return send_compact(tty, screen), {}
     return "screen-not-safe", {"failed_check": reason, "last_prompt_line": prompt_line}
 
 
-def compact_when_idle(session_id, path, mtime, tty, outcome_kwargs=None):
-    if not wait_for_idle(path, mtime):
-        log({"result": "activity-during-wait", "tty": tty, **safe_wait_abort_details(path, mtime)})
+def compact_when_idle(session_id, path, mtime, tty, outcome_kwargs=None, offset=None):
+    watch = IdleWatch(path, start_offset(path, offset), mtime)
+    if not wait_for_idle(watch, mtime):
+        log({"result": "activity-during-wait", "tty": tty, **safe_watch_details(watch)})
         _record_worker_outcome(path, outcome_kwargs, compacted=False,
                                decision="activity-during-wait")
         return
     result, details = attempt_compact(tty)
     finish_idle(session_id, mtime)
-    log({"result": result, "tty": tty, "session_id": session_id, **details})
+    log({"result": result, "tty": tty, "session_id": session_id, **details, **safe_watch_details(watch)})
     # Authoritative label: compacted only when the /compact write was accepted.
     _record_worker_outcome(path, outcome_kwargs, compacted=(result == "sent"),
                            decision=result)
@@ -992,14 +1087,15 @@ def _record_worker_outcome(path, outcome_kwargs, compacted, decision):
                            session_id=outcome_kwargs.get("session_id"))
 
 
-def worker_command(session_id, path, mtime, tty, outcome_kwargs=None):
+def worker_command(session_id, path, mtime, tty, outcome_kwargs=None, offset=None):
     kwargs_json = json.dumps(outcome_kwargs or {})
-    return [sys.executable, os.path.abspath(__file__), "--worker", session_id, path, repr(mtime), tty, kwargs_json]
+    command = [sys.executable, os.path.abspath(__file__), "--worker", session_id, path, repr(mtime), tty, kwargs_json]
+    return command + ([str(offset)] if offset is not None else [])
 
 
-def spawn_worker(session_id, path, mtime, tty, outcome_kwargs=None):
+def spawn_worker(session_id, path, mtime, tty, outcome_kwargs=None, offset=None):
     subprocess.Popen(
-        worker_command(session_id, path, mtime, tty, outcome_kwargs),
+        worker_command(session_id, path, mtime, tty, outcome_kwargs, offset),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -1011,6 +1107,7 @@ def queue_compact(payload, outcome_kwargs=None):
     session_id = payload.get("session_id", "")
     path = payload["transcript_path"]
     mtime = transcript_mtime(path)
+    offset = os.path.getsize(path)
     tty = find_tty()
     if not tty:
         log({"result": "no-tty"})
@@ -1018,7 +1115,7 @@ def queue_compact(payload, outcome_kwargs=None):
     elif not claim_idle(session_id, mtime):
         log({"result": "already-handled"})
     else:
-        spawn_worker(session_id, path, mtime, tty, outcome_kwargs)
+        spawn_worker(session_id, path, mtime, tty, outcome_kwargs, offset)
         log({"result": "queued", "tty": tty})
 
 
@@ -1214,7 +1311,8 @@ def parse_outcome_kwargs(raw):
 def run_worker(args):
     session_id, path, mtime, tty = args[:4]
     outcome_kwargs = parse_outcome_kwargs(args[4]) if len(args) > 4 else None
-    compact_when_idle(session_id, path, float(mtime), tty, outcome_kwargs)
+    offset = int(args[5]) if len(args) > 5 else None
+    compact_when_idle(session_id, path, float(mtime), tty, outcome_kwargs, offset)
 
 
 def main():
@@ -1222,7 +1320,7 @@ def main():
         return
     try:
         if sys.argv[1:2] == ["--worker"]:
-            run_worker(sys.argv[2:7])
+            run_worker(sys.argv[2:8])
         else:
             run(json.load(sys.stdin))
     except Exception as error:
