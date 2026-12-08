@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""PostToolUse hook for Bash: keeps long command output out of the context without rewriting the command.
+
+Over BUDGET characters, the output Claude sees becomes the first HEAD characters, up to MAX_HITS
+error-looking lines from the hidden middle, and the last TAIL characters, with the full output saved
+to a spill file. Output at or over BASH_MAX_OUTPUT_LENGTH (default 30000) is left alone: Claude Code
+already saves that to a file and shows a preview.
+
+This takes over from the PreToolUse Bash wrapper in context-guard. Rewriting the command made auto
+mode refuse some calls ("a hook changed this call's input"); trimming after the call changes nothing
+the command does. Each trim is recorded with ctx_guard_trim_check, so a Claude Code version that
+ignores the trimmed output is noticed and context-guard turns its wrapper back on.
+
+Env: BASH_BUDGET=off|log|trim (default trim; log only records the response shape).
+CONTEXT_GUARD=off turns this hook off too. Fails open on any error.
+"""
+import json
+import os
+import re
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
+BUDGET = 8000
+HARNESS_LIMIT = int(os.environ.get("BASH_MAX_OUTPUT_LENGTH") or 30000)
+HEAD = 3000
+TAIL = 2000
+MAX_HITS = 20
+HIT_LINE_CHARS = 300
+STATE_DIR = os.path.expanduser("~/.claude/context-guard")
+SPILL_DIR = os.path.join(STATE_DIR, "spill")
+LOG_PATH = os.path.join(STATE_DIR, "log.jsonl")
+SPILL_KEEP_SECONDS = 3 * 24 * 3600
+ALERT = re.compile(r"(?i)\b(error|errors|fail|failed|failure|exception|traceback|fatal|denied|panic|not found|warning)\b")
+STREAMS = ("stdout", "stderr")
+
+
+def log_event(event, detail):
+    os.makedirs(STATE_DIR, exist_ok=True)
+    with open(LOG_PATH, "a") as handle:
+        handle.write(json.dumps({"ts": time.time(), "hook": "bash-budget", "event": event, **detail}) + "\n")
+
+
+def response_shape(response):
+    if not isinstance(response, dict):
+        return {"type": type(response).__name__}
+    return {key: (len(value) if isinstance(value, str) else type(value).__name__) for key, value in response.items()}
+
+
+def stream_text(response, name):
+    value = response.get(name)
+    return value if isinstance(value, str) else ""
+
+
+def total_size(response):
+    return sum(len(stream_text(response, name)) for name in STREAMS)
+
+
+def prune_spill():
+    cutoff = time.time() - SPILL_KEEP_SECONDS
+    for name in os.listdir(SPILL_DIR):
+        path = os.path.join(SPILL_DIR, name)
+        try:
+            if os.path.getmtime(path) < cutoff:
+                os.remove(path)
+        except OSError:
+            continue
+
+
+def write_spill(response):
+    os.makedirs(SPILL_DIR, exist_ok=True)
+    prune_spill()
+    path = os.path.join(SPILL_DIR, f"bash-{int(time.time() * 1000)}-{os.getpid()}.txt")
+    with open(path, "w", encoding="utf-8") as handle:
+        for name in STREAMS:
+            text = stream_text(response, name)
+            if text:
+                handle.write(f"===== {name} =====\n{text}\n")
+    return path
+
+
+def error_lines(middle):
+    hits = [line.strip()[:HIT_LINE_CHARS] for line in middle.split("\n") if ALERT.search(line)]
+    return hits[:MAX_HITS]
+
+
+def head_cut(text):
+    newline = text.rfind("\n", HEAD // 2, HEAD)
+    return newline + 1 if newline >= 0 else HEAD
+
+
+def tail_cut(text):
+    start = len(text) - TAIL
+    newline = text.find("\n", start, start + TAIL // 2)
+    return newline + 1 if newline >= 0 else start
+
+
+def capped_view(text, name, path):
+    if len(text) <= HEAD + TAIL:
+        return text
+    head_end, tail_start = head_cut(text), tail_cut(text)
+    note = (f"\n[bash-budget: {name} was {len(text)} characters. Showing the first {head_end} and last {len(text) - tail_start}. "
+            f"Full output: {path}. Grep it or read only the part you need.]\n")
+    hits = error_lines(text[head_end:tail_start])
+    if hits:
+        note += f"[bash-budget: error-looking lines from the hidden middle, first {MAX_HITS} at most:]\n"
+        note += "".join(f"- {hit}\n" for hit in hits)
+    return text[:head_end] + note + "\n" + text[tail_start:]
+
+
+def trimmed_response(response, path):
+    updated = dict(response)
+    for name in STREAMS:
+        text = stream_text(response, name)
+        if text:
+            updated[name] = capped_view(text, name, path)
+    return updated
+
+
+def post_tool_output(updated):
+    return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedToolOutput": updated}}
+
+
+def largest_stream(response):
+    return max(STREAMS, key=lambda name: len(stream_text(response, name)))
+
+
+def note_trim(transcript, path, response, updated):
+    """Record the trim for the self-check; a failure here never blocks the trim itself."""
+    try:
+        import ctx_guard_trim_check
+        name = largest_stream(response)
+        ctx_guard_trim_check.record_trim(transcript, path, stream_text(response, name), stream_text(updated, name))
+    except Exception as error:
+        log_event("bash_error", {"error": f"trim check: {str(error)[:180]}"})
+
+
+def decide(payload, log_only):
+    response = payload.get("tool_response")
+    if payload.get("tool_name") != "Bash" or not isinstance(response, dict):
+        return None
+    size = total_size(response)
+    if log_only:
+        log_event("bash_shape", {"bytes": size, "shape": response_shape(response)})
+        return None
+    if size <= BUDGET:
+        return None
+    if size >= HARNESS_LIMIT:
+        log_event("bash_skip_persisted", {"bytes": size})
+        return None
+    if not any(len(stream_text(response, name)) > HEAD + TAIL for name in STREAMS):
+        return None
+    path = write_spill(response)
+    log_event("bash_spill", {"bytes": size})
+    updated = trimmed_response(response, path)
+    note_trim(payload.get("transcript_path"), path, response, updated)
+    return post_tool_output(updated)
+
+
+def mode():
+    if os.environ.get("CONTEXT_GUARD", "").strip().lower() == "off":
+        return "off"
+    value = os.environ.get("BASH_BUDGET", "trim").strip().lower()
+    return value if value in ("off", "log", "trim") else "trim"
+
+
+def main():
+    current_mode = mode()
+    if current_mode == "off":
+        return
+    os.umask(0o077)
+    try:
+        result = decide(json.load(sys.stdin), current_mode == "log" or "--log" in sys.argv[1:])
+    except Exception as error:
+        try:
+            log_event("bash_error", {"error": str(error)[:200]})
+        except OSError:
+            pass
+        return
+    if result:
+        print(json.dumps(result))
+
+
+if __name__ == "__main__":
+    main()

@@ -6,6 +6,8 @@ Smart auto-compaction hooks for [Claude Code](https://claude.com/claude-code) th
 
 See [CHANGELOG.md](CHANGELOG.md) for version history and release notes.
 
+> **Changed defaults after v0.600.11.** MCP results over 20 KB in the main thread are cut to their first 6 KB and last 2 KB (`OUTPUT_BUDGET=off` to keep them whole). Bash output is trimmed after the call instead of by rewriting the command, on Claude Code 2.1.339 and newer only; older versions keep the wrapper (`CONTEXT_GUARD_BASH_WRAP=on BASH_BUDGET=off` for the old behaviour everywhere).
+
 ## Quick Install
 
 ```bash
@@ -74,7 +76,7 @@ If you prefer not to use the installer or Homebrew, see the [Manual Setup](#manu
 │       │              │                                              │
 │       │              ▼                                              │
 │       │         context-guard ──► Cap output before it enters ctx   │
-│       │              │           • Bash → stream through filter     │
+│       │              │           • Bash → wrap only if needed       │
 │       │              │           • Read → limit to 500 lines        │
 │       │              │           • Image → shrink if > 250KB        │
 │       │              ▼                                              │
@@ -83,6 +85,10 @@ If you prefer not to use the installer or Homebrew, see the [Manual Setup](#manu
 │       │              │           • Error lines preserved            │
 │       │              │           • Last 2KB kept                    │
 │       │              │           • Middle → spill file reference    │
+│       │              ▼                                              │
+│       │         bash-budget / output-budget (PostToolUse)           │
+│       │              │           • Bash over 8KB → head+errors+tail │
+│       │              │           • MCP over 20KB → head+tail+spill  │
 │       │              ▼                                              │
 │       │         Tool result enters context                          │
 │       │                                                             │
@@ -123,11 +129,11 @@ Think of it as three bodyguards for your context window:
   └───────────┘
         │
         ▼
-  ┌──────────────┐  every Bash/Read result gets trimmed
+  ┌──────────────┐  every Bash/Read/MCP result gets trimmed
   │context-guard │  BEFORE it enters the window:    ← the bouncer
-  └──────────────┘  • first 3KB shown live
-                    • over 8KB? middle → spill file,
-                      errors kept, last 2KB kept
+  │ bash-budget  │  • Bash over 8KB? middle → spill file,
+  │output-budget │    errors kept, head and tail kept
+  └──────────────┘  • MCP over 20KB? head, tail, spill path
                     • big images shrunk, big reads capped
         │
         ▼
@@ -140,7 +146,7 @@ Think of it as three bodyguards for your context window:
 
 Result: the model sees the head, the tail and every error of long output — never the 200KB of npm noise in between.
 
-### Layer 1: Prevention (`context-guard` + `context-guard-filter`)
+### Layer 1: Prevention (`bash-budget`, `output-budget`, `context-guard`)
 
 ```
    A Bash command produces 250 KB of output
@@ -159,9 +165,12 @@ Result: the model sees the head, the tail and every error of long output — nev
 
 Runs **before** tool output enters the context. This is the most important layer — preventing bloat is cheaper than cleaning it up.
 
-- **Bash commands**: Output streams through `context-guard-filter`. First 3KB passes live. If total exceeds 8KB, the middle is replaced with a spill-file reference and error-looking lines are preserved. Last 2KB always kept.
-- **File reads**: Large text files (>60KB) are capped at 500 lines in the main thread. The hook suggests using `offset`/`limit`, Grep, or a subagent for the rest.
+- **Bash commands** (`bash-budget`, PostToolUse): over 8KB, Claude sees the first ~3KB and last ~2KB (cut at line breaks) plus up to 20 error-looking lines from the hidden middle, and the full output goes to a spill file. Output at or over `BASH_MAX_OUTPUT_LENGTH` (default 30000) is left to Claude Code, which already saves it to a file. The command itself is never changed.
+- **MCP results** (`output-budget`, PostToolUse): a text result over 20KB in the main thread is cut to its first 6KB and last 2KB (where paging cursors sit) plus the path of the full copy. Subagents get the full result. Results that carry images are left alone. One connector call (a Slack channel, a Rally list, a PR diff) can otherwise add 50–150KB in one go.
+- **File reads** (`context-guard`): Large text files (>60KB) are capped at 500 lines in the main thread. The hook suggests using `offset`/`limit`, Grep, or a subagent for the rest.
 - **Images** (`context-guard` + `~/.claude/scripts/bin/shrink`): Files over 250KB are shrunk to at most 1000px with `sips` before reading (macOS). The model can also call `shrink <png> [max-px] [WxH+X+Y]` itself to crop a screenshot.
+
+**Why Bash is trimmed after the call now.** The old PreToolUse wrapper rewrote every Bash command to pipe it through `context-guard-filter`. In auto mode Claude Code sometimes refuses a call whose input a hook changed. `bash-budget` gets the same result without touching the command. But a Claude Code version that ignores the trimmed output would let full output through without any error, so the wrapper stays on where that is not known: `CONTEXT_GUARD_BASH_WRAP=auto` (default) turns it off only on Claude Code 2.1.339 and newer, and back on for any version where a trim is seen ignored in the transcript. See [docs/budgets.md](docs/budgets.md).
 
 ### What it saves you (measured, not guessed)
 
@@ -228,6 +237,8 @@ Type /compact into iTerm2 tab
 
 **Cooldown scaling**: After each successful compact, the idle wait increases up to 2× for one hour, preventing rapid re-compaction cycles on freshly cleaned context.
 
+**Choosing the window**: after a compact the context is not empty. Skills, the tool list, CLAUDE.md and memory come back, often 70–130K. If the window minus 32K sits close to that, Claude Code compacts every few turns ("thrash"). Measure your post-compact size first (the first `usage` after a `compact_boundary` line in a transcript) and keep the window well above it.
+
 ### Signal Collection (Phase 1 — Observation Only)
 
 When `SMART_COMPACT=observe`, idle-compact computes a 0–100 urgency score from five signals **without changing any decisions**:
@@ -279,10 +290,11 @@ cp hooks/idle-compact ~/.claude/scripts/hooks/
 cp hooks/context-guard ~/.claude/scripts/hooks/
 cp hooks/context-guard-filter ~/.claude/scripts/hooks/
 cp hooks/ctxwarn ~/.claude/scripts/hooks/
+cp hooks/bash-budget hooks/output-budget ~/.claude/scripts/hooks/
 chmod +x ~/.claude/scripts/hooks/*
 cp hooks/ctx_guard_*.py ~/.claude/scripts/hooks/
 mkdir -p ~/.claude/scripts/bin
-cp bin/shrink ~/.claude/scripts/bin/
+cp bin/shrink bin/claude-roomy ~/.claude/scripts/bin/
 ```
 
 Use the path of your real interpreter (`python3 -c 'import sys; print(sys.executable)'`) in the commands below. `/usr/bin/python3` on a Mac without the command line tools is a stub that opens an install dialog.
@@ -302,6 +314,28 @@ Add to `~/.claude/settings.json`:
             "type": "command",
             "command": "/path/to/python3 ~/.claude/scripts/hooks/context-guard",
             "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/path/to/python3 ~/.claude/scripts/hooks/bash-budget",
+            "timeout": 15
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/path/to/python3 ~/.claude/scripts/hooks/output-budget",
+            "timeout": 15
           }
         ]
       }
@@ -482,7 +516,14 @@ Existing `config.json` is never overwritten on upgrade. Non-interactive installs
 | `IDLE_COMPACT_MIN_GAIN` | — | 40000 | Skip idle compact when tokens minus the session base (first usage after the last compact) is below this |
 | `CTXWARN_TOKENS` | — | 60000 | Token threshold for user warning |
 | `CTXWARN_COMPACTIONS` | — | 2 | Compaction count before warning |
-| `CONTEXT_GUARD` | — | *(unset)* | Set to `off` to disable context-guard entirely |
+| `CONTEXT_GUARD` | — | *(unset)* | Set to `off` to disable context-guard, bash-budget and output-budget |
+| `CONTEXT_GUARD_BASH_WRAP` | — | `auto` | `auto` wraps Bash only where the after-call trim is not known to work; `on` always (old behaviour); `off` never |
+| `BASH_BUDGET` | — | `trim` | `off` disables bash-budget; `log` only records the response shape |
+| `OUTPUT_BUDGET` | — | `trim` | `off` disables output-budget; `log` records what it would cut |
+| `OUTPUT_BUDGET_BYTES` | — | 20000 | MCP results above this many bytes are cut (main thread only) |
+| `OUTPUT_BUDGET_HEAD` | — | 6000 | Bytes kept from the start of the result |
+| `OUTPUT_BUDGET_TAIL` | — | 2000 | Bytes kept from the end; `0` for head only |
+| `OUTPUT_BUDGET_EXEMPT` | — | *(unset)* | Comma-separated tool-name prefixes never cut, e.g. `mcp__codegraph__` |
 | `IDLE_COMPACT` | — | *(unset)* | Set to `off` to disable idle-compact entirely |
 | `SMART_COMPACT` | — | *(unset)* | Set to `observe` to enable signal collection |
 
@@ -554,7 +595,7 @@ cd /path/to/claude-ctx-guard
 python3 -m unittest discover -s tests -v
 ```
 
-The suite runs with a temp `HOME`. `tests/test_budgets.py` covers the settings merge (unparseable settings left alone, quoting, two specs on one event) and the transcript-reading fixes in ctxwarn and idle-compact.
+The suite runs with a temp `HOME`. `tests/test_budgets.py` covers bash-budget, output-budget, the Bash wrapper modes and the trim self-check, the settings merge (two PostToolUse hooks, unparseable settings left alone), and the transcript-reading fixes in ctxwarn and idle-compact.
 
 ## Files
 
@@ -564,14 +605,21 @@ hooks/
 ├── context-guard         # PreToolUse output capping
 ├── context-guard-filter  # Streaming Bash output filter
 ├── ctxwarn               # User-facing context warnings
+├── bash-budget           # PostToolUse Bash output capping
+├── output-budget         # PostToolUse MCP result capping
 └── mlx-signal-collector  # MLX/Metal GPU signal probe
 bin/
-└── shrink                # Image shrink/crop (sips), used by context-guard
+├── shrink                # Image shrink/crop (sips), used by context-guard
+└── claude-roomy          # One run with a bigger compact window
 tests/
 ├── test_hooks.py
 ├── test_budgets.py
 └── ...
 ```
+
+### `claude-roomy`
+
+Starts one Claude Code run with a bigger `CLAUDE_CODE_AUTO_COMPACT_WINDOW` (default 400000) through `--settings`, without touching `settings.json`. Useful to finish one long task without a compact. `claude-roomy` alone opens the resume picker; `claude-roomy 600000 -r <id>` resumes one session with a 600K window.
 
 ## License
 

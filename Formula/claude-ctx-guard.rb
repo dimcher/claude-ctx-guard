@@ -10,7 +10,7 @@ class ClaudeCtxGuard < Formula
   def install
     # Install hook scripts with correct filenames
     (libexec/"hooks").mkpath
-    %w[idle-compact context-guard context-guard-filter ctxwarn
+    %w[idle-compact context-guard context-guard-filter ctxwarn bash-budget output-budget
        mlx-signal-collector calibrate-thresholds health-dashboard].each do |hook_name|
       (libexec/"hooks"/hook_name).write(File.read("hooks/#{hook_name}"))
       chmod 0755, libexec/"hooks"/hook_name
@@ -19,7 +19,7 @@ class ClaudeCtxGuard < Formula
     # Install shared config module
     (libexec/"hooks"/"ctx_guard_config.py").write(File.read("hooks/ctx_guard_config.py"))
     chmod 0644, libexec/"hooks"/"ctx_guard_config.py"
-    %w[ctx_guard_settings.py].each do |mod|
+    %w[ctx_guard_settings.py ctx_guard_trim_check.py].each do |mod|
       (libexec/"hooks"/mod).write(File.read("hooks/#{mod}"))
       chmod 0644, libexec/"hooks"/mod
     end
@@ -28,7 +28,8 @@ class ClaudeCtxGuard < Formula
     bin.install "hooks/claude-ctx-guard-config" => "claude-ctx-guard-config"
     chmod 0755, bin/"claude-ctx-guard-config"
 
-    (libexec/"bin").install "bin/shrink"
+    (libexec/"bin").install "bin/shrink", "bin/claude-roomy"
+    bin.install_symlink libexec/"bin/claude-roomy"
 
     # Install utility scripts
     %w[install.sh update.sh].each do |script|
@@ -100,6 +101,8 @@ class ClaudeCtxGuard < Formula
     assert_predicate libexec/"hooks/idle-compact", :exist?
     assert_predicate libexec/"hooks/context-guard", :exist?
     assert_predicate libexec/"hooks/ctxwarn", :exist?
+    assert_predicate libexec/"hooks/bash-budget", :exist?
+    assert_predicate libexec/"hooks/output-budget", :exist?
     system "python3", "-m", "py_compile", libexec/"hooks/idle-compact"
     system "python3", "-m", "py_compile", libexec/"hooks/context-guard"
     system "python3", "-m", "py_compile", libexec/"hooks/ctxwarn"
