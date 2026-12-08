@@ -4,9 +4,8 @@
 Analyzes log.jsonl, signals/*.json, and session-outcomes.jsonl to report:
 - Hook execution times (p50, p95, p99)
 - Compact success/failure/skip rates
-- Smart score distribution at compact vs skip time
 - Signal staleness per source
-- Anomaly detection (high-score skips, rapid re-compacts, etc.)
+- Anomaly detection (rapid re-compacts, etc.)
 
 Usage:
   health-dashboard              # full report to stdout
@@ -72,25 +71,6 @@ def compute_hook_stats(entries):
     return stats
 
 
-def compute_score_distribution(entries):
-    """Analyze smart score at compact vs skip decisions."""
-    compact_scores = []
-    skip_scores = []
-    for entry in entries:
-        score = entry.get("score")
-        if score is None:
-            continue
-        would_compact = entry.get("would_compact")
-        if would_compact is True:
-            compact_scores.append(score)
-        elif would_compact is False:
-            skip_scores.append(score)
-    return {
-        "compact": {"count": len(compact_scores), "avg": round(sum(compact_scores) / max(1, len(compact_scores)), 1), "min": min(compact_scores) if compact_scores else None, "max": max(compact_scores) if compact_scores else None},
-        "skip": {"count": len(skip_scores), "avg": round(sum(skip_scores) / max(1, len(skip_scores)), 1), "min": min(skip_scores) if skip_scores else None, "max": max(skip_scores) if skip_scores else None},
-    }
-
-
 def check_signal_staleness():
     """Check freshness of each signal source."""
     staleness = {}
@@ -134,15 +114,6 @@ def count_rapid_compacts(entries):
 def detect_anomalies(entries):
     """Detect patterns that warrant investigation."""
     anomalies = []
-
-    # High score but skipped (cache override)
-    high_score_skips = [e for e in entries if e.get("score", 0) > 70 and e.get("would_compact") is False]
-    if high_score_skips:
-        anomalies.append({
-            "type": "high_score_skip",
-            "count": len(high_score_skips),
-            "description": f"{len(high_score_skips)} decisions had score >70 but were skipped (likely cache override). Verify these were correct.",
-        })
 
     # Rapid re-compacts (<10 min apart)
     rapid_compacts = count_rapid_compacts(entries)
@@ -247,7 +218,6 @@ def compute_session_summary():
         return {"total_sessions": 0}
 
     compacted = sum(1 for o in outcomes if o.get("compacted"))
-    scores = [o["score"] for o in outcomes if o.get("score") is not None]
     tokens = [o["tokens"] for o in outcomes if o.get("tokens")]
 
     return {
@@ -255,7 +225,6 @@ def compute_session_summary():
         "compacted_sessions": compacted,
         "compact_rate": f"{compacted / len(outcomes) * 100:.0f}%",
         "avg_tokens": round(sum(tokens) / max(1, len(tokens))) if tokens else None,
-        "avg_score": round(sum(scores) / max(1, len(scores)), 1) if scores else None,
     }
 
 
@@ -263,7 +232,6 @@ def generate_report(days):
     """Generate the full health dashboard report."""
     entries = load_log_entries(days)
     hook_stats = compute_hook_stats(entries)
-    score_dist = compute_score_distribution(entries)
     staleness = check_signal_staleness()
     anomalies = detect_anomalies(entries)
     sessions = compute_session_summary()
@@ -273,7 +241,6 @@ def generate_report(days):
         "generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "log_entries": len(entries),
         "hooks": {},
-        "smart_score_distribution": score_dist,
         "signal_staleness": staleness,
         "anomalies": anomalies,
         "sessions": sessions,
@@ -312,16 +279,6 @@ def print_text_report(report):
             print(f"    timing: p50={t['p50_ms']}ms p95={t['p95_ms']}ms p99={t['p99_ms']}ms")
     print()
 
-    print("--- Smart Score Distribution ---")
-    sd = report["smart_score_distribution"]
-    for label in ("compact", "skip"):
-        d = sd[label]
-        if d["count"]:
-            print(f"  {label}: n={d['count']} avg={d['avg']} range=[{d['min']}, {d['max']}]")
-        else:
-            print(f"  {label}: no scored observations yet")
-    print()
-
     print("--- Signal Staleness ---")
     for source, info in report["signal_staleness"].items():
         status = "STALE" if info.get("stale") else "OK"
@@ -356,7 +313,7 @@ def print_text_report(report):
     if s["total_sessions"]:
         print(f"  Total: {s['total_sessions']} | Compacted: {s['compacted_sessions']} ({s['compact_rate']})")
         if s.get("avg_tokens"):
-            print(f"  Avg tokens: {s['avg_tokens']} | Avg score: {s.get('avg_score', 'N/A')}")
+            print(f"  Avg tokens: {s['avg_tokens']}")
     else:
         print("  No session outcomes recorded yet")
 

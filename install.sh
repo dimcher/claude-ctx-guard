@@ -3,11 +3,9 @@
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/dimcher/claude-ctx-guard/main/install.sh | bash
 #   ./install.sh                    # interactive (asks which features to enable)
-#   ./install.sh --non-interactive  # defaults: hooks only, no MLX, no smart scoring
-#   ./install.sh --with-mlx         # include MLX signal collector + launchd agent
-#   ./install.sh --smart-observe    # enable SMART_COMPACT=observe in shell profile
+#   ./install.sh --non-interactive  # defaults: hooks only
 #   ./install.sh --verify           # run test suite against installed copy
-#   ./install.sh --uninstall        # remove hooks, launchd agent, and hook config
+#   ./install.sh --uninstall        # remove hooks and hook config
 
 set -euo pipefail
 
@@ -56,21 +54,10 @@ preflight() {
     else
         warn "iTerm2 not found — idle-compact will log 'no-tty' instead of typing /compact"
     fi
-
-    # MLX check
-    MLX_AVAILABLE=false
-    if python3 -c "import mlx.core" 2>/dev/null; then
-        MLX_AVAILABLE=true
-        ok "MLX detected (GPU signal collection available)"
-    else
-        warn "MLX not installed — GPU signal collector will report 'available: false'"
-    fi
 }
 
 # ─── Interactive feature selection ───────────────────────────────────
 
-WITH_MLX=false
-SMART_OBSERVE=false
 INTERACTIVE=false
 VERIFY_ONLY=false
 UNINSTALL=false
@@ -80,8 +67,7 @@ parse_args() {
         case "$arg" in
             --interactive)     INTERACTIVE=true ;;
             --non-interactive) INTERACTIVE=false ;;
-            --with-mlx)        WITH_MLX=true ;;
-            --smart-observe)   SMART_OBSERVE=true ;;
+            --with-mlx|--smart-observe) warn "$arg was removed (smart score and MLX are gone), ignoring it" ;;
             --verify)          VERIFY_ONLY=true ;;
             --uninstall)       UNINSTALL=true ;;
             *)                 warn "Unknown argument: $arg" ;;
@@ -98,18 +84,6 @@ interactive_setup() {
     echo ""
     echo -e "${CYAN}=== Claude Auto-Compact Installer ===${NC}"
     echo ""
-
-    if $MLX_AVAILABLE; then
-        read -rp "Install MLX GPU signal collector? [Y/n] " answer
-        case "${answer:-Y}" in
-            [Yy]*|"") WITH_MLX=true ;;
-        esac
-    fi
-
-    read -rp "Enable smart scoring observation (SMART_COMPACT=observe)? [Y/n] " answer
-    case "${answer:-Y}" in
-        [Yy]*|"") SMART_OBSERVE=true ;;
-    esac
 
     # Threshold presets (only for fresh installs)
     if [ ! -f "$STATE_DIR/config.json" ]; then
@@ -203,12 +177,7 @@ do_uninstall() {
         fi
     done
 
-    # Remove launchd agent
-    if [ -f "$LAUNCHD_PLIST" ]; then
-        launchctl unload "$LAUNCHD_PLIST" 2>/dev/null || true
-        rm "$LAUNCHD_PLIST"
-        ok "Removed MLX launchd agent"
-    fi
+    remove_old_mlx
 
     # Remove settings.json hook entries (merge-aware removal)
     if [ -f "$SETTINGS_FILE" ]; then
@@ -233,6 +202,19 @@ do_uninstall() {
     echo ""
     ok "Uninstall complete. Restart Claude Code to apply."
     exit 0
+}
+
+remove_old_mlx() {
+    if [ -f "$LAUNCHD_PLIST" ]; then
+        launchctl unload "$LAUNCHD_PLIST" 2>/dev/null || true
+        rm -f "$LAUNCHD_PLIST"
+        ok "Removed old MLX launchd agent"
+    fi
+    if [ -e "$HOOKS_DIR/mlx-signal-collector" ] || [ -L "$HOOKS_DIR/mlx-signal-collector" ]; then
+        rm -f "$HOOKS_DIR/mlx-signal-collector"
+        ok "Removed old mlx-signal-collector"
+    fi
+    rm -f "$STATE_DIR/signals/mlx.json" "$STATE_DIR/signals/idle_compact.json"
 }
 
 # ─── Clone repo ───────────────────────────────────────────────────────
@@ -271,16 +253,6 @@ install_hooks() {
     ok "Core hooks installed"
 
     install_bin_scripts
-
-    if $WITH_MLX && $MLX_AVAILABLE; then
-        cp "$CLONE_DIR/hooks/mlx-signal-collector" "$HOOKS_DIR/"
-        chmod +x "$HOOKS_DIR/mlx-signal-collector"
-        ok "MLX signal collector installed"
-    elif $WITH_MLX; then
-        cp "$CLONE_DIR/hooks/mlx-signal-collector" "$HOOKS_DIR/"
-        chmod +x "$HOOKS_DIR/mlx-signal-collector"
-        warn "MLX signal collector installed (will report unavailable until MLX is installed)"
-    fi
 }
 
 install_bin_scripts() {
@@ -348,73 +320,6 @@ merge_settings() {
     ok "settings.json updated (backup saved)"
 }
 
-# ─── MLX launchd agent ───────────────────────────────────────────────
-
-install_launchd() {
-    if ! $WITH_MLX; then
-        return
-    fi
-
-    info "Installing MLX launchd agent..."
-    mkdir -p "$(dirname "$LAUNCHD_PLIST")"
-
-    cat > "$LAUNCHD_PLIST" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>Label</key>
-    <string>com.claude.mlx-signal-collector</string>
-    <key>ProgramArguments</key>
-    <array>
-        <string>${PYTHON_BIN}</string>
-        <string>${HOOKS_DIR}/mlx-signal-collector</string>
-        <string>--loop</string>
-        <string>30</string>
-    </array>
-    <key>RunAtLoad</key>
-    <true/>
-    <key>KeepAlive</key>
-    <true/>
-    <key>StandardOutPath</key>
-    <string>/tmp/mlx-signal-collector.stdout.log</string>
-    <key>StandardErrorPath</key>
-    <string>/tmp/mlx-signal-collector.stderr.log</string>
-    <key>EnvironmentVariables</key>
-    <dict>
-        <key>PATH</key>
-        <string>/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin</string>
-    </dict>
-</dict>
-</plist>
-PLIST
-
-    launchctl unload "$LAUNCHD_PLIST" 2>/dev/null || true
-    launchctl load "$LAUNCHD_PLIST"
-    ok "MLX launchd agent loaded (probes every 30s)"
-}
-
-# ─── Shell profile env var ───────────────────────────────────────────
-
-setup_env_var() {
-    if ! $SMART_OBSERVE; then
-        return
-    fi
-
-    info "Adding SMART_COMPACT=observe to shell profile..."
-    SHELL_RC="$HOME/.zshrc"
-    [ -f "$HOME/.bashrc" ] && [ ! -f "$SHELL_RC" ] && SHELL_RC="$HOME/.bashrc"
-
-    if grep -q "SMART_COMPACT" "$SHELL_RC" 2>/dev/null; then
-        ok "SMART_COMPACT already in $SHELL_RC"
-    else
-        echo "" >> "$SHELL_RC"
-        echo "# claude-ctx-guard: enable smart scoring observation" >> "$SHELL_RC"
-        echo "export SMART_COMPACT=observe" >> "$SHELL_RC"
-        ok "Added SMART_COMPACT=observe to $SHELL_RC"
-    fi
-}
-
 # ─── Self-verification ───────────────────────────────────────────────
 
 verify_install() {
@@ -430,7 +335,7 @@ verify_install() {
     done
 
     # Syntax check all hooks
-    for hook in "${CORE_HOOKS[@]}" mlx-signal-collector; do
+    for hook in "${CORE_HOOKS[@]}"; do
         if [ -f "$HOOKS_DIR/$hook" ]; then
             if ! python3 -m py_compile "$HOOKS_DIR/$hook" 2>/dev/null; then
                 fail "Syntax error in $hook"
@@ -478,7 +383,7 @@ assert 'Notification' in hooks, 'Missing Notification'
         if python3 -m unittest discover -s "$CLONE_DIR/tests" -v 2>&1; then
             ok "All tests passed"
         else
-            warn "Some tests failed (may be expected if MLX not installed)"
+            warn "Some tests failed"
         fi
     fi
 
@@ -504,12 +409,6 @@ print_summary() {
     echo "  ✓ calibrate-thresholds (cross-session calibration)"
     echo "  ✓ health-dashboard (system health reporting)"
     echo "  ✓ context-base     (what fills the context at start and after a compact)"
-    if $WITH_MLX; then
-        echo "  ✓ mlx-signal-collector (GPU monitoring via launchd)"
-    fi
-    if $SMART_OBSERVE; then
-        echo "  ✓ SMART_COMPACT=observe (smart scoring observation)"
-    fi
     echo ""
     echo "State directory:  $STATE_DIR"
     echo "Settings file:    $SETTINGS_FILE"
@@ -519,7 +418,6 @@ print_summary() {
     echo "  health-dashboard          # check system health"
     echo "  context-base              # what fills the context before any work"
     echo "  calibrate-thresholds      # calibrate after 5+ sessions"
-    echo "  export SMART_COMPACT=on   # enable profile learning"
     echo ""
     echo "To uninstall:  curl -fsSL .../install.sh | bash -s -- --uninstall"
     echo "Restart Claude Code to activate hooks."
@@ -546,12 +444,11 @@ main() {
     fi
 
     clone_repo
+    remove_old_mlx
     install_hooks
     install_rust_filter
     create_dirs
     merge_settings
-    install_launchd
-    setup_env_var
     verify_install
     print_summary
 

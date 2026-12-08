@@ -2,10 +2,9 @@
 """Test suite for claude-auto-compact hooks.
 
 Tests cover:
-- idle-compact: cache ratio, smart scoring, signal collection, cooldown scaling
+- idle-compact: cache ratio, cooldown scaling
 - ctxwarn: incremental scanning, growth rate tracking, signal writing
 - context-guard: output budgeting, log format normalization
-- mlx-signal-collector: dry-run mode, fail-open behavior
 """
 import fcntl
 import importlib.util
@@ -129,55 +128,6 @@ class TestIdleCompactCacheRatio(unittest.TestCase):
         self.assertTrue(self.mod.needs_compact({"transcript_path": transcript}))
 
 
-class TestIdleCompactSmartScoring(unittest.TestCase):
-    """Test smart score computation (observation-only)."""
-
-    @classmethod
-    def setUpClass(cls):
-        with patch.dict(os.environ, {"IDLE_COMPACT": "off"}):
-            cls.mod = load_hook("idle-compact")
-
-    def test_compute_smart_score_basic(self):
-        score, breakdown = self.mod.compute_smart_score(
-            tokens=60000,
-            cache_current=0.5,
-            cache_direction=-1,
-            composition={"tool_result_frac": 0.6},
-            latencies=[5.0, 6.0, 7.0, 8.0, 9.0],
-        )
-        self.assertIsInstance(score, float)
-        self.assertGreaterEqual(score, 0)
-        self.assertLessEqual(score, 100)
-        for key in ("latency", "cache", "composition", "size"):
-            self.assertIn(key, breakdown)
-
-    def test_compute_smart_score_high_cache_stable(self):
-        _, breakdown = self.mod.compute_smart_score(
-            tokens=30000,
-            cache_current=0.95,
-            cache_direction=0,
-            composition={"tool_result_frac": 0.1},
-            latencies=[],
-        )
-        self.assertEqual(breakdown["cache"], 0)
-
-    def test_content_breakdown(self):
-        tmpdir = tempfile.mkdtemp()
-        transcript = os.path.join(tmpdir, "test.jsonl")
-        with open(transcript, "w") as f:
-            f.write(json.dumps({
-                "message": {
-                    "content": [
-                        {"type": "text", "text": "hello world"},
-                        {"type": "tool_result", "content": "result data here"},
-                    ]
-                }
-            }) + "\n")
-        result = self.mod.content_breakdown(transcript)
-        self.assertIn("tool_result_frac", result)
-        self.assertGreater(result["total_bytes"], 0)
-
-
 class TestCtxwarnIncrementalScanning(unittest.TestCase):
     """Test incremental transcript scanning and growth tracking."""
 
@@ -261,34 +211,6 @@ class TestContextGuardLogFormat(unittest.TestCase):
         self.assertEqual(entry["hook"], "context-guard")
         self.assertEqual(entry["event"], "test_kind")
         self.assertIsInstance(entry["ts"], float)
-
-
-class TestMlxSignalCollector(unittest.TestCase):
-    """Test MLX signal collector dry-run and fail-open behavior."""
-
-    def test_dry_run_outputs_json(self):
-        result = subprocess.run(
-            [sys.executable, str(HOOKS_DIR / "mlx-signal-collector"), "--dry-run"],
-            capture_output=True, text=True, timeout=10,
-        )
-        self.assertEqual(result.returncode, 0)
-        data = json.loads(result.stdout)
-        self.assertIn("available", data)
-        # ts is present when MLX is available; when unavailable, 'reason' is present
-        if data["available"]:
-            self.assertIn("ts", data)
-        else:
-            self.assertIn("reason", data)
-
-    def test_fail_open_when_mlx_missing(self):
-        result = subprocess.run(
-            [sys.executable, str(HOOKS_DIR / "mlx-signal-collector"), "--dry-run"],
-            capture_output=True, text=True, timeout=10,
-            env={**os.environ, "PYTHONPATH": "/nonexistent"},
-        )
-        self.assertEqual(result.returncode, 0)
-        data = json.loads(result.stdout)
-        self.assertIn("available", data)
 
 
 class TestCooldownScaling(unittest.TestCase):
@@ -758,44 +680,6 @@ class TestIdleCompactBaseGuard(unittest.TestCase):
     def test_bad_min_gain_env_falls_back_to_default(self):
         with patch.dict(os.environ, {"IDLE_COMPACT_MIN_GAIN": "lots"}):
             self.assertEqual(self.mod.get_min_gain(), 40000)
-
-
-class TestIdleCompactLatencies(unittest.TestCase):
-
-    @classmethod
-    def setUpClass(cls):
-        with patch.dict(os.environ, {"IDLE_COMPACT": "off"}):
-            cls.mod = load_hook("idle-compact")
-
-    def write_lines(self, entries):
-        path = os.path.join(tempfile.mkdtemp(), "t.jsonl")
-        with open(path, "w") as handle:
-            for entry in entries:
-                handle.write(json.dumps(entry) + "\n")
-        return path
-
-    def test_latencies_from_iso_timestamps_with_z(self):
-        path = self.write_lines([
-            {"type": "user", "timestamp": "2026-01-01T10:00:00.000Z"},
-            {"type": "assistant", "timestamp": "2026-01-01T10:00:12.500Z"},
-            {"type": "user", "timestamp": "2026-01-01T10:01:00.000Z"},
-            {"type": "assistant", "timestamp": "2026-01-01T10:01:30.000Z"},
-        ])
-        self.assertEqual(self.mod.extract_recent_latencies(path), [12.5, 30.0])
-
-    def test_latencies_from_offset_timestamps(self):
-        path = self.write_lines([
-            {"type": "user", "timestamp": "2026-01-01T10:00:00+00:00"},
-            {"type": "assistant", "timestamp": "2026-01-01T10:00:05+00:00"},
-        ])
-        self.assertEqual(self.mod.extract_recent_latencies(path), [5.0])
-
-    def test_bad_timestamps_are_ignored(self):
-        path = self.write_lines([
-            {"type": "user", "timestamp": "not a time"},
-            {"type": "assistant", "timestamp": 12},
-        ])
-        self.assertEqual(self.mod.extract_recent_latencies(path), [])
 
 
 class TestIdleCompactScreenReasons(unittest.TestCase):
