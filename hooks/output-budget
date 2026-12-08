@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""PostToolUse hook for MCP tools: keeps one huge connector result out of the main context.
+
+A text result over OUTPUT_BUDGET_BYTES in the main thread is saved to a spill file and the model
+gets the head, the tail (paging cursors such as next_cursor or pageInfo usually sit at the end)
+and the path. Subagents get the full result: their context is thrown away anyway.
+Results that carry images or other non-text blocks are left alone.
+
+Env: OUTPUT_BUDGET=off|log|trim (default trim; log only records what it would cut),
+OUTPUT_BUDGET_BYTES (20000), OUTPUT_BUDGET_HEAD (6000), OUTPUT_BUDGET_TAIL (2000),
+OUTPUT_BUDGET_EXEMPT (comma-separated tool-name prefixes that are never cut).
+CONTEXT_GUARD=off turns this hook off too. Fails open on any error.
+"""
+import json
+import os
+import sys
+import time
+
+STATE_DIR = os.path.expanduser("~/.claude/context-guard")
+SPILL_DIR = os.path.join(STATE_DIR, "spill")
+LOG_PATH = os.path.join(STATE_DIR, "log.jsonl")
+SPILL_KEEP_SECONDS = 3 * 24 * 3600
+DEFAULT_BUDGET = 20000
+DEFAULT_HEAD = 6000
+DEFAULT_TAIL = 2000
+MODES = ("off", "log", "trim")
+
+
+def env_int(name, default):
+    try:
+        value = int(os.environ.get(name, ""))
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
+def mode():
+    if os.environ.get("CONTEXT_GUARD", "").strip().lower() == "off":
+        return "off"
+    value = os.environ.get("OUTPUT_BUDGET", "trim").strip().lower()
+    return value if value in MODES else "trim"
+
+
+def tail_budget():
+    """OUTPUT_BUDGET_TAIL, where 0 is allowed and means head only."""
+    raw = os.environ.get("OUTPUT_BUDGET_TAIL", "").strip()
+    if raw == "0":
+        return 0
+    return env_int("OUTPUT_BUDGET_TAIL", DEFAULT_TAIL)
+
+
+def exempt_prefixes():
+    raw = os.environ.get("OUTPUT_BUDGET_EXEMPT", "")
+    return tuple(part.strip() for part in raw.split(",") if part.strip())
+
+
+def log_event(event, detail):
+    os.makedirs(STATE_DIR, exist_ok=True)
+    with open(LOG_PATH, "a") as handle:
+        handle.write(json.dumps({"ts": time.time(), "hook": "output-budget", "event": event, **detail}) + "\n")
+
+
+def is_text_block(block):
+    return isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str)
+
+
+def content_blocks(response):
+    if isinstance(response, list):
+        return response
+    if isinstance(response, dict) and isinstance(response.get("content"), list):
+        return response["content"]
+    return None
+
+
+def response_text(response):
+    """Plain text of an MCP result, or None when it holds anything but text (an image, a resource)."""
+    if isinstance(response, str):
+        return response
+    blocks = content_blocks(response)
+    if blocks is not None:
+        if not all(is_text_block(block) for block in blocks):
+            return None
+        return "\n".join(block["text"] for block in blocks)
+    if isinstance(response, dict):
+        return json.dumps(response, ensure_ascii=False)
+    return None
+
+
+def prune_spill():
+    cutoff = time.time() - SPILL_KEEP_SECONDS
+    for name in os.listdir(SPILL_DIR):
+        path = os.path.join(SPILL_DIR, name)
+        try:
+            if os.path.getmtime(path) < cutoff:
+                os.remove(path)
+        except OSError:
+            continue
+
+
+def safe_name(tool_name):
+    kept = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in tool_name)
+    return kept[-60:] or "tool"
+
+
+def write_spill(tool_name, text):
+    os.makedirs(SPILL_DIR, exist_ok=True)
+    prune_spill()
+    path = os.path.join(SPILL_DIR, f"mcp-{int(time.time() * 1000)}-{os.getpid()}-{safe_name(tool_name)}.txt")
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(text)
+    return path
+
+
+def head_of(text, head_bytes):
+    """First head_bytes of text, cut at a line break in its second half when there is one."""
+    head = text.encode("utf-8")[:head_bytes].decode("utf-8", "ignore")
+    newline = head.rfind("\n", len(head) // 2)
+    return head[: newline + 1] if newline >= 0 else head
+
+
+def tail_of(text, tail_bytes):
+    """Last tail_bytes of text, starting after a line break in its first half when there is one."""
+    raw = text.encode("utf-8")
+    tail = raw[max(0, len(raw) - tail_bytes):].decode("utf-8", "ignore")
+    newline = tail.find("\n", 0, len(tail) // 2)
+    return tail[newline + 1:] if newline >= 0 else tail
+
+
+def looks_like_json(text):
+    try:
+        json.loads(text)
+    except ValueError:
+        return False
+    return True
+
+
+def cut_note(size, head, tail, path, is_json):
+    shown = len(head.encode("utf-8")) + len(tail.encode("utf-8"))
+    broken = " The result is JSON, so the parts shown are not valid JSON on their own." if is_json else ""
+    return (f"\n\n[output-budget: result was {size} bytes; {size - shown} bytes cut here, "
+            f"showing the first {len(head.encode('utf-8'))} and the last {len(tail.encode('utf-8'))}.{broken} "
+            f"Full result: {path}. Read only the part you need, or hand it to a subagent.]\n\n")
+
+
+def short_version(text, size, path, head_bytes, tail_bytes):
+    head = head_of(text, head_bytes)
+    tail = tail_of(text, tail_bytes) if tail_bytes else ""
+    return head + cut_note(size, head, tail, path, looks_like_json(text)) + tail
+
+
+def skip_reason(payload, tool_name):
+    if payload.get("agent_id"):
+        return "subagent"
+    if tool_name.startswith(exempt_prefixes()):
+        return "exempt"
+    return None
+
+
+def post_tool_output(text):
+    return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedToolOutput": text}}
+
+
+def decide(payload, current_mode):
+    tool_name = payload.get("tool_name") or ""
+    if not tool_name.startswith("mcp__"):
+        return None
+    text = response_text(payload.get("tool_response"))
+    if text is None:
+        return None
+    size = len(text.encode("utf-8"))
+    if size <= env_int("OUTPUT_BUDGET_BYTES", DEFAULT_BUDGET):
+        return None
+    reason = skip_reason(payload, tool_name)
+    if reason:
+        log_event("mcp_skip", {"tool": tool_name, "bytes": size, "reason": reason})
+        return None
+    if current_mode == "log":
+        log_event("mcp_would_trim", {"tool": tool_name, "bytes": size})
+        return None
+    head_bytes = env_int("OUTPUT_BUDGET_HEAD", DEFAULT_HEAD)
+    tail_bytes = tail_budget()
+    path = write_spill(tool_name, text)
+    log_event("mcp_trim", {"tool": tool_name, "bytes": size, "bytes_shown": head_bytes + tail_bytes})
+    return post_tool_output(short_version(text, size, path, head_bytes, tail_bytes))
+
+
+def main():
+    current_mode = mode()
+    if current_mode == "off":
+        return
+    os.umask(0o077)
+    try:
+        result = decide(json.load(sys.stdin), current_mode)
+    except Exception as error:
+        try:
+            log_event("mcp_error", {"error": str(error)[:200]})
+        except OSError:
+            pass
+        return
+    if result:
+        print(json.dumps(result))
+
+
+if __name__ == "__main__":
+    main()

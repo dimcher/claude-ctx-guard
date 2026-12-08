@@ -11,10 +11,12 @@ import shlex
 import sys
 import tempfile
 
-OUR_SCRIPTS = ("context-guard", "ctxwarn", "idle-compact")
+OUR_SCRIPTS = ("context-guard", "ctxwarn", "idle-compact", "bash-budget", "output-budget")
 
 HOOK_SPECS = (
     ("PreToolUse", "Bash|Read", "context-guard", 30),
+    ("PostToolUse", "Bash", "bash-budget", 15),
+    ("PostToolUse", "mcp__.*", "output-budget", 15),
     ("SessionStart", "compact", "context-guard", 15),
     ("UserPromptSubmit", None, "ctxwarn", 15),
     ("Notification", "idle_prompt", "idle-compact", 15),
@@ -86,7 +88,7 @@ def hooks_section(settings):
 
 
 def specs_by_event():
-    """Groups the specs per event, so two specs on one event do not remove each other."""
+    """Groups the specs per event, so two specs on one event (PostToolUse) do not remove each other."""
     grouped = {}
     for spec in HOOK_SPECS:
         grouped.setdefault(spec[0], []).append(spec)

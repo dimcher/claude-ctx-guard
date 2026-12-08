@@ -7,9 +7,14 @@
 ```
 tokens < threshold?            ──► skip (nothing to gain)
 tokens ≥ absolute ceiling?     ──► compact regardless of cache
+  (ceiling kept 20K below Claude Code's own compact point: learned
+   from this machine's automatic compacts, else window − ~32K when
+   CLAUDE_CODE_AUTO_COMPACT_WINDOW is set)
 cache hit ratio ≥ 85%?         ──► skip (cache makes the next turn cheap — compacting would PAY to rebuild it)
 otherwise                      ──► queue a background compact worker
   └─ wait for continued idle (scaled by recent compacts — backoff)
+     (IDLE_COMPACT_CACHE_WAIT=on, no IDLE_COMPACT_WAIT and a 1-hour
+      prompt cache: 3000s, not scaled; the default, log, only records it)
   └─ screen safe? (no dialogs/prompts on screen)
        └─ yes ──► type /compact into the iTerm2 tab
        └─ no  ──► skip (screen-not-safe)
