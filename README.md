@@ -1,6 +1,6 @@
 # claude-ctx-guard
 
-![Version](https://img.shields.io/github/v/release/dimcher/claude-ctx-guard?display_name=tag&label=version&sort=semver) ![Tests](https://github.com/dimcher/claude-ctx-guard/actions/workflows/test.yml/badge.svg) ![License](https://img.shields.io/github/license/dimcher/claude-ctx-guard)
+![License](https://img.shields.io/github/license/dimcher/claude-ctx-guard)
 
 Smart auto-compaction hooks for [Claude Code](https://claude.com/claude-code) that keep context windows small without harming active sessions.
 
@@ -46,8 +46,6 @@ brew update && brew upgrade claude-ctx-guard
 ```
 
 Upgrading refreshes symlinks and reconciles `settings.json` automatically.
-
-Tap source: [github.com/dimcher/homebrew-tap](https://github.com/dimcher/homebrew-tap)
 
 ### Manual Installation
 
