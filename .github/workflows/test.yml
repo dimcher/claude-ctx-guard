@@ -8,10 +8,16 @@ on:
 
 jobs:
   test:
-    runs-on: macos-latest
+    name: Python ${{ matrix.python-version }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
+        os: [ubuntu-latest]
         python-version: ["3.10", "3.11", "3.12", "3.13"]
+        include:
+          - os: macos-latest
+            python-version: "3.12"
 
     steps:
       - uses: actions/checkout@v4
@@ -32,6 +38,9 @@ jobs:
 
       - name: Run budget, self-check and compact-point tests
         run: python3 -m unittest tests.test_budgets -v
+
+      - name: Run context-base tests
+        run: python3 -m unittest tests.test_context_base -v
 
       - name: Run release version tests
         run: python3 -m unittest tests.test_release_version -v

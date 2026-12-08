@@ -38,7 +38,7 @@ git clone --depth 1 "$REPO_URL" "$CLONE_DIR" 2>/dev/null || {
   echo -e "${RED}[FAIL]${NC} Could not fetch repository" >&2; exit 1
 }
 
-HOOK_NAMES=(idle-compact context-guard context-guard-filter ctxwarn mlx-signal-collector calibrate-thresholds health-dashboard)
+HOOK_NAMES=(idle-compact context-guard context-guard-filter ctxwarn bash-budget output-budget mlx-signal-collector calibrate-thresholds health-dashboard context-base)
 OUTDATED=0; UPDATED=0; NEW=0
 
 for hook in "${HOOK_NAMES[@]}"; do
@@ -84,10 +84,10 @@ sync_file() {
   fi
 }
 
-for module in ctx_guard_config.py ctx_guard_settings.py; do
+for module in ctx_guard_config.py ctx_guard_settings.py ctx_guard_trim_check.py ctx_guard_compact_points.py; do
   sync_file "$CLONE_DIR/hooks/$module" "$HOOKS_DIR/$module" 644 "$module"
 done
-for script in shrink; do
+for script in shrink claude-roomy; do
   sync_file "$CLONE_DIR/bin/$script" "$BIN_DIR/$script" 755 "$script"
 done
 
@@ -104,7 +104,7 @@ rewire_settings() {
   if "$python_bin" "$HOOKS_DIR/ctx_guard_settings.py" "$SETTINGS_FILE" "$HOOKS_DIR" "$python_bin"; then
     ok "settings.json hook entries refreshed (backup saved)"
   else
-    warn "settings.json does not parse, so the hook entries were NOT refreshed; fix it and run update.sh again"
+    warn "settings.json does not parse, so new hooks (bash-budget, output-budget) are NOT wired; fix it and run update.sh again"
   fi
 }
 
