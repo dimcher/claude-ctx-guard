@@ -6,7 +6,7 @@
 
 | Tool | Action |
 |---|---|
-| **Bash** | wraps the command in a shell harness that pipes all output (stdout+stderr) through `context-guard-filter` — first 3KB live, overflow capped at 8KB with the middle spilled to disk |
+| **Bash** | only when the wrapper is on: `CONTEXT_GUARD_BASH_WRAP=auto` (default) turns it on for Claude Code versions where [bash-budget](budgets.md)'s trim after the call is not known to work, `on` always, `off` never. Wraps the command in a shell harness that pipes all output (stdout+stderr) through `context-guard-filter` — first 3KB live, overflow capped at 8KB with the middle spilled to disk |
 | **Read** | text files over ~60KB are capped at 500 lines in the main thread, with a suggestion to use `offset`/`limit`, Grep, or a subagent for the rest |
 | **Image reads** | files over 250KB are shrunk before Claude sees them |
 
@@ -32,3 +32,4 @@ Certain commands bypass the guard (see `bash_should_skip`) — e.g. commands who
 ## Config
 
 Thresholds come from the shared resolution chain in `ctx_guard_config.py`: env var → `config.json` → calibrated thresholds → defaults. See [ctx_guard_config.md](ctx_guard_config.md).
+
