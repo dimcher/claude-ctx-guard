@@ -1,6 +1,6 @@
 # context-guard — the PreToolUse bouncer
 
-**Role:** a PreToolUse hook (`matcher: Bash|Read`) that inspects every tool call *before* it runs and rewrites it so its output can't flood the context window. It is the entry point for the whole filtering pipeline.
+**Role:** a PreToolUse hook (`matcher: Bash|Read`, or `Read` when settings.json sets `CONTEXT_GUARD_BASH_WRAP=off`, since it then has nothing to do on Bash) that inspects every tool call *before* it runs and rewrites it so its output can't flood the context window. It is the entry point for the whole filtering pipeline.
 
 ## What it intercepts
 
