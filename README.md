@@ -490,6 +490,15 @@ ctxwarn writes its latest reading to `~/.claude/context-guard/signals/ctxwarn.js
 {"ts": ..., "tokens": 45000, "compactions": 0, "growth": {"rate_per_turn": 3200, "samples": 12}}
 ```
 
+### Health check (`health-dashboard`)
+
+`health-dashboard` (or `--json`) reads the log and session outcomes and prints hook timing, decision counts and anomalies. One anomaly, `hook_failing`, fires when 3 or more of a hook's last 10 log lines are errors. That catches a hook that logs its decision and then crashes on every run, which otherwise looks normal.
+
+```bash
+~/.claude/scripts/hooks/health-dashboard
+~/.claude/scripts/hooks/health-dashboard --json
+```
+
 ### What fills the context (`context-base`)
 
 The hooks above cap what a tool adds. Most of the context after a compact is not tool output, though: it is what Claude Code attaches again (skill list, invoked skills, deferred tool list, instructions). `context-base` reads the transcripts and shows it:
