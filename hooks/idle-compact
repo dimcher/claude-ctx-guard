@@ -125,8 +125,8 @@ def read_tail_lines(path):
         handle.seek(0, os.SEEK_END)
         size = handle.tell()
         handle.seek(max(0, size - TAIL_BYTES))
-        data = handle.read().decode("utf-8", "ignore")
-    return data.splitlines()
+        data = handle.read()
+    return [raw.decode("utf-8", "ignore") for raw in data.split(b"\n") if raw]
 
 
 def parse_entry(line):
@@ -592,7 +592,7 @@ def compute_smart_score(tokens, cache_current, cache_direction, composition, lat
 
     # Size score (10%): baseline pressure
     threshold = get_threshold()
-    ceiling = get_ceiling()
+    ceiling = effective_ceiling(threshold, get_ceiling())
     size_score = 0
     if tokens >= ceiling:
         size_score = 100
@@ -768,8 +768,11 @@ def fresh_entries(state):
     }
 
 
-def idle_entry(status, mtime):
-    return {"status": status, "mtime": mtime, "ts": time.time()}
+def idle_entry(status, mtime, wait=None):
+    entry = {"status": status, "mtime": mtime, "ts": time.time()}
+    if wait is not None:
+        entry["wait"] = wait
+    return entry
 
 
 def already_handled(entry, mtime):
@@ -777,20 +780,32 @@ def already_handled(entry, mtime):
         return False
     if entry.get("status") == "done":
         return True
-    return time.time() - entry.get("ts", 0) < get_wait_seconds() + PENDING_GRACE_SECONDS
+    lifetime = entry.get("wait") or longest_wait_seconds()
+    return time.time() - entry.get("ts", 0) < lifetime + PENDING_GRACE_SECONDS
 
 
-def record_idle(session_id, status, mtime):
+def longest_wait_seconds():
+    """The longest any worker can wait; used for claims written before they carried their own wait."""
+    return get_wait_seconds() * (1 + MAX_WAIT_MULTIPLIER)
+
+
+def claim_wait_seconds():
+    """The longest this worker can wait with backoff, so its pending claim never expires while it still waits."""
+    return get_wait_seconds() * (1 + MAX_WAIT_MULTIPLIER)
+
+
+def record_idle(session_id, status, mtime, wait=None):
     state = fresh_entries(load_state())
-    state[session_id] = idle_entry(status, mtime)
+    state[session_id] = idle_entry(status, mtime, wait)
     save_state(state)
 
 
 def claim_idle(session_id, mtime):
+    wait = claim_wait_seconds()
     with locked():
         if already_handled(load_state().get(session_id), mtime):
             return False
-        record_idle(session_id, "pending", mtime)
+        record_idle(session_id, "pending", mtime, wait)
         return True
 
 

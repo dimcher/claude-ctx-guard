@@ -161,7 +161,7 @@ Runs **before** tool output enters the context. This is the most important layer
 
 - **Bash commands**: Output streams through `context-guard-filter`. First 3KB passes live. If total exceeds 8KB, the middle is replaced with a spill-file reference and error-looking lines are preserved. Last 2KB always kept.
 - **File reads**: Large text files (>60KB) are capped at 500 lines in the main thread. The hook suggests using `offset`/`limit`, Grep, or a subagent for the rest.
-- **Images**: Files over 250KB are automatically shrunk before reading.
+- **Images** (`context-guard` + `~/.claude/scripts/bin/shrink`): Files over 250KB are shrunk to at most 1000px with `sips` before reading (macOS). The model can also call `shrink <png> [max-px] [WxH+X+Y]` itself to crop a screenshot.
 
 ### What it saves you (measured, not guessed)
 
@@ -280,7 +280,12 @@ cp hooks/context-guard ~/.claude/scripts/hooks/
 cp hooks/context-guard-filter ~/.claude/scripts/hooks/
 cp hooks/ctxwarn ~/.claude/scripts/hooks/
 chmod +x ~/.claude/scripts/hooks/*
+cp hooks/ctx_guard_*.py ~/.claude/scripts/hooks/
+mkdir -p ~/.claude/scripts/bin
+cp bin/shrink ~/.claude/scripts/bin/
 ```
+
+Use the path of your real interpreter (`python3 -c 'import sys; print(sys.executable)'`) in the commands below. `/usr/bin/python3` on a Mac without the command line tools is a stub that opens an install dialog.
 
 ### Step 2: Wire Hooks in settings.json
 
@@ -295,7 +300,7 @@ Add to `~/.claude/settings.json`:
         "hooks": [
           {
             "type": "command",
-            "command": "/usr/bin/python3 ~/.claude/scripts/hooks/context-guard",
+            "command": "/path/to/python3 ~/.claude/scripts/hooks/context-guard",
             "timeout": 30
           }
         ]
@@ -307,7 +312,7 @@ Add to `~/.claude/settings.json`:
         "hooks": [
           {
             "type": "command",
-            "command": "/usr/bin/python3 ~/.claude/scripts/hooks/context-guard",
+            "command": "/path/to/python3 ~/.claude/scripts/hooks/context-guard",
             "timeout": 15
           }
         ]
@@ -318,7 +323,7 @@ Add to `~/.claude/settings.json`:
         "hooks": [
           {
             "type": "command",
-            "command": "/usr/bin/python3 ~/.claude/scripts/hooks/ctxwarn",
+            "command": "/path/to/python3 ~/.claude/scripts/hooks/ctxwarn",
             "timeout": 15
           }
         ]
@@ -330,7 +335,7 @@ Add to `~/.claude/settings.json`:
         "hooks": [
           {
             "type": "command",
-            "command": "/usr/bin/python3 ~/.claude/scripts/hooks/idle-compact",
+            "command": "/path/to/python3 ~/.claude/scripts/hooks/idle-compact",
             "timeout": 15
           }
         ]
@@ -546,10 +551,10 @@ launchctl unload ~/Library/LaunchAgents/com.claude.mlx-signal-collector.plist
 
 ```bash
 cd /path/to/claude-ctx-guard
-python3 -m unittest tests.test_hooks -v
+python3 -m unittest discover -s tests -v
 ```
 
-16 tests cover cache ratio logic, smart scoring, content breakdown, cooldown scaling, incremental scanning, truncation reset, growth rate, log format normalization, and MLX collector fail-open behavior.
+The suite runs with a temp `HOME`. `tests/test_budgets.py` covers the settings merge (unparseable settings left alone, quoting, two specs on one event) and the transcript-reading fixes in ctxwarn and idle-compact.
 
 ## Files
 
@@ -560,8 +565,12 @@ hooks/
 ├── context-guard-filter  # Streaming Bash output filter
 ├── ctxwarn               # User-facing context warnings
 └── mlx-signal-collector  # MLX/Metal GPU signal probe
+bin/
+└── shrink                # Image shrink/crop (sips), used by context-guard
 tests/
-└── test_hooks.py         # 16 unit tests
+├── test_hooks.py
+├── test_budgets.py
+└── ...
 ```
 
 ## License
