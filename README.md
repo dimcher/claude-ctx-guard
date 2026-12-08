@@ -614,6 +614,19 @@ python3 -m unittest discover -s tests -v
 
 The suite runs with a temp `HOME`. `tests/test_budgets.py` covers bash-budget, output-budget, the Bash wrapper modes and the trim self-check, learned compact points, the settings merge (two PostToolUse hooks, unparseable settings left alone), and the transcript-reading fixes in ctxwarn and idle-compact. `tests/test_context_base.py` covers the context-base report on fake transcripts.
 
+## Versioning
+
+Every push to main is released as `MAJOR.MMM.P` (for example `0.601.0`), worked out from the squash-merge title:
+
+| Title starts with | Next version |
+|---|---|
+| `feat!:`, `fix!:` or a `BREAKING CHANGE:` footer | next major, `1.000.0` |
+| `feat:`, `ci:`, `build:`, `refactor:` | next middle number, last digit back to 0 (`0.601.0` → `0.602.0`) |
+| `fix:`, `perf:`, `docs:`, or no prefix | last digit +1 (`0.601.0` → `0.601.1`) |
+| only `test:`, `chore:`, `style:` | no release |
+
+The last digit stops at 9. A small fix on `0.601.9` becomes `0.602.0`. Anything bigger than a small fix or a docs change should be titled `feat:`.
+
 ## Files
 
 ```
