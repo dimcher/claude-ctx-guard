@@ -102,7 +102,7 @@ class TestInstallMergeSettings(unittest.TestCase):
         subprocess.run([sys.executable, str(SETTINGS_SCRIPT), str(settings_path), "/h", "/opt/py"],
                        check=True, env={**os.environ, "HOME": self.home})
         settings = json.loads(settings_path.read_text())
-        self.assertEqual(settings["hooks"]["Notification"][0]["hooks"][0]["command"], "/opt/py /h/idle-compact")
+        self.assertEqual(settings["hooks"]["Notification"][0]["hooks"][0]["command"], "[ -f /h/idle-compact ] || exit 0; exec /opt/py /h/idle-compact")
 
 
 if __name__ == "__main__":
@@ -146,12 +146,12 @@ class TestMergeShapes(unittest.TestCase):
         old = {"type": "command", "command": "python3 /any/where/ctxwarn"}
         settings = merged({"hooks": {"UserPromptSubmit": [{"hooks": [old]}]}})
         commands = [h["command"] for e in settings["hooks"]["UserPromptSubmit"] for h in e["hooks"]]
-        self.assertEqual(commands, ["/usr/bin/python3 -S /h/ctxwarn"])
+        self.assertEqual(commands, ["[ -f /h/ctxwarn ] || exit 0; exec /usr/bin/python3 -S /h/ctxwarn"])
 
     def test_idle_compact_starts_without_s(self):
         settings = merged({})
         commands = [h["command"] for e in settings["hooks"]["Notification"] for h in e["hooks"]]
-        self.assertEqual(commands, ["/usr/bin/python3 /h/idle-compact"])
+        self.assertEqual(commands, ["[ -f /h/idle-compact ] || exit 0; exec /usr/bin/python3 /h/idle-compact"])
 
     def test_context_guard_covers_bash_and_read_by_default(self):
         settings = merged({})
@@ -220,6 +220,37 @@ class TestPythonChoice(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             plain = fake_python(folder, "python3")
             self.assertEqual(newest_python_on(folder), str(plain))
+
+
+def run_hook_command(hooks_dir):
+    settings = merged_with(hooks_dir)
+    command = settings["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"]
+    return subprocess.run(["/bin/sh", "-c", command], input="{}", capture_output=True, text=True)
+
+
+def merged_with(hooks_dir):
+    sys.path.insert(0, str(HOOKS_DIR))
+    import ctx_guard_settings
+    return ctx_guard_settings.merge_hooks({}, hooks_dir, sys.executable)
+
+
+class TestMissingScript(unittest.TestCase):
+    def test_hook_exits_zero_when_its_script_is_gone(self):
+        with tempfile.TemporaryDirectory() as folder:
+            result = run_hook_command(folder)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stderr, "")
+
+    def test_uninstall_removes_the_guarded_commands(self):
+        import ctx_guard_settings
+        settings = ctx_guard_settings.remove_hooks(merged_with("/h"))
+        self.assertEqual(settings.get("hooks", {}), {})
+
+    def test_hook_runs_its_script_when_present(self):
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "ctxwarn").write_text("import sys\nprint('ran')\nsys.exit(3)\n")
+            result = run_hook_command(folder)
+        self.assertEqual((result.returncode, result.stdout.strip()), (3, "ran"))
 
 
 class TestUninstallSettings(unittest.TestCase):

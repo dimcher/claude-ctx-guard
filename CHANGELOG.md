@@ -9,6 +9,7 @@ All notable changes to claude-ctx-guard are documented here.
 - ctxwarn's cache-drop and slow-response warnings. They read a signal file that only the smart score wrote, so they could not fire. The growth, size and compaction warnings stay. `CTXWARN_SMART_THRESHOLD` is gone.
 
 ### Fixes
+- Hook commands in `settings.json` now exit 0 when their script is missing, for example after `brew uninstall`. Before, Python exited 2 on the missing file, and Claude Code reads exit 2 as "block", so every prompt and every Read was stopped. Run `install.sh`, `update.sh` or `brew upgrade` once to rewrite old entries. The Homebrew formula now prints how to take the hooks out before uninstalling, and the README shows the same steps.
 - idle-compact: every idle prompt failed with `record_session_outcome() got multiple values for argument 'tokens'` before it could queue a compact or record an outcome, so it never compacted and calibration got no data. The token count is now passed once.
 
 ### Features
