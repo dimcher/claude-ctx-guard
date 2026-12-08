@@ -1329,7 +1329,10 @@ def maybe_auto_calibrate():
 
     Fires when the outcomes file has grown by CALIBRATE_MIN_RECORDS since the
     last calibration, and at most once per day. Fails open silently.
+    IDLE_COMPACT_AUTO_CALIBRATE=off turns it off; calibrate-thresholds can still be run by hand.
     """
+    if os.environ.get("IDLE_COMPACT_AUTO_CALIBRATE", "").strip().lower() == "off":
+        return
     try:
         try:
             cal_at = os.stat(CALIBRATE_PATH).st_mtime

@@ -18,6 +18,7 @@ from collections import defaultdict
 
 OUTCOMES_PATH = os.path.expanduser("~/.claude/context-guard/session-outcomes.jsonl")
 CALIBRATED_PATH = os.path.expanduser("~/.claude/context-guard/calibrated_thresholds.json")
+LOG_PATH = os.path.expanduser("~/.claude/context-guard/log.jsonl")
 MIN_SESSIONS_PER_PROJECT = 5
 MIN_REGRET_SAMPLES = 3
 DECAY_HALF_LIFE_DAYS = 30
@@ -205,13 +206,52 @@ def main():
 
     if dry_run:
         print(json.dumps(calibrated, indent=2))
-    else:
-        tmp = CALIBRATED_PATH + ".tmp"
-        os.makedirs(os.path.dirname(CALIBRATED_PATH), exist_ok=True)
-        with open(tmp, "w") as f:
-            json.dump(calibrated, f, indent=2)
-        os.replace(tmp, CALIBRATED_PATH)
-        print(f"Calibrated {len(calibrated)} projects -> {CALIBRATED_PATH}")
+        return
+    previous = load_calibrated()
+    write_calibrated(calibrated)
+    log_changes(changed_values(previous, calibrated))
+    print(f"Calibrated {len(calibrated)} projects -> {CALIBRATED_PATH}")
+
+
+def write_calibrated(calibrated):
+    tmp = CALIBRATED_PATH + ".tmp"
+    os.makedirs(os.path.dirname(CALIBRATED_PATH), exist_ok=True)
+    with open(tmp, "w") as f:
+        json.dump(calibrated, f, indent=2)
+    os.replace(tmp, CALIBRATED_PATH)
+
+
+LOGGED_KEYS = ("compact_threshold", "ceiling")
+"""Only the values that change what idle-compact does; counts and medians move on every run."""
+
+
+def project_changes(before, after):
+    before = before if isinstance(before, dict) else {}
+    after = after if isinstance(after, dict) else {}
+    return {key: [before.get(key), after.get(key)]
+            for key in LOGGED_KEYS
+            if before.get(key) != after.get(key)}
+
+
+def changed_values(previous, calibrated):
+    """Per project, each value that moved: {cwd: {key: [old, new]}}."""
+    changes = {}
+    for cwd in sorted(set(previous) | set(calibrated)):
+        moved = project_changes(previous.get(cwd), calibrated.get(cwd))
+        if moved:
+            changes[cwd] = moved
+    return changes
+
+
+def log_changes(changes):
+    if not changes:
+        return
+    try:
+        with open(LOG_PATH, "a") as f:
+            f.write(json.dumps({"ts": time.time(), "hook": "calibrate-thresholds",
+                                "event": "calibrated", "changes": changes}) + "\n")
+    except OSError:
+        pass
 
 if __name__ == "__main__":
     main()
