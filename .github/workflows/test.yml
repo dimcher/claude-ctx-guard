@@ -42,6 +42,9 @@ jobs:
       - name: Run context-base tests
         run: python3 -m unittest tests.test_context_base -v
 
+      - name: Run hook process tests
+        run: python3 -m unittest tests.test_entry_points -v
+
       - name: Run release version tests
         run: python3 -m unittest tests.test_release_version -v
 
