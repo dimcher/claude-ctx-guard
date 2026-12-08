@@ -1,4 +1,5 @@
-"""Tests for the settings merge and the transcript-reading fixes in ctxwarn and idle-compact."""
+"""Tests for the PostToolUse budgets (bash-budget, output-budget), the opt-in Bash wrapper, the
+settings merge, and the transcript-reading fixes in ctxwarn and idle-compact."""
 import importlib.machinery
 import importlib.util
 import json
@@ -38,6 +39,266 @@ def load_hook(name):
     return mod
 
 
+def run_hook(name, payload, env=None):
+    result = subprocess.run([sys.executable, str(HOOKS_DIR / name)], input=json.dumps(payload),
+                            capture_output=True, text=True, timeout=20,
+                            env={**os.environ, **(env or {})})
+    return result.stdout
+
+
+def log_events():
+    path = Path(os.environ["HOME"]) / ".claude" / "context-guard" / "log.jsonl"
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+
+
+def numbered_lines(count, tail=""):
+    return "".join(f"{index} abcdef\n" for index in range(count)) + tail
+
+
+def bash_payload(stdout):
+    return {"tool_name": "Bash",
+            "tool_response": {"stdout": stdout, "stderr": "", "interrupted": False, "isImage": False}}
+
+
+def bash_stdout(raw):
+    return json.loads(raw)["hookSpecificOutput"]["updatedToolOutput"]["stdout"]
+
+
+def mcp_payload(response, tool="mcp__fake__fetch", agent_id=None):
+    payload = {"tool_name": tool, "tool_response": response}
+    if agent_id:
+        payload["agent_id"] = agent_id
+    return payload
+
+
+def mcp_text(raw):
+    return json.loads(raw)["hookSpecificOutput"]["updatedToolOutput"]
+
+
+def remove_if_present(path):
+    if path.exists():
+        path.unlink()
+
+
+def spill_path_from(text, marker, end):
+    return text.split(marker, 1)[1].split(end, 1)[0]
+
+
+class TestBashBudget(unittest.TestCase):
+    def test_small_output_is_left_alone(self):
+        self.assertEqual(run_hook("bash-budget", bash_payload(numbered_lines(100))).strip(), "")
+
+    def test_output_at_harness_limit_is_left_to_claude_code(self):
+        self.assertEqual(run_hook("bash-budget", bash_payload("x" * 30000)).strip(), "")
+
+    def test_harness_limit_follows_bash_max_output_length(self):
+        raw = run_hook("bash-budget", bash_payload(numbered_lines(2500)), {"BASH_MAX_OUTPUT_LENGTH": "10000"})
+        self.assertEqual(raw.strip(), "")
+
+    def test_mid_size_output_is_trimmed_at_line_breaks(self):
+        stdout = bash_stdout(run_hook("bash-budget", bash_payload(numbered_lines(2500))))
+        self.assertLess(len(stdout), 6000)
+        head, rest = stdout.split("\n[bash-budget:", 1)
+        self.assertTrue(head.endswith(" abcdef\n"))
+        self.assertTrue(rest.rsplit("]\n\n", 1)[1].split("\n", 1)[0].endswith(" abcdef"))
+
+    def test_error_line_from_hidden_middle_is_shown(self):
+        text = numbered_lines(1000) + "Error: boom\n" + numbered_lines(1000)
+        self.assertIn("- Error: boom", bash_stdout(run_hook("bash-budget", bash_payload(text))))
+
+    def test_full_output_is_spilled_inside_home(self):
+        text = numbered_lines(2500)
+        stdout = bash_stdout(run_hook("bash-budget", bash_payload(text)))
+        path = spill_path_from(stdout, "Full output: ", ". Grep")
+        self.assertTrue(path.startswith(os.environ["HOME"]))
+        self.assertIn(text, Path(path).read_text())
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+
+    def test_other_keys_are_kept(self):
+        raw = json.loads(run_hook("bash-budget", bash_payload(numbered_lines(2500))))
+        self.assertEqual(set(raw["hookSpecificOutput"]["updatedToolOutput"]),
+                         {"stdout", "stderr", "interrupted", "isImage"})
+
+    def test_spill_is_logged_in_the_shared_format(self):
+        run_hook("bash-budget", bash_payload(numbered_lines(2500)))
+        spills = [e for e in log_events() if e.get("event") == "bash_spill"]
+        self.assertTrue(spills)
+        self.assertEqual(spills[-1]["hook"], "bash-budget")
+        self.assertIn("ts", spills[-1])
+
+    def test_global_off_switch_covers_it(self):
+        self.assertEqual(run_hook("bash-budget", bash_payload(numbered_lines(1000)), {"CONTEXT_GUARD": "off"}).strip(), "")
+
+    def test_off_switch_disables_it(self):
+        self.assertEqual(run_hook("bash-budget", bash_payload(numbered_lines(2500)), {"BASH_BUDGET": "off"}).strip(), "")
+
+    def test_log_mode_changes_nothing(self):
+        self.assertEqual(run_hook("bash-budget", bash_payload(numbered_lines(2500)), {"BASH_BUDGET": "log"}).strip(), "")
+
+    def test_bad_input_fails_open(self):
+        self.assertEqual(run_hook("bash-budget", {"tool_name": "Bash", "tool_response": "text"}).strip(), "")
+
+    def test_two_medium_streams_are_left_alone_without_a_spill(self):
+        before = len([e for e in log_events() if e.get("event") == "bash_spill"])
+        payload = {"tool_name": "Bash", "tool_response": {"stdout": "a" * 4500, "stderr": "b" * 4500}}
+        self.assertEqual(run_hook("bash-budget", payload).strip(), "")
+        self.assertEqual(len([e for e in log_events() if e.get("event") == "bash_spill"]), before)
+
+
+class TestOutputBudget(unittest.TestCase):
+    def test_small_result_is_left_alone(self):
+        self.assertEqual(run_hook("output-budget", mcp_payload("x" * 1000)).strip(), "")
+
+    def test_big_text_result_is_cut_and_spilled(self):
+        text = numbered_lines(5000)
+        short = mcp_text(run_hook("output-budget", mcp_payload([{"type": "text", "text": text}])))
+        self.assertLess(len(short.encode("utf-8")), 9000)
+        self.assertTrue(short.startswith("0 abcdef\n"))
+        self.assertTrue(short.endswith("4999 abcdef\n"))
+        path = spill_path_from(short, "Full result: ", ". Read only")
+        self.assertEqual(Path(path).read_text(), text)
+
+    def test_paging_cursor_at_the_end_survives(self):
+        text = json.dumps({"items": [{"n": index, "pad": "x" * 40} for index in range(800)], "next_cursor": "abc123"})
+        short = mcp_text(run_hook("output-budget", mcp_payload(text)))
+        self.assertIn('"next_cursor": "abc123"', short)
+        self.assertIn("not valid JSON on their own", short)
+
+    def test_tail_can_be_turned_off(self):
+        short = mcp_text(run_hook("output-budget", mcp_payload(numbered_lines(5000)), {"OUTPUT_BUDGET_TAIL": "0"}))
+        self.assertTrue(short.rstrip().endswith("hand it to a subagent.]"))
+
+    def test_global_off_switch_covers_it(self):
+        self.assertEqual(run_hook("output-budget", mcp_payload("x" * 50000), {"CONTEXT_GUARD": "off"}).strip(), "")
+
+    def test_head_and_tail_never_split_a_multibyte_character(self):
+        short = mcp_text(run_hook("output-budget", mcp_payload("é" * 30000)))
+        head, rest = short.split("\n\n[output-budget:", 1)
+        self.assertEqual(head.strip("é"), "")
+        self.assertEqual(rest.split("]\n\n", 1)[1].strip("é"), "")
+
+    def test_subagent_gets_the_full_result(self):
+        raw = run_hook("output-budget", mcp_payload("x" * 50000, agent_id="agent-1"))
+        self.assertEqual(raw.strip(), "")
+        self.assertEqual(log_events()[-1]["reason"], "subagent")
+
+    def test_exempt_prefix_is_never_cut(self):
+        raw = run_hook("output-budget", mcp_payload("x" * 50000, tool="mcp__codegraph__explore"),
+                       {"OUTPUT_BUDGET_EXEMPT": "mcp__codegraph__, mcp__other__"})
+        self.assertEqual(raw.strip(), "")
+
+    def test_result_with_an_image_block_is_left_alone(self):
+        blocks = [{"type": "text", "text": "x" * 50000}, {"type": "image", "data": "AAAA", "mimeType": "image/png"}]
+        self.assertEqual(run_hook("output-budget", mcp_payload(blocks)).strip(), "")
+
+    def test_non_mcp_tool_is_ignored(self):
+        self.assertEqual(run_hook("output-budget", mcp_payload("x" * 50000, tool="WebFetch")).strip(), "")
+
+    def test_budget_and_head_come_from_env(self):
+        short = mcp_text(run_hook("output-budget", mcp_payload("y" * 3000),
+                                  {"OUTPUT_BUDGET_BYTES": "2000", "OUTPUT_BUDGET_HEAD": "500"}))
+        self.assertTrue(short.startswith("y" * 500 + "\n\n[output-budget"))
+
+    def test_log_mode_records_but_does_not_cut(self):
+        raw = run_hook("output-budget", mcp_payload("z" * 50000), {"OUTPUT_BUDGET": "log"})
+        self.assertEqual(raw.strip(), "")
+        self.assertEqual(log_events()[-1]["event"], "mcp_would_trim")
+
+    def test_off_switch_disables_it(self):
+        self.assertEqual(run_hook("output-budget", mcp_payload("x" * 50000), {"OUTPUT_BUDGET": "off"}).strip(), "")
+
+    def test_bad_input_fails_open(self):
+        result = subprocess.run([sys.executable, str(HOOKS_DIR / "output-budget")], input="not json",
+                                capture_output=True, text=True, timeout=20)
+        self.assertEqual((result.returncode, result.stdout.strip()), (0, ""))
+
+
+def transcript_with_version(directory, version, extra=""):
+    path = os.path.join(directory, f"transcript-{version}.jsonl")
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(json.dumps({"type": "user", "version": version, "message": {"content": "hi"}}) + "\n" + extra)
+    return path
+
+
+def tool_result_line(text, version):
+    block = {"type": "tool_result", "tool_use_id": "toolu_1", "content": text}
+    return json.dumps({"type": "user", "version": version, "message": {"content": [block]}}, ensure_ascii=False) + "\n"
+
+
+def trim_state_path():
+    return Path(os.environ["HOME"]) / ".claude" / "context-guard" / "trim-check.json"
+
+
+class TestContextGuardBashWrapMode(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = load_hook("context-guard")
+
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp()
+        remove_if_present(trim_state_path())
+
+    def payload(self, transcript=None):
+        return {"tool_name": "Bash", "tool_input": {"command": "ls -la"}, "transcript_path": transcript}
+
+    def wrapped(self, payload, env=None):
+        with patch.dict(os.environ, env or {}):
+            return self.mod.guard_bash(payload) is not None
+
+    def test_auto_leaves_bash_alone_on_a_verified_version(self):
+        self.assertFalse(self.wrapped(self.payload(transcript_with_version(self.tmpdir, "2.1.339"))))
+
+    def test_auto_wraps_on_an_older_version(self):
+        self.assertTrue(self.wrapped(self.payload(transcript_with_version(self.tmpdir, "2.1.300"))))
+
+    def test_auto_wraps_when_the_version_is_unknown(self):
+        self.assertTrue(self.wrapped(self.payload()))
+
+    def test_on_always_wraps_and_off_never_does(self):
+        verified = self.payload(transcript_with_version(self.tmpdir, "2.1.339"))
+        self.assertTrue(self.wrapped(verified, {"CONTEXT_GUARD_BASH_WRAP": "on"}))
+        self.assertFalse(self.wrapped(self.payload(), {"CONTEXT_GUARD_BASH_WRAP": "off"}))
+
+
+class TestTrimSelfCheck(unittest.TestCase):
+    """bash-budget records each trim; the next call reads the transcript and judges the version."""
+
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp()
+        remove_if_present(trim_state_path())
+        self.guard = load_hook("context-guard")
+
+    def trim(self, version):
+        transcript = transcript_with_version(self.tmpdir, version)
+        stdout = "".join(f"{index} line {index * 7919 % 100003}\n" for index in range(900))
+        payload = {**bash_payload(stdout), "transcript_path": transcript}
+        return transcript, stdout, bash_stdout(run_hook("bash-budget", payload))
+
+    def append(self, transcript, text):
+        with open(transcript, "a", encoding="utf-8") as handle:
+            handle.write(text)
+
+    def test_trim_seen_in_transcript_keeps_wrapper_off_even_on_older_version(self):
+        transcript, _, shown = self.trim("2.1.300")
+        self.append(transcript, tool_result_line(shown, "2.1.300"))
+        self.assertFalse(self.guard.guard_bash({"tool_name": "Bash", "tool_input": {"command": "ls"}, "transcript_path": transcript}))
+        self.assertIn("trim_honored", [event.get("event") for event in log_events()])
+
+    def test_full_output_in_transcript_turns_wrapper_back_on(self):
+        transcript, full, _ = self.trim("2.1.339")
+        self.append(transcript, tool_result_line(full, "2.1.339"))
+        result = self.guard.guard_bash({"tool_name": "Bash", "tool_input": {"command": "ls"}, "transcript_path": transcript})
+        self.assertIsNotNone(result)
+        self.assertIn("trim_not_honored", [event.get("event") for event in log_events()])
+
+    def test_unseen_trim_stays_pending(self):
+        transcript, _, _ = self.trim("2.1.339")
+        self.guard.guard_bash({"tool_name": "Bash", "tool_input": {"command": "ls"}, "transcript_path": transcript})
+        self.assertEqual(len(json.loads(trim_state_path().read_text())["pending"]), 1)
+
+
 class TestSettingsMerge(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
@@ -47,12 +308,14 @@ class TestSettingsMerge(unittest.TestCase):
         return subprocess.run([sys.executable, str(SETTINGS_SCRIPT), str(self.path), "/h", "/opt/py"],
                               capture_output=True, text=True)
 
-    def test_two_specs_on_one_event_both_survive_one_merge(self):
-        module = load_hook("ctx_guard_settings.py")
-        specs = [("PostToolUse", "Bash", "context-guard", 15), ("PostToolUse", "Read", "ctxwarn", 15)]
-        with patch.object(module, "HOOK_SPECS", specs):
-            merged = module.merge_hooks({}, "/h", "/opt/py")
-        self.assertEqual([entry["matcher"] for entry in merged["hooks"]["PostToolUse"]], ["Bash", "Read"])
+    def post_tool_scripts(self):
+        entries = json.loads(self.path.read_text())["hooks"]["PostToolUse"]
+        return sorted((e["matcher"], e["hooks"][0]["command"]) for e in entries)
+
+    def test_both_post_tool_hooks_survive_one_merge(self):
+        self.merge()
+        self.assertEqual(self.post_tool_scripts(),
+                         [("Bash", "/opt/py /h/bash-budget"), ("mcp__.*", "/opt/py /h/output-budget")])
 
     def test_second_merge_changes_nothing(self):
         self.merge()
@@ -64,7 +327,8 @@ class TestSettingsMerge(unittest.TestCase):
         self.path.write_text(json.dumps({"hooks": {"PostToolUse": [{"hooks": [{"type": "command", "command": "/x/mine"}]}]}}))
         self.merge()
         commands = [h["command"] for e in json.loads(self.path.read_text())["hooks"]["PostToolUse"] for h in e["hooks"]]
-        self.assertEqual(commands, ["/x/mine"])
+        self.assertIn("/x/mine", commands)
+        self.assertEqual(len(commands), 3)
 
     def test_unparseable_settings_are_not_touched(self):
         broken = '{"env": {"A": "1"},, }'
@@ -72,6 +336,11 @@ class TestSettingsMerge(unittest.TestCase):
         result = self.merge()
         self.assertEqual(result.returncode, 2)
         self.assertEqual(self.path.read_text(), broken)
+
+    def test_remove_takes_out_both_post_tool_hooks(self):
+        self.merge()
+        subprocess.run([sys.executable, str(SETTINGS_SCRIPT), "--remove", str(self.path)], check=True)
+        self.assertNotIn("PostToolUse", json.loads(self.path.read_text()).get("hooks", {}))
 
     def test_remove_does_not_create_a_missing_file(self):
         subprocess.run([sys.executable, str(SETTINGS_SCRIPT), "--remove", str(self.path)], check=True)
@@ -139,7 +408,40 @@ class TestCtxwarnTranscriptReading(unittest.TestCase):
         self.assertEqual(self.mod.scan_transcript_incremental(self.transcript, 5000)[0], 70000)
 
 
-class TestIdleCompactTranscriptAndClaims(unittest.TestCase):
+class TestCompactPoints(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp()
+        sys.path.insert(0, str(HOOKS_DIR))
+        import ctx_guard_compact_points
+        self.points = ctx_guard_compact_points
+        remove_if_present(Path(self.points.POINTS_PATH))
+
+    def boundary(self, trigger, tokens, uuid):
+        meta = {"trigger": trigger, "preTokens": tokens}
+        return json.dumps({"type": "system", "subtype": "compact_boundary", "uuid": uuid, "compactMetadata": meta}) + "\n"
+
+    def transcript(self, text):
+        path = os.path.join(self.tmpdir, "t.jsonl")
+        Path(path).write_text(text)
+        return path
+
+    def test_only_automatic_compacts_are_recorded_once(self):
+        path = self.transcript(self.boundary("auto", 210000, "a") + self.boundary("manual", 90000, "b"))
+        self.assertEqual(self.points.record(path), 210000)
+        self.assertIsNone(self.points.record(path))
+
+    def test_too_few_samples_learn_nothing(self):
+        for index, tokens in enumerate((210000, 220000)):
+            self.points.record(self.transcript(self.boundary("auto", tokens, str(index))))
+        self.assertIsNone(self.points.learned_trigger())
+
+    def test_context_guard_records_at_session_start_after_a_compact(self):
+        path = self.transcript(self.boundary("auto", 215000, "c"))
+        load_hook("context-guard").decide({"hook_event_name": "SessionStart", "source": "compact", "transcript_path": path})
+        self.assertIn("compact_point", [event.get("event") for event in log_events()])
+
+
+class TestIdleCompactTriggerAndCache(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         with patch.dict(os.environ, {"IDLE_COMPACT": "off"}):
@@ -153,20 +455,78 @@ class TestIdleCompactTranscriptAndClaims(unittest.TestCase):
         with open(self.transcript, "w", encoding="utf-8") as handle:
             handle.write(text)
 
+    def test_ceiling_unchanged_without_a_window(self):
+        self.assertEqual(self.mod.effective_ceiling(60000, 120000), 120000)
+
+    def test_ceiling_stays_below_claude_codes_own_compact_point(self):
+        with patch.dict(os.environ, {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "250000"}):
+            self.assertEqual(self.mod.effective_ceiling(190000, 340000), 250000 - 32000 - 20000)
+
+    def test_clamped_ceiling_never_drops_below_the_threshold(self):
+        with patch.dict(os.environ, {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "150000"}):
+            self.assertEqual(self.mod.effective_ceiling(110000, 120000), 110000)
+
     def test_tail_lines_split_on_newline_only(self):
         entry = json.loads(usage_line(80000))
-        entry["message"]["content"] = "a b\u0085c"
+        entry["message"]["content"] = "a b\u0085c"
         self.write(json.dumps(entry, ensure_ascii=False) + "\n")
         self.assertEqual(self.mod.context_tokens(self.transcript), 80000)
 
-    def test_claim_lasts_as_long_as_the_backed_off_wait(self):
-        self.assertEqual(self.mod.claim_wait_seconds(), 900)
+    def test_ceiling_follows_learned_compact_points(self):
+        points = Path(os.environ["HOME"]) / ".claude" / "context-guard" / "compact-points.json"
+        points.parent.mkdir(parents=True, exist_ok=True)
+        samples = [{"id": str(tokens), "tokens": tokens, "ts": 0} for tokens in (205000, 210000, 230000, 240000)]
+        points.write_text(json.dumps({"250000": samples}))
+        try:
+            with patch.dict(os.environ, {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "250000"}):
+                self.assertEqual(self.mod.autocompact_trigger_with_source(), (205000, "learned"))
+                self.assertEqual(self.mod.effective_ceiling(150000, 340000), 185000)
+            with patch.dict(os.environ, {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "300000"}):
+                self.assertEqual(self.mod.autocompact_trigger_with_source(), (268000, "window"))
+        finally:
+            points.unlink()
+
+    def test_cache_wait_is_only_logged_by_default(self):
+        self.write(usage_line(150000, long_cache=4000))
+        self.assertEqual(self.mod.session_wait_seconds(self.transcript), (300, False))
+        self.mod.log_cache_wait_candidate(self.transcript, 300)
+        self.assertEqual(log_events()[-1]["would_wait"], 3000)
+
+    def test_long_cache_session_waits_until_just_before_expiry(self):
+        self.write(usage_line(150000, long_cache=4000) + usage_line(151000))
+        with patch.dict(os.environ, {"IDLE_COMPACT_CACHE_WAIT": "on"}):
+            self.assertEqual(self.mod.session_wait_seconds(self.transcript), (3000, True))
+
+    def test_short_cache_session_keeps_the_default_wait(self):
+        self.write(usage_line(150000, short_cache=4000))
+        self.assertEqual(self.mod.session_wait_seconds(self.transcript), (300, False))
+
+    def test_explicit_wait_wins_over_the_cache_rule(self):
+        self.write(usage_line(150000, long_cache=4000))
+        with patch.dict(os.environ, {"IDLE_COMPACT_WAIT": "900", "IDLE_COMPACT_CACHE_WAIT": "on"}):
+            self.assertEqual(self.mod.session_wait_seconds(self.transcript), (900, False))
+
+    def test_cache_timed_wait_is_not_backed_off(self):
+        self.write(usage_line(150000, long_cache=4000))
+        with patch.object(self.mod, "recent_compact_count", lambda _state: 5), \
+                patch.dict(os.environ, {"IDLE_COMPACT_CACHE_WAIT": "on"}):
+            self.assertEqual(self.mod.scaled_wait_seconds({}, self.transcript), 3000)
+            self.assertEqual(self.mod.scaled_wait_seconds({}, None), 900)
 
     def test_old_pending_claim_outlives_the_longest_wait(self):
-        entry = {"status": "pending", "mtime": 1, "ts": time.time() - 800}
-        self.assertTrue(self.mod.already_handled(entry, 1))
+        entry = {"status": "pending", "mtime": 1, "ts": time.time() - 4000}
+        with patch.dict(os.environ, {"IDLE_COMPACT_CACHE_WAIT": "on"}):
+            self.assertTrue(self.mod.already_handled(entry, 1))
+        self.assertFalse(self.mod.already_handled(entry, 1))
 
-    def test_claim_expires_after_its_own_wait(self):
+    def test_claim_lifetime_follows_the_session(self):
+        self.write(usage_line(150000, short_cache=4000))
+        self.assertEqual(self.mod.claim_wait_seconds(self.transcript), 900)
+        self.write(usage_line(150000, long_cache=4000))
+        with patch.dict(os.environ, {"IDLE_COMPACT_CACHE_WAIT": "on"}):
+            self.assertEqual(self.mod.claim_wait_seconds(self.transcript), 3000)
+
+    def test_short_cache_claim_expires_after_its_own_wait(self):
         entry = {"status": "pending", "mtime": 1, "ts": time.time() - 1100, "wait": 900}
         self.assertFalse(self.mod.already_handled(entry, 1))
 

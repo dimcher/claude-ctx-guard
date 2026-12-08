@@ -14,9 +14,9 @@ set -euo pipefail
 REPO_URL="https://github.com/dimcher/claude-ctx-guard.git"
 HOOKS_DIR="$HOME/.claude/scripts/hooks"
 BIN_DIR="$HOME/.claude/scripts/bin"
-CORE_HOOKS=(idle-compact context-guard context-guard-filter ctxwarn calibrate-thresholds health-dashboard)
-BIN_SCRIPTS=(shrink)
-SHARED_FILES=(ctx_guard_config.py ctx_guard_settings.py claude-ctx-guard-config)
+CORE_HOOKS=(idle-compact context-guard context-guard-filter ctxwarn bash-budget output-budget calibrate-thresholds health-dashboard context-base)
+BIN_SCRIPTS=(shrink claude-roomy)
+SHARED_FILES=(ctx_guard_config.py ctx_guard_settings.py ctx_guard_trim_check.py ctx_guard_compact_points.py claude-ctx-guard-config)
 PYTHON_BIN=""
 STATE_DIR="$HOME/.claude/context-guard"
 SIGNALS_DIR="$STATE_DIR/signals"
@@ -259,6 +259,10 @@ install_hooks() {
     chmod 644 "$HOOKS_DIR/ctx_guard_config.py"
     cp "$CLONE_DIR/hooks/ctx_guard_settings.py" "$HOOKS_DIR/"
     chmod 644 "$HOOKS_DIR/ctx_guard_settings.py"
+    for module in ctx_guard_trim_check.py ctx_guard_compact_points.py; do
+        cp "$CLONE_DIR/hooks/$module" "$HOOKS_DIR/"
+        chmod 644 "$HOOKS_DIR/$module"
+    done
 
     # CLI config tool
     cp "$CLONE_DIR/hooks/claude-ctx-guard-config" "$HOOKS_DIR/"
@@ -290,7 +294,7 @@ install_bin_scripts() {
         cp "$CLONE_DIR/bin/$script" "$BIN_DIR/"
         chmod 755 "$BIN_DIR/$script"
     done
-    ok "Helper scripts installed to $BIN_DIR (shrink)"
+    ok "Helper scripts installed to $BIN_DIR (shrink, claude-roomy)"
 }
 
 # ─── Optional compiled Rust filter ────────────────────────────────────
@@ -442,6 +446,7 @@ import json
 with open('$SETTINGS_FILE') as f: s = json.load(f)
 hooks = s.get('hooks', {})
 assert 'PreToolUse' in hooks, 'Missing PreToolUse'
+assert 'PostToolUse' in hooks, 'Missing PostToolUse'
 assert 'UserPromptSubmit' in hooks, 'Missing UserPromptSubmit'
 assert 'Notification' in hooks, 'Missing Notification'
 " 2>/dev/null; then
@@ -491,11 +496,14 @@ print_summary() {
     echo -e "${CYAN}=== Installation Complete ===${NC}"
     echo ""
     echo "Installed components:"
-    echo "  ✓ context-guard    (PreToolUse output capping)"
+    echo "  ✓ context-guard    (PreToolUse Read and image capping)"
+    echo "  ✓ bash-budget      (PostToolUse Bash output capping)"
+    echo "  ✓ output-budget    (PostToolUse MCP result capping)"
     echo "  ✓ ctxwarn          (UserPromptSubmit context warnings)"
     echo "  ✓ idle-compact     (Notification auto-compaction)"
     echo "  ✓ calibrate-thresholds (cross-session calibration)"
     echo "  ✓ health-dashboard (system health reporting)"
+    echo "  ✓ context-base     (what fills the context at start and after a compact)"
     if $WITH_MLX; then
         echo "  ✓ mlx-signal-collector (GPU monitoring via launchd)"
     fi
@@ -509,6 +517,7 @@ print_summary() {
     echo ""
     echo "Quick start:"
     echo "  health-dashboard          # check system health"
+    echo "  context-base              # what fills the context before any work"
     echo "  calibrate-thresholds      # calibrate after 5+ sessions"
     echo "  export SMART_COMPACT=on   # enable profile learning"
     echo ""

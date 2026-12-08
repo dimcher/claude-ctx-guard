@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+CTX_GUARD_TOOL=claude-ctx-guard
+DEFAULT_WINDOW=400000
+
+usage() {
+  echo "usage: claude-roomy [window] [claude args...]"
+  echo "  claude-roomy                 resume picker with a ${DEFAULT_WINDOW} compact window"
+  echo "  claude-roomy -c              continue the last session here"
+  echo "  claude-roomy 600000 -r <id>  resume one session with a 600000 window"
+  echo "settings.json is never touched; the next plain 'claude' is back to normal."
+}
+
+is_number() {
+  [[ "${1:-}" =~ ^[0-9]+$ ]]
+}
+
+overlay_json() {
+  printf '{"env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"%s"}}' "$1"
+}
+
+main() {
+  if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+    usage
+    return 0
+  fi
+
+  local window="$DEFAULT_WINDOW"
+  if is_number "${1:-}"; then
+    window="$1"
+    shift
+  fi
+
+  if [[ $# -eq 0 ]]; then
+    set -- --resume
+  fi
+
+  echo "claude-roomy: compact window ${window} for this run only" >&2
+  exec claude --settings "$(overlay_json "$window")" "$@"
+}
+
+main "$@"

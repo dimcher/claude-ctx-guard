@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Keeps big tool output out of the context so autocompact cannot thrash.
 
-PreToolUse: wraps Bash so long output spills to a file, caps large text Reads in the main thread,
-and shrinks big images before Read. Bash output streams live through context-guard-filter.
+PreToolUse: caps large text Reads in the main thread and shrinks big images before Read.
+It can also wrap Bash so long output streams through context-guard-filter into a spill file.
+CONTEXT_GUARD_BASH_WRAP=on always wraps, off never does, and auto (the default) wraps only when
+bash-budget's after-the-call trim is not known to work on this Claude Code version (see
+ctx_guard_trim_check). Wrapping rewrites the command, which auto mode sometimes refuses.
 SessionStart (source compact): names the biggest tool results from before the compact.
 Set CONTEXT_GUARD=off to disable. Fails open on any error.
 """
@@ -13,6 +16,8 @@ import shlex
 import subprocess
 import sys
 import time
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 BASH_BUDGET = 8000
 READ_BUDGET = 60000
@@ -93,7 +98,30 @@ def bash_wrapper(command, path):
     return f"__cg_f={spill}\nexec 8>&1 9>&2\n{wait}\ntrap __cg_wait EXIT\ntrap '__cg_wait; exit 143' TERM HUP INT\n{{\n{command}\n}} > >({stream}) 2>&1\n__cg_wait"
 
 
+def bash_wrap_mode():
+    value = os.environ.get("CONTEXT_GUARD_BASH_WRAP", "auto").strip().lower()
+    return value if value in ("on", "off", "auto") else "auto"
+
+
+def trim_not_trusted(transcript):
+    """auto mode: keep the wrapper unless bash-budget's trim is known to reach the transcript."""
+    try:
+        import ctx_guard_trim_check
+        return ctx_guard_trim_check.wrapper_needed(transcript)
+    except Exception:
+        return True
+
+
+def bash_wrap_enabled(payload):
+    current = bash_wrap_mode()
+    if current == "auto":
+        return trim_not_trusted(payload.get("transcript_path"))
+    return current == "on"
+
+
 def guard_bash(payload):
+    if not bash_wrap_enabled(payload):
+        return None
     tool_input = dict(payload.get("tool_input") or {})
     if bash_should_skip(tool_input):
         return None
@@ -200,10 +228,23 @@ def biggest_results(transcript):
     return [f"- {size // 1000}KB: {describe_use(uses.get(use_id))}" for use_id, size in ranked if size > BASH_BUDGET]
 
 
+def record_compact_point(transcript):
+    """Feeds idle-compact the token count where this automatic compact fired."""
+    try:
+        import ctx_guard_compact_points
+        tokens = ctx_guard_compact_points.record(transcript)
+    except Exception as error:
+        log_event("compact_point_error", {"error": str(error)[:200]})
+        return
+    if tokens:
+        log_event("compact_point", {"tokens": tokens, "window": ctx_guard_compact_points.window_key()})
+
+
 def after_compact(payload):
     transcript = payload.get("transcript_path")
     if payload.get("source") != "compact" or not transcript or not os.path.isfile(transcript):
         return None
+    record_compact_point(transcript)
     rows = biggest_results(transcript)
     if not rows:
         return None
