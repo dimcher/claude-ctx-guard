@@ -650,7 +650,13 @@ class TestIdleCompactWorkerArgs(unittest.TestCase):
         command = self.mod.worker_command("s1", "/t/x.jsonl", 123.5, "/dev/ttys001", outcome)
         with patch.dict(os.environ, {"IDLE_COMPACT": ""}):
             compact = self.run_main_with_command(command)
-        compact.assert_called_once_with("s1", "/t/x.jsonl", 123.5, "/dev/ttys001", outcome)
+        compact.assert_called_once_with("s1", "/t/x.jsonl", 123.5, "/dev/ttys001", outcome, None)
+
+    def test_offset_round_trips_through_main(self):
+        command = self.mod.worker_command("s1", "/t/x.jsonl", 1.0, "/dev/ttys001", {}, 4096)
+        with patch.dict(os.environ, {"IDLE_COMPACT": ""}):
+            compact = self.run_main_with_command(command)
+        self.assertEqual(compact.call_args[0][5], 4096)
 
     def test_empty_outcome_round_trips_as_empty_dict(self):
         command = self.mod.worker_command("s1", "/t/x.jsonl", 1.0, "/dev/ttys001")
@@ -828,16 +834,106 @@ class TestIdleCompactScreenReasons(unittest.TestCase):
         self.assertEqual(details["failed_check"], "dialog")
         self.assertEqual(set(details), {"failed_check", "last_prompt_line"})
 
-    def test_wait_abort_details_name_last_entry_and_delay(self):
+    def test_send_passes_the_screen_that_was_judged_safe(self):
+        calls = []
+        def fake_iterm(tty, action, expected=""):
+            calls.append((action, expected))
+            return "❯\n" if action == "read" else "sent"
+        with patch.object(self.mod, "run_iterm", side_effect=fake_iterm):
+            result, details = self.mod.attempt_compact("/dev/ttys001")
+        self.assertEqual(result, "sent")
+        self.assertEqual(calls, [("read", ""), ("send", "❯\n")])
+
+    def test_screen_changed_before_send_is_reported_not_sent(self):
+        def fake_iterm(tty, action, expected=""):
+            return "❯\n" if action == "read" else "screen-changed"
+        with patch.object(self.mod, "run_iterm", side_effect=fake_iterm):
+            result, _ = self.mod.attempt_compact("/dev/ttys001")
+        self.assertEqual(result, "screen-changed")
+
+
+class TestIdleCompactIdleWatch(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        with patch.dict(os.environ, {"IDLE_COMPACT": "off"}):
+            cls.mod = load_hook("idle-compact")
+
+    def make_watch(self, start_lines=({"type": "user"}, {"type": "assistant"})):
         path = os.path.join(tempfile.mkdtemp(), "t.jsonl")
         with open(path, "w") as handle:
-            handle.write(json.dumps({"type": "user", "message": {"content": "secret text"}}) + "\n")
-            handle.write(json.dumps({"type": "system", "subtype": "turn_duration"}) + "\n")
-        mtime = os.stat(path).st_mtime
-        os.utime(path, (mtime + 42, mtime + 42))
-        details = self.mod.wait_abort_details(path, mtime)
-        self.assertEqual(details, {"seconds_after_idle": 42.0, "last_type": "system",
-                                   "last_subtype": "turn_duration"})
+            handle.writelines(json.dumps(entry) + "\n" for entry in start_lines)
+        return path, self.mod.IdleWatch(path, os.path.getsize(path), time.time())
+
+    def append(self, path, text):
+        with open(path, "a") as handle:
+            handle.write(text)
+
+    def test_bookkeeping_lines_written_while_away_do_not_end_the_idle(self):
+        path, watch = self.make_watch()
+        for entry in ({"type": "system", "subtype": "away_summary"}, {"type": "cost-state"},
+                      {"type": "system", "subtype": "turn_duration"}, {"type": "ai-title"}):
+            self.append(path, json.dumps(entry) + "\n")
+        self.assertTrue(watch.check())
+        self.assertTrue(watch.settled())
+        self.assertEqual(watch.details()["ignored"],
+                         {"away_summary": 1, "cost-state": 1, "turn_duration": 1, "ai-title": 1})
+
+    def test_real_activity_ends_the_idle_with_its_type(self):
+        for entry in ({"type": "user", "message": {"content": "secret text"}}, {"type": "assistant"},
+                      {"type": "api-request"}, {"type": "queue-operation", "operation": "enqueue"},
+                      {"type": "system", "subtype": "local_command"}):
+            path, watch = self.make_watch()
+            self.append(path, json.dumps(entry) + "\n")
+            self.assertFalse(watch.check(), entry)
+            self.assertEqual(watch.details()["last_type"], entry["type"])
+            self.assertNotIn("secret text", json.dumps(watch.details()))
+
+    def test_unparsed_line_counts_as_activity(self):
+        path, watch = self.make_watch()
+        self.append(path, "not json\n")
+        self.assertFalse(watch.check())
+        self.assertEqual(watch.details()["last_type"], "unparsed")
+
+    def test_partial_line_is_judged_once_complete(self):
+        path, watch = self.make_watch()
+        self.append(path, '{"type": "us')
+        self.assertTrue(watch.check())
+        self.append(path, 'er"}\n')
+        self.assertFalse(watch.check())
+        self.assertEqual(watch.details()["last_type"], "user")
+
+    def test_partial_line_at_deadline_is_not_settled(self):
+        path, watch = self.make_watch()
+        self.append(path, '{"type": "system"')
+        self.assertTrue(watch.check())
+        self.assertFalse(watch.settled())
+        self.assertEqual(watch.details()["last_type"], "partial-line")
+
+    def test_truncated_transcript_ends_the_idle(self):
+        path, watch = self.make_watch()
+        open(path, "w").close()
+        self.assertFalse(watch.check())
+        self.assertEqual(watch.details()["last_type"], "truncated")
+
+    def test_unicode_line_separator_inside_a_line_does_not_split_it(self):
+        path, watch = self.make_watch()
+        self.append(path, json.dumps({"type": "ai-title", "title": "a\u2028b\u0085c"}, ensure_ascii=False) + "\n")
+        self.assertTrue(watch.check())
+        self.assertEqual(watch.details()["ignored"], {"ai-title": 1})
+
+    def test_offset_in_the_middle_of_a_line_skips_the_fragment(self):
+        path, _ = self.make_watch()
+        self.append(path, json.dumps({"type": "system", "subtype": "turn_duration"}) + "\n")
+        watch = self.mod.IdleWatch(path, os.path.getsize(path) - 10, time.time())
+        self.assertTrue(watch.check())
+        self.append(path, json.dumps({"type": "user"}) + "\n")
+        self.assertFalse(watch.check())
+
+    def test_worker_without_offset_starts_at_current_size(self):
+        path, _ = self.make_watch()
+        self.assertEqual(self.mod.start_offset(path, None), os.path.getsize(path))
+        self.assertEqual(self.mod.start_offset(path, 7), 7)
 
 
 class TestContextGuardExecWord(unittest.TestCase):
