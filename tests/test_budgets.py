@@ -315,7 +315,8 @@ class TestSettingsMerge(unittest.TestCase):
     def test_both_post_tool_hooks_survive_one_merge(self):
         self.merge()
         self.assertEqual(self.post_tool_scripts(),
-                         [("Bash", "/opt/py -S /h/bash-budget"), ("mcp__.*", "/opt/py -S /h/output-budget")])
+                         [("Bash", "[ -f /h/bash-budget ] || exit 0; exec /opt/py -S /h/bash-budget"),
+                          ("mcp__.*", "[ -f /h/output-budget ] || exit 0; exec /opt/py -S /h/output-budget")])
 
     def test_second_merge_changes_nothing(self):
         self.merge()
@@ -349,7 +350,7 @@ class TestSettingsMerge(unittest.TestCase):
     def test_paths_with_spaces_are_quoted_and_still_recognised(self):
         subprocess.run([sys.executable, str(SETTINGS_SCRIPT), str(self.path), "/My Home/hooks", "/opt/my py/python3"], check=True)
         entry = json.loads(self.path.read_text())["hooks"]["Notification"][0]
-        self.assertEqual(entry["hooks"][0]["command"], "'/opt/my py/python3' '/My Home/hooks/idle-compact'")
+        self.assertEqual(entry["hooks"][0]["command"], "[ -f '/My Home/hooks/idle-compact' ] || exit 0; exec '/opt/my py/python3' '/My Home/hooks/idle-compact'")
         subprocess.run([sys.executable, str(SETTINGS_SCRIPT), "--remove", str(self.path)], check=True)
         self.assertEqual(json.loads(self.path.read_text()).get("hooks"), {})
 
