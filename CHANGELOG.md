@@ -125,6 +125,3 @@ All notable changes to claude-ctx-guard are documented here.
 ## [v0.1.0] — 2026-12-04
 
 Initial release. Core auto-compaction hooks with fixed-threshold logic, cache ratio guard, context-guard output capping, ctxwarn size warnings, and idle-compact notification-based compaction.
-
-[v0.2.0]: https://github.com/dimcher/claude-ctx-guard/releases/tag/v0.2.0
-[v0.1.0]: https://github.com/dimcher/claude-ctx-guard/releases/tag/v0.1.0
