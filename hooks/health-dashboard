@@ -23,6 +23,8 @@ STATE_DIR = os.path.expanduser("~/.claude/context-guard")
 LOG_PATH = os.path.join(STATE_DIR, "log.jsonl")
 SIGNALS_DIR = os.path.join(STATE_DIR, "signals")
 OUTCOMES_PATH = os.path.join(STATE_DIR, "session-outcomes.jsonl")
+TRIM_CHECK_PATH = os.path.join(STATE_DIR, "trim-check.json")
+COMPACT_POINTS_PATH = os.path.join(STATE_DIR, "compact-points.json")
 DEFAULT_DAYS = 7
 RAPID_COMPACT_SECONDS = 600
 
@@ -169,7 +171,59 @@ def detect_anomalies(entries):
             "description": f"{len(shrink_failures)} image shrink operations failed. Check ~/.claude/scripts/bin/shrink.",
         })
 
+    budget_errors = [e for e in entries if e.get("event") in ("bash_error", "mcp_error")]
+    if budget_errors:
+        anomalies.append({
+            "type": "budget_hook_error",
+            "count": len(budget_errors),
+            "description": f"{len(budget_errors)} bash-budget/output-budget runs failed open. The last error: {budget_errors[-1].get('error', '?')}",
+        })
+
+    not_honored = [e for e in entries if e.get("event") == "trim_not_honored"]
+    if not_honored:
+        anomalies.append({
+            "type": "bash_trim_not_honored",
+            "count": len(not_honored),
+            "description": f"Claude Code {not_honored[-1].get('version', '?')} ignored bash-budget's trimmed output. context-guard wraps Bash again for that version.",
+        })
+
     return anomalies
+
+
+def load_json_file(path):
+    try:
+        with open(path) as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def trim_verdicts():
+    """Claude Code version -> True when bash-budget's trimmed output was seen in a transcript."""
+    verdicts = load_json_file(TRIM_CHECK_PATH).get("verdicts", {})
+    return {version: entry.get("honored") for version, entry in verdicts.items() if isinstance(entry, dict)}
+
+
+def compact_points():
+    """Window setting -> list of recorded automatic compact points."""
+    points = load_json_file(COMPACT_POINTS_PATH)
+    return {window: [s.get("tokens") for s in samples if isinstance(s, dict)] for window, samples in points.items() if isinstance(samples, list)}
+
+
+def compute_budget_summary(entries):
+    """How much tool output the PostToolUse budgets kept out of the context."""
+    bash = [e for e in entries if e.get("event") == "bash_spill"]
+    mcp = [e for e in entries if e.get("event") == "mcp_trim"]
+    return {
+        "bash_trims": len(bash),
+        "bash_bytes_spilled": sum(e.get("bytes", 0) for e in bash),
+        "mcp_trims": len(mcp),
+        "mcp_bytes_cut": sum(max(0, e.get("bytes", 0) - e.get("bytes_shown", 0)) for e in mcp),
+        "trim_verdicts": trim_verdicts(),
+        "compact_points": compact_points(),
+        "cache_wait_candidates": sum(1 for e in entries if e.get("result") == "cache-wait-candidate"),
+    }
 
 
 def compute_session_summary():
@@ -223,6 +277,7 @@ def generate_report(days):
         "signal_staleness": staleness,
         "anomalies": anomalies,
         "sessions": sessions,
+        "budgets": compute_budget_summary(entries),
     }
 
     for hook, data in hook_stats.items():
@@ -282,6 +337,18 @@ def print_text_report(report):
             print(f"  [{a['type']}] {a['description']}")
     else:
         print("  None detected")
+    print()
+
+    print("--- Output Budgets ---")
+    b = report["budgets"]
+    print(f"  Bash: {b['bash_trims']} trims, {b['bash_bytes_spilled']} bytes spilled")
+    print(f"  MCP:  {b['mcp_trims']} trims, {b['mcp_bytes_cut']} bytes kept out of context")
+    for version, honored in sorted(b["trim_verdicts"].items()):
+        print(f"  Bash trim on Claude Code {version}: {'honored' if honored else 'NOT honored, wrapper back on'}")
+    for window, points in sorted(b["compact_points"].items()):
+        print(f"  Compact points (window {window}): {len(points)} recorded, lowest {min(points) if points else '-'}")
+    if b["cache_wait_candidates"]:
+        print(f"  Cache-timed wait (IDLE_COMPACT_CACHE_WAIT=log): would have applied {b['cache_wait_candidates']} times")
     print()
 
     print("--- Session Outcomes ---")
