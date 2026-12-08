@@ -11,7 +11,7 @@ class ClaudeCtxGuard < Formula
     # Install hook scripts with correct filenames
     (libexec/"hooks").mkpath
     %w[idle-compact context-guard context-guard-filter ctxwarn bash-budget output-budget
-       mlx-signal-collector calibrate-thresholds health-dashboard context-base].each do |hook_name|
+       calibrate-thresholds health-dashboard context-base].each do |hook_name|
       (libexec/"hooks"/hook_name).write(File.read("hooks/#{hook_name}"))
       chmod 0755, libexec/"hooks"/hook_name
     end
@@ -48,6 +48,20 @@ class ClaudeCtxGuard < Formula
     File.exist?(homebrew_python) ? homebrew_python : "/usr/bin/python3"
   end
 
+  def remove_old_mlx(hooks_dir, signals_dir)
+    plist = Pathname.new(ENV["HOME"])/"Library/LaunchAgents/com.claude.mlx-signal-collector.plist"
+    if plist.exist?
+      system "launchctl", "unload", plist.to_s
+      plist.delete
+    end
+    collector = hooks_dir/"mlx-signal-collector"
+    collector.unlink if collector.symlink? || collector.exist?
+    %w[mlx.json idle_compact.json].each do |name|
+      stale = signals_dir/name
+      stale.delete if stale.exist?
+    end
+  end
+
   def post_install
     hooks_dir = Pathname.new(ENV["HOME"])/".claude/scripts/hooks"
     state_dir = Pathname.new(ENV["HOME"])/".claude/context-guard"
@@ -57,6 +71,8 @@ class ClaudeCtxGuard < Formula
 
     # Create directories
     [hooks_dir, state_dir/"spill", signals_dir, hooks_dir/".ctxwarn-state"].each(&:mkpath)
+
+    remove_old_mlx(hooks_dir, signals_dir)
 
     # Symlink hooks into user's hooks directory
     Dir[libexec/"hooks/*"].each do |hook|
