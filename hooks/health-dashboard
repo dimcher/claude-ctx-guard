@@ -24,6 +24,7 @@ LOG_PATH = os.path.join(STATE_DIR, "log.jsonl")
 SIGNALS_DIR = os.path.join(STATE_DIR, "signals")
 OUTCOMES_PATH = os.path.join(STATE_DIR, "session-outcomes.jsonl")
 TRIM_CHECK_PATH = os.path.join(STATE_DIR, "trim-check.json")
+COMPACT_POINTS_PATH = os.path.join(STATE_DIR, "compact-points.json")
 DEFAULT_DAYS = 7
 RAPID_COMPACT_SECONDS = 600
 
@@ -204,6 +205,12 @@ def trim_verdicts():
     return {version: entry.get("honored") for version, entry in verdicts.items() if isinstance(entry, dict)}
 
 
+def compact_points():
+    """Window setting -> list of recorded automatic compact points."""
+    points = load_json_file(COMPACT_POINTS_PATH)
+    return {window: [s.get("tokens") for s in samples if isinstance(s, dict)] for window, samples in points.items() if isinstance(samples, list)}
+
+
 def compute_budget_summary(entries):
     """How much tool output the PostToolUse budgets kept out of the context."""
     bash = [e for e in entries if e.get("event") == "bash_spill"]
@@ -214,6 +221,8 @@ def compute_budget_summary(entries):
         "mcp_trims": len(mcp),
         "mcp_bytes_cut": sum(max(0, e.get("bytes", 0) - e.get("bytes_shown", 0)) for e in mcp),
         "trim_verdicts": trim_verdicts(),
+        "compact_points": compact_points(),
+        "cache_wait_candidates": sum(1 for e in entries if e.get("result") == "cache-wait-candidate"),
     }
 
 
@@ -336,6 +345,10 @@ def print_text_report(report):
     print(f"  MCP:  {b['mcp_trims']} trims, {b['mcp_bytes_cut']} bytes kept out of context")
     for version, honored in sorted(b["trim_verdicts"].items()):
         print(f"  Bash trim on Claude Code {version}: {'honored' if honored else 'NOT honored, wrapper back on'}")
+    for window, points in sorted(b["compact_points"].items()):
+        print(f"  Compact points (window {window}): {len(points)} recorded, lowest {min(points) if points else '-'}")
+    if b["cache_wait_candidates"]:
+        print(f"  Cache-timed wait (IDLE_COMPACT_CACHE_WAIT=log): would have applied {b['cache_wait_candidates']} times")
     print()
 
     print("--- Session Outcomes ---")

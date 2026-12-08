@@ -66,11 +66,54 @@ def get_ceiling():
 
 CEILING_MARGIN_TOKENS = 20000
 DEFAULT_MIN_GAIN = 40000
+AUTOCOMPACT_BUFFER_TOKENS = 32000
+LONG_CACHE_WAIT_SECONDS = 3000
+CACHE_TTL_SCAN_USAGES = 20
+
+
+def learned_compact_point():
+    try:
+        import ctx_guard_compact_points
+        return ctx_guard_compact_points.learned_trigger()
+    except Exception:
+        return None
+
+
+def window_compact_point():
+    """CLAUDE_CODE_AUTO_COMPACT_WINDOW minus about 32k, or None when the window is unset.
+
+    Measured: with a 250k window, 58 compacts fired at 201k-242k, median 218k; with 150k, at about 118k.
+    """
+    try:
+        window = int(os.environ.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW", ""))
+    except ValueError:
+        return None
+    return window - AUTOCOMPACT_BUFFER_TOKENS if window > 2 * AUTOCOMPACT_BUFFER_TOKENS else None
+
+
+def autocompact_trigger_with_source():
+    """(tokens, source) where Claude Code compacts by itself: 'learned' from this machine's own
+    automatic compacts (see ctx_guard_compact_points), else 'window' from the window setting,
+    else (None, None)."""
+    learned = learned_compact_point()
+    if learned:
+        return learned, "learned"
+    fallback = window_compact_point()
+    return (fallback, "window") if fallback else (None, None)
+
+
+def autocompact_trigger():
+    return autocompact_trigger_with_source()[0]
 
 
 def effective_ceiling(threshold, ceiling):
-    """Ceiling never sits below threshold plus a margin, so the cache rule stays reachable."""
-    return max(ceiling, threshold + CEILING_MARGIN_TOKENS)
+    """Ceiling sits at least a margin above the threshold, so the cache rule stays reachable,
+    and a margin below Claude Code's own compact point, so it can still fire first."""
+    raised = max(ceiling, threshold + CEILING_MARGIN_TOKENS)
+    trigger = autocompact_trigger()
+    if trigger is None:
+        return raised
+    return max(threshold, min(raised, trigger - CEILING_MARGIN_TOKENS))
 
 
 def get_ceiling_with_source():
@@ -91,12 +134,44 @@ def get_cache_ratio_skip():
         return val
     return _inline_resolve("idle_compact_cache_ratio")
 
+def get_wait_with_source():
+    if _HAS_SHARED_MODULE:
+        return _cfg_resolve("idle_compact_wait")
+    source = "env" if os.environ.get("IDLE_COMPACT_WAIT") is not None else "default"
+    return _inline_resolve("idle_compact_wait"), source
+
+
 def get_wait_seconds():
     """Base idle wait before compacting. Env > config.json > 300."""
-    if _HAS_SHARED_MODULE:
-        val, _ = _cfg_resolve("idle_compact_wait")
-        return val
-    return _inline_resolve("idle_compact_wait")
+    return get_wait_with_source()[0]
+
+
+def cache_wait_mode():
+    """IDLE_COMPACT_CACHE_WAIT: off, log (default: only records the wait it would use) or on."""
+    value = os.environ.get("IDLE_COMPACT_CACHE_WAIT", "log").strip().lower()
+    return value if value in ("off", "log", "on") else "log"
+
+
+def cache_wait_applies(path):
+    """True when no wait is set and the session is on the 1-hour prompt cache."""
+    _, source = get_wait_with_source()
+    return source == "default" and bool(path) and uses_long_cache(path)
+
+
+def session_wait_seconds(path):
+    """(seconds, follows_cache). With IDLE_COMPACT_CACHE_WAIT=on, no wait set and a session on the
+    1-hour prompt cache, waits LONG_CACHE_WAIT_SECONDS: compacting a warm cache rewrites it and pays
+    back only after many calls, so the best moment is just before the cache would expire anyway."""
+    seconds, _ = get_wait_with_source()
+    if cache_wait_mode() == "on" and cache_wait_applies(path):
+        return LONG_CACHE_WAIT_SECONDS, True
+    return seconds, False
+
+
+def log_cache_wait_candidate(path, wait):
+    """In log mode, record what the cache-timed wait would have been next to the wait really used."""
+    if cache_wait_mode() == "log" and cache_wait_applies(path):
+        log({"result": "cache-wait-candidate", "wait": wait, "would_wait": LONG_CACHE_WAIT_SECONDS})
 
 # Module-level alias for backward compatibility with tests
 WAIT_SECONDS = get_wait_seconds()
@@ -154,6 +229,30 @@ def usage_total(entry):
         + usage.get("cache_read_input_tokens", 0)
     )
     return total or None
+
+
+def cache_creation(entry):
+    usage = (entry.get("message") or {}).get("usage") or {}
+    creation = usage.get("cache_creation")
+    return creation if isinstance(creation, dict) else {}
+
+
+def uses_long_cache(path):
+    """True when recent main-thread calls wrote to the 1-hour cache and none to the 5-minute one."""
+    long_writes = short_writes = seen = 0
+    for line in reversed(read_tail_lines(path)):
+        entry = parse_entry(line)
+        if entry is None or usage_total(entry) is None:
+            continue
+        if is_compact_marker(entry):
+            break
+        creation = cache_creation(entry)
+        long_writes += creation.get("ephemeral_1h_input_tokens", 0) or 0
+        short_writes += creation.get("ephemeral_5m_input_tokens", 0) or 0
+        seen += 1
+        if seen >= CACHE_TTL_SCAN_USAGES:
+            break
+    return long_writes > 0 and short_writes == 0
 
 
 def cache_hit_ratio(entry):
@@ -786,12 +885,14 @@ def already_handled(entry, mtime):
 
 def longest_wait_seconds():
     """The longest any worker can wait; used for claims written before they carried their own wait."""
-    return get_wait_seconds() * (1 + MAX_WAIT_MULTIPLIER)
+    longest = LONG_CACHE_WAIT_SECONDS if cache_wait_mode() == "on" else 0
+    return max(get_wait_seconds(), longest) * (1 + MAX_WAIT_MULTIPLIER)
 
 
-def claim_wait_seconds():
-    """The longest this worker can wait with backoff, so its pending claim never expires while it still waits."""
-    return get_wait_seconds() * (1 + MAX_WAIT_MULTIPLIER)
+def claim_wait_seconds(path):
+    """The longest this session's worker can wait, so its pending claim never expires while it still waits."""
+    seconds, follows_cache = session_wait_seconds(path)
+    return seconds if follows_cache else seconds * (1 + MAX_WAIT_MULTIPLIER)
 
 
 def record_idle(session_id, status, mtime, wait=None):
@@ -800,8 +901,8 @@ def record_idle(session_id, status, mtime, wait=None):
     save_state(state)
 
 
-def claim_idle(session_id, mtime):
-    wait = claim_wait_seconds()
+def claim_idle(session_id, mtime, path=None):
+    wait = claim_wait_seconds(path)
     with locked():
         if already_handled(load_state().get(session_id), mtime):
             return False
@@ -818,9 +919,13 @@ def recent_compact_count(state):
     )
 
 
-def scaled_wait_seconds(state):
+def scaled_wait_seconds(state, path=None):
+    """Backs off after recent compacts. A wait chosen to land before the cache expires is not scaled."""
+    seconds, follows_cache = session_wait_seconds(path)
+    if follows_cache:
+        return seconds
     multiplier = 1 + min(MAX_WAIT_MULTIPLIER, recent_compact_count(state))
-    return get_wait_seconds() * multiplier
+    return seconds * multiplier
 
 
 def finish_idle(session_id, mtime):
@@ -1037,7 +1142,8 @@ def start_offset(path, offset):
 
 def wait_for_idle(watch, mtime):
     with locked():
-        wait = scaled_wait_seconds(load_state())
+        wait = scaled_wait_seconds(load_state(), watch.path)
+    log_cache_wait_candidate(watch.path, wait)
     deadline = mtime + wait
     while time.time() < deadline:
         time.sleep(min(POLL_SECONDS, max(0.0, deadline - time.time())))
@@ -1127,7 +1233,7 @@ def queue_compact(payload, outcome_kwargs=None):
     if not tty:
         log({"result": "no-tty"})
         _record_worker_outcome(path, outcome_kwargs, compacted=False, decision="no-tty")
-    elif not claim_idle(session_id, mtime):
+    elif not claim_idle(session_id, mtime, path):
         log({"result": "already-handled"})
     else:
         spawn_worker(session_id, path, mtime, tty, outcome_kwargs, offset)
