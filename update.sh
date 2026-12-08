@@ -38,7 +38,7 @@ git clone --depth 1 "$REPO_URL" "$CLONE_DIR" 2>/dev/null || {
   echo -e "${RED}[FAIL]${NC} Could not fetch repository" >&2; exit 1
 }
 
-HOOK_NAMES=(idle-compact context-guard context-guard-filter ctxwarn bash-budget output-budget mlx-signal-collector calibrate-thresholds health-dashboard context-base)
+HOOK_NAMES=(idle-compact context-guard context-guard-filter ctxwarn bash-budget output-budget calibrate-thresholds health-dashboard context-base)
 OUTDATED=0; UPDATED=0; NEW=0
 
 for hook in "${HOOK_NAMES[@]}"; do
@@ -107,6 +107,38 @@ rewire_settings() {
     warn "settings.json does not parse, so new hooks (bash-budget, output-budget) are NOT wired; fix it and run update.sh again"
   fi
 }
+
+OLD_MLX_PLIST="$HOME/Library/LaunchAgents/com.claude.mlx-signal-collector.plist"
+OLD_SIGNAL_FILES=("$HOME/.claude/context-guard/signals/mlx.json" "$HOME/.claude/context-guard/signals/idle_compact.json")
+
+remove_old_mlx_agent() {
+  if [ -f "$OLD_MLX_PLIST" ]; then
+    launchctl unload "$OLD_MLX_PLIST" 2>/dev/null || true
+    rm -f "$OLD_MLX_PLIST"
+    ok "Removed old MLX launchd agent (feature was removed)"
+  fi
+}
+
+remove_old_signal_files() {
+  local file
+  for file in "${OLD_SIGNAL_FILES[@]}"; do
+    rm -f "$file"
+  done
+}
+
+remove_old_mlx_collector() {
+  local old="$HOOKS_DIR/mlx-signal-collector"
+  remove_old_mlx_agent
+  if [ -e "$old" ] || [ -L "$old" ]; then
+    rm -f "$old"
+    ok "Removed old mlx-signal-collector (feature was removed)"
+  fi
+  remove_old_signal_files
+}
+
+if ! $CHECK_ONLY && ! $DRY_RUN; then
+  remove_old_mlx_collector
+fi
 
 if [ $OUTDATED -gt 0 ] && ! $CHECK_ONLY && ! $DRY_RUN; then
   rewire_settings

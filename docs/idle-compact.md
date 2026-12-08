@@ -26,10 +26,6 @@ The cache-ratio skip is the money-saver: prompt caching means a heavy-but-hot co
 
 Every decision appends a record to `~/.claude/context-guard/session-outcomes.jsonl`: tokens, the threshold/ceiling active at decision time, `would_compact`, cwd, session id. After the worker runs, the authoritative `compacted=True/False` label is appended. These records are what [calibrate-thresholds.md](calibrate-thresholds.md) learns from.
 
-## Smart scoring (optional)
-
-With `SMART_COMPACT=observe` the hook computes a context-quality score (content breakdown, growth rate, MLX GPU signal with staleness guard) and logs it without acting. With `=on` it additionally updates per-project profiles.
-
 ## Regret scoring
 
 After a compact fires, the session's post-compact re-accumulation is measured into a **regret** value in [0,1]: high regret means the compact fired too early and context rebuilt itself — evidence the threshold should move *up*. These regret labels feed the calibration loop.

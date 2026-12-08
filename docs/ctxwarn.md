@@ -10,14 +10,13 @@ The transcript can be hundreds of thousands of tokens, but prompts arrive consta
 
 1. **Size** — context above the threshold (default 60K tokens; resolved through the shared config chain).
 2. **Compaction count** — after N compactions (default 2) it suggests `/clear` + a handoff document instead of endless compaction.
-3. **Adaptive warnings (phase 2)** — diagnostic messages with per-category cooldowns:
-   - context **growth rate** (tokens/turn — `compute_growth_rate` from the incremental scan);
-   - cache degradation;
-   - latency trends.
+3. **Growth rate** — tokens per turn (`compute_growth_rate` from the incremental scan), with an estimate of how many turns are left before the ceiling.
+
+Each kind has its own cooldown. `SMART_WARNINGS=off` keeps only the fixed size and compaction warnings.
 
 ## Coordination
 
-ctxwarn writes its findings to `~/.claude/context-guard/signals/ctxwarn.json` (per-source signal files avoid lock contention between hooks). `idle-compact` and `health-dashboard` read these signals — the warner and the compactor always agree on the same size estimate.
+ctxwarn writes its findings to `~/.claude/context-guard/signals/ctxwarn.json` (per-source signal files avoid lock contention between hooks). `health-dashboard` reads this file to show how fresh the signal is.
 
 ## Anti-spam
 
