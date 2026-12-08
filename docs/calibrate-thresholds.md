@@ -4,7 +4,7 @@
 
 ## When it runs
 
-- **Automatically**: idle-compact triggers it in the background once 5+ new outcomes accumulate (at most once per day).
+- **Automatically**: idle-compact triggers it in the background once 5+ new outcomes accumulate (at most once per day). `IDLE_COMPACT_AUTO_CALIBRATE=off` turns this off; manual runs still work.
 - **Manually**: `calibrate-thresholds` (writes) or `calibrate-thresholds --dry-run` (prints the JSON it would write).
 
 ## The algorithm
@@ -32,3 +32,5 @@ env var  >  config.json  >  calibrated[cwd]  >  default
 ```
 
 so calibrated values act as per-project defaults, still overridable by env vars and clamped to validation bounds. Damping and the ceiling invariant keep the loop stable; `claude-ctx-guard-config show` shows which source each active threshold came from.
+
+Each write that moves a project's `compact_threshold` or `ceiling` adds a `calibrated` line to `~/.claude/context-guard/log.jsonl` with the old and new values, so you can see when the thresholds changed. Counts and medians move on every run and are not logged.
