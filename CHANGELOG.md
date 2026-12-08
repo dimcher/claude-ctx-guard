@@ -4,6 +4,10 @@ All notable changes to claude-ctx-guard are documented here.
 
 ## [Unreleased]
 
+### Removed
+- The "smart score" and MLX feature: the `mlx-signal-collector` hook, `SMART_COMPACT`, `install.sh --with-mlx` and `--smart-observe`, the score fields in logs and session outcomes, and the score parts of health-dashboard. It only watched and never changed a compact decision. `install.sh --uninstall` still removes an old collector, its launchd agent and `SMART_COMPACT` lines from earlier installs, and `update.sh` removes the old collector file. Running `install.sh` or `update.sh` again, or `brew upgrade`, also unloads and deletes the old launchd agent and collector, and deletes the stale `signals/mlx.json` and `signals/idle_compact.json`.
+- ctxwarn's cache-drop and slow-response warnings. They read a signal file that only the smart score wrote, so they could not fire. The growth, size and compaction warnings stay. `CTXWARN_SMART_THRESHOLD` is gone.
+
 ### Fixes
 - idle-compact: every idle prompt failed with `record_session_outcome() got multiple values for argument 'tokens'` before it could queue a compact or record an outcome, so it never compacted and calibration got no data. The token count is now passed once.
 

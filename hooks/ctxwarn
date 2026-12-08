@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """UserPromptSubmit hook: warn when the session context is large or has compacted often.
 
-Phase 2: Adaptive diagnostic warnings driven by smart score signals.
-Warnings are categorized (size, cache, growth, latency) with per-category
-cooldowns to avoid noise. Falls back to fixed thresholds when signals
-are unavailable or SMART_WARNINGS=off.
+Warnings are grouped (growth, size, compaction), each with its own
+cooldown to avoid noise. SMART_WARNINGS=off keeps only the fixed size and
+compaction warnings, with no cooldowns.
 """
 import fcntl
 import hashlib
@@ -36,7 +35,6 @@ SIGNALS_DIR = os.path.expanduser('~/.claude/context-guard/signals')
 HOOK_TIME_BUDGET_MS = int(os.environ.get('HOOK_TIME_BUDGET_MS', '800'))
 GROWTH_HISTORY_MAX = 20
 WARNING_COOLDOWN_SECONDS = int(os.environ.get('CTXWARN_COOLDOWN', '300'))
-SMART_WARNING_SCORE_THRESHOLD = float(os.environ.get('CTXWARN_SMART_THRESHOLD', '40'))
 
 
 def remaining_ms(start):
@@ -162,17 +160,6 @@ def compute_growth_rate(state):
     return round(rate, 1), len(history)
 
 
-def load_signal(source):
-    """Load a per-source signal file."""
-    try:
-        path = os.path.join(SIGNALS_DIR, f"{source}.json")
-        with open(path) as f:
-            data = json.load(f)
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
 def write_ctxwarn_signals(size, compactions, state):
     """Write ctxwarn signals to per-source file."""
     try:
@@ -230,11 +217,6 @@ def build_adaptive_warnings(size, compactions, state, transcript):
     full_state = load_scan_state(sf)
     cooldowns = full_state.get("warning_cooldowns", {})
 
-    # Load idle_compact signal for smart score and breakdown
-    ic_signal = load_signal("idle_compact")
-    score = ic_signal.get("score", 0)
-    breakdown = ic_signal.get("breakdown", {})
-
     # Growth-based warning
     growth_rate, samples = compute_growth_rate(state)
     if growth_rate > 3000 and samples >= 3 and not is_category_cooled_down(cooldowns, "growth"):
@@ -247,31 +229,7 @@ def build_adaptive_warnings(size, compactions, state, transcript):
         )
         set_category_cooldown(cooldowns, "growth")
 
-    # Cache degradation warning
-    cache_data = ic_signal.get("cache", {})
-    cache_dir = cache_data.get("direction", 0)
-    cache_current = cache_data.get("current", 0)
-    if cache_dir < 0 and cache_current < 0.80 and not is_category_cooled_down(cooldowns, "cache"):
-        warnings.append(
-            f"Cache hit rate dropped to {cache_current:.0%} and is trending down. "
-            "Consider /compact to rebuild the cache prefix."
-        )
-        set_category_cooldown(cooldowns, "cache")
-
-    # Latency warning
-    latency_score = breakdown.get("latency", 0)
-    if latency_score > 50 and not is_category_cooled_down(cooldowns, "latency"):
-        lat_data = ic_signal.get("latency", {})
-        recent = lat_data.get("recent", [])
-        if recent:
-            avg_recent = sum(recent) / len(recent)
-            warnings.append(
-                f"Response latency trending up: last {len(recent)} turns averaged {avg_recent:.1f}s. "
-                "Context may be degrading performance."
-            )
-            set_category_cooldown(cooldowns, "latency")
-
-    # Size warning (fallback when smart score unavailable or below threshold)
+    # Size warning
     if size > THRESHOLD and not is_category_cooled_down(cooldowns, "size"):
         warnings.append(
             f"Context is {size // 1000}K tokens. Each turn re-reads all of it. "
