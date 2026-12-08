@@ -39,6 +39,13 @@ brew install dimcher/tap/claude-ctx-guard
 
 That's it. The formula automatically installs all hooks, creates state directories, discovers your Python path, and wires hook entries into `~/.claude/settings.json`. Restart Claude Code to activate.
 
+To remove it, take the hooks out of `settings.json` first, then uninstall:
+
+```bash
+python3 "$(brew --prefix)/opt/claude-ctx-guard/libexec/hooks/ctx_guard_settings.py" --remove ~/.claude/settings.json
+brew uninstall claude-ctx-guard
+```
+
 To update later:
 
 ```bash
