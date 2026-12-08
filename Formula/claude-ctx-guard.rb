@@ -113,6 +113,15 @@ class ClaudeCtxGuard < Formula
     post_install
   end
 
+  def caveats
+    <<~EOS
+      Before `brew uninstall claude-ctx-guard`, take the hooks out of settings.json:
+        python3 #{opt_libexec}/hooks/ctx_guard_settings.py --remove ~/.claude/settings.json
+      Hooks set up by this version skip quietly when their script is gone. Hooks set up by
+      older versions block every prompt and Read once the files are deleted.
+    EOS
+  end
+
   test do
     assert_predicate libexec/"hooks/idle-compact", :exist?
     assert_predicate libexec/"hooks/context-guard", :exist?
