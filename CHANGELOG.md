@@ -5,6 +5,8 @@ All notable changes to claude-ctx-guard are documented here.
 ## [Unreleased]
 
 ### Fixes
+- idle-compact: the idle wait no longer ends on any transcript write. Claude Code appends bookkeeping lines while the user is away (`system/away_summary` about 3 minutes in, `cost-state`, `turn_duration`, `ai-title`, ...), which aborted almost every wait with `activity-during-wait`. The worker now follows the transcript from a byte offset and stops only on real activity (`user`, `assistant`, `attachment`, `queue-operation`, `progress`, `api-request*`, `system/local_command`, `system/compact_boundary`, unparsed lines, truncation, or a half-written line at the deadline). Ignored line types are logged as `ignored`.
+- idle-compact: `/compact` is typed in the same AppleScript call that checks the screen is unchanged since it was judged safe (`screen-changed` otherwise). The tty and screen are passed as `argv`, and the script returns `no-iterm` instead of launching iTerm2.
 - Uninstall no longer fails when `ctx_guard_settings.py` is missing (older installs): it falls back to the checkout's copy, or warns and leaves `settings.json` alone.
 - idle-compact: the worker now gets its outcome JSON (`sys.argv[2:7]`, no shell quoting), so outcomes are recorded and regret scoring and calibration get real data
 - idle-compact: the effective ceiling never sits below the threshold plus 20000, so the cache rule still applies when `IDLE_COMPACT_TOKENS` is above the default ceiling
