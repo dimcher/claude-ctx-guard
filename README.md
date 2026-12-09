@@ -525,6 +525,14 @@ export IDLE_COMPACT=off
 export CONTEXT_GUARD=off
 ```
 
+`IDLE_COMPACT=off` stops new compacts. It does not stop a worker that is already waiting to send one. To cancel that worker too:
+
+```bash
+pkill -f 'idle-compact --worker'
+```
+
+When the worker sees background work on screen, it logs `screen-not-safe` with `failed_check: background-work` and `busy_match`, the text that matched (for example `2 shells`).
+
 ## Testing
 
 ```bash

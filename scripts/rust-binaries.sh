@@ -69,14 +69,23 @@ rust_run_limited() {
     perl -e 'alarm 10; exec @ARGV or exit 127' "$@"
 }
 
+rust_idle_compact_skipped() {
+    local state="$1/.claude/context-guard"
+    grep -q '"result": "skipped"' "$state/log.jsonl" 2>/dev/null && [ ! -e "$state/idle-compact.json" ]
+}
+
 rust_smoke_test() {
     local binary="$1" path="$2" scratch status=0
     scratch=$(mktemp -d)
-    if [ "$binary" = context-guard-filter ]; then
-        printf 'ok\n' | HOME="$scratch" rust_run_limited "$path" "$scratch/spill" "$scratch/done" >/dev/null 2>&1 || status=$?
-    else
-        printf '{}' | HOME="$scratch" rust_run_limited "$path" >/dev/null 2>&1 || status=$?
-    fi
+    case "$binary" in
+        context-guard-filter)
+            printf 'ok\n' | HOME="$scratch" rust_run_limited "$path" "$scratch/spill" "$scratch/done" >/dev/null 2>&1 || status=$? ;;
+        idle-compact)
+            printf '{"notification_type":"idle_prompt"}' | HOME="$scratch" rust_run_limited "$path" >/dev/null 2>&1 || status=$?
+            [ $status -ne 0 ] || rust_idle_compact_skipped "$scratch" || status=1 ;;
+        *)
+            printf '{}' | HOME="$scratch" rust_run_limited "$path" >/dev/null 2>&1 || status=$? ;;
+    esac
     rm -r "$scratch"
     return $status
 }

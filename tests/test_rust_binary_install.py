@@ -182,5 +182,37 @@ class BinaryInstallCase(unittest.TestCase):
             self.assertNotIn("RUST_BINARIES=(", text, script)
 
 
+SKIPPING_IDLE_COMPACT = ('#!/bin/sh\ncat >/dev/null\nmkdir -p "$HOME/.claude/context-guard"\n'
+                         'echo \'{"ts": 1, "hook": "idle-compact", "result": "skipped", "tokens": 0}\' '
+                         '>> "$HOME/.claude/context-guard/log.jsonl"\n')
+CLAIMING_IDLE_COMPACT = SKIPPING_IDLE_COMPACT + 'echo {} > "$HOME/.claude/context-guard/idle-compact.json"\n'
+
+
+class TestIdleCompactSmoke(unittest.TestCase):
+    """idle-compact must log a skip for a bare idle payload; exiting 0 alone proves too little."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def passes(self, body):
+        candidate = self.root / "idle-compact"
+        candidate.write_text(body)
+        candidate.chmod(0o755)
+        script = f'source "{HELPERS}"\nrust_smoke_test idle-compact "{candidate}"\n'
+        return subprocess.run(["bash", "-c", script], capture_output=True).returncode == 0
+
+    def test_a_binary_that_logs_a_skip_passes(self):
+        self.assertTrue(self.passes(SKIPPING_IDLE_COMPACT))
+
+    def test_a_binary_that_exits_0_without_logging_fails(self):
+        self.assertFalse(self.passes(fake_binary("idle-compact", "new")))
+
+    def test_a_binary_that_claims_the_session_fails(self):
+        self.assertFalse(self.passes(CLAIMING_IDLE_COMPACT))
+
+
 if __name__ == "__main__":
     unittest.main()

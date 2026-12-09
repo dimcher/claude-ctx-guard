@@ -61,7 +61,7 @@ fn record_of(outcome: &Outcome) -> Value {
 fn append(outcome: &Outcome) -> std::io::Result<()> {
     fs::create_dir_all(state_dir())?;
     let mut file = OpenOptions::new().create(true).append(true).open(outcomes_path())?;
-    file.write_all(format!("{}\n", record_of(outcome)).as_bytes())
+    file.write_all(format!("{}\n", ctx_guard_common::pyjson::py_dumps(&record_of(outcome))).as_bytes())
 }
 
 pub fn record_session_outcome(outcome: &Outcome) {
