@@ -1,6 +1,7 @@
 //! The per-transcript scan state file, named by the MD5 of the transcript path.
 use crate::md5::md5_hex;
 use crate::pyfmt::dumps;
+use ctx_guard_common::parse_lenient;
 use serde_json::{json, Map, Value};
 use std::fs;
 use std::io;
@@ -24,7 +25,7 @@ pub fn reset_state() -> State {
 }
 
 pub fn load_state(path: &Path) -> State {
-    let parsed = fs::read_to_string(path).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok());
+    let parsed = fs::read_to_string(path).ok().and_then(|text| parse_lenient(&text));
     match parsed {
         Some(Value::Object(map)) => map,
         _ => fresh_state(),

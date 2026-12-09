@@ -1,7 +1,7 @@
 //! Reads only the transcript bytes added since the last prompt and tracks context size and compactions.
 use crate::settings::Budget;
 use crate::state::{history, load_state, number, reset_state, save_state, state_file, whole, State};
-use ctx_guard_common::now_secs;
+use ctx_guard_common::{now_secs, parse_lenient};
 use serde_json::{json, Value};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
@@ -33,7 +33,7 @@ fn is_truthy(value: &Value) -> bool {
 }
 
 fn is_compact_marker(line: &str) -> bool {
-    let Ok(Value::Object(entry)) = serde_json::from_str::<Value>(line) else {
+    let Some(Value::Object(entry)) = parse_lenient(line) else {
         return false;
     };
     if entry.get("isCompactSummary").map(is_truthy).unwrap_or(false) {
@@ -59,7 +59,7 @@ fn context_size(usage: &serde_json::Map<String, Value>) -> i64 {
 }
 
 fn usage_size(line: &str) -> Option<i64> {
-    let entry: Value = serde_json::from_str(line).ok()?;
+    let entry = parse_lenient(line)?;
     let usage = entry.get("message")?.get("usage")?.as_object()?;
     if usage.is_empty() {
         return None;
