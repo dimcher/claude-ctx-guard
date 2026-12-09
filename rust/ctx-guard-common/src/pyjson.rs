@@ -75,6 +75,31 @@ pub fn dumps(value: &Value, ensure_ascii: bool) -> String {
     out
 }
 
+/// Converts a serde value, keeping key order (serde_json's `preserve_order` feature is on).
+pub fn from_serde(value: &serde_json::Value) -> Value {
+    match value {
+        serde_json::Value::Null => Value::Null,
+        serde_json::Value::Bool(flag) => Value::Bool(*flag),
+        serde_json::Value::Number(number) => number_from_serde(number),
+        serde_json::Value::String(text) => Value::Str(text.clone()),
+        serde_json::Value::Array(items) => Value::List(items.iter().map(from_serde).collect()),
+        serde_json::Value::Object(map) => Value::Dict(map.iter().map(|(k, v)| (k.clone(), from_serde(v))).collect()),
+    }
+}
+
+fn number_from_serde(number: &serde_json::Number) -> Value {
+    if number.is_i64() || number.is_u64() {
+        Value::Int(number.to_string())
+    } else {
+        Value::Float(number.as_f64().unwrap_or(f64::NAN))
+    }
+}
+
+/// JSON text exactly as Python's default `json.dumps` writes it: `", "` and `": "`, non-ASCII escaped.
+pub fn py_dumps(value: &serde_json::Value) -> String {
+    dumps(&from_serde(value), true)
+}
+
 pub fn quote(text: &str, ensure_ascii: bool) -> String {
     let mut out = String::with_capacity(text.len() + 2);
     write_string(&mut out, text, ensure_ascii);
@@ -457,4 +482,25 @@ fn fixed_notation(digits: &str, exponent: i32) -> String {
         return format!("{}{}.0", digits, "0".repeat(int_len - digits.len()));
     }
     format!("{}.{}", &digits[..int_len], &digits[int_len..])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::py_dumps;
+    use serde_json::json;
+
+    #[test]
+    fn writes_the_same_bytes_as_python_json_dumps() {
+        let value = json!({"ts": 1765300000.123456, "hook": "x", "n": 3, "s": "é", "l": [1, {}]});
+        let expected = format!(r#"{{"ts": 1765300000.123456, "hook": "x", "n": 3, "s": "{}e9", "l": [1, {{}}]}}"#, r"\u00");
+        assert_eq!(py_dumps(&value), expected);
+    }
+
+    #[test]
+    fn keeps_keys_in_insertion_order() {
+        let mut map = serde_json::Map::new();
+        map.insert("zeta".into(), json!(1));
+        map.insert("alpha".into(), json!(2));
+        assert_eq!(py_dumps(&serde_json::Value::Object(map)), r#"{"zeta": 1, "alpha": 2}"#);
+    }
 }

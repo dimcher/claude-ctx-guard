@@ -70,7 +70,7 @@ fn write_new_file(path: &Path, text: &str) -> io::Result<()> {
 pub(crate) fn write_json_atomic(dir: &Path, prefix: &str, target: &Path, value: &Value) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     let temp = temp_path(dir, prefix);
-    let result = write_new_file(&temp, &value.to_string()).and_then(|_| fs::rename(&temp, target));
+    let result = write_new_file(&temp, &crate::pyjson::py_dumps(value)).and_then(|_| fs::rename(&temp, target));
     if result.is_err() {
         let _ = fs::remove_file(&temp);
     }

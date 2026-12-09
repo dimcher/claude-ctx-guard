@@ -49,7 +49,7 @@ fn event_line(hook: &str, kind: &str, detail: Value) -> String {
     if let Value::Object(map) = detail {
         event.extend(map);
     }
-    Value::Object(event).to_string()
+    pyjson::py_dumps(&Value::Object(event))
 }
 
 /// Appends one JSON line to `~/.claude/context-guard/log.jsonl`, the same shape the Python hooks write.
@@ -91,5 +91,19 @@ fn decode_ignoring_errors(bytes: &[u8]) -> String {
 pub fn read_stdin_json() -> Option<Value> {
     let mut raw = String::new();
     std::io::stdin().read_to_string(&mut raw).ok()?;
-    serde_json::from_str(&raw).ok()
+    parse_lenient(&raw)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::event_line;
+    use serde_json::json;
+
+    #[test]
+    fn log_lines_are_laid_out_like_the_python_hooks() {
+        let line = event_line("bash-budget", "trimmed", json!({"note": "caf\u{e9}", "chars": 12}));
+        assert!(line.starts_with(r#"{"ts": "#), "{line}");
+        let expected = format!(r#", "hook": "bash-budget", "event": "trimmed", "note": "caf{}e9", "chars": 12}}"#, r"\u00");
+        assert!(line.ends_with(&expected), "{line}");
+    }
 }
