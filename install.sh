@@ -302,16 +302,19 @@ install_rust_filter() {
         warn "cargo not found — skipping compiled Rust filter (Python fallback stays active). Install with: brew install rust"
         return 0
     fi
-    info "Building compiled Rust context-guard-filter..."
-    (cd "$CLONE_DIR/rust/context-guard-filter" && cargo build --release --quiet) || {
-        warn "Rust build failed — continuing with Python filter fallback"
+    info "Building compiled Rust binaries (context-guard-filter, context-guard)..."
+    (cd "$CLONE_DIR" && cargo build --release --quiet) || {
+        warn "Rust build failed — continuing with Python fallbacks"
         return 0
     }
     mkdir -p "$HOME/.claude/scripts/bin"
-    cp "$CLONE_DIR/rust/context-guard-filter/target/release/context-guard-filter" \
+    cp "$CLONE_DIR/target/release/context-guard-filter" \
        "$HOME/.claude/scripts/bin/context-guard-filter"
     chmod 755 "$HOME/.claude/scripts/bin/context-guard-filter"
-    ok "Compiled Rust filter installed to $HOME/.claude/scripts/bin/context-guard-filter"
+    cp "$CLONE_DIR/target/release/context-guard" \
+       "$HOME/.claude/scripts/bin/context-guard"
+    chmod 755 "$HOME/.claude/scripts/bin/context-guard"
+    ok "Compiled Rust binaries installed to $HOME/.claude/scripts/bin/"
 }
 
 # ─── Create state directories ────────────────────────────────────────
