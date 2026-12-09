@@ -1,12 +1,13 @@
 """The Rust idle-compact must match the Python hook on exit code, stdout and every state file.
 
-No case launches a background compact. A fake `ps` (no terminal found) and a fake `osascript` sit first on
-PATH, so the hook path stops at the no-tty branch and the worker path never reaches a real iTerm2. The branch
-that detaches a worker (a terminal found and no earlier claim) is not run here, and neither is the branch that
-launches calibrate-thresholds.
+A fake `ps` and a fake `osascript` sit first on PATH, so nothing reaches a real iTerm2. By default the fake
+`ps` finds no terminal, so the hook path stops at the no-tty branch. TestDetachedWorker sets FAKE_TTY so the hook
+really detaches a worker, and the fake `osascript` only answers "sent" when the screen it is handed matches the
+screen it showed, like the AppleScript does.
 """
 import json
 import os
+import re
 import stat
 import sys
 import tempfile
@@ -21,7 +22,18 @@ from rust_parity import HOOKS_DIR, STATE_REL, ParityCase, binary_path, run_pair,
 FIXED_MTIME = 1_700_000_000
 FAKE_BIN = Path(tempfile.mkdtemp(prefix="idle-compact-fakebin-"))
 FAKE_PS = '#!/bin/sh\necho "1 ${FAKE_TTY:-??}"\n'
-FAKE_OSASCRIPT = '#!/bin/sh\nif [ "$4" = read ]; then printf "%s\\n" "${FAKE_SCREEN:-❯}"; else echo sent; fi\n'
+FAKE_OSASCRIPT = r"""#!/bin/sh
+if [ -n "$FAKE_OSA_LOG" ]; then
+  echo "$4 pid=$PPID pgid=$(/bin/ps -o pgid= -p $PPID | tr -d ' ')" >> "$FAKE_OSA_LOG"
+fi
+if [ "$4" = read ]; then
+  printf "%s\n" "${FAKE_SCREEN:-❯}"
+elif [ "$5" = "${FAKE_SCREEN_AT_SEND:-${FAKE_SCREEN:-❯}}" ]; then
+  echo sent
+else
+  echo screen-changed
+fi
+"""
 SAFE_PATH = f"{FAKE_BIN}:/usr/bin:/bin"
 BASE_ENV = {"PATH": SAFE_PATH, "IDLE_COMPACT_AUTO_CALIBRATE": "off"}
 WORKER_KWARGS = {"threshold": 60000, "ceiling": 120000, "threshold_source": "default",
@@ -379,8 +391,9 @@ class TestWorker(IdleCompactParity):
     def test_dialog_on_screen_is_not_safe(self):
         self.check_worker([{"type": "ai-title"}], env={"FAKE_SCREEN": "Do you want to proceed?\n❯"})
 
-    def test_background_work_on_screen_is_not_safe(self):
-        self.check_worker([{"type": "ai-title"}], env={"FAKE_SCREEN": "2 shells\n❯"})
+    def test_background_work_on_screen_is_not_safe_and_logs_what_matched(self):
+        python = self.check_worker([{"type": "ai-title"}], env={"FAKE_SCREEN": "2 shells\n❯"})
+        self.assertEqual(python.state["log.jsonl"][-1]["busy_match"], "2 shells")
 
     def test_long_prompt_line_is_cut_in_the_log(self):
         self.check_worker([{"type": "ai-title"}], env={"FAKE_SCREEN": "❯ " + "é" * 120})
@@ -435,6 +448,71 @@ class TestWorker(IdleCompactParity):
         entries = [usage(50000, creation={"ephemeral_1h_input_tokens": 100}), {"type": "user"}]
         python = self.check_worker(entries, env={"IDLE_COMPACT_WAIT": "60"})
         self.assertNotIn("cache-wait-candidate", self.results(python))
+
+
+def raw_log_shape(home):
+    text = (home / STATE_REL / "log.jsonl").read_text()
+    return [re.sub(r'^\{"ts": [0-9.]+, ', '{"ts": <TS>, ', line) for line in text.splitlines()]
+
+
+def wait_for_worker(home, timeout=20.0):
+    log = home / STATE_REL / "log.jsonl"
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if log.exists() and any(json.loads(l).get("tty") and json.loads(l).get("result") != "queued"
+                                for l in log.read_text().splitlines() if l.strip()):
+            time.sleep(0.3)
+            return
+        time.sleep(0.1)
+    raise AssertionError(f"worker did not finish within {timeout}s: {log.read_text() if log.exists() else 'no log'}")
+
+
+@skip_without("idle-compact")
+class TestDetachedWorker(ParityCase):
+    """The hook finds a terminal, detaches a worker, and the worker sends /compact through osascript."""
+
+    ENTRIES = [usage(20000), usage(70000, read=1000)]
+
+    def run_live(self, command, env):
+        home = Path(tempfile.mkdtemp())
+        write_transcript(home, self.ENTRIES)
+        osa_log = home / "osascript.log"
+        full_env = {**BASE_ENV, "FAKE_TTY": "ttys099", "FAKE_OSA_LOG": str(osa_log), **env}
+        run_side(command, home, idle_payload(home), full_env, ())
+        wait_for_worker(home)
+        side = run_side(["true"], home, None, {}, ())
+        scrub_timing(side)
+        calls = osa_log.read_text().splitlines() if osa_log.exists() else []
+        return side, calls
+
+    def run_both(self, env=None):
+        python = self.run_live([sys.executable, str(HOOKS_DIR / "idle-compact")], env or {})
+        rust = self.run_live([str(binary_path("idle-compact"))], env or {})
+        return python, rust
+
+    def results(self, side):
+        return [row.get("result") for row in side.state.get("log.jsonl", []) if isinstance(row, dict)]
+
+    def assert_detached(self, calls):
+        for call in calls:
+            fields = dict(part.split("=", 1) for part in call.split()[1:])
+            self.assertEqual(fields["pid"], fields["pgid"], call)
+
+    def test_clean_screen_sends_compact_once_from_a_detached_worker(self):
+        (python, py_calls), (rust, rs_calls) = self.run_both()
+        self.assert_parity(python, rust)
+        self.assertEqual(self.results(python)[-1], "sent")
+        self.assertEqual(raw_log_shape(rust.home), raw_log_shape(python.home))
+        for calls in (py_calls, rs_calls):
+            self.assertEqual([c.split()[0] for c in calls], ["read", "send"])
+            self.assert_detached(calls)
+
+    def test_screen_that_changed_before_send_is_not_compacted(self):
+        (python, _), (rust, rs_calls) = self.run_both({"FAKE_SCREEN_AT_SEND": "❯ half typed"})
+        self.assert_parity(python, rust)
+        self.assertEqual(self.results(python)[-1], "screen-changed")
+        outcomes = python.state.get("session-outcomes.jsonl", [])
+        self.assertFalse(outcomes[-1]["compacted"])
 
 
 if __name__ == "__main__":

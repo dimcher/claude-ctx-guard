@@ -139,6 +139,13 @@ fn has_background_work(lines: &[String]) -> bool {
     Regex::new(BUSY_PATTERN).is_ok_and(|pattern| pattern.is_match(&lines.join("\n")))
 }
 
+fn busy_match(lines: &[String]) -> String {
+    Regex::new(BUSY_PATTERN)
+        .ok()
+        .and_then(|pattern| pattern.find(&lines.join("\n")).map(|found| found.as_str().to_string()))
+        .unwrap_or_default()
+}
+
 fn last_prompt_line(lines: &[String]) -> String {
     prompt_lines(lines).last().map_or_else(String::new, |last| first_chars(last, PROMPT_LINE_LOG_CHARS))
 }
@@ -161,14 +168,20 @@ pub fn screen_check(screen: &str) -> (Option<&'static str>, String) {
     (screen_unsafe_reason(&lines), last_prompt_line(&lines))
 }
 
+fn unsafe_details(screen: &str, reason: &str, prompt_line: String) -> Value {
+    let mut details = json!({"failed_check": reason, "last_prompt_line": prompt_line});
+    if reason == "background-work" {
+        details["busy_match"] = Value::String(busy_match(&screen_tail(screen)));
+    }
+    details
+}
+
 /// The result text and the extra log fields of one compact attempt.
 pub fn attempt_compact(tty: &str) -> R<(String, Value)> {
     let screen = run_iterm(tty, "read", "")?;
     match screen_check(&screen) {
         (None, _) => Ok((strip(&run_iterm(tty, "send", &screen)?).to_string(), json!({}))),
-        (Some(reason), prompt_line) => {
-            Ok(("screen-not-safe".to_string(), json!({"failed_check": reason, "last_prompt_line": prompt_line})))
-        }
+        (Some(reason), prompt_line) => Ok(("screen-not-safe".to_string(), unsafe_details(&screen, reason, prompt_line))),
     }
 }
 

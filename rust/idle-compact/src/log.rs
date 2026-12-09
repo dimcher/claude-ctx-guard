@@ -13,7 +13,7 @@ fn log_line(fields: Value) -> String {
     if let Value::Object(map) = fields {
         line.extend(map);
     }
-    format!("{}\n", Value::Object(line))
+    format!("{}\n", ctx_guard_common::pyjson::py_dumps(&Value::Object(line)))
 }
 
 pub fn log(fields: Value) {

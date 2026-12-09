@@ -183,17 +183,18 @@ fn auto_calibrate_off() -> bool {
     std::env::var("IDLE_COMPACT_AUTO_CALIBRATE").is_ok_and(|v| crate::pyfmt::strip(&v).to_lowercase() == "off")
 }
 
-/// The interpreter install.sh or update.sh chose, recorded in the state dir; else `python3` from PATH.
-fn chosen_python() -> std::path::PathBuf {
+/// The interpreter install.sh or update.sh chose, recorded in the state dir. With no record, calibrate is
+/// skipped: a bare `python3` from PATH may be a different interpreter than the one the hooks run on.
+fn chosen_python() -> Option<std::path::PathBuf> {
     fs::read_to_string(state_dir().join("python"))
         .ok()
         .map(|text| std::path::PathBuf::from(text.trim()))
         .filter(|path| path.is_file())
-        .unwrap_or_else(|| std::path::PathBuf::from("python3"))
 }
 
 fn spawn_calibrate() -> std::io::Result<()> {
-    let mut command = Command::new(chosen_python());
+    let python = chosen_python().ok_or(std::io::ErrorKind::NotFound)?;
+    let mut command = Command::new(python);
     command.arg(calibrate_script()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     unsafe {
         command.pre_exec(|| {

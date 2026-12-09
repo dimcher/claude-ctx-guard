@@ -567,6 +567,11 @@ def has_background_work(lines):
     return bool(BUSY_PATTERN.search("\n".join(lines)))
 
 
+def busy_match(lines):
+    match = BUSY_PATTERN.search("\n".join(lines))
+    return match.group(0) if match else ""
+
+
 def last_prompt_line(lines):
     prompts = [line.strip() for line in lines if line.strip().startswith(PROMPT_CHAR)]
     return prompts[-1][:PROMPT_LINE_LOG_CHARS] if prompts else ""
@@ -709,7 +714,10 @@ def attempt_compact(tty):
     reason, prompt_line = screen_check(screen)
     if reason is None:
         return send_compact(tty, screen), {}
-    return "screen-not-safe", {"failed_check": reason, "last_prompt_line": prompt_line}
+    details = {"failed_check": reason, "last_prompt_line": prompt_line}
+    if reason == "background-work":
+        details["busy_match"] = busy_match(screen_tail(screen))
+    return "screen-not-safe", details
 
 
 def compact_when_idle(session_id, path, mtime, tty, outcome_kwargs=None, offset=None):
