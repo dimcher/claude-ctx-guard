@@ -58,8 +58,11 @@ fn into_object(value: Value) -> R<Map<String, Value>> {
 }
 
 pub fn parse_payload(text: &str) -> R<Map<String, Value>> {
-    let value = serde_json::from_str::<Value>(text).map_err(|error| describe_json_error(text, &error))?;
-    into_object(value)
+    if let Some(value) = ctx_guard_common::parse_lenient(text) {
+        return into_object(value);
+    }
+    let error = serde_json::from_str::<Value>(text).expect_err("lenient parse failed, so serde fails too");
+    Err(describe_json_error(text, &error))
 }
 
 pub fn read_payload() -> R<Map<String, Value>> {

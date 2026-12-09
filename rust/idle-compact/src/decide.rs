@@ -10,7 +10,7 @@ use crate::transcript::{
 use crate::tty::find_tty;
 use crate::worker::{record_worker_outcome, spawn_worker};
 use ctx_guard_common::config::Source;
-use ctx_guard_common::{home, now_secs, state_dir};
+use ctx_guard_common::{home, now_secs, parse_lenient, state_dir};
 use serde_json::{json, Map, Value};
 use std::fs;
 use std::process::{Command, Stdio};
@@ -71,7 +71,7 @@ fn pre_compact_tokens(session_id: &str) -> Option<Value> {
     let text = fs::read_to_string(outcomes_path()).ok()?;
     let mut found = None;
     for line in text.lines() {
-        let Ok(record) = serde_json::from_str::<Value>(line) else {
+        let Some(record) = parse_lenient(line) else {
             continue;
         };
         let record = record.as_object()?;
@@ -170,7 +170,7 @@ fn records_since(cal_at: f64) -> Option<usize> {
     let text = fs::read_to_string(outcomes_path()).ok()?;
     let mut recent = 0;
     for line in text.lines().filter(|line| !crate::pyfmt::strip(line).is_empty()) {
-        let record: Value = serde_json::from_str(line).ok()?;
+        let record = parse_lenient(line)?;
         let ts = record.as_object()?.get("ts").map_or(Some(0.0), Value::as_f64)?;
         if ts > cal_at {
             recent += 1;

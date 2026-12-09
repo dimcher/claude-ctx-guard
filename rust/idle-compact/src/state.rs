@@ -1,7 +1,7 @@
 //! The per-session idle claims in `idle-compact.json`, guarded by `idle-compact.lock`.
 use crate::pyfmt::{io_text, truthy, R};
 use crate::settings::{claim_wait_seconds, longest_wait_seconds, session_wait_seconds, MAX_WAIT_MULTIPLIER};
-use ctx_guard_common::{now_secs, state_dir};
+use ctx_guard_common::{now_secs, parse_lenient, state_dir};
 use serde_json::{json, Map, Value};
 use std::fs::{self, OpenOptions};
 use std::os::unix::io::AsRawFd;
@@ -46,8 +46,8 @@ pub fn load_state() -> State {
     let Ok(text) = fs::read_to_string(state_path()) else {
         return State::new();
     };
-    match serde_json::from_str::<Value>(&text) {
-        Ok(Value::Object(state)) => state,
+    match parse_lenient(&text) {
+        Some(Value::Object(state)) => state,
         _ => State::new(),
     }
 }
