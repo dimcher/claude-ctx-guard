@@ -45,15 +45,27 @@ def load_settings(path):
     return settings
 
 
+COMPILED = {
+    # hook script name -> compiled binary under ~/.claude/scripts/bin
+    "context-guard": "context-guard",
+}
+
+
 def python_call(python, hook, script):
     flags = " -S" if script in FAST_START_SCRIPTS else ""
     return f"{shlex.quote(python)}{flags} {hook}"
 
 
 def hook_command(python, hooks_dir, script):
-    """Skips a missing script with exit 0: Python exits 2 on it, and exit 2 blocks the prompt or tool."""
+    """Runs the compiled binary when present, else the Python hook. Skips a missing
+    script with exit 0: Python exits 2 on it, and exit 2 blocks the prompt or tool."""
+    binary = COMPILED.get(script)
+    compiled = ""
+    if binary:
+        bin_path = shlex.quote(os.path.expanduser(f"~/.claude/scripts/bin/{binary}"))
+        compiled = f"[ -x {bin_path} ] && exec {bin_path}; "
     hook = shlex.quote(f"{hooks_dir}/{script}")
-    return f"[ -f {hook} ] || exit 0; exec {python_call(python, hook, script)}"
+    return f"[ -f {hook} ] || exit 0; {compiled}exec {python_call(python, hook, script)}"
 
 
 def bash_wrap_off(settings):
