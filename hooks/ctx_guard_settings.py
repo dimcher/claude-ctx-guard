@@ -49,6 +49,7 @@ COMPILED = {
     "context-guard": "context-guard",
     "bash-budget": "bash-budget",
     "output-budget": "output-budget",
+    "ctxwarn": "ctxwarn",
 }
 """Hook script name -> compiled binary under ~/.claude/scripts/bin, run instead of the script when present."""
 
