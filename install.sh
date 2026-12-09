@@ -349,6 +349,16 @@ merge_settings() {
 
 # ─── Self-verification ───────────────────────────────────────────────
 
+dry_run_hooks() {
+    local scratch
+    scratch=$(mktemp -d)
+    echo '{"notification_type":"idle_prompt","transcript_path":"/dev/null","session_id":"test"}' | \
+        HOME="$scratch" "$PYTHON_BIN" "$HOOKS_DIR/idle-compact" 2>/dev/null || true
+    echo '{"transcript_path":"/dev/null"}' | \
+        HOME="$scratch" "$PYTHON_BIN" "$HOOKS_DIR/ctxwarn" 2>/dev/null || true
+    rm -r "$scratch"
+}
+
 verify_install() {
     info "Verifying installation..."
     local errors=0
@@ -398,11 +408,7 @@ assert 'Notification' in hooks, 'Missing Notification'
         fi
     done
 
-    # Dry-run each hook
-    echo '{"notification_type":"idle_prompt","transcript_path":"/dev/null","session_id":"test"}' | \
-        "$PYTHON_BIN" "$HOOKS_DIR/idle-compact" 2>/dev/null || true
-    echo '{"transcript_path":"/dev/null"}' | \
-        "$PYTHON_BIN" "$HOOKS_DIR/ctxwarn" 2>/dev/null || true
+    dry_run_hooks
 
     # Run test suite if available
     if [ -d "$CLONE_DIR/tests" ]; then

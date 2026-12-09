@@ -91,9 +91,39 @@ for script in shrink claude-roomy; do
   sync_file "$CLONE_DIR/bin/$script" "$BIN_DIR/$script" 755 "$script"
 done
 
+PYTHON_CANDIDATES=(python3.14 python3.13 python3.12 python3.11 python3.10 python3)
+
+real_interpreter() {
+  "$1" -c 'import sys; print(getattr(sys, "_base_executable", "") or sys.executable)' 2>/dev/null
+}
+
+recorded_python() {
+  local recorded
+  recorded=$(head -n 1 "$HOME/.claude/context-guard/python" 2>/dev/null) || return 1
+  [ -n "$recorded" ] && [ -x "$recorded" ] && echo "$recorded"
+}
+
+newest_python() {
+  local candidate path
+  for candidate in "${PYTHON_CANDIDATES[@]}"; do
+    command -v "$candidate" >/dev/null 2>&1 || continue
+    path=$(real_interpreter "$candidate") || continue
+    [ -x "$path" ] && { echo "$path"; return 0; }
+  done
+  return 1
+}
+
+choose_python() {
+  if [ -n "${CTX_GUARD_PYTHON:-}" ]; then
+    real_interpreter "$CTX_GUARD_PYTHON"
+  else
+    recorded_python || newest_python
+  fi
+}
+
 rewire_settings() {
   local python_bin
-  python_bin=$(python3 -c 'import sys; print(getattr(sys, "_base_executable", "") or sys.executable)')
+  python_bin=$(choose_python) || { warn "No python3 found, so settings.json was not refreshed"; return 0; }
   mkdir -p "$HOME/.claude/context-guard"
   printf '%s\n' "$python_bin" > "$HOME/.claude/context-guard/python"
   if [ ! -f "$HOOKS_DIR/ctx_guard_settings.py" ]; then

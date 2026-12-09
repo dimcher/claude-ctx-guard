@@ -302,7 +302,7 @@ class TestTrimSelfCheck(unittest.TestCase):
 
 def compiled_prefix(name, home=None):
     binary = os.path.join(home or os.path.expanduser("~"), ".claude/scripts/bin", name)
-    return f"[ -x {shlex.quote(binary)} ] && exec {shlex.quote(binary)}; "
+    return f'[ "${{CTX_GUARD_COMPILED:-}}" != off ] && [ -x {shlex.quote(binary)} ] && exec {shlex.quote(binary)}; '
 
 
 class TestSettingsMerge(unittest.TestCase):

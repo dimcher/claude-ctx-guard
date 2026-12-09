@@ -60,12 +60,13 @@ def python_call(python, hook, script):
 
 def hook_command(python, hooks_dir, script):
     """Runs the compiled binary when present, else the Python hook. Skips a missing
-    script with exit 0: Python exits 2 on it, and exit 2 blocks the prompt or tool."""
+    script with exit 0: Python exits 2 on it, and exit 2 blocks the prompt or tool.
+    CTX_GUARD_COMPILED=off forces the Python hook without removing any binary."""
     binary = COMPILED.get(script)
     compiled = ""
     if binary:
         bin_path = shlex.quote(os.path.expanduser(f"~/.claude/scripts/bin/{binary}"))
-        compiled = f"[ -x {bin_path} ] && exec {bin_path}; "
+        compiled = f"[ \"${{CTX_GUARD_COMPILED:-}}\" != off ] && [ -x {bin_path} ] && exec {bin_path}; "
     hook = shlex.quote(f"{hooks_dir}/{script}")
     return f"[ -f {hook} ] || exit 0; {compiled}exec {python_call(python, hook, script)}"
 

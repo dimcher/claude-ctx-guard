@@ -57,7 +57,7 @@ rust_cargo_available() {
 }
 
 rust_build_binary() {
-    (cd "$CLONE_DIR" && cargo build --release --quiet -p "$1")
+    (cd "$CLONE_DIR" && cargo build --release --locked --quiet -p "$1")
 }
 
 rust_clear_quarantine() {
