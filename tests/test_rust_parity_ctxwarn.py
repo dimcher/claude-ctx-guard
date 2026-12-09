@@ -386,6 +386,12 @@ class TestCtxwarnParity(ParityCase):
         ws.write(json.dumps({"type": "user", "message": {"content": "héllo wörld ☃"}}) + "\n" + usage_line(70000))
         self.assertIsNotNone(self.check(ws.payload()).stdout)
 
+    def test_usage_line_with_a_lone_surrogate_is_still_counted(self):
+        ws = Workspace(self)
+        line = json.dumps({"message": {"content": "cut emoji \ud83d", "usage": {"input_tokens": 70000}}})
+        ws.write(line + "\n")
+        self.assertIn("Context is 70K tokens", self.message_of(self.check(ws.payload())))
+
     def test_zero_time_budget_stops_before_scanning(self):
         ws = Workspace(self)
         ws.write(usage_line(90000))
