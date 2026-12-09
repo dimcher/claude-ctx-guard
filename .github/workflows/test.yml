@@ -8,6 +8,17 @@ on:
   workflow_dispatch:
 
 jobs:
+  rust:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run Rust tests
+        run: cargo test --release --quiet
+
+      - name: Build release binaries
+        run: cargo build --release
+
   test:
     name: Python ${{ matrix.python-version }} on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
