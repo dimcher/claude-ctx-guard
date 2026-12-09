@@ -1,0 +1,188 @@
+//! The per-session idle claims in `idle-compact.json`, guarded by `idle-compact.lock`.
+use crate::pyfmt::{io_text, truthy, R};
+use crate::settings::{claim_wait_seconds, longest_wait_seconds, session_wait_seconds, MAX_WAIT_MULTIPLIER};
+use ctx_guard_common::{now_secs, state_dir};
+use serde_json::{json, Map, Value};
+use std::fs::{self, OpenOptions};
+use std::os::unix::io::AsRawFd;
+use std::path::PathBuf;
+
+const STATE_KEEP_SECONDS: f64 = 24.0 * 3600.0;
+const PENDING_GRACE_SECONDS: f64 = 120.0;
+
+pub type State = Map<String, Value>;
+
+fn state_path() -> PathBuf {
+    state_dir().join("idle-compact.json")
+}
+
+fn lock_path() -> PathBuf {
+    state_dir().join("idle-compact.lock")
+}
+
+fn path_text(path: &std::path::Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+pub fn locked<T>(body: impl FnOnce() -> R<T>) -> R<T> {
+    let dir = state_dir();
+    fs::create_dir_all(&dir).map_err(|error| io_text(&error, &path_text(&dir)))?;
+    let path = lock_path();
+    let handle = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&path)
+        .map_err(|error| io_text(&error, &path_text(&path)))?;
+    unsafe {
+        libc::flock(handle.as_raw_fd(), libc::LOCK_EX);
+    }
+    let result = body();
+    drop(handle);
+    result
+}
+
+pub fn load_state() -> State {
+    let Ok(text) = fs::read_to_string(state_path()) else {
+        return State::new();
+    };
+    match serde_json::from_str::<Value>(&text) {
+        Ok(Value::Object(state)) => state,
+        _ => State::new(),
+    }
+}
+
+pub fn save_state(state: &State) -> R<()> {
+    let path = state_path();
+    let temp = PathBuf::from(format!("{}.tmp", path_text(&path)));
+    fs::write(&temp, Value::Object(state.clone()).to_string()).map_err(|error| io_text(&error, &path_text(&temp)))?;
+    fs::rename(&temp, &path).map_err(|error| io_text(&error, &path_text(&temp)))
+}
+
+fn entry_ts(value: &Value) -> Option<f64> {
+    value.as_object()?.get("ts")?.as_f64()
+}
+
+pub fn fresh_entries(state: State) -> State {
+    let cutoff = now_secs() - STATE_KEEP_SECONDS;
+    state.into_iter().filter(|(_, value)| entry_ts(value).is_some_and(|ts| ts >= cutoff)).collect()
+}
+
+pub fn idle_entry(status: &str, mtime: f64, wait: Option<i64>) -> Value {
+    let mut entry = json!({"status": status, "mtime": mtime, "ts": now_secs()});
+    if let (Some(wait), Some(map)) = (wait, entry.as_object_mut()) {
+        map.insert("wait".into(), json!(wait));
+    }
+    entry
+}
+
+fn entry_lifetime(entry: &Map<String, Value>) -> f64 {
+    match entry.get("wait") {
+        Some(wait) if truthy(wait) => wait.as_f64().unwrap_or(0.0),
+        _ => longest_wait_seconds() as f64,
+    }
+}
+
+pub fn already_handled(entry: Option<&Value>, mtime: f64) -> bool {
+    let Some(entry) = entry.and_then(Value::as_object).filter(|e| !e.is_empty()) else {
+        return false;
+    };
+    if entry.get("mtime").and_then(Value::as_f64) != Some(mtime) {
+        return false;
+    }
+    if entry.get("status").and_then(Value::as_str) == Some("done") {
+        return true;
+    }
+    let ts = entry.get("ts").and_then(Value::as_f64).unwrap_or(0.0);
+    now_secs() - ts < entry_lifetime(entry) + PENDING_GRACE_SECONDS
+}
+
+pub fn record_idle(session_id: &str, status: &str, mtime: f64, wait: Option<i64>) -> R<()> {
+    let mut state = fresh_entries(load_state());
+    state.insert(session_id.to_string(), idle_entry(status, mtime, wait));
+    save_state(&state)
+}
+
+pub fn claim_idle(session_id: &str, mtime: f64, path: &str) -> R<bool> {
+    let wait = claim_wait_seconds(path)?;
+    locked(|| {
+        if already_handled(load_state().get(session_id), mtime) {
+            return Ok(false);
+        }
+        record_idle(session_id, "pending", mtime, Some(wait))?;
+        Ok(true)
+    })
+}
+
+pub fn finish_idle(session_id: &str, mtime: f64) -> R<()> {
+    locked(|| record_idle(session_id, "done", mtime, None))
+}
+
+fn recent_compact_count(state: &State) -> i64 {
+    let cutoff = now_secs() - 3600.0;
+    state
+        .values()
+        .filter(|entry| entry.get("status").and_then(Value::as_str) == Some("done"))
+        .filter(|entry| entry_ts(entry).is_some_and(|ts| ts >= cutoff))
+        .count() as i64
+}
+
+/// Backs off after recent compacts; a wait chosen to land before the cache expires is not scaled.
+pub fn scaled_wait_seconds(state: &State, path: Option<&str>) -> R<i64> {
+    let (seconds, follows_cache) = session_wait_seconds(path)?;
+    if follows_cache {
+        return Ok(seconds);
+    }
+    Ok(seconds * (1 + MAX_WAIT_MULTIPLIER.min(recent_compact_count(state))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn idle_entry_carries_wait_only_when_given() {
+        assert!(idle_entry("pending", 1.0, Some(900)).get("wait").is_some());
+        assert!(idle_entry("done", 1.0, None).get("wait").is_none());
+    }
+
+    #[test]
+    fn done_entry_with_same_mtime_is_handled() {
+        let entry = idle_entry("done", 5.5, None);
+        assert!(already_handled(Some(&entry), 5.5));
+        assert!(!already_handled(Some(&entry), 6.0));
+    }
+
+    #[test]
+    fn pending_entry_expires_after_its_wait_plus_grace() {
+        let mut entry = idle_entry("pending", 5.5, Some(10));
+        assert!(already_handled(Some(&entry), 5.5));
+        entry["ts"] = json!(now_secs() - 200.0);
+        assert!(!already_handled(Some(&entry), 5.5));
+    }
+
+    #[test]
+    fn missing_or_empty_entry_is_not_handled() {
+        assert!(!already_handled(None, 1.0));
+        assert!(!already_handled(Some(&json!({})), 1.0));
+    }
+
+    #[test]
+    fn fresh_entries_drops_old_and_malformed() {
+        let mut state = State::new();
+        state.insert("new".into(), idle_entry("done", 1.0, None));
+        state.insert("old".into(), json!({"status": "done", "ts": 1.0}));
+        state.insert("bad".into(), json!("text"));
+        let kept = fresh_entries(state);
+        assert_eq!(kept.keys().collect::<Vec<_>>(), vec!["new"]);
+    }
+
+    #[test]
+    fn recent_compact_count_counts_only_recent_done() {
+        let mut state = State::new();
+        state.insert("a".into(), idle_entry("done", 1.0, None));
+        state.insert("b".into(), idle_entry("pending", 1.0, None));
+        state.insert("c".into(), json!({"status": "done", "ts": 1.0}));
+        assert_eq!(recent_compact_count(&state), 1);
+    }
+}
