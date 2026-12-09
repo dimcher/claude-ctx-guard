@@ -1,6 +1,12 @@
 [workspace]
 resolver = "2"
-members = ["rust/context-guard-filter", "rust/context-guard"]
+members = [
+    "rust/ctx-guard-common",
+    "rust/context-guard-filter",
+    "rust/context-guard",
+    "rust/bash-budget",
+    "rust/output-budget",
+]
 
 [workspace.package]
 edition = "2021"

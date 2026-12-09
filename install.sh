@@ -136,6 +136,8 @@ resolve_python() {
         PYTHON_BIN=$(newest_python) || PYTHON_BIN=""
     fi
     [ -x "$PYTHON_BIN" ] || fail "Could not resolve a python3 interpreter path (got '$PYTHON_BIN')"
+    mkdir -p "$STATE_DIR"
+    printf '%s\n' "$PYTHON_BIN" > "$STATE_DIR/python"
     if [ -n "${VIRTUAL_ENV:-}" ]; then
         warn "A virtualenv is active; hooks will use its base interpreter $PYTHON_BIN"
     fi
@@ -196,6 +198,7 @@ do_uninstall() {
             ok "Removed $script"
         fi
     done
+    remove_our_binaries
 
     remove_old_mlx
 
@@ -291,6 +294,63 @@ install_bin_scripts() {
 
 # ─── Optional compiled Rust filter ────────────────────────────────────
 
+RUST_BINARIES=(context-guard-filter context-guard bash-budget output-budget ctxwarn)
+RUST_MANIFEST="$STATE_DIR/rust-binaries.sha256"
+STALE_DIR="$BIN_DIR/.stale"
+
+file_sha() {
+    shasum -a 256 "$1" | cut -d' ' -f1
+}
+
+recorded_sha() {
+    [ -f "$RUST_MANIFEST" ] && awk -v name="$1" '$2 == name {print $1}' "$RUST_MANIFEST"
+}
+
+is_our_binary() {
+    local path="$BIN_DIR/$1" recorded
+    recorded=$(recorded_sha "$1" || true)
+    [ -f "$path" ] && [ -n "$recorded" ] && [ "$(file_sha "$path")" = "$recorded" ]
+}
+
+move_binary_aside() {
+    mkdir -p "$STALE_DIR"
+    mv "$BIN_DIR/$1" "$STALE_DIR/$1.$(date +%s)"
+    warn "$BIN_DIR/$1 was not installed by us; moved it to $STALE_DIR"
+}
+
+place_binary() {
+    local binary="$1"
+    if [ -e "$BIN_DIR/$binary" ] && ! is_our_binary "$binary"; then
+        move_binary_aside "$binary"
+    fi
+    cp "$CLONE_DIR/target/release/$binary" "$BIN_DIR/$binary"
+    chmod 755 "$BIN_DIR/$binary"
+}
+
+record_binaries() {
+    local binary
+    mkdir -p "$STATE_DIR"
+    : > "$RUST_MANIFEST"
+    for binary in "${RUST_BINARIES[@]}"; do
+        [ -f "$BIN_DIR/$binary" ] && echo "$(file_sha "$BIN_DIR/$binary")  $binary" >> "$RUST_MANIFEST"
+    done
+    return 0
+}
+
+remove_our_binaries() {
+    local binary
+    for binary in "${RUST_BINARIES[@]}"; do
+        [ -e "$BIN_DIR/$binary" ] || continue
+        if is_our_binary "$binary"; then
+            rm "$BIN_DIR/$binary"
+            ok "Removed compiled $binary"
+        else
+            warn "$BIN_DIR/$binary does not match what we installed; left as is"
+        fi
+    done
+    rm -f "$RUST_MANIFEST"
+}
+
 install_rust_filter() {
     # Optional fast path: context-guard uses ~/.claude/scripts/bin/context-guard-filter
     # if present, else falls back to the Python filter. Skip silently without cargo.
@@ -302,18 +362,18 @@ install_rust_filter() {
         warn "cargo not found — skipping compiled Rust filter (Python fallback stays active). Install with: brew install rust"
         return 0
     fi
-    info "Building compiled Rust binaries (context-guard-filter, context-guard)..."
+    info "Building compiled Rust binaries (${RUST_BINARIES[*]})..."
     (cd "$CLONE_DIR" && cargo build --release --quiet) || {
         warn "Rust build failed — continuing with Python fallbacks"
         return 0
     }
-    mkdir -p "$HOME/.claude/scripts/bin"
-    cp "$CLONE_DIR/target/release/context-guard-filter" \
-       "$HOME/.claude/scripts/bin/context-guard-filter"
-    chmod 755 "$HOME/.claude/scripts/bin/context-guard-filter"
-    cp "$CLONE_DIR/target/release/context-guard" \
-       "$HOME/.claude/scripts/bin/context-guard"
-    chmod 755 "$HOME/.claude/scripts/bin/context-guard"
+    mkdir -p "$BIN_DIR"
+    local binary
+    for binary in "${RUST_BINARIES[@]}"; do
+        [ -f "$CLONE_DIR/target/release/$binary" ] || continue
+        place_binary "$binary"
+    done
+    record_binaries
     ok "Compiled Rust binaries installed to $HOME/.claude/scripts/bin/"
 }
 

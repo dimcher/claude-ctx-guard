@@ -46,9 +46,11 @@ def load_settings(path):
 
 
 COMPILED = {
-    # hook script name -> compiled binary under ~/.claude/scripts/bin
     "context-guard": "context-guard",
+    "bash-budget": "bash-budget",
+    "output-budget": "output-budget",
 }
+"""Hook script name -> compiled binary under ~/.claude/scripts/bin, run instead of the script when present."""
 
 
 def python_call(python, hook, script):

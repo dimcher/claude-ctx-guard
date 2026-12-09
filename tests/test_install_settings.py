@@ -2,6 +2,7 @@
 """Tests for the settings.json merge done by install.sh and the Homebrew formula."""
 import json
 import os
+import shlex
 import re
 import subprocess
 import sys
@@ -102,11 +103,16 @@ class TestInstallMergeSettings(unittest.TestCase):
         subprocess.run([sys.executable, str(SETTINGS_SCRIPT), str(settings_path), "/h", "/opt/py"],
                        check=True, env={**os.environ, "HOME": self.home})
         settings = json.loads(settings_path.read_text())
-        self.assertEqual(settings["hooks"]["Notification"][0]["hooks"][0]["command"], "[ -f /h/idle-compact ] || exit 0; exec /opt/py /h/idle-compact")
+        self.assertEqual(settings["hooks"]["Notification"][0]["hooks"][0]["command"], f"[ -f /h/idle-compact ] || exit 0; exec /opt/py /h/idle-compact")
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def compiled_prefix(name, home=None):
+    binary = os.path.join(home or os.path.expanduser("~"), ".claude/scripts/bin", name)
+    return f"[ -x {shlex.quote(binary)} ] && exec {shlex.quote(binary)}; "
 
 
 def merged(settings):
@@ -146,12 +152,12 @@ class TestMergeShapes(unittest.TestCase):
         old = {"type": "command", "command": "python3 /any/where/ctxwarn"}
         settings = merged({"hooks": {"UserPromptSubmit": [{"hooks": [old]}]}})
         commands = [h["command"] for e in settings["hooks"]["UserPromptSubmit"] for h in e["hooks"]]
-        self.assertEqual(commands, ["[ -f /h/ctxwarn ] || exit 0; exec /usr/bin/python3 -S /h/ctxwarn"])
+        self.assertEqual(commands, [f"[ -f /h/ctxwarn ] || exit 0; exec /usr/bin/python3 -S /h/ctxwarn"])
 
     def test_idle_compact_starts_without_s(self):
         settings = merged({})
         commands = [h["command"] for e in settings["hooks"]["Notification"] for h in e["hooks"]]
-        self.assertEqual(commands, ["[ -f /h/idle-compact ] || exit 0; exec /usr/bin/python3 /h/idle-compact"])
+        self.assertEqual(commands, [f"[ -f /h/idle-compact ] || exit 0; exec /usr/bin/python3 /h/idle-compact"])
 
     def test_context_guard_covers_bash_and_read_by_default(self):
         settings = merged({})
