@@ -361,23 +361,23 @@ Add to `~/.claude/settings.json`:
 }
 ```
 
-### Compiled context-guard-filter (fast path)
+### Compiled hooks (fast path)
 
-The Bash output filter runs on every Bash tool call, so interpreter startup (~30ms) is the dominant overhead. A behavior-identical Rust build removes it (~2ms).
+The hooks that run on every tool call pay Python start-up each time. Behavior-identical Rust builds remove most of it. The Rust workspace in `rust/` builds `context-guard-filter`, `context-guard`, `bash-budget` and `output-budget`.
 
-**`install.sh` builds and installs it automatically** whenever `cargo` is available (installed to `~/.claude/scripts/bin/context-guard-filter`). Without cargo it is skipped with a warning and the Python fallback stays active.
+**`install.sh` and `update.sh` build and install them** whenever `cargo` is available, into `~/.claude/scripts/bin/`. Each build is checked on a short sample before it is moved into place, and its checksum is recorded in `~/.claude/context-guard/rust-binaries.sha256`. Without cargo, the binaries are moved aside to `~/.claude/scripts/bin/.stale/` and the Python hooks run. Install Rust with `brew install rust` if you want the fast path.
 
-To install it manually, or rebuild after changing the filter:
+To build by hand:
 
 ```bash
-cd rust/context-guard-filter && cargo build --release
-mkdir -p ~/.claude/scripts/bin
-cp target/release/context-guard-filter ~/.claude/scripts/bin/
+cargo build --release --locked
 ```
 
-Install Rust with `brew install rust` if you want the fast path but don't have cargo. The binary is entirely optional — when it is absent, `context-guard` falls back to the Python script; delete the binary to return to the Python path.
+The hook command runs the binary when it exists and falls back to the Python hook otherwise. To run the Python hooks without removing any binary:
 
-`context-guard` uses the binary automatically when it exists at `~/.claude/scripts/bin/context-guard-filter`; delete it to return to the Python path.
+```bash
+export CTX_GUARD_COMPILED=off
+```
 
 ## Configuration Reference
 
