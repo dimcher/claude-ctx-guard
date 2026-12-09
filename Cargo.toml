@@ -6,6 +6,7 @@ members = [
     "rust/context-guard",
     "rust/bash-budget",
     "rust/output-budget",
+    "rust/ctxwarn",
 ]
 
 [workspace.package]
