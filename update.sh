@@ -110,86 +110,11 @@ rewire_settings() {
   fi
 }
 
-RUST_BINARIES=(context-guard-filter context-guard bash-budget output-budget ctxwarn)
-RUST_MANIFEST="$HOME/.claude/context-guard/rust-binaries.sha256"
-STALE_DIR="$BIN_DIR/.stale"
-
-file_sha() {
-  shasum -a 256 "$1" | cut -d' ' -f1
-}
-
-recorded_sha() {
-  [ -f "$RUST_MANIFEST" ] && awk -v name="$1" '$2 == name {print $1}' "$RUST_MANIFEST"
-}
-
-is_our_binary() {
-  local path="$BIN_DIR/$1" recorded
-  recorded=$(recorded_sha "$1" || true)
-  [ -f "$path" ] && [ -n "$recorded" ] && [ "$(file_sha "$path")" = "$recorded" ]
-}
-
-move_binary_aside() {
-  mkdir -p "$STALE_DIR"
-  mv "$BIN_DIR/$1" "$STALE_DIR/$1.$(date +%s)"
-}
-
-place_binary() {
-  local binary="$1"
-  if [ -e "$BIN_DIR/$binary" ] && ! is_our_binary "$binary"; then
-    move_binary_aside "$binary"
-    warn "$BIN_DIR/$binary was not installed by us; moved it to $STALE_DIR"
-  fi
-  cp "$CLONE_DIR/target/release/$binary" "$BIN_DIR/$binary"
-  chmod 755 "$BIN_DIR/$binary"
-}
-
-record_binaries() {
-  local binary
-  mkdir -p "$(dirname "$RUST_MANIFEST")"
-  : > "$RUST_MANIFEST"
-  for binary in "${RUST_BINARIES[@]}"; do
-    [ -f "$BIN_DIR/$binary" ] && echo "$(file_sha "$BIN_DIR/$binary")  $binary" >> "$RUST_MANIFEST"
-  done
-  return 0
-}
-
-install_rust_binaries() {
-  local binary
-  mkdir -p "$BIN_DIR"
-  for binary in "${RUST_BINARIES[@]}"; do
-    [ -f "$CLONE_DIR/target/release/$binary" ] || continue
-    place_binary "$binary"
-  done
-  record_binaries
-  ok "Compiled Rust hooks rebuilt and installed"
-}
-
-set_aside_stale_binaries() {
-  local binary moved=0
-  for binary in "${RUST_BINARIES[@]}"; do
-    [ -e "$BIN_DIR/$binary" ] || continue
-    if ! is_our_binary "$binary"; then
-      warn "$BIN_DIR/$binary is not on our checksum list; left as is, it may be older than the Python hooks"
-      continue
-    fi
-    move_binary_aside "$binary"
-    moved=$((moved + 1))
-  done
-  [ $moved -eq 0 ] && return 0
-  rm -f "$RUST_MANIFEST"
-  warn "Could not rebuild the Rust hooks; moved $moved old binaries to $STALE_DIR so the updated Python hooks run"
-}
-
-rust_build_works() {
-  command -v cargo >/dev/null 2>&1 && (cd "$CLONE_DIR" && cargo build --release --quiet)
-}
-
 refresh_rust_binaries() {
-  if rust_build_works; then
-    install_rust_binaries
-  else
-    set_aside_stale_binaries
-  fi
+  [ -f "$CLONE_DIR/scripts/rust-binaries.sh" ] || return 0
+  source "$CLONE_DIR/scripts/rust-binaries.sh"
+  rust_cargo_available || warn "cargo not found, so compiled hooks are not rebuilt; the Python hooks run"
+  rust_refresh_binaries
 }
 
 OLD_MLX_PLIST="$HOME/Library/LaunchAgents/com.claude.mlx-signal-collector.plist"

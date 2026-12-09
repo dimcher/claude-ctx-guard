@@ -68,5 +68,5 @@ jobs:
         run: |
           python3 -m pip install --quiet pyyaml
           python3 -c "import yaml; [yaml.safe_load(open(f)) for f in ('.github/workflows/auto-release.yml', '.github/workflows/test.yml')]"
-          bash -n scripts/next-version.sh
+          for f in scripts/next-version.sh scripts/rust-binaries.sh install.sh update.sh; do bash -n "$f"; done
           echo 'YAML and bash syntax OK'
