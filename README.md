@@ -365,7 +365,21 @@ Add to `~/.claude/settings.json`:
 
 The hooks that run on every tool call pay Python start-up each time. Behavior-identical Rust builds remove most of it. The Rust workspace in `rust/` builds `context-guard-filter`, `context-guard`, `bash-budget`, `output-budget` and `ctxwarn`.
 
-**`install.sh` and `update.sh` build and install them** whenever `cargo` is available, into `~/.claude/scripts/bin/`. Each build is checked on a short sample before it is moved into place, and its checksum is recorded in `~/.claude/context-guard/rust-binaries.sha256`. Without cargo, the binaries are moved aside to `~/.claude/scripts/bin/.stale/` and the Python hooks run. Install Rust with `brew install rust` if you want the fast path.
+**`install.sh` and `update.sh` install them** into `~/.claude/scripts/bin/`, from the first source that works:
+
+1. The prebuilt macOS binaries on a GitHub release built from the same Rust sources. The release asset is named after a hash of `rust/`, `Cargo.toml` and `Cargo.lock`, so a binary is only used for the sources it was built from. The archive is checked against its `SHA256SUMS`, and against the build provenance with `gh attestation verify` when `gh` is signed in.
+2. A local `cargo build --release --locked`.
+3. Neither: the Python hooks run. Binaries already installed from the same sources stay.
+
+Each binary is checked on a short sample before it is moved into place, and its checksum is recorded in `~/.claude/context-guard/rust-binaries.sha256`. Binaries that cannot be refreshed are moved aside to `~/.claude/scripts/bin/.stale/`, never deleted.
+
+To pick the source:
+
+```bash
+CTX_GUARD_BUILD=prebuilt ./update.sh   # release binaries only
+CTX_GUARD_BUILD=source ./update.sh     # cargo only, no download
+CTX_GUARD_BUILD=off ./update.sh        # no compiled hooks, Python only
+```
 
 To build by hand:
 

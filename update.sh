@@ -142,8 +142,9 @@ rewire_settings() {
 
 refresh_rust_binaries() {
   [ -f "$CLONE_DIR/scripts/rust-binaries.sh" ] || return 0
+  RUST_PYTHON=$(choose_python) || RUST_PYTHON=python3
   source "$CLONE_DIR/scripts/rust-binaries.sh"
-  rust_cargo_available || warn "cargo not found, so compiled hooks are not rebuilt; the Python hooks run"
+  rust_cargo_available || info "cargo not found, so only prebuilt hooks can be installed; otherwise the Python hooks run"
   rust_refresh_binaries
 }
 
