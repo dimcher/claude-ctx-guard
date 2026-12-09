@@ -32,8 +32,8 @@ pub fn read_tail_lines(path: &str) -> R<Vec<String>> {
 }
 
 pub fn parse_entry(line: &str) -> Option<Entry> {
-    match serde_json::from_str::<Value>(line) {
-        Ok(Value::Object(entry)) => Some(entry),
+    match ctx_guard_common::parse_lenient(line) {
+        Some(Value::Object(entry)) => Some(entry),
         _ => None,
     }
 }
