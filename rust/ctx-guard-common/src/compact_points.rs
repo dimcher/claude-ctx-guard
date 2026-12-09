@@ -56,7 +56,7 @@ fn parse_boundary(line: &str) -> Option<(Value, i64)> {
     if !line.contains("\"compact_boundary\"") {
         return None;
     }
-    let value: Value = serde_json::from_str(line).ok()?;
+    let value: Value = crate::fsutil::parse_lenient(line)?;
     let entry = value.as_object()?;
     let tokens = boundary_tokens(entry)?;
     Some((boundary_id(entry, tokens), tokens))

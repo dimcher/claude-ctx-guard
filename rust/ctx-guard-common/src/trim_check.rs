@@ -164,7 +164,7 @@ fn block_text(block: &Value) -> Option<String> {
 }
 
 fn line_texts(line: &str) -> Vec<String> {
-    let Ok(entry) = serde_json::from_str::<Value>(line) else {
+    let Some(entry) = crate::fsutil::parse_lenient(line) else {
         return Vec::new();
     };
     message_content(&entry)
@@ -281,6 +281,18 @@ mod tests {
     use crate::test_support::with_home;
     use std::fs;
     use std::path::Path;
+
+    #[test]
+    fn state_with_a_lone_surrogate_written_by_python_keeps_its_verdicts() {
+        with_home(|_| {
+            crate::test_support::write_state_file(
+                "trim-check.json",
+                r#"{"pending": [{"probe": "x\ud83dy", "spill": "s", "version": "2.1.400", "ts": 1}], "verdicts": {"2.1.399": "honored"}}"#,
+            );
+            let state = load_state();
+            assert_eq!(state["verdicts"]["2.1.399"], serde_json::json!("honored"));
+        })
+    }
 
     fn hidden_text() -> String {
         (0..300).map(|i| char::from(b'a' + (i * 7 % 26) as u8)).collect::<String>() + &"é".repeat(40)

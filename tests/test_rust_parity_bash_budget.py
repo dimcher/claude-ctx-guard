@@ -322,3 +322,22 @@ class TestBashBudgetParity(ParityCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def lone_surrogate_payload():
+    body = json.dumps(bash(stdout=long_text(middle="x\ud83dy\n" * 700)))
+    assert "\\ud83d" in body
+    return body
+
+
+@skip_without("bash-budget")
+class TestBashBudgetKnownDifferences(unittest.TestCase):
+    """Cases where the binary is meant to differ from Python, pinned so a change is noticed."""
+
+    def test_lone_surrogate_output_is_trimmed_by_rust_while_python_lets_it_through(self):
+        python, rust = run_pair("bash-budget", "bash-budget", lone_surrogate_payload())
+        self.assertEqual(python.returncode, 0)
+        self.assertIsNone(python.stdout)
+        self.assertEqual(rust.returncode, 0)
+        shown = rust.stdout["hookSpecificOutput"]["updatedToolOutput"]["stdout"]
+        self.assertIn("bash-budget: stdout was", shown)

@@ -4,6 +4,7 @@ pub mod compact_points;
 pub mod config;
 pub mod pyjson;
 mod fsutil;
+pub use fsutil::parse_lenient;
 pub mod trim_check;
 
 #[cfg(test)]
