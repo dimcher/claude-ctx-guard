@@ -4,6 +4,10 @@ All notable changes to claude-ctx-guard are documented here.
 
 ## [Unreleased]
 
+### Features
+- idle-compact shadow mode: `IDLE_COMPACT=shadow` runs the decision, the queue, the idle wait and the screen check as usual, but does not type `/compact`. The worker logs `would-send` and records an outcome with `compacted` false and decision `would-send`. `IDLE_COMPACT=off` works as before.
+- idle-compact checks that each sent `/compact` really happened. After `sent`, the worker watches the transcript for a compact boundary for up to `IDLE_COMPACT_CONFIRM_SECONDS` (default 180) and logs `compact-confirmed` or `compact-missed`. The worker outcome is now written after that check. Three misses in a row pause idle-compact for 24 hours: it logs `paused` once, then `paused-after-misses` on each idle prompt that would compact, and starts no worker. A confirmed compact resets the miss count, and so does the end of the pause. The Python hook and the Rust port behave the same.
+
 ### Removed
 - The "smart score" and MLX feature: the `mlx-signal-collector` hook, `SMART_COMPACT`, `install.sh --with-mlx` and `--smart-observe`, the score fields in logs and session outcomes, and the score parts of health-dashboard. It only watched and never changed a compact decision. `install.sh --uninstall` still removes an old collector, its launchd agent and `SMART_COMPACT` lines from earlier installs, and `update.sh` removes the old collector file. Running `install.sh` or `update.sh` again, or `brew upgrade`, also unloads and deletes the old launchd agent and collector, and deletes the stale `signals/mlx.json` and `signals/idle_compact.json`.
 - ctxwarn's cache-drop and slow-response warnings. They read a signal file that only the smart score wrote, so they could not fire. The growth, size and compaction warnings stay. `CTXWARN_SMART_THRESHOLD` is gone.

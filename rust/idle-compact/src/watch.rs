@@ -1,6 +1,6 @@
 //! Follows the transcript from a byte offset and tells real activity apart from idle bookkeeping lines.
 use crate::pyfmt::{io_text, round_to, str_of, strip, truthy, R};
-use crate::transcript::{decode_ignoring_errors, parse_entry, Entry};
+use crate::transcript::{decode_ignoring_errors, is_compact_marker, parse_entry, Entry};
 use ctx_guard_common::now_secs;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
@@ -123,6 +123,13 @@ impl IdleWatch {
             return Ok(self.stop(partial_line_activity()));
         }
         Ok(true)
+    }
+
+    /// True once a compact boundary line shows up past the tracked offset; moves the offset past what it read.
+    pub fn saw_compact_marker(&mut self) -> R<bool> {
+        let (lines, offset) = read_new_lines(&self.path, self.offset)?;
+        self.offset = offset;
+        Ok(lines.iter().filter_map(|line| parse_entry(line)).any(|entry| is_compact_marker(&entry)))
     }
 
     fn accept(&mut self, entry: Option<Entry>) -> bool {

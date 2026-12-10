@@ -3,7 +3,7 @@ use crate::log::log;
 use crate::outcome::{from_kwargs, outcomes_path, record_session_outcome, Outcome};
 use crate::pyfmt::{io_text, round_to, truthy, type_name, R};
 use crate::settings::{self, effective_ceiling};
-use crate::state::{claim_idle, fresh_entries, idle_entry, load_state, locked, save_state};
+use crate::state::{active_pause, claim_idle, fresh_entries, idle_entry, load_state, locked, save_state};
 use crate::transcript::{
     context_tokens, count_post_boundary_turns, latest_cache_ratio, session_base_tokens,
 };
@@ -269,8 +269,22 @@ fn queue_for_payload(payload: &Payload, path: &str, kwargs: &Map<String, Value>)
     queue_compact(path, &session_id, kwargs)
 }
 
+fn paused_after_misses(kwargs: &Map<String, Value>, tokens: i64) -> R<bool> {
+    let Some(until) = active_pause()? else {
+        return Ok(false);
+    };
+    log(json!({"result": "paused-after-misses", "until": until}));
+    let mut outcome = from_kwargs(kwargs, json!(tokens), json!(false), None);
+    outcome.would_compact = Some(false);
+    record_session_outcome(&outcome);
+    Ok(true)
+}
+
 fn handle_needed(payload: &Payload, path: Option<&str>, tokens: i64, kwargs: &Map<String, Value>) -> R<()> {
     log(json!({"result": "needs-compact", "tokens": tokens}));
+    if paused_after_misses(kwargs, tokens)? {
+        return Ok(());
+    }
     record_session_outcome(&from_kwargs(kwargs, json!(tokens), Value::Null, None));
     match path {
         Some(path) => queue_for_payload(payload, path, kwargs),

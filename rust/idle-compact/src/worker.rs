@@ -5,7 +5,7 @@ use crate::pyfmt::{io_text, py_float, py_int, repr_str, R};
 use crate::screen::attempt_compact;
 use crate::settings::log_cache_wait_candidate;
 use crate::tty::session_left_terminal;
-use crate::state::{finish_idle, load_state, locked, scaled_wait_seconds};
+use crate::state::{finish_idle, load_state, locked, register_miss, reset_misses, scaled_wait_seconds};
 use crate::transcript::context_tokens;
 use crate::watch::{file_size, IdleWatch};
 use ctx_guard_common::now_secs;
@@ -16,6 +16,7 @@ use std::thread;
 use std::time::Duration;
 
 const POLL_SECONDS: f64 = 10.0;
+const CONFIRM_SECONDS: f64 = 180.0;
 
 fn parse_outcome_kwargs(raw: &str) -> Option<Map<String, Value>> {
     match serde_json::from_str::<Value>(raw) {
@@ -98,11 +99,57 @@ fn attempt_if_still_there(job: &Job) -> R<(String, Value)> {
     attempt_compact(job.tty)
 }
 
-fn finish_attempt(job: &Job, watch: &IdleWatch) -> R<()> {
+/// IDLE_COMPACT_CONFIRM_SECONDS, else CONFIRM_SECONDS.
+fn confirm_seconds() -> f64 {
+    let parsed = std::env::var("IDLE_COMPACT_CONFIRM_SECONDS").ok().and_then(|raw| py_float(&raw));
+    parsed.filter(|seconds| seconds.is_finite() && *seconds >= 0.0).unwrap_or(CONFIRM_SECONDS)
+}
+
+fn wait_for_compact_marker(watch: &mut IdleWatch, seconds: f64) -> R<bool> {
+    let deadline = now_secs() + seconds;
+    while !watch.saw_compact_marker()? {
+        let remaining = deadline - now_secs();
+        if remaining <= 0.0 {
+            return Ok(false);
+        }
+        pause(remaining);
+    }
+    Ok(true)
+}
+
+fn record_confirmed(job: &Job) -> R<()> {
+    reset_misses()?;
+    log(json!({"result": "compact-confirmed", "tty": job.tty, "session_id": job.session_id}));
+    record_worker_outcome(job.path, job.kwargs, true, "sent");
+    Ok(())
+}
+
+fn record_missed(job: &Job) -> R<()> {
+    let (misses, until) = register_miss()?;
+    log(json!({"result": "compact-missed", "tty": job.tty, "session_id": job.session_id, "misses": misses}));
+    if let Some(until) = until {
+        log(json!({"result": "paused", "until": until}));
+    }
+    record_worker_outcome(job.path, job.kwargs, false, "compact-missed");
+    Ok(())
+}
+
+fn confirm_sent(job: &Job, watch: &mut IdleWatch) -> R<()> {
+    if wait_for_compact_marker(watch, confirm_seconds())? {
+        record_confirmed(job)
+    } else {
+        record_missed(job)
+    }
+}
+
+fn finish_attempt(job: &Job, watch: &mut IdleWatch) -> R<()> {
     let (result, details) = attempt_if_still_there(job)?;
     finish_idle(job.session_id, job.mtime)?;
     log(merged(result_fields(&result, job.tty, job.session_id, details), watch_details(watch)));
-    record_worker_outcome(job.path, job.kwargs, result == "sent", &result);
+    if result == "sent" {
+        return confirm_sent(job, watch);
+    }
+    record_worker_outcome(job.path, job.kwargs, false, &result);
     Ok(())
 }
 
@@ -112,7 +159,7 @@ fn compact_when_idle(job: &Job) -> R<()> {
         abandon_wait(job, &watch);
         return Ok(());
     }
-    finish_attempt(job, &watch)
+    finish_attempt(job, &mut watch)
 }
 
 fn parse_offset(raw: &str) -> R<u64> {

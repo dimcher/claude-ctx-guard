@@ -742,6 +742,198 @@ class TestIdleCompactScreenReasons(unittest.TestCase):
         self.assertEqual(result, "screen-changed")
 
 
+class IdleCompactWorkerCase(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        with patch.dict(os.environ, {"IDLE_COMPACT": "off"}):
+            cls.mod = load_hook("idle-compact")
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        for name, leaf in (("STATE_DIR", ""), ("STATE_PATH", "idle-compact.json"), ("LOG_PATH", "log.jsonl"),
+                           ("LOCK_PATH", "idle-compact.lock"), ("SESSION_OUTCOMES_PATH", "session-outcomes.jsonl")):
+            patcher = patch.object(self.mod, name, os.path.join(self.dir, leaf) if leaf else self.dir)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.path = os.path.join(self.dir, "t.jsonl")
+        self.write_lines([{"type": "ai-title"}])
+        self.kwargs = {"tokens": 90000, "session_id": "s1", "threshold": 60000, "ceiling": 120000,
+                       "threshold_source": "default", "cwd": "/w"}
+
+    def write_lines(self, entries):
+        with open(self.path, "w") as handle:
+            handle.writelines(json.dumps(entry) + "\n" for entry in entries)
+
+    def append_line(self, entry):
+        with open(self.path, "a") as handle:
+            handle.write(json.dumps(entry) + "\n")
+
+    def read_jsonl(self, name):
+        path = os.path.join(self.dir, name)
+        if not os.path.exists(path):
+            return []
+        with open(path) as handle:
+            return [json.loads(line) for line in handle if line.strip()]
+
+    def results(self):
+        return [row.get("result") for row in self.read_jsonl("log.jsonl")]
+
+    def last_outcome(self):
+        return self.read_jsonl("session-outcomes.jsonl")[-1]
+
+    def state(self):
+        with open(self.mod.STATE_PATH) as handle:
+            return json.load(handle)
+
+    def run_worker(self, iterm_answer="sent", append_on_send=None, mtime=1.0):
+        def fake_iterm(tty, action, expected=""):
+            if action == "read":
+                return "❯\n"
+            if append_on_send:
+                self.append_line(append_on_send)
+            return iterm_answer
+        with patch.object(self.mod, "run_iterm", side_effect=fake_iterm):
+            self.mod.compact_when_idle("s1", self.path, mtime, "/dev/ttys9", self.kwargs, 0, None)
+
+
+class TestIdleCompactShadow(IdleCompactWorkerCase):
+
+    def test_shadow_does_not_send_and_logs_would_send(self):
+        calls = []
+        def fake_iterm(tty, action, expected=""):
+            calls.append(action)
+            return "❯\n"
+        with patch.dict(os.environ, {"IDLE_COMPACT": "shadow"}), \
+                patch.object(self.mod, "run_iterm", side_effect=fake_iterm):
+            self.mod.compact_when_idle("s1", self.path, 1.0, "/dev/ttys9", self.kwargs, 0, None)
+        self.assertEqual(calls, ["read"])
+        self.assertEqual(self.results(), ["would-send"])
+        self.assertEqual((self.last_outcome()["compacted"], self.last_outcome()["decision"]), (False, "would-send"))
+
+    def test_shadow_log_line_has_the_fields_of_a_sent_line(self):
+        with patch.dict(os.environ, {"IDLE_COMPACT": "shadow"}), \
+                patch.object(self.mod, "run_iterm", return_value="❯\n"):
+            self.mod.compact_when_idle("s1", self.path, 1.0, "/dev/ttys9", self.kwargs, 0, None)
+        row = self.read_jsonl("log.jsonl")[-1]
+        self.assertEqual((row["tty"], row["session_id"]), ("/dev/ttys9", "s1"))
+
+    def test_shadow_still_refuses_an_unsafe_screen(self):
+        with patch.dict(os.environ, {"IDLE_COMPACT": "shadow"}), \
+                patch.object(self.mod, "run_iterm", return_value="Do you want to go\n❯\n"):
+            self.mod.compact_when_idle("s1", self.path, 1.0, "/dev/ttys9", self.kwargs, 0, None)
+        self.assertEqual(self.results(), ["screen-not-safe"])
+
+
+@patch.dict(os.environ, {"IDLE_COMPACT_CONFIRM_SECONDS": "0"})
+class TestIdleCompactConfirmation(IdleCompactWorkerCase):
+    BOUNDARY = {"type": "system", "subtype": "compact_boundary"}
+
+    def test_boundary_after_send_is_confirmed(self):
+        self.run_worker(append_on_send=self.BOUNDARY)
+        self.assertEqual(self.results(), ["sent", "compact-confirmed"])
+        self.assertEqual((self.last_outcome()["compacted"], self.last_outcome()["decision"]), (True, "sent"))
+
+    def test_no_boundary_is_a_miss(self):
+        self.run_worker()
+        self.assertEqual(self.results(), ["sent", "compact-missed"])
+        self.assertEqual((self.last_outcome()["compacted"], self.last_outcome()["decision"]), (False, "compact-missed"))
+        self.assertEqual(self.state()["_confirm"]["misses"], 1)
+
+    def test_only_one_outcome_is_recorded_per_send(self):
+        self.run_worker(append_on_send=self.BOUNDARY)
+        self.assertEqual(len(self.read_jsonl("session-outcomes.jsonl")), 1)
+
+    def test_a_confirmed_compact_resets_the_count(self):
+        self.mod.register_miss()
+        self.mod.register_miss()
+        self.run_worker(append_on_send=self.BOUNDARY)
+        self.assertNotIn("_confirm", self.state())
+
+    def test_screen_changed_is_not_confirmed_or_missed(self):
+        self.run_worker(iterm_answer="screen-changed")
+        self.assertEqual(self.results(), ["screen-changed"])
+        self.assertNotIn("_confirm", self.state())
+
+    def test_confirm_seconds_defaults_and_rejects_bad_values(self):
+        for raw in ("", "x", "-1", "nan", "inf"):
+            with patch.dict(os.environ, {"IDLE_COMPACT_CONFIRM_SECONDS": raw}):
+                self.assertEqual(self.mod.confirm_seconds(), 180)
+        with patch.dict(os.environ, {"IDLE_COMPACT_CONFIRM_SECONDS": "2.5"}):
+            self.assertEqual(self.mod.confirm_seconds(), 2.5)
+
+    def test_waits_and_polls_until_the_boundary_shows_up(self):
+        watch = self.mod.IdleWatch(self.path, os.path.getsize(self.path), time.time())
+        sleeps = []
+        def fake_sleep(seconds):
+            sleeps.append(seconds)
+            self.append_line(self.BOUNDARY)
+        with patch.object(self.mod.time, "sleep", side_effect=fake_sleep):
+            self.assertTrue(self.mod.wait_for_compact_marker(watch, 30))
+        self.assertEqual(len(sleeps), 1)
+        self.assertLessEqual(sleeps[0], self.mod.POLL_SECONDS)
+
+
+@patch.dict(os.environ, {"IDLE_COMPACT_CONFIRM_SECONDS": "0"})
+class TestIdleCompactPause(IdleCompactWorkerCase):
+
+    def test_three_misses_in_a_row_pause_for_a_day(self):
+        for _ in range(3):
+            self.run_worker()
+        entry = self.state()["_confirm"]
+        self.assertEqual(entry["misses"], 3)
+        self.assertAlmostEqual(entry["paused_until"] - time.time(), 24 * 3600, delta=60)
+        self.assertEqual(self.results().count("paused"), 1)
+
+    def test_two_misses_do_not_pause(self):
+        for _ in range(2):
+            self.run_worker()
+        self.assertNotIn("paused_until", self.state()["_confirm"])
+        self.assertNotIn("paused", self.results())
+
+    def test_a_run_during_the_pause_logs_and_does_not_queue(self):
+        for _ in range(3):
+            self.run_worker()
+        outcome_kwargs = dict(self.kwargs)
+        with patch.object(self.mod, "needs_compact", return_value=True), \
+                patch.object(self.mod, "queue_compact") as queue, \
+                patch.object(self.mod, "measure_regret"), \
+                patch.object(self.mod, "context_tokens", return_value=90000):
+            self.mod.run({"notification_type": "idle_prompt", "session_id": "s1", "cwd": "/w",
+                          "transcript_path": self.path})
+        queue.assert_not_called()
+        self.assertEqual(self.results()[-2:], ["needs-compact", "paused-after-misses"])
+        self.assertEqual((self.last_outcome()["compacted"], self.last_outcome()["would_compact"]), (False, False))
+        self.assertEqual(outcome_kwargs, self.kwargs)
+
+    def test_after_the_pause_the_count_resets_and_queueing_resumes(self):
+        for _ in range(3):
+            self.run_worker()
+        state = self.state()
+        state["_confirm"]["paused_until"] = time.time() - 1
+        self.mod.save_state(state)
+        with patch.object(self.mod, "needs_compact", return_value=True), \
+                patch.object(self.mod, "queue_compact") as queue, \
+                patch.object(self.mod, "measure_regret"), \
+                patch.object(self.mod, "context_tokens", return_value=90000):
+            self.mod.run({"notification_type": "idle_prompt", "session_id": "s1", "cwd": "/w",
+                          "transcript_path": self.path})
+        queue.assert_called_once()
+        self.assertNotIn("_confirm", self.state())
+
+    def test_the_miss_count_survives_the_daily_state_cleanup(self):
+        self.mod.save_state({"_confirm": {"misses": 2, "ts": 1.0}})
+        self.assertEqual(self.mod.register_miss()[0], 3)
+
+    def test_a_late_miss_during_a_pause_keeps_the_pause_and_logs_nothing_new(self):
+        for _ in range(3):
+            self.run_worker()
+        until = self.state()["_confirm"]["paused_until"]
+        self.run_worker()
+        self.assertEqual(self.state()["_confirm"]["paused_until"], until)
+        self.assertEqual(self.results().count("paused"), 1)
+
+
 class TestIdleCompactIdleWatch(unittest.TestCase):
 
     @classmethod
