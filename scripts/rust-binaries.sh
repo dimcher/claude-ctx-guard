@@ -5,12 +5,32 @@
 #
 # Each hook comes from the release asset built for the same sources (matched by content
 # key), else from cargo, else the Python hook runs. CTX_GUARD_BUILD=prebuilt|source|off
-# limits this to one source, or to none.
+# limits this to one source, or to none. Prebuilt hooks exist for macOS and for Linux on x86_64
+# and arm64; idle-compact drives iTerm2, so it is left out on Linux.
 
 RUST_HELPERS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+RUST_MACOS_ONLY=(idle-compact)
+
+rust_platform() {
+    case "$(uname -s) $(uname -m)" in
+        Darwin\ *) echo macos ;;
+        "Linux x86_64") echo linux-x86_64 ;;
+        "Linux aarch64"|"Linux arm64") echo linux-aarch64 ;;
+        *) echo "" ;;
+    esac
+}
+
+rust_runs_here() {
+    local binary="$1" only
+    [ "$(uname -s)" = Darwin ] && return 0
+    for only in "${RUST_MACOS_ONLY[@]}"; do
+        [ "$binary" != "$only" ] || return 1
+    done
+}
+
 RUST_BINARIES=()
 while read -r rust_listed; do
-    [ -z "$rust_listed" ] || RUST_BINARIES+=("$rust_listed")
+    [ -z "$rust_listed" ] || ! rust_runs_here "$rust_listed" || RUST_BINARIES+=("$rust_listed")
 done < "$RUST_HELPERS_DIR/rust-binaries.list"
 unset rust_listed
 RUST_STATE_DIR="${RUST_STATE_DIR:-$HOME/.claude/context-guard}"
@@ -22,8 +42,16 @@ RUST_RELEASES_API="https://api.github.com/repos/$RUST_REPO/releases?per_page=20"
 RUST_SIGNER_WORKFLOW="$RUST_REPO/.github/workflows/auto-release.yml"
 RUST_PYTHON="${RUST_PYTHON:-python3}"
 
+rust_sha_tool() {
+    if command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$@"
+    else
+        sha256sum "$@"
+    fi
+}
+
 rust_file_sha() {
-    shasum -a 256 "$1" | cut -d' ' -f1
+    rust_sha_tool "$1" | cut -d' ' -f1
 }
 
 rust_recorded_sha() {
@@ -84,12 +112,25 @@ rust_idle_compact_skipped() {
     grep -q '"result": "skipped"' "$state/log.jsonl" 2>/dev/null && [ ! -e "$state/idle-compact.json" ]
 }
 
+rust_time_limit_prefix() {
+    local perl_bin timeout_bin
+    if perl_bin=$(command -v perl); then
+        printf '%s\n' "$perl_bin" -e 'alarm 10; exec @ARGV or exit 127'
+    elif timeout_bin=$(command -v timeout); then
+        printf '%s\n' "$timeout_bin" 10
+    fi
+}
+
 # The check runs with an empty environment so the user's own switches (IDLE_COMPACT=off and the like)
-# cannot make a good binary look broken.
+# cannot make a good binary look broken. The time limiter is looked up on the caller's PATH and run by
+# its full path, because the clean PATH may not hold it (NixOS, slim containers). With neither perl nor
+# timeout the binary runs without a limit: its input is closed, so it ends on its own, and failing here
+# would throw away every good binary on such a system.
 rust_run_clean() {
-    local home="$1"
+    local home="$1" limit=()
     shift
-    env -i HOME="$home" PATH="/usr/bin:/bin" perl -e 'alarm 10; exec @ARGV or exit 127' "$@"
+    while IFS= read -r part; do limit+=("$part"); done < <(rust_time_limit_prefix)
+    env -i HOME="$home" PATH="/usr/bin:/bin" ${limit[@]+"${limit[@]}"} "$@"
 }
 
 rust_smoke_test() {
@@ -156,11 +197,11 @@ rust_content_key() {
 }
 
 rust_asset_name() {
-    echo "ctx-guard-bin-$1-macos.tar.gz"
+    echo "ctx-guard-bin-$1-${2:-$(rust_platform)}.tar.gz"
 }
 
 rust_prebuilt_supported() {
-    [ "$(uname -s)" = Darwin ]
+    [ -n "$(rust_platform)" ]
 }
 
 rust_download() {
