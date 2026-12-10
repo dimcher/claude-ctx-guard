@@ -7,14 +7,19 @@
 # key), else from cargo, else the Python hook runs. CTX_GUARD_BUILD=prebuilt|source|off
 # limits this to one source, or to none.
 
-RUST_BINARIES=(context-guard-filter context-guard bash-budget output-budget ctxwarn)
+RUST_HELPERS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+RUST_BINARIES=()
+while read -r rust_listed; do
+    [ -z "$rust_listed" ] || RUST_BINARIES+=("$rust_listed")
+done < "$RUST_HELPERS_DIR/rust-binaries.list"
+unset rust_listed
 RUST_STATE_DIR="${RUST_STATE_DIR:-$HOME/.claude/context-guard}"
 RUST_MANIFEST="$RUST_STATE_DIR/rust-binaries.sha256"
 RUST_KEY_FILE="$RUST_STATE_DIR/rust-binaries.key"
 RUST_STALE_DIR="$BIN_DIR/.stale"
-RUST_HELPERS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RUST_REPO="dimcher/claude-ctx-guard"
 RUST_RELEASES_API="https://api.github.com/repos/$RUST_REPO/releases?per_page=20"
+RUST_SIGNER_WORKFLOW="$RUST_REPO/.github/workflows/auto-release.yml"
 RUST_PYTHON="${RUST_PYTHON:-python3}"
 
 rust_file_sha() {
@@ -66,7 +71,7 @@ rust_cargo_available() {
 }
 
 rust_build_binary() {
-    (cd "$CLONE_DIR" && cargo build --release --locked --quiet -p "$1")
+    (cd "$CLONE_DIR" && CARGO_TARGET_DIR="$CLONE_DIR/target" cargo build --release --locked --quiet -p "$1")
 }
 
 rust_clear_quarantine() {
@@ -74,13 +79,17 @@ rust_clear_quarantine() {
     return 0
 }
 
-rust_run_limited() {
-    perl -e 'alarm 10; exec @ARGV or exit 127' "$@"
-}
-
 rust_idle_compact_skipped() {
     local state="$1/.claude/context-guard"
     grep -q '"result": "skipped"' "$state/log.jsonl" 2>/dev/null && [ ! -e "$state/idle-compact.json" ]
+}
+
+# The check runs with an empty environment so the user's own switches (IDLE_COMPACT=off and the like)
+# cannot make a good binary look broken.
+rust_run_clean() {
+    local home="$1"
+    shift
+    env -i HOME="$home" PATH="/usr/bin:/bin" perl -e 'alarm 10; exec @ARGV or exit 127' "$@"
 }
 
 rust_smoke_test() {
@@ -88,12 +97,12 @@ rust_smoke_test() {
     scratch=$(mktemp -d)
     case "$binary" in
         context-guard-filter)
-            printf 'ok\n' | HOME="$scratch" rust_run_limited "$path" "$scratch/spill" "$scratch/done" >/dev/null 2>&1 || status=$? ;;
+            printf 'ok\n' | rust_run_clean "$scratch" "$path" "$scratch/spill" "$scratch/done" >/dev/null 2>&1 || status=$? ;;
         idle-compact)
-            printf '{"notification_type":"idle_prompt"}' | HOME="$scratch" rust_run_limited "$path" >/dev/null 2>&1 || status=$?
+            printf '{"notification_type":"idle_prompt"}' | rust_run_clean "$scratch" "$path" >/dev/null 2>&1 || status=$?
             [ $status -ne 0 ] || rust_idle_compact_skipped "$scratch" || status=1 ;;
         *)
-            printf '{}' | HOME="$scratch" rust_run_limited "$path" >/dev/null 2>&1 || status=$? ;;
+            printf '{}' | rust_run_clean "$scratch" "$path" >/dev/null 2>&1 || status=$? ;;
     esac
     rm -r "$scratch"
     return $status
@@ -174,7 +183,8 @@ rust_provenance_ok() {
         info "gh is not signed in, so the build provenance check was skipped"
         return 0
     fi
-    gh attestation verify "$1" --repo "$RUST_REPO" >/dev/null 2>&1 \
+    gh attestation verify "$1" --repo "$RUST_REPO" --signer-workflow "$RUST_SIGNER_WORKFLOW" \
+        --source-ref refs/heads/main --deny-self-hosted-runners >/dev/null 2>&1 \
         || { warn "The prebuilt hooks failed the build provenance check"; return 1; }
 }
 
@@ -281,5 +291,5 @@ rust_remove_ours() {
             warn "$BIN_DIR/$name does not match what we installed; left as is"
         fi
     done < "$RUST_MANIFEST"
-    rm -f "$RUST_MANIFEST"
+    rm -f "$RUST_MANIFEST" "$RUST_KEY_FILE"
 }

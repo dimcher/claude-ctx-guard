@@ -7,7 +7,7 @@ use crate::state::{claim_idle, fresh_entries, idle_entry, load_state, locked, sa
 use crate::transcript::{
     context_tokens, count_post_boundary_turns, latest_cache_ratio, session_base_tokens,
 };
-use crate::tty::find_tty;
+use crate::tty::find_terminal;
 use crate::worker::{record_worker_outcome, spawn_worker};
 use ctx_guard_common::config::Source;
 use ctx_guard_common::{home, now_secs, parse_lenient, state_dir};
@@ -231,7 +231,7 @@ fn transcript_mtime(path: &str) -> R<f64> {
 fn queue_compact(path: &str, session_id: &str, kwargs: &Map<String, Value>) -> R<()> {
     let mtime = transcript_mtime(path)?;
     let offset = crate::watch::file_size(path)?;
-    let Some(tty) = find_tty()? else {
+    let Some((tty, owner)) = find_terminal()? else {
         log(json!({"result": "no-tty"}));
         record_worker_outcome(path, Some(kwargs), false, "no-tty");
         return Ok(());
@@ -240,7 +240,7 @@ fn queue_compact(path: &str, session_id: &str, kwargs: &Map<String, Value>) -> R
         log(json!({"result": "already-handled"}));
         return Ok(());
     }
-    spawn_worker(session_id, path, mtime, &tty, kwargs, offset)?;
+    spawn_worker(session_id, path, mtime, &tty, kwargs, offset, owner)?;
     log(json!({"result": "queued", "tty": tty}));
     Ok(())
 }

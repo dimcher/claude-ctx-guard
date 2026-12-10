@@ -1,6 +1,7 @@
 //! The per-session idle claims in `idle-compact.json`, guarded by `idle-compact.lock`.
 use crate::pyfmt::{io_text, truthy, R};
 use crate::settings::{claim_wait_seconds, longest_wait_seconds, session_wait_seconds, MAX_WAIT_MULTIPLIER};
+use ctx_guard_common::pyjson::py_dumps;
 use ctx_guard_common::{now_secs, parse_lenient, state_dir};
 use serde_json::{json, Map, Value};
 use std::fs::{self, OpenOptions};
@@ -55,7 +56,7 @@ pub fn load_state() -> State {
 pub fn save_state(state: &State) -> R<()> {
     let path = state_path();
     let temp = PathBuf::from(format!("{}.tmp", path_text(&path)));
-    fs::write(&temp, Value::Object(state.clone()).to_string()).map_err(|error| io_text(&error, &path_text(&temp)))?;
+    fs::write(&temp, py_dumps(&Value::Object(state.clone()))).map_err(|error| io_text(&error, &path_text(&temp)))?;
     fs::rename(&temp, &path).map_err(|error| io_text(&error, &path_text(&temp)))
 }
 

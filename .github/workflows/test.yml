@@ -27,6 +27,16 @@ jobs:
       - name: Run Python vs Rust parity tests
         run: python3 -m unittest discover -s tests -p 'test_rust_parity_*.py' -v
 
+      - name: Pack the prebuilt hooks the way a release does, without publishing
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release --locked --target "$target"
+          done
+          scripts/package-prebuilt.sh "$(scripts/rust-key.sh .)" dist
+
   test:
     name: Python ${{ matrix.python-version }} on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}

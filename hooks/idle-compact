@@ -487,14 +487,23 @@ def process_info(pid):
     return int(out[0]), out[1]
 
 
-def find_tty():
+def find_terminal():
+    """Returns the session's tty and the pid that owns it: the nearest ancestor with a real tty, Claude Code itself."""
     pid = os.getppid()
     while pid and pid > 1:
         parent, tty = process_info(pid)
         if tty and tty not in ("??", "-"):
-            return "/dev/" + tty
+            return "/dev/" + tty, pid
         pid = parent
-    return None
+    return None, None
+
+
+def session_left_terminal(tty, owner):
+    """True when the process that owned the tty at queue time is gone or moved, so a new session or a shell may sit there."""
+    if owner is None:
+        return False
+    _, owner_tty = process_info(owner)
+    return not owner_tty or "/dev/" + owner_tty != tty
 
 
 ITERM_SCRIPT = '''
@@ -720,14 +729,20 @@ def attempt_compact(tty):
     return "screen-not-safe", details
 
 
-def compact_when_idle(session_id, path, mtime, tty, outcome_kwargs=None, offset=None):
+def attempt_if_still_there(tty, owner):
+    if session_left_terminal(tty, owner):
+        return "session-gone", {"owner_pid": owner}
+    return attempt_compact(tty)
+
+
+def compact_when_idle(session_id, path, mtime, tty, outcome_kwargs=None, offset=None, owner=None):
     watch = IdleWatch(path, start_offset(path, offset), mtime)
     if not wait_for_idle(watch, mtime):
         log({"result": "activity-during-wait", "tty": tty, **safe_watch_details(watch)})
         _record_worker_outcome(path, outcome_kwargs, compacted=False,
                                decision="activity-during-wait")
         return
-    result, details = attempt_compact(tty)
+    result, details = attempt_if_still_there(tty, owner)
     finish_idle(session_id, mtime)
     log({"result": result, "tty": tty, "session_id": session_id, **details, **safe_watch_details(watch)})
     # Authoritative label: compacted only when the /compact write was accepted.
@@ -761,15 +776,17 @@ def _record_worker_outcome(path, outcome_kwargs, compacted, decision):
                            session_id=outcome_kwargs.get("session_id"))
 
 
-def worker_command(session_id, path, mtime, tty, outcome_kwargs=None, offset=None):
+def worker_command(session_id, path, mtime, tty, outcome_kwargs=None, offset=None, owner=None):
     kwargs_json = json.dumps(outcome_kwargs or {})
     command = [sys.executable, os.path.abspath(__file__), "--worker", session_id, path, repr(mtime), tty, kwargs_json]
-    return command + ([str(offset)] if offset is not None else [])
+    if offset is None:
+        return command
+    return command + [str(offset)] + ([str(owner)] if owner is not None else [])
 
 
-def spawn_worker(session_id, path, mtime, tty, outcome_kwargs=None, offset=None):
+def spawn_worker(session_id, path, mtime, tty, outcome_kwargs=None, offset=None, owner=None):
     subprocess.Popen(
-        worker_command(session_id, path, mtime, tty, outcome_kwargs, offset),
+        worker_command(session_id, path, mtime, tty, outcome_kwargs, offset, owner),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -782,14 +799,14 @@ def queue_compact(payload, outcome_kwargs=None):
     path = payload["transcript_path"]
     mtime = transcript_mtime(path)
     offset = os.path.getsize(path)
-    tty = find_tty()
+    tty, owner = find_terminal()
     if not tty:
         log({"result": "no-tty"})
         _record_worker_outcome(path, outcome_kwargs, compacted=False, decision="no-tty")
     elif not claim_idle(session_id, mtime, path):
         log({"result": "already-handled"})
     else:
-        spawn_worker(session_id, path, mtime, tty, outcome_kwargs, offset)
+        spawn_worker(session_id, path, mtime, tty, outcome_kwargs, offset, owner)
         log({"result": "queued", "tty": tty})
 
 
@@ -977,7 +994,8 @@ def run_worker(args):
     session_id, path, mtime, tty = args[:4]
     outcome_kwargs = parse_outcome_kwargs(args[4]) if len(args) > 4 else None
     offset = int(args[5]) if len(args) > 5 else None
-    compact_when_idle(session_id, path, float(mtime), tty, outcome_kwargs, offset)
+    owner = int(args[6]) if len(args) > 6 else None
+    compact_when_idle(session_id, path, float(mtime), tty, outcome_kwargs, offset, owner)
 
 
 def main():
@@ -985,7 +1003,7 @@ def main():
         return
     try:
         if sys.argv[1:2] == ["--worker"]:
-            run_worker(sys.argv[2:8])
+            run_worker(sys.argv[2:9])
         else:
             run(json.load(sys.stdin))
     except Exception as error:

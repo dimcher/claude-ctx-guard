@@ -21,8 +21,7 @@ LOGGERS = 'info() { echo "INFO $*"; }\nok() { echo "OK $*"; }\nwarn() { echo "WA
 
 
 def listed_binaries():
-    match = re.search(r"^RUST_BINARIES=\(([^)]*)\)", HELPERS.read_text(), re.M)
-    return tuple(match.group(1).split())
+    return tuple((ROOT / "scripts/rust-binaries.list").read_text().split())
 
 
 BINARIES = listed_binaries()
@@ -201,8 +200,10 @@ class BinaryInstallCase(BinaryInstallHarness):
 
     def test_uninstall_removes_ours_and_keeps_a_changed_file(self):
         self.refresh()
+        (self.state_dir / "rust-binaries.key").write_text("0123456789abcdef\n")
         (self.bin_dir / "bash-budget").write_text("edited by the user\n")
         out = self.uninstall()
+        self.assertFalse((self.state_dir / "rust-binaries.key").exists())
         self.assertIn("left as is", out)
         self.assertEqual(self.installed(), ["bash-budget"])
         self.assertEqual(self.manifest_names(), [])
@@ -233,6 +234,7 @@ class BinaryInstallCase(BinaryInstallHarness):
 SKIPPING_IDLE_COMPACT = ('#!/bin/sh\ncat >/dev/null\nmkdir -p "$HOME/.claude/context-guard"\n'
                          'echo \'{"ts": 1, "hook": "idle-compact", "result": "skipped", "tokens": 0}\' '
                          '>> "$HOME/.claude/context-guard/log.jsonl"\n')
+SKIPPING_IDLE_COMPACT_UNLESS_OFF = SKIPPING_IDLE_COMPACT.replace("cat >/dev/null\n", 'cat >/dev/null\n[ "$IDLE_COMPACT" = off ] && exit 0\n')
 CLAIMING_IDLE_COMPACT = SKIPPING_IDLE_COMPACT + 'echo {} > "$HOME/.claude/context-guard/idle-compact.json"\n'
 
 
@@ -245,12 +247,15 @@ class TestIdleCompactSmoke(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.root, ignore_errors=True)
 
-    def passes(self, body):
+    def passes(self, body, env=None):
         candidate = self.root / "idle-compact"
         candidate.write_text(body)
         candidate.chmod(0o755)
         script = f'source "{HELPERS}"\nrust_smoke_test idle-compact "{candidate}"\n'
-        return subprocess.run(["bash", "-c", script], capture_output=True).returncode == 0
+        return subprocess.run(["bash", "-c", script], capture_output=True, env={**os.environ, **(env or {})}).returncode == 0
+
+    def test_the_users_idle_compact_switch_does_not_fail_a_good_binary(self):
+        self.assertTrue(self.passes(SKIPPING_IDLE_COMPACT_UNLESS_OFF, {"IDLE_COMPACT": "off"}))
 
     def test_a_binary_that_logs_a_skip_passes(self):
         self.assertTrue(self.passes(SKIPPING_IDLE_COMPACT))
@@ -466,6 +471,56 @@ class TestContentKey(unittest.TestCase):
         subprocess.run(git + ["commit", "-qam", "code"], check=True)
         self.assertNotEqual(key(), first)
         self.assertRegex(first, r"^[0-9a-f]{16}$")
+
+    def test_the_key_changes_with_the_binary_list_and_the_packaging_script(self):
+        repo = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, repo, ignore_errors=True)
+        git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run(git[:3] + ["init", "-q"], check=True)
+        (repo / "scripts").mkdir()
+        (repo / "Cargo.lock").write_text("x\n")
+        (repo / "scripts/rust-binaries.list").write_text("ctxwarn\n")
+        (repo / "scripts/package-prebuilt.sh").write_text("# v1\n")
+        subprocess.run(git + ["add", "-A"], check=True)
+        subprocess.run(git + ["commit", "-qm", "one"], check=True)
+        keys = [self.key_of(repo)]
+        for path, text in (("scripts/rust-binaries.list", "ctxwarn\nidle-compact\n"), ("scripts/package-prebuilt.sh", "# v2\n")):
+            (repo / path).write_text(text)
+            subprocess.run(git + ["commit", "-qam", path], check=True)
+            keys.append(self.key_of(repo))
+        self.assertEqual(len(set(keys)), 3)
+
+    def key_of(self, repo):
+        return subprocess.run([str(ROOT / "scripts/rust-key.sh"), str(repo)], capture_output=True,
+                              text=True, check=True).stdout.strip()
+
+
+class TestUpdateNoticesCompiledHooks(unittest.TestCase):
+    """update.sh must refresh the compiled hooks when only their sources changed."""
+
+    def sources_changed(self, recorded):
+        home = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, home, ignore_errors=True)
+        if recorded is not None:
+            (home / ".claude/context-guard").mkdir(parents=True)
+            (home / ".claude/context-guard/rust-binaries.key").write_text(recorded + "\n")
+        text = (ROOT / "update.sh").read_text()
+        function = re.search(r"^rust_sources_changed\(\) \{.*?^\}", text, re.M | re.S).group(0)
+        script = f'RUST_KEY_FILE="$HOME/.claude/context-guard/rust-binaries.key"\nCLONE_DIR="{ROOT}"\n{function}\nrust_sources_changed'
+        return subprocess.run(["bash", "-c", script], env={**os.environ, "HOME": str(home)}).returncode == 0
+
+    def current_key(self):
+        return subprocess.run([str(ROOT / "scripts/rust-key.sh"), str(ROOT)], capture_output=True,
+                              text=True, check=True).stdout.strip()
+
+    def test_a_new_install_counts_as_changed(self):
+        self.assertTrue(self.sources_changed(None))
+
+    def test_an_older_key_counts_as_changed(self):
+        self.assertTrue(self.sources_changed("0000000000000000"))
+
+    def test_the_same_key_is_up_to_date(self):
+        self.assertFalse(self.sources_changed(self.current_key()))
 
 
 if __name__ == "__main__":

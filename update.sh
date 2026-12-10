@@ -91,6 +91,20 @@ for script in shrink claude-roomy; do
   sync_file "$CLONE_DIR/bin/$script" "$BIN_DIR/$script" 755 "$script"
 done
 
+RUST_KEY_FILE="$HOME/.claude/context-guard/rust-binaries.key"
+
+rust_sources_changed() {
+  local key
+  [ -x "$CLONE_DIR/scripts/rust-key.sh" ] || return 1
+  key=$("$CLONE_DIR/scripts/rust-key.sh" "$CLONE_DIR" 2>/dev/null) || return 1
+  [ "$(cat "$RUST_KEY_FILE" 2>/dev/null || true)" != "$key" ]
+}
+
+if rust_sources_changed; then
+  warn "compiled hooks: outdated"
+  OUTDATED=$((OUTDATED + 1))
+fi
+
 PYTHON_CANDIDATES=(python3.14 python3.13 python3.12 python3.11 python3.10 python3)
 
 real_interpreter() {

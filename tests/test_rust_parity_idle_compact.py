@@ -21,7 +21,11 @@ from rust_parity import HOOKS_DIR, STATE_REL, ParityCase, binary_path, run_pair,
 
 FIXED_MTIME = 1_700_000_000
 FAKE_BIN = Path(tempfile.mkdtemp(prefix="idle-compact-fakebin-"))
-FAKE_PS = '#!/bin/sh\necho "1 ${FAKE_TTY:-??}"\n'
+FAKE_PS = r"""#!/bin/sh
+[ -n "$FAKE_PS_LOG" ] && echo "$4" >> "$FAKE_PS_LOG"
+[ "$4" = "${FAKE_PS_GONE_PID:-none}" ] && exit 0
+echo "1 ${FAKE_TTY:-??}"
+"""
 FAKE_OSASCRIPT = r"""#!/bin/sh
 if [ -n "$FAKE_OSA_LOG" ]; then
   echo "$4 pid=$PPID pgid=$(/bin/ps -o pgid= -p $PPID | tr -d ' ')" >> "$FAKE_OSA_LOG"
@@ -96,12 +100,14 @@ def scrub_timing(side):
                     row["seconds_after_idle"] = "<SECONDS>"
 
 
-def worker_args(session="s1", mtime="1.0", tty="/dev/ttys099", kwargs=WORKER_KWARGS, offset="0"):
+def worker_args(session="s1", mtime="1.0", tty="/dev/ttys099", kwargs=WORKER_KWARGS, offset="0", owner=None):
     args = ["--worker", session, "<PATH>", mtime, tty]
     if kwargs is not None:
         args.append(kwargs if isinstance(kwargs, str) else json.dumps(kwargs))
     if offset is not None:
         args.append(offset)
+    if owner is not None:
+        args.append(owner)
     return args
 
 
@@ -131,6 +137,7 @@ class IdleCompactParity(ParityCase):
         scrub_timing(python)
         scrub_timing(rust)
         self.assert_parity(python, rust)
+        self.assertEqual(raw_state_shape(rust.home), raw_state_shape(python.home))
         return python
 
     def run_worker_pair(self, setup, args, env):
@@ -395,6 +402,26 @@ class TestWorker(IdleCompactParity):
         python = self.check_worker([{"type": "ai-title"}], env={"FAKE_SCREEN": "2 shells\n❯"})
         self.assertEqual(python.state["log.jsonl"][-1]["busy_match"], "2 shells")
 
+    def test_owner_still_on_the_tty_lets_the_compact_through(self):
+        python = self.check_worker([{"type": "ai-title"}], owner="4242", env={"FAKE_TTY": "ttys099"})
+        self.assertEqual(self.results(python), ["sent"])
+
+    def test_owner_gone_means_no_compact_is_typed(self):
+        python = self.check_worker([{"type": "ai-title"}], owner="4242",
+                                   env={"FAKE_TTY": "ttys099", "FAKE_PS_GONE_PID": "4242"})
+        self.assertEqual(self.results(python), ["session-gone"])
+        self.assertEqual(python.state["log.jsonl"][-1]["owner_pid"], 4242)
+        self.assertEqual(python.state["idle-compact.json"]["s1"]["status"], "done")
+        self.assertFalse(python.state["session-outcomes.jsonl"][-1]["compacted"])
+
+    def test_owner_on_another_tty_means_no_compact_is_typed(self):
+        python = self.check_worker([{"type": "ai-title"}], owner="4242", env={"FAKE_TTY": "ttys100"})
+        self.assertEqual(self.results(python), ["session-gone"])
+
+    def test_bad_owner_pid_is_an_error_on_both_sides(self):
+        python = self.check_worker([{"type": "ai-title"}], owner="x")
+        self.assertEqual(self.results(python), ["error"])
+
     def test_long_prompt_line_is_cut_in_the_log(self):
         self.check_worker([{"type": "ai-title"}], env={"FAKE_SCREEN": "❯ " + "é" * 120})
 
@@ -450,6 +477,11 @@ class TestWorker(IdleCompactParity):
         self.assertNotIn("cache-wait-candidate", self.results(python))
 
 
+def raw_state_shape(home):
+    path = home / STATE_REL / "idle-compact.json"
+    return re.sub(r"-?[0-9][0-9.e+-]*", "N", path.read_text()) if path.exists() else None
+
+
 def raw_log_shape(home):
     text = (home / STATE_REL / "log.jsonl").read_text()
     return [re.sub(r'^\{"ts": [0-9.]+, ', '{"ts": <TS>, ', line) for line in text.splitlines()]
@@ -477,12 +509,14 @@ class TestDetachedWorker(ParityCase):
         home = Path(tempfile.mkdtemp())
         write_transcript(home, self.ENTRIES)
         osa_log = home / "osascript.log"
-        full_env = {**BASE_ENV, "FAKE_TTY": "ttys099", "FAKE_OSA_LOG": str(osa_log), **env}
+        ps_log = home / "ps.log"
+        full_env = {**BASE_ENV, "FAKE_TTY": "ttys099", "FAKE_OSA_LOG": str(osa_log), "FAKE_PS_LOG": str(ps_log), **env}
         run_side(command, home, idle_payload(home), full_env, ())
         wait_for_worker(home)
         side = run_side(["true"], home, None, {}, ())
         scrub_timing(side)
         calls = osa_log.read_text().splitlines() if osa_log.exists() else []
+        self.last_owner_checked = ps_log.read_text().split()[-1]
         return side, calls
 
     def run_both(self, env=None):
@@ -506,6 +540,12 @@ class TestDetachedWorker(ParityCase):
         for calls in (py_calls, rs_calls):
             self.assertEqual([c.split()[0] for c in calls], ["read", "send"])
             self.assert_detached(calls)
+
+    def test_worker_checks_the_process_that_ran_the_hook(self):
+        self.run_live([str(binary_path("idle-compact"))], {})
+        self.assertEqual(self.last_owner_checked, str(os.getpid()))
+        self.run_live([sys.executable, str(HOOKS_DIR / "idle-compact")], {})
+        self.assertEqual(self.last_owner_checked, str(os.getpid()))
 
     def test_screen_that_changed_before_send_is_not_compacted(self):
         (python, _), (rust, rs_calls) = self.run_both({"FAKE_SCREEN_AT_SEND": "❯ half typed"})

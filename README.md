@@ -367,7 +367,7 @@ The hooks that run on every tool call pay Python start-up each time. Behavior-id
 
 **`install.sh` and `update.sh` install them** into `~/.claude/scripts/bin/`, from the first source that works:
 
-1. The prebuilt macOS binaries on a GitHub release built from the same Rust sources. The release asset is named after a hash of `rust/`, `Cargo.toml` and `Cargo.lock`, so a binary is only used for the sources it was built from. The archive is checked against its `SHA256SUMS`, and against the build provenance with `gh attestation verify` when `gh` is signed in.
+1. The prebuilt macOS binaries on a GitHub release built from the same Rust sources. The release asset is named after a hash of `rust/`, `Cargo.toml`, `Cargo.lock`, the list of binaries and the packaging script, so a binary is only used for the sources it was built from. The archive is checked against its `SHA256SUMS`. When `gh` is signed in, it is also checked with `gh attestation verify`, which must show it was built by this repo's release workflow from `main`. Without `gh`, the checksums are the only check, and they come from the same release.
 2. A local `cargo build --release --locked`.
 3. Neither: the Python hooks run. Binaries already installed from the same sources stay.
 

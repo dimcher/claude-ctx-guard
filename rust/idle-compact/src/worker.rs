@@ -4,6 +4,7 @@ use crate::outcome::{from_kwargs, record_session_outcome, Outcome};
 use crate::pyfmt::{io_text, py_float, py_int, repr_str, R};
 use crate::screen::attempt_compact;
 use crate::settings::log_cache_wait_candidate;
+use crate::tty::session_left_terminal;
 use crate::state::{finish_idle, load_state, locked, scaled_wait_seconds};
 use crate::transcript::context_tokens;
 use crate::watch::{file_size, IdleWatch};
@@ -81,6 +82,7 @@ struct Job<'a> {
     tty: &'a str,
     kwargs: Option<&'a Map<String, Value>>,
     offset: Option<u64>,
+    owner: Option<i64>,
 }
 
 fn abandon_wait(job: &Job, watch: &IdleWatch) {
@@ -89,8 +91,15 @@ fn abandon_wait(job: &Job, watch: &IdleWatch) {
     record_worker_outcome(job.path, job.kwargs, false, "activity-during-wait");
 }
 
+fn attempt_if_still_there(job: &Job) -> R<(String, Value)> {
+    if session_left_terminal(job.tty, job.owner)? {
+        return Ok(("session-gone".to_string(), json!({"owner_pid": job.owner})));
+    }
+    attempt_compact(job.tty)
+}
+
 fn finish_attempt(job: &Job, watch: &IdleWatch) -> R<()> {
-    let (result, details) = attempt_compact(job.tty)?;
+    let (result, details) = attempt_if_still_there(job)?;
     finish_idle(job.session_id, job.mtime)?;
     log(merged(result_fields(&result, job.tty, job.session_id, details), watch_details(watch)));
     record_worker_outcome(job.path, job.kwargs, result == "sent", &result);
@@ -111,6 +120,10 @@ fn parse_offset(raw: &str) -> R<u64> {
     u64::try_from(value).map_err(|_| "[Errno 22] Invalid argument".to_string())
 }
 
+fn parse_owner(raw: &str) -> R<i64> {
+    py_int(raw).ok_or_else(|| format!("invalid literal for int() with base 10: {}", repr_str(raw)))
+}
+
 fn parse_mtime(raw: &str) -> R<f64> {
     py_float(raw).ok_or_else(|| format!("could not convert string to float: {}", repr_str(raw)))
 }
@@ -122,11 +135,12 @@ fn required_args(args: &[String]) -> R<&[String]> {
     Ok(args)
 }
 
-/// `args` are the values after `--worker`: session id, transcript path, mtime, tty, outcome JSON, offset.
+/// `args` are the values after `--worker`: session id, transcript path, mtime, tty, outcome JSON, offset, owner pid.
 pub fn run_worker(args: &[String]) -> R<()> {
     let args = required_args(args)?;
     let kwargs = args.get(4).and_then(|raw| parse_outcome_kwargs(raw));
     let offset = args.get(5).map(|raw| parse_offset(raw)).transpose()?;
+    let owner = args.get(6).map(|raw| parse_owner(raw)).transpose()?;
     let job = Job {
         session_id: &args[0],
         path: &args[1],
@@ -134,11 +148,12 @@ pub fn run_worker(args: &[String]) -> R<()> {
         tty: &args[3],
         kwargs: kwargs.as_ref(),
         offset,
+        owner,
     };
     compact_when_idle(&job)
 }
 
-fn worker_args(session_id: &str, path: &str, mtime: f64, tty: &str, kwargs: &Map<String, Value>, offset: u64) -> Vec<String> {
+fn worker_args(session_id: &str, path: &str, mtime: f64, tty: &str, kwargs: &Map<String, Value>, offset: u64, owner: i64) -> Vec<String> {
     vec![
         "--worker".to_string(),
         session_id.to_string(),
@@ -147,15 +162,16 @@ fn worker_args(session_id: &str, path: &str, mtime: f64, tty: &str, kwargs: &Map
         tty.to_string(),
         Value::Object(kwargs.clone()).to_string(),
         offset.to_string(),
+        owner.to_string(),
     ]
 }
 
 /// Starts this same binary as a detached worker: new session, no stdio, never waited on.
-pub fn spawn_worker(session_id: &str, path: &str, mtime: f64, tty: &str, kwargs: &Map<String, Value>, offset: u64) -> R<()> {
+pub fn spawn_worker(session_id: &str, path: &str, mtime: f64, tty: &str, kwargs: &Map<String, Value>, offset: u64, owner: i64) -> R<()> {
     let exe = std::env::current_exe().map_err(|error| io_text(&error, "idle-compact"))?;
     let mut command = Command::new(&exe);
     command
-        .args(worker_args(session_id, path, mtime, tty, kwargs, offset))
+        .args(worker_args(session_id, path, mtime, tty, kwargs, offset, owner))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -175,20 +191,22 @@ mod tests {
     #[test]
     fn worker_args_put_the_mode_flag_first_and_the_offset_last() {
         let kwargs = json!({"tokens": 5}).as_object().cloned().unwrap_or_default();
-        let args = worker_args("s1", "/t.jsonl", 12.5, "/dev/ttys1", &kwargs, 99);
+        let args = worker_args("s1", "/t.jsonl", 12.5, "/dev/ttys1", &kwargs, 99, 4242);
         assert_eq!(args[0], "--worker");
         assert_eq!(args[3], "12.5");
         assert_eq!(args[5], "{\"tokens\":5}");
         assert_eq!(args[6], "99");
+        assert_eq!(args[7], "4242");
     }
 
     #[test]
     fn worker_args_round_trip_through_the_parsers() {
         let kwargs = json!({"tokens": 5}).as_object().cloned().unwrap_or_default();
-        let args = worker_args("s1", "/t.jsonl", 1733750000.25, "/dev/ttys1", &kwargs, 4096);
+        let args = worker_args("s1", "/t.jsonl", 1733750000.25, "/dev/ttys1", &kwargs, 4096, 4242);
         assert_eq!(parse_mtime(&args[3]).unwrap(), 1733750000.25);
         assert_eq!(parse_outcome_kwargs(&args[5]), Some(kwargs));
         assert_eq!(parse_offset(&args[6]).unwrap(), 4096);
+        assert_eq!(parse_owner(&args[7]).unwrap(), 4242);
     }
 
     #[test]

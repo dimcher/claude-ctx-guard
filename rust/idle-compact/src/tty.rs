@@ -28,16 +28,26 @@ fn is_real_tty(tty: &str) -> bool {
     !tty.is_empty() && tty != "??" && tty != "-"
 }
 
-pub fn find_tty() -> R<Option<String>> {
+/// Returns the session's tty and the pid that owns it: the nearest ancestor with a real tty, Claude Code itself.
+pub fn find_terminal() -> R<Option<(String, i64)>> {
     let mut pid = unsafe { libc::getppid() } as i64;
     while pid > 1 {
         let (parent, tty) = process_info(pid)?;
         if let Some(tty) = tty.filter(|t| is_real_tty(t)) {
-            return Ok(Some(format!("/dev/{}", tty)));
+            return Ok(Some((format!("/dev/{}", tty), pid)));
         }
         pid = parent.unwrap_or(0);
     }
     Ok(None)
+}
+
+/// True when the process that owned the tty at queue time is gone or moved, so a new session or a shell may sit there.
+pub fn session_left_terminal(tty: &str, owner: Option<i64>) -> R<bool> {
+    let Some(owner) = owner else {
+        return Ok(false);
+    };
+    let (_, owner_tty) = process_info(owner)?;
+    Ok(owner_tty.filter(|t| !t.is_empty()).map(|t| format!("/dev/{}", t)).as_deref() != Some(tty))
 }
 
 #[cfg(test)]
