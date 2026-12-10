@@ -461,6 +461,21 @@ class TestCalibrationIgnoresNonDecisions(unittest.TestCase):
         noise = [self.record(300000, d) for d in ("would-send", "compact-missed", "paused-after-misses", "worker-error") * 3]
         self.assertEqual(self.threshold_for(base + noise), self.threshold_for(base))
 
+    def test_every_non_decision_outcome_is_ignored_when_the_session_did_not_compact(self):
+        base = [self.record(100000) for _ in range(5)]
+        for decision in sorted(self.mod.NOT_A_DECISION):
+            noise = [self.record(300000, decision) for _ in range(10)]
+            self.assertEqual(self.threshold_for(base + noise), self.threshold_for(base), decision)
+
+    def test_unconfirmed_and_after_send_outcomes_are_not_decisions(self):
+        for decision in ("compact-unconfirmed", "worker-error-after-send", "worker-error"):
+            self.assertIn(decision, self.mod.NOT_A_DECISION)
+
+    def test_a_sent_but_unconfirmed_compact_does_not_move_the_threshold(self):
+        base = [self.record(100000) for _ in range(5)]
+        sent = [{**self.record(300000, "worker-error-after-send"), "compacted": True} for _ in range(10)]
+        self.assertEqual(self.threshold_for(base + sent), self.threshold_for(base))
+
     def test_worker_errors_do_not_push_the_threshold_up(self):
         base = [self.record(100000) for _ in range(5)]
         errors = [self.record(300000, "worker-error") for _ in range(20)]
