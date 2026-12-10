@@ -27,8 +27,15 @@ def listed_binaries():
 BINARIES = listed_binaries()
 
 
+IDLE_COMPACT_SKIP_LOG = ('mkdir -p "$HOME/.claude/context-guard"\n'
+                         'echo \'{"ts": 1, "hook": "idle-compact", "result": "skipped", "tokens": 0}\' '
+                         '>> "$HOME/.claude/context-guard/log.jsonl"\n')
+
+
 def fake_binary(name, version, exit_code=0):
-    return f"#!/bin/sh\n# {name} {version}\ncat >/dev/null\nexit {exit_code}\n"
+    """A fake idle-compact also logs a skip, since the install smoke test asks for one."""
+    skip_log = IDLE_COMPACT_SKIP_LOG if name == "idle-compact" else ""
+    return f"#!/bin/sh\n# {name} {version}\ncat >/dev/null\n{skip_log}exit {exit_code}\n"
 
 
 FAKE_CURL = r"""#!/bin/sh
@@ -237,9 +244,7 @@ class BinaryInstallCase(BinaryInstallHarness):
             self.assertNotIn("RUST_BINARIES=(", text, script)
 
 
-SKIPPING_IDLE_COMPACT = ('#!/bin/sh\ncat >/dev/null\nmkdir -p "$HOME/.claude/context-guard"\n'
-                         'echo \'{"ts": 1, "hook": "idle-compact", "result": "skipped", "tokens": 0}\' '
-                         '>> "$HOME/.claude/context-guard/log.jsonl"\n')
+SKIPPING_IDLE_COMPACT = '#!/bin/sh\ncat >/dev/null\n' + IDLE_COMPACT_SKIP_LOG
 SKIPPING_IDLE_COMPACT_UNLESS_OFF = SKIPPING_IDLE_COMPACT.replace("cat >/dev/null\n", 'cat >/dev/null\n[ "$IDLE_COMPACT" = off ] && exit 0\n')
 CLAIMING_IDLE_COMPACT = SKIPPING_IDLE_COMPACT + 'echo {} > "$HOME/.claude/context-guard/idle-compact.json"\n'
 
@@ -267,7 +272,7 @@ class TestIdleCompactSmoke(unittest.TestCase):
         self.assertTrue(self.passes(SKIPPING_IDLE_COMPACT))
 
     def test_a_binary_that_exits_0_without_logging_fails(self):
-        self.assertFalse(self.passes(fake_binary("idle-compact", "new")))
+        self.assertFalse(self.passes(fake_binary("bash-budget", "new")))
 
     def test_a_binary_that_claims_the_session_fails(self):
         self.assertFalse(self.passes(CLAIMING_IDLE_COMPACT))
