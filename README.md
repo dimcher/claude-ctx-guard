@@ -513,6 +513,8 @@ ctxwarn writes its latest reading to `~/.claude/context-guard/signals/ctxwarn.js
 
 `health-dashboard` (or `--json`) reads the log and session outcomes and prints hook timing, decision counts and anomalies. One anomaly, `hook_failing`, fires when 3 or more of a hook's last 10 log lines are errors. That catches a hook that logs its decision and then crashes on every run, which otherwise looks normal.
 
+It also shows each hook's error rate, and a Compiled Hooks section: whether each hook runs as Rust or Python (and why Python: no binary, or `CTX_GUARD_COMPILED=off`), and the content key of the installed binaries.
+
 ```bash
 ~/.claude/scripts/hooks/health-dashboard
 ~/.claude/scripts/hooks/health-dashboard --json
