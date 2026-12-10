@@ -8,6 +8,7 @@ and health dashboard functionality.
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -252,6 +253,78 @@ class TestHealthDashboard(unittest.TestCase):
         report = mod.generate_report(7)
         self.assertEqual(report["log_entries"], 0)
         self.assertEqual(report["sessions"]["total_sessions"], 0)
+
+
+def load_dashboard():
+    spec = importlib.util.spec_from_loader(
+        "dashboard",
+        importlib.machinery.SourceFileLoader("dashboard", str(HOOKS_DIR / "health-dashboard")),
+    )
+    mod = importlib.util.module_from_spec(spec)
+    with patch.object(sys, "argv", ["health-dashboard"]):
+        spec.loader.exec_module(mod)
+    return mod
+
+
+class TestDashboardCompiledHooks(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.home, True)
+        self.mod = load_dashboard()
+        self.mod.BIN_DIR = str(self.home / "bin")
+        self.mod.SETTINGS_PATH = str(self.home / "settings.json")
+        self.mod.RUST_KEY_PATH = str(self.home / "rust-binaries.key")
+        self.mod.LOG_PATH = str(self.home / "log.jsonl")
+        os.makedirs(self.mod.BIN_DIR)
+
+    def place_binary(self, name):
+        path = Path(self.mod.BIN_DIR) / name
+        path.write_text("#!/bin/sh\n")
+        path.chmod(0o755)
+
+    def test_a_hook_with_a_binary_runs_as_rust_and_the_rest_as_python(self):
+        self.place_binary("bash-budget")
+        Path(self.mod.RUST_KEY_PATH).write_text("abc123\n")
+        with patch.dict(os.environ, {"CTX_GUARD_COMPILED": ""}):
+            summary = self.mod.compiled_summary()
+        self.assertEqual(summary["key"], "abc123")
+        self.assertFalse(summary["switched_off"])
+        self.assertEqual(summary["hooks"]["bash-budget"], "rust")
+        self.assertEqual(summary["hooks"]["ctxwarn"], "python (no binary)")
+
+    def test_the_off_switch_in_settings_makes_every_hook_python(self):
+        self.place_binary("bash-budget")
+        Path(self.mod.SETTINGS_PATH).write_text(json.dumps({"env": {"CTX_GUARD_COMPILED": "off"}}))
+        summary = self.mod.compiled_summary()
+        self.assertTrue(summary["switched_off"])
+        self.assertEqual(set(summary["hooks"].values()), {"python (CTX_GUARD_COMPILED=off)"})
+
+    def test_only_the_exact_word_off_switches_like_the_hook_command(self):
+        for value, off in (("off", True), ("OFF", False), (" off", False), ("", False)):
+            with self.subTest(value=value):
+                Path(self.mod.SETTINGS_PATH).write_text(json.dumps({"env": {"CTX_GUARD_COMPILED": value}}))
+                with patch.dict(os.environ, {"CTX_GUARD_COMPILED": "off"}):
+                    self.assertEqual(self.mod.compiled_summary()["switched_off"], off)
+
+    def test_without_a_settings_value_the_shell_decides_and_is_named(self):
+        with patch.dict(os.environ, {"CTX_GUARD_COMPILED": "off"}):
+            summary = self.mod.compiled_summary()
+        self.assertEqual((summary["switched_off"], summary["switch_source"]), (True, "this shell"))
+
+    def test_a_broken_settings_file_does_not_stop_the_report(self):
+        Path(self.mod.SETTINGS_PATH).write_text("{not json")
+        with patch.dict(os.environ, {"CTX_GUARD_COMPILED": ""}):
+            self.assertFalse(self.mod.compiled_summary()["switched_off"])
+
+    def test_each_hook_reports_its_error_rate(self):
+        rows = [{"ts": time.time(), "hook": "ctxwarn", "result": "ok"}] * 3
+        rows.append({"ts": time.time(), "hook": "ctxwarn", "event": "crash_error", "result": "error"})
+        Path(self.mod.LOG_PATH).write_text("".join(json.dumps(row) + "\n" for row in rows))
+        self.mod.SIGNALS_DIR = str(self.home / "signals")
+        self.mod.OUTCOMES_PATH = str(self.home / "outcomes.jsonl")
+        report = self.mod.generate_report(7)
+        self.assertEqual(report["hooks"]["ctxwarn"]["error_rate"], 0.25)
+        self.assertIn("compiled", report)
 
 
 class TestSessionOutcomeTracking(unittest.TestCase):
