@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Prints compiled=true when the content key differs between two revisions, so CI builds the macOS
-# binaries only when a change could alter them. An unknown base (a new branch) counts as a change.
+# binaries only when a change could alter them. An unknown base (a new branch) or
+# a key that cannot be read counts as a change.
 #
 # Usage: touches-compiled.sh <base-revision> <head-revision>
 
@@ -18,7 +19,14 @@ known_base() {
     [ -n "$base" ] && ! [[ "$base" =~ ^0+$ ]] && git cat-file -e "$base^{commit}" 2>/dev/null
 }
 
-if known_base && [ "$(key_at "$base")" = "$(key_at "$head")" ]; then
+same_known_key() {
+    local before after
+    before="$(key_at "$base")"
+    after="$(key_at "$head")"
+    [ "$before" != none ] && [ "$before" = "$after" ]
+}
+
+if known_base && same_known_key; then
     echo compiled=false
 else
     echo compiled=true

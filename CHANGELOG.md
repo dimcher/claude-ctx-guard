@@ -19,7 +19,7 @@ All notable changes to claude-ctx-guard are documented here.
 - idle-compact: every idle prompt failed with `record_session_outcome() got multiple values for argument 'tokens'` before it could queue a compact or record an outcome, so it never compacted and calibration got no data. The token count is now passed once.
 
 ### Features
-- Nightly CI: the parity fuzz runs with a new random seed and 500 cases, and opens an issue (or comments on the open one) with the replay command when Python and Rust disagree. `cargo audit` runs in the same workflow. Dependabot checks the Rust crates and the workflow actions weekly.
+- Nightly CI: the parity fuzz runs with a new random seed and 500 cases, and opens an issue (or comments on the open one) with the replay command when Python and Rust disagree. `cargo audit` runs in the same workflow and opens its own issue when it finds an advisory. Dependabot checks the Rust crates and the workflow actions weekly.
 - CI times each hook as Python and as Rust and puts the table in the run summary. `scripts/bench-hooks.py` runs the same check locally.
 - The macOS packaging check runs on a pull request only when the compiled-hook content key changes (`scripts/touches-compiled.sh`), and stops after 30 minutes.
 - `tests/test_rust_parity_fuzz.py` feeds the Python and Rust hooks the same seeded random payloads, transcripts and output streams and checks they agree. It runs with the parity tests in CI. `CTX_GUARD_FUZZ_SEED` replays a failure and `CTX_GUARD_FUZZ_CASES` runs more cases. `tests/test_rust_parity_context_guard.py` adds the first parity tests for context-guard.

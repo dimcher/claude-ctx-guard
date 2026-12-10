@@ -42,6 +42,8 @@ jobs:
         run: echo "seed=${GIVEN:-$(date +%s)}" >> "$GITHUB_OUTPUT"
 
       - name: Run the fuzz parity tests
+        id: fuzz
+        timeout-minutes: 45
         env:
           CTX_GUARD_FUZZ_SEED: ${{ steps.seed.outputs.seed }}
           CTX_GUARD_FUZZ_CASES: ${{ inputs.cases || '500' }}
@@ -49,7 +51,7 @@ jobs:
         run: python3 -m unittest tests.test_rust_parity_fuzz -v 2>&1 | tee fuzz.log
 
       - name: Open or update an issue with the seed
-        if: failure()
+        if: failure() && steps.fuzz.outcome == 'failure'
         env:
           GH_TOKEN: ${{ github.token }}
           SEED: ${{ steps.seed.outputs.seed }}
@@ -61,6 +63,9 @@ jobs:
     name: Check Rust dependencies for known advisories
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: read
+      issues: write
     steps:
       - uses: actions/checkout@v4
 
@@ -68,4 +73,16 @@ jobs:
         run: cargo install cargo-audit --locked
 
       - name: Run cargo audit
-        run: cargo audit --deny warnings
+        id: audit
+        shell: bash
+        run: cargo audit --deny warnings 2>&1 | tee audit.log
+
+      - name: Open or update an issue with the advisories
+        if: failure() && steps.audit.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        shell: bash
+        run: |
+          { printf 'Run: %s\n\n```\n' "$RUN_URL"; tail -60 audit.log; printf '```\n'; } \
+            | scripts/open-or-comment-issue.sh "Nightly cargo audit found advisories"

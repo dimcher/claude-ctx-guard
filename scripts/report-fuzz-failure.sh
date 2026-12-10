@@ -1,15 +1,20 @@
 #!/usr/bin/env bash
-# Opens one issue for nightly fuzz failures, or adds a comment to it if it is still open, with the
-# seed and case count that replay the failure. Reads SEED, CASES and RUN_URL from the environment.
+# Reports a nightly fuzz failure in one issue, with the seed and case count that replay it.
+# Reads SEED, CASES and RUN_URL from the environment.
 #
 # Usage: report-fuzz-failure.sh <fuzz-log>
 
 set -euo pipefail
 
+here="$(cd "$(dirname "$0")" && pwd)"
 log="$1"
 title="Nightly fuzz: Python and Rust hooks disagree"
 
 failed_cases() {
+    if [ ! -f "$log" ]; then
+        echo "No fuzz log: the run stopped before the tests wrote one. See the run for the cause."
+        return
+    fi
     grep -E '^(FAIL|ERROR):' "$log" | sed 's/ (payload=.*//' | head -20 || true
 }
 
@@ -18,13 +23,4 @@ body() {
         "$SEED" "$CASES" "$RUN_URL" "$(failed_cases)"
 }
 
-open_issue() {
-    gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty'
-}
-
-existing="$(open_issue)"
-if [ -n "$existing" ]; then
-    body | gh issue comment "$existing" --body-file -
-else
-    body | gh issue create --title "$title" --body-file -
-fi
+body | "$here/open-or-comment-issue.sh" "$title"

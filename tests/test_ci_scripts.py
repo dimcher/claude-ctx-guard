@@ -53,6 +53,12 @@ class TestTouchesCompiled(unittest.TestCase):
         self.repo.commit("scripts/package-prebuilt.sh", "# v2\n")
         self.assertEqual(touches(self.repo, self.first), "compiled=true")
 
+    def test_an_unreadable_key_rebuilds(self):
+        bare = Repo(self)
+        first = bare.commit("README.md", "one\n")
+        bare.commit("README.md", "two\n")
+        self.assertEqual(touches(bare, first), "compiled=true")
+
     def test_an_unknown_base_rebuilds(self):
         for base in ("", "0000000000000000000000000000000000000000", "deadbeef"):
             with self.subTest(base=base):
@@ -61,9 +67,9 @@ class TestTouchesCompiled(unittest.TestCase):
 
 FAKE_GH = """#!/bin/sh
 echo "$*" >> "$GH_LOG"
-cat >> "$GH_LOG"
 case "$1 $2" in
   "issue list") printf '%s' "$GH_OPEN_ISSUE" ;;
+  *) cat >> "$GH_LOG" ;;
 esac
 """
 
@@ -82,7 +88,7 @@ class TestReportFuzzFailure(unittest.TestCase):
         env = {**os.environ, "PATH": f"{self.work}:{os.environ['PATH']}", "GH_LOG": str(self.log),
                "GH_OPEN_ISSUE": open_issue, "SEED": "123", "CASES": "500", "RUN_URL": "https://example/run"}
         subprocess.run([str(SCRIPTS / "report-fuzz-failure.sh"), str(self.fuzz_log)], env=env, check=True,
-                       capture_output=True, text=True)
+                       stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
         return self.log.read_text()
 
     def test_a_first_failure_opens_an_issue_with_the_replay_command(self):
@@ -91,6 +97,10 @@ class TestReportFuzzFailure(unittest.TestCase):
         self.assertIn("CTX_GUARD_FUZZ_SEED=123 CTX_GUARD_FUZZ_CASES=500", log)
         self.assertIn("[case 7]", log)
         self.assertNotIn("payload=", log)
+
+    def test_a_run_that_stopped_before_the_tests_says_so(self):
+        self.fuzz_log.unlink()
+        self.assertIn("No fuzz log", self.report())
 
     def test_a_later_failure_comments_on_the_open_issue(self):
         log = self.report(open_issue="17")
