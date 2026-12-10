@@ -74,7 +74,13 @@ class BinaryInstallHarness(unittest.TestCase):
         for name, body in (("curl", FAKE_CURL), ("gh", FAKE_GH)):
             (self.fakes / name).write_text(body)
             (self.fakes / name).chmod(0o755)
+        self.pretend_system("Darwin", "arm64")
         self.write_release("new")
+
+    def pretend_system(self, name, machine="x86_64"):
+        fake = self.fakes / "uname"
+        fake.write_text(f'#!/bin/sh\ncase "$1" in -m) echo {machine} ;; *) echo {name} ;; esac\n')
+        fake.chmod(0o755)
 
     def tearDown(self):
         shutil.rmtree(self.root, ignore_errors=True)
@@ -298,22 +304,33 @@ class TestPrebuiltBinaries(BinaryInstallHarness):
     def setUp(self):
         super().setUp()
         self.key = self.KEY
-        self.pretend_system("Darwin")
-
-    def pretend_system(self, name):
-        fake = self.fakes / "uname"
-        fake.write_text(f'#!/bin/sh\necho {name}\n')
-        fake.chmod(0o755)
+        self.platform = "macos"
 
     def test_other_systems_never_download_and_build_with_cargo(self):
         self.publish()
-        self.pretend_system("Linux")
+        self.pretend_system("FreeBSD", "amd64")
         self.refresh()
         self.assertFalse((self.server / "requests.log").exists())
         self.assertNotIn("prebuilt", set(self.versions().values()))
 
+    def test_linux_installs_the_asset_built_for_its_cpu(self):
+        for machine, platform in (("x86_64", "linux-x86_64"), ("aarch64", "linux-aarch64")):
+            with self.subTest(machine=machine):
+                shutil.rmtree(self.bin_dir, ignore_errors=True)
+                self.pretend_system("Linux", machine)
+                self.platform = platform
+                self.publish()
+                self.refresh(cargo=False)
+                self.assertEqual(set(self.versions().values()), {"prebuilt"})
+
+    def test_linux_does_not_take_the_macos_asset(self):
+        self.publish()
+        self.pretend_system("Linux", "x86_64")
+        self.refresh(cargo=False)
+        self.assertEqual(self.installed(), [])
+
     def asset_name(self, key=None):
-        return f"ctx-guard-bin-{key or self.KEY}-macos.tar.gz"
+        return f"ctx-guard-bin-{key or self.KEY}-{self.platform}.tar.gz"
 
     def prebuilt_files(self, broken=()):
         return {name: fake_binary(name, "prebuilt", 1 if name in broken else 0).encode() for name in BINARIES}
@@ -460,6 +477,27 @@ class TestPrebuiltBinaries(BinaryInstallHarness):
         self.assertTrue(all("--proto =https" in line for line in self.requests()))
 
 
+class TestPlatformBinaries(unittest.TestCase):
+    """idle-compact drives iTerm2, so the Linux installs and assets leave it out."""
+
+    def runs_here(self, system, binary):
+        fakes = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, fakes, ignore_errors=True)
+        (fakes / "uname").write_text(f'#!/bin/sh\ncase "$1" in -m) echo x86_64 ;; *) echo {system} ;; esac\n')
+        (fakes / "uname").chmod(0o755)
+        script = f'export PATH="{fakes}:$PATH"\nsource "{HELPERS}"\nrust_runs_here {binary}\n'
+        return subprocess.run(["bash", "-c", script], capture_output=True).returncode == 0
+
+    def test_idle_compact_is_macos_only(self):
+        self.assertTrue(self.runs_here("Darwin", "idle-compact"))
+        self.assertFalse(self.runs_here("Linux", "idle-compact"))
+
+    def test_the_other_hooks_run_on_linux(self):
+        for binary in BINARIES:
+            with self.subTest(binary=binary):
+                self.assertTrue(self.runs_here("Linux", binary))
+
+
 class TestContentKey(unittest.TestCase):
     """The release job and the installer must name the same sources with the same key."""
 
@@ -534,6 +572,119 @@ class TestUpdateNoticesCompiledHooks(unittest.TestCase):
 
     def test_the_same_key_is_up_to_date(self):
         self.assertFalse(self.sources_changed(self.current_key()))
+
+
+
+TOOLS_FOR_SMOKE = ("env", "mktemp", "rm", "cat", "grep")
+
+
+def link_tools(directory, names):
+    """Symlink the named tools from the real PATH into a directory."""
+    directory.mkdir(exist_ok=True)
+    for name in names:
+        (directory / name).symlink_to(shutil.which(name))
+
+
+class TestSmokeTimeLimiter(unittest.TestCase):
+    """The smoke test finds perl or timeout on the caller's PATH, not on the clean one."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.tools = self.root / "tools"
+        link_tools(self.tools, TOOLS_FOR_SMOKE)
+        self.candidate = self.root / "hook"
+        self.candidate.write_text("#!/bin/sh\ncat >/dev/null\nexit 0\n")
+        self.candidate.chmod(0o755)
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def smoke_passes(self):
+        script = f'source "{HELPERS}"\nrust_smoke_test hook "{self.candidate}"\n'
+        env = {"PATH": str(self.tools), "HOME": str(self.root)}
+        return subprocess.run([shutil.which("bash"), "-c", script], capture_output=True, env=env).returncode == 0
+
+    def add_fake_timeout(self):
+        marker = self.root / "timeout-used"
+        fake = self.tools / "timeout"
+        fake.write_text(f'#!/bin/sh\necho "$1" > "{marker}"\nshift\nexec "$@"\n')
+        fake.chmod(0o755)
+        return marker
+
+    def test_perl_outside_the_clean_path_still_passes(self):
+        link_tools(self.tools, ("perl",))
+        self.assertTrue(self.smoke_passes())
+
+    def test_without_perl_timeout_is_used(self):
+        marker = self.add_fake_timeout()
+        self.assertTrue(self.smoke_passes())
+        self.assertEqual(marker.read_text().strip(), "10")
+
+    def test_without_perl_or_timeout_the_binary_runs_without_a_limit(self):
+        self.assertTrue(self.smoke_passes())
+
+    def test_a_failing_binary_still_fails_without_perl(self):
+        self.candidate.write_text("#!/bin/sh\nexit 3\n")
+        self.assertFalse(self.smoke_passes())
+
+
+class TestShaFallback(unittest.TestCase):
+    """With shasum missing, sha256sum gives the same digests."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.with_shasum = self.root / "with-shasum"
+        self.without_shasum = self.root / "without-shasum"
+        names = ("bash", "cut", "git", "awk", "sed", "tr")
+        link_tools(self.with_shasum, names + ("shasum",))
+        link_tools(self.without_shasum, names)
+        self.wrap_sha256sum(self.without_shasum)
+        self.data = self.root / "data.txt"
+        self.data.write_text("hello\n")
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def wrap_sha256sum(self, directory):
+        fake = directory / "sha256sum"
+        fake.write_text(f'#!/bin/sh\nexec "{shutil.which("shasum")}" -a 256 "$@"\n')
+        fake.chmod(0o755)
+
+    def run_bash(self, script, path, cwd=None):
+        env = {"PATH": str(path), "HOME": str(self.root), "GIT_CONFIG_GLOBAL": "/dev/null"}
+        result = subprocess.run([shutil.which("bash"), "-c", script], capture_output=True, text=True, env=env, cwd=cwd)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.strip()
+
+    def file_sha(self, path):
+        script = f'BIN_DIR=/nowhere\nsource "{HELPERS}"\nrust_file_sha "{self.data}"\n'
+        return self.run_bash(script, path)
+
+    def make_repo(self):
+        repo = self.root / "repo"
+        repo.mkdir()
+        (repo / "Cargo.toml").write_text("[package]\n")
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(repo)]
+        env = {**os.environ, "HOME": str(self.root), "GIT_CONFIG_GLOBAL": "/dev/null"}
+        for args in (["init", "-q"], ["add", "."], ["commit", "-q", "-m", "x"]):
+            subprocess.run(git + args, check=True, capture_output=True, env=env)
+        return repo
+
+    def test_file_sha_matches_without_shasum(self):
+        expected = hashlib.sha256(b"hello\n").hexdigest()
+        self.assertEqual(self.file_sha(self.with_shasum), expected)
+        self.assertEqual(self.file_sha(self.without_shasum), expected)
+
+    def test_sha_tool_uses_sha256sum_when_shasum_is_missing(self):
+        script = f'BIN_DIR=/nowhere\nsource "{HELPERS}"\nrust_sha_tool "{self.data}"\n'
+        self.assertEqual(self.run_bash(script, self.without_shasum), self.run_bash(script, self.with_shasum))
+
+    def test_content_key_matches_without_shasum(self):
+        repo = self.make_repo()
+        script = f'"{ROOT / "scripts/rust-key.sh"}" "{repo}"\n'
+        expected = self.run_bash(script, self.with_shasum)
+        self.assertEqual(len(expected), 16)
+        self.assertEqual(self.run_bash(script, self.without_shasum), expected)
 
 
 if __name__ == "__main__":
