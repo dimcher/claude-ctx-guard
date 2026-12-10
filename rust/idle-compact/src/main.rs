@@ -1,0 +1,55 @@
+//! Types /compact into the iTerm2 tab running this session after it has been idle for a while with a big context.
+//!
+//! Rust port of hooks/idle-compact (Python). Two modes:
+//! - hook (default): reads the Notification JSON on stdin, decides, and for a session that needs it claims the
+//!   idle period and starts this same binary as a detached `--worker`.
+//! - `--worker <session> <transcript> <mtime> <tty> [outcome-json] [offset]`: waits out the idle period and
+//!   types `/compact` once if the transcript stayed quiet and the screen is safe.
+//!
+//! IDLE_COMPACT=off disables both. Fails open: any error is logged and the exit code stays 0.
+mod decide;
+mod log;
+mod outcome;
+mod payload;
+mod pyfmt;
+mod screen;
+mod settings;
+mod state;
+mod transcript;
+mod tty;
+mod watch;
+mod worker;
+
+use ctx_guard_common::crash::guard;
+use pyfmt::R;
+use serde_json::json;
+use std::env;
+
+const WORKER_FLAG: &str = "--worker";
+const WORKER_ARGS_END: usize = 8;
+
+fn cli_args() -> Vec<String> {
+    env::args_os().skip(1).map(|arg| arg.to_string_lossy().into_owned()).collect()
+}
+
+fn dispatch(args: &[String]) -> R<()> {
+    if args.first().map(String::as_str) == Some(WORKER_FLAG) {
+        let end = args.len().min(WORKER_ARGS_END);
+        return worker::run_worker(&args[1..end]);
+    }
+    let payload = payload::read_payload()?;
+    decide::run(&payload)
+}
+
+fn main() {
+    guard(log::HOOK, run_hook);
+}
+
+fn run_hook() {
+    if env::var("IDLE_COMPACT").is_ok_and(|value| value == "off") {
+        return;
+    }
+    if let Err(error) = dispatch(&cli_args()) {
+        log::log(json!({"result": "error", "error": error}));
+    }
+}

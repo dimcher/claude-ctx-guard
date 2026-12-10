@@ -3,8 +3,13 @@
 The helpers run in bash against a temp HOME, so the real ~/.claude is never touched. cargo is
 replaced by a stub that "builds" small shell scripts into the fake clone's target/release.
 """
+import hashlib
+import io
+import json
+import os
 import re
 import shutil
+import tarfile
 import subprocess
 import tempfile
 import unittest
@@ -16,8 +21,7 @@ LOGGERS = 'info() { echo "INFO $*"; }\nok() { echo "OK $*"; }\nwarn() { echo "WA
 
 
 def listed_binaries():
-    match = re.search(r"^RUST_BINARIES=\(([^)]*)\)", HELPERS.read_text(), re.M)
-    return tuple(match.group(1).split())
+    return tuple((ROOT / "scripts/rust-binaries.list").read_text().split())
 
 
 BINARIES = listed_binaries()
@@ -27,7 +31,32 @@ def fake_binary(name, version, exit_code=0):
     return f"#!/bin/sh\n# {name} {version}\ncat >/dev/null\nexit {exit_code}\n"
 
 
-class BinaryInstallCase(unittest.TestCase):
+FAKE_CURL = r"""#!/bin/sh
+echo "$*" >> "$FAKE_SERVER/requests.log"
+case " $* " in *" --proto =https "*) ;; *) exit 2 ;; esac
+out=""; url=""
+while [ $# -gt 0 ]; do
+  case "$1" in -o) out="$2"; shift 2 ;; -*) [ "$1" = --max-time ] && shift; shift ;; *) url="$1"; shift ;; esac
+done
+case "$url" in
+  https://api.github.com/repos/dimcher/claude-ctx-guard/releases*) file="$FAKE_SERVER/releases.json" ;;
+  https://github.com/dimcher/claude-ctx-guard/releases/download/*) file="$FAKE_SERVER/assets/${url##*/}" ;;
+  *) exit 22 ;;
+esac
+[ -f "$file" ] || exit 22
+cp "$file" "$out"
+"""
+
+FAKE_GH = r"""#!/bin/sh
+case "$1 $2" in
+  "auth status") exit "${FAKE_GH_AUTH:-1}" ;;
+  "attestation verify") exit "${FAKE_GH_VERIFY:-1}" ;;
+esac
+exit 1
+"""
+
+
+class BinaryInstallHarness(unittest.TestCase):
 
     def setUp(self):
         self.root = Path(tempfile.mkdtemp())
@@ -36,6 +65,15 @@ class BinaryInstallCase(unittest.TestCase):
         self.state_dir = self.home / ".claude/context-guard"
         self.clone = self.root / "clone"
         self.failing_builds = set()
+        self.key = ""
+        self.env = {}
+        self.server = self.root / "server"
+        (self.server / "assets").mkdir(parents=True)
+        self.fakes = self.root / "fakes"
+        self.fakes.mkdir()
+        for name, body in (("curl", FAKE_CURL), ("gh", FAKE_GH)):
+            (self.fakes / name).write_text(body)
+            (self.fakes / name).chmod(0o755)
         self.write_release("new")
 
     def tearDown(self):
@@ -54,13 +92,18 @@ class BinaryInstallCase(unittest.TestCase):
         return (f'rust_cargo_available() {{ return 0; }}\n'
                 f'rust_build_binary() {{ case " {failing} " in *" $1 "*) return 1 ;; esac; }}\n')
 
+    def key_stub(self):
+        return f'rust_content_key() {{ echo "{self.key}"; }}\n' if self.key else ""
+
     def run_helpers(self, calls, cargo=True):
-        prelude = f'HOME="{self.home}"\nBIN_DIR="$HOME/.claude/scripts/bin"\nCLONE_DIR="{self.clone}"\n'
+        prelude = (f'HOME="{self.home}"\nBIN_DIR="$HOME/.claude/scripts/bin"\nCLONE_DIR="{self.clone}"\n'
+                   f'export PATH="{self.fakes}:$PATH" FAKE_SERVER="{self.server}"\n')
         script = ("set -euo pipefail\n" + LOGGERS + prelude + f'source "{HELPERS}"\n'
-                  + self.build_stub(cargo) + calls)
-        result = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+                  + self.build_stub(cargo) + self.key_stub() + calls)
+        env = {**os.environ, **self.env}
+        result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env)
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
-        return result.stdout
+        return result.stdout + result.stderr
 
     def refresh(self, cargo=True):
         return self.run_helpers("rust_refresh_binaries\n", cargo)
@@ -85,6 +128,10 @@ class BinaryInstallCase(unittest.TestCase):
     def leftovers(self):
         temp = [p.name for p in self.bin_dir.iterdir() if p.name.startswith(".") and p.name != ".stale"]
         return temp + [p.name for p in self.state_dir.iterdir() if p.name.startswith(".rust-binaries")]
+
+
+
+class BinaryInstallCase(BinaryInstallHarness):
 
     def test_install_places_every_binary_and_records_its_checksum(self):
         self.refresh()
@@ -153,8 +200,10 @@ class BinaryInstallCase(unittest.TestCase):
 
     def test_uninstall_removes_ours_and_keeps_a_changed_file(self):
         self.refresh()
+        (self.state_dir / "rust-binaries.key").write_text("0123456789abcdef\n")
         (self.bin_dir / "bash-budget").write_text("edited by the user\n")
         out = self.uninstall()
+        self.assertFalse((self.state_dir / "rust-binaries.key").exists())
         self.assertIn("left as is", out)
         self.assertEqual(self.installed(), ["bash-budget"])
         self.assertEqual(self.manifest_names(), [])
@@ -180,6 +229,311 @@ class BinaryInstallCase(unittest.TestCase):
             text = (ROOT / script).read_text()
             self.assertIn('"$CLONE_DIR/scripts/rust-binaries.sh"', text, script)
             self.assertNotIn("RUST_BINARIES=(", text, script)
+
+
+SKIPPING_IDLE_COMPACT = ('#!/bin/sh\ncat >/dev/null\nmkdir -p "$HOME/.claude/context-guard"\n'
+                         'echo \'{"ts": 1, "hook": "idle-compact", "result": "skipped", "tokens": 0}\' '
+                         '>> "$HOME/.claude/context-guard/log.jsonl"\n')
+SKIPPING_IDLE_COMPACT_UNLESS_OFF = SKIPPING_IDLE_COMPACT.replace("cat >/dev/null\n", 'cat >/dev/null\n[ "$IDLE_COMPACT" = off ] && exit 0\n')
+CLAIMING_IDLE_COMPACT = SKIPPING_IDLE_COMPACT + 'echo {} > "$HOME/.claude/context-guard/idle-compact.json"\n'
+
+
+class TestIdleCompactSmoke(unittest.TestCase):
+    """idle-compact must log a skip for a bare idle payload; exiting 0 alone proves too little."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def passes(self, body, env=None):
+        candidate = self.root / "idle-compact"
+        candidate.write_text(body)
+        candidate.chmod(0o755)
+        script = f'source "{HELPERS}"\nrust_smoke_test idle-compact "{candidate}"\n'
+        return subprocess.run(["bash", "-c", script], capture_output=True, env={**os.environ, **(env or {})}).returncode == 0
+
+    def test_the_users_idle_compact_switch_does_not_fail_a_good_binary(self):
+        self.assertTrue(self.passes(SKIPPING_IDLE_COMPACT_UNLESS_OFF, {"IDLE_COMPACT": "off"}))
+
+    def test_a_binary_that_logs_a_skip_passes(self):
+        self.assertTrue(self.passes(SKIPPING_IDLE_COMPACT))
+
+    def test_a_binary_that_exits_0_without_logging_fails(self):
+        self.assertFalse(self.passes(fake_binary("idle-compact", "new")))
+
+    def test_a_binary_that_claims_the_session_fails(self):
+        self.assertFalse(self.passes(CLAIMING_IDLE_COMPACT))
+
+
+ASSET_PREFIX = "https://github.com/dimcher/claude-ctx-guard/releases/download/v1.000.0/"
+
+
+def tar_bytes(files, links=()):
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        for name, data in files.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            info.mode = 0o755
+            archive.addfile(info, io.BytesIO(data))
+        for name, target in links:
+            info = tarfile.TarInfo(name)
+            info.type = tarfile.SYMTYPE
+            info.linkname = target
+            archive.addfile(info)
+    return buffer.getvalue()
+
+
+def sums_for(files):
+    return "".join(f"{hashlib.sha256(data).hexdigest()}  {name}\n" for name, data in files.items()).encode()
+
+
+class TestPrebuiltBinaries(BinaryInstallHarness):
+    """Hooks come from the release asset for the same sources first, then cargo, then Python."""
+
+    KEY = "0123456789abcdef"
+
+    def setUp(self):
+        super().setUp()
+        self.key = self.KEY
+        self.pretend_system("Darwin")
+
+    def pretend_system(self, name):
+        fake = self.fakes / "uname"
+        fake.write_text(f'#!/bin/sh\necho {name}\n')
+        fake.chmod(0o755)
+
+    def test_other_systems_never_download_and_build_with_cargo(self):
+        self.publish()
+        self.pretend_system("Linux")
+        self.refresh()
+        self.assertFalse((self.server / "requests.log").exists())
+        self.assertNotIn("prebuilt", set(self.versions().values()))
+
+    def asset_name(self, key=None):
+        return f"ctx-guard-bin-{key or self.KEY}-macos.tar.gz"
+
+    def prebuilt_files(self, broken=()):
+        return {name: fake_binary(name, "prebuilt", 1 if name in broken else 0).encode() for name in BINARIES}
+
+    def publish(self, files=None, sums=None, links=(), key=None, url_prefix=ASSET_PREFIX):
+        files = self.prebuilt_files() if files is None else files
+        archive = {**files, "SHA256SUMS": sums if sums is not None else sums_for(files)}
+        name = self.asset_name(key)
+        (self.server / "assets" / name).write_bytes(tar_bytes(archive, links))
+        release = {"tag_name": "v1.000.0", "draft": False, "prerelease": False,
+                   "assets": [{"name": name, "browser_download_url": url_prefix + name}]}
+        (self.server / "releases.json").write_text(json.dumps([release]))
+
+    def requests(self):
+        log = self.server / "requests.log"
+        return log.read_text().splitlines() if log.exists() else []
+
+    def versions(self):
+        return {name: self.version_of(name).split()[-1] for name in self.installed()}
+
+    def test_prebuilt_hooks_are_installed_without_cargo(self):
+        self.publish()
+        self.refresh(cargo=False)
+        self.assertEqual(set(self.versions().values()), {"prebuilt"})
+        self.assertEqual(self.manifest_names(), sorted(BINARIES))
+        self.assertEqual((self.state_dir / "rust-binaries.key").read_text().strip(), self.KEY)
+        self.assertEqual(self.leftovers(), [])
+
+    def test_prebuilt_hooks_win_over_cargo(self):
+        self.publish()
+        self.refresh()
+        self.assertEqual(set(self.versions().values()), {"prebuilt"})
+
+    def test_a_release_without_this_key_falls_back_to_cargo(self):
+        self.publish(key="ffffffffffffffff")
+        out = self.refresh()
+        self.assertIn("No release has prebuilt hooks", out)
+        self.assertEqual(set(self.versions().values()), {"new"})
+
+    def test_a_bad_checksum_rejects_the_archive(self):
+        files = self.prebuilt_files()
+        self.publish(files=files, sums=sums_for({**files, "bash-budget": b"other"}))
+        out = self.refresh()
+        self.assertIn("archive was rejected", out)
+        self.assertEqual(set(self.versions().values()), {"new"})
+
+    def test_a_missing_checksum_rejects_the_archive(self):
+        files = self.prebuilt_files()
+        self.publish(files=files, sums=sums_for({k: v for k, v in files.items() if k != "ctxwarn"}))
+        self.refresh()
+        self.assertEqual(set(self.versions().values()), {"new"})
+
+    def test_a_symlink_in_the_archive_rejects_it(self):
+        self.publish(links=[("bash-budget-link", "/etc/passwd")])
+        out = self.refresh(cargo=False)
+        self.assertIn("archive was rejected", out)
+        self.assertEqual(self.installed(), [])
+
+    def test_a_path_in_the_archive_rejects_it(self):
+        files = {**self.prebuilt_files(), "../escape": b"x"}
+        self.publish(files=files)
+        self.refresh(cargo=False)
+        self.assertEqual(self.installed(), [])
+        self.assertFalse((self.root / "escape").exists())
+
+    def test_a_prebuilt_hook_that_does_not_run_here_is_built_from_source(self):
+        self.publish(files=self.prebuilt_files(broken=("output-budget",)))
+        out = self.refresh()
+        self.assertIn("prebuilt output-budget failed its start-up check", out)
+        self.assertEqual(self.versions()["output-budget"], "new")
+        self.assertEqual(self.versions()["bash-budget"], "prebuilt")
+
+    def test_a_prebuilt_hook_that_does_not_run_and_no_cargo_leaves_python(self):
+        self.publish(files=self.prebuilt_files(broken=("output-budget",)))
+        self.refresh(cargo=False)
+        self.assertNotIn("output-budget", self.installed())
+        self.assertNotIn("output-budget", self.manifest_names())
+
+    def test_a_download_link_outside_the_repo_is_not_used(self):
+        self.publish(url_prefix="https://example.com/")
+        self.refresh(cargo=False)
+        self.assertEqual(self.installed(), [])
+
+    def test_a_failed_provenance_check_rejects_the_archive(self):
+        self.publish()
+        self.env = {"FAKE_GH_AUTH": "0", "FAKE_GH_VERIFY": "1"}
+        out = self.refresh()
+        self.assertIn("provenance check", out)
+        self.assertEqual(set(self.versions().values()), {"new"})
+
+    def test_a_passed_provenance_check_keeps_the_archive(self):
+        self.publish()
+        self.env = {"FAKE_GH_AUTH": "0", "FAKE_GH_VERIFY": "0"}
+        self.refresh(cargo=False)
+        self.assertEqual(set(self.versions().values()), {"prebuilt"})
+
+    def test_without_cargo_or_asset_hooks_for_the_same_sources_are_kept(self):
+        self.refresh()
+        out = self.refresh(cargo=False)
+        self.assertIn("already up to date", out)
+        self.assertEqual(self.stale_files(), [])
+        self.assertEqual(self.manifest_names(), sorted(BINARIES))
+
+    def test_without_cargo_or_asset_hooks_for_other_sources_are_moved_aside(self):
+        self.refresh()
+        self.key = "fedcba9876543210"
+        self.refresh(cargo=False)
+        self.assertEqual(self.stale_files(), sorted(BINARIES))
+        self.assertEqual(self.manifest_names(), [])
+
+    def test_build_source_never_downloads(self):
+        self.publish()
+        self.env = {"CTX_GUARD_BUILD": "source"}
+        self.refresh()
+        self.assertEqual(self.requests(), [])
+        self.assertEqual(set(self.versions().values()), {"new"})
+
+    def test_build_prebuilt_never_runs_cargo(self):
+        self.env = {"CTX_GUARD_BUILD": "prebuilt"}
+        self.refresh()
+        self.assertEqual(self.installed(), [])
+
+    def test_build_off_moves_our_hooks_aside(self):
+        self.refresh()
+        log = self.server / "requests.log"
+        if log.exists():
+            log.unlink()
+        self.env = {"CTX_GUARD_BUILD": "off"}
+        self.refresh()
+        self.assertEqual(self.stale_files(), sorted(BINARIES))
+        self.assertEqual(self.requests(), [])
+
+    def test_an_unknown_build_value_warns_and_tries_both(self):
+        self.publish()
+        self.env = {"CTX_GUARD_BUILD": "fast"}
+        out = self.refresh()
+        self.assertIn("CTX_GUARD_BUILD=fast", out)
+        self.assertEqual(set(self.versions().values()), {"prebuilt"})
+
+    def test_every_download_is_https_only(self):
+        self.publish()
+        self.refresh()
+        self.assertEqual(len(self.requests()), 2)
+        self.assertTrue(all("--proto =https" in line for line in self.requests()))
+
+
+class TestContentKey(unittest.TestCase):
+    """The release job and the installer must name the same sources with the same key."""
+
+    def test_the_key_changes_only_with_the_rust_sources(self):
+        repo = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, repo, ignore_errors=True)
+        git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run(git[:3] + ["init", "-q"], check=True)
+        (repo / "rust").mkdir()
+        (repo / "rust/a.rs").write_text("fn a() {}\n")
+        (repo / "Cargo.lock").write_text("x\n")
+        subprocess.run(git + ["add", "-A"], check=True)
+        subprocess.run(git + ["commit", "-qm", "one"], check=True)
+        key = lambda: subprocess.run([str(ROOT / "scripts/rust-key.sh"), str(repo)], capture_output=True,
+                                     text=True, check=True).stdout.strip()
+        first = key()
+        (repo / "README.md").write_text("docs\n")
+        subprocess.run(git + ["add", "-A"], check=True)
+        subprocess.run(git + ["commit", "-qm", "docs"], check=True)
+        self.assertEqual(key(), first)
+        (repo / "rust/a.rs").write_text("fn b() {}\n")
+        subprocess.run(git + ["commit", "-qam", "code"], check=True)
+        self.assertNotEqual(key(), first)
+        self.assertRegex(first, r"^[0-9a-f]{16}$")
+
+    def test_the_key_changes_with_the_binary_list_and_the_packaging_script(self):
+        repo = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, repo, ignore_errors=True)
+        git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run(git[:3] + ["init", "-q"], check=True)
+        (repo / "scripts").mkdir()
+        (repo / "Cargo.lock").write_text("x\n")
+        (repo / "scripts/rust-binaries.list").write_text("ctxwarn\n")
+        (repo / "scripts/package-prebuilt.sh").write_text("# v1\n")
+        subprocess.run(git + ["add", "-A"], check=True)
+        subprocess.run(git + ["commit", "-qm", "one"], check=True)
+        keys = [self.key_of(repo)]
+        for path, text in (("scripts/rust-binaries.list", "ctxwarn\nidle-compact\n"), ("scripts/package-prebuilt.sh", "# v2\n")):
+            (repo / path).write_text(text)
+            subprocess.run(git + ["commit", "-qam", path], check=True)
+            keys.append(self.key_of(repo))
+        self.assertEqual(len(set(keys)), 3)
+
+    def key_of(self, repo):
+        return subprocess.run([str(ROOT / "scripts/rust-key.sh"), str(repo)], capture_output=True,
+                              text=True, check=True).stdout.strip()
+
+
+class TestUpdateNoticesCompiledHooks(unittest.TestCase):
+    """update.sh must refresh the compiled hooks when only their sources changed."""
+
+    def sources_changed(self, recorded):
+        home = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, home, ignore_errors=True)
+        if recorded is not None:
+            (home / ".claude/context-guard").mkdir(parents=True)
+            (home / ".claude/context-guard/rust-binaries.key").write_text(recorded + "\n")
+        text = (ROOT / "update.sh").read_text()
+        function = re.search(r"^rust_sources_changed\(\) \{.*?^\}", text, re.M | re.S).group(0)
+        script = f'RUST_KEY_FILE="$HOME/.claude/context-guard/rust-binaries.key"\nCLONE_DIR="{ROOT}"\n{function}\nrust_sources_changed'
+        return subprocess.run(["bash", "-c", script], env={**os.environ, "HOME": str(home)}).returncode == 0
+
+    def current_key(self):
+        return subprocess.run([str(ROOT / "scripts/rust-key.sh"), str(ROOT)], capture_output=True,
+                              text=True, check=True).stdout.strip()
+
+    def test_a_new_install_counts_as_changed(self):
+        self.assertTrue(self.sources_changed(None))
+
+    def test_an_older_key_counts_as_changed(self):
+        self.assertTrue(self.sources_changed("0000000000000000"))
+
+    def test_the_same_key_is_up_to_date(self):
+        self.assertFalse(self.sources_changed(self.current_key()))
 
 
 if __name__ == "__main__":
