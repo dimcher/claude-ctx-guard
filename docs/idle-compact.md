@@ -34,4 +34,5 @@ After a compact fires, the session's post-compact re-accumulation is measured in
 
 - `queue_compact` → `spawn_worker`: the actual typing happens in a detached worker so the hook returns fast (hook execution budgets are monitored).
 - iTerm2 required for auto-typing; without it the hook logs `no-tty`.
+- The worker remembers which process owned the terminal (Claude Code itself). If that process has quit or moved to another tty by the time the wait ends, nothing is typed and the result is `session-gone`.
 - Concurrency is guarded by locks (`idle-compact.lock`) and one-release-at-a-time state.
