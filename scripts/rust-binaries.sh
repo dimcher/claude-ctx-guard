@@ -3,7 +3,7 @@
 # A file is only replaced or removed when its checksum is on our list; anything else
 # with one of our names is moved to $BIN_DIR/.stale, never deleted.
 
-RUST_BINARIES=(context-guard-filter context-guard bash-budget output-budget)
+RUST_BINARIES=(context-guard-filter context-guard bash-budget output-budget ctxwarn)
 RUST_STATE_DIR="${RUST_STATE_DIR:-$HOME/.claude/context-guard}"
 RUST_MANIFEST="$RUST_STATE_DIR/rust-binaries.sha256"
 RUST_STALE_DIR="$BIN_DIR/.stale"

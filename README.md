@@ -363,7 +363,7 @@ Add to `~/.claude/settings.json`:
 
 ### Compiled hooks (fast path)
 
-The hooks that run on every tool call pay Python start-up each time. Behavior-identical Rust builds remove most of it. The Rust workspace in `rust/` builds `context-guard-filter`, `context-guard`, `bash-budget` and `output-budget`.
+The hooks that run on every tool call pay Python start-up each time. Behavior-identical Rust builds remove most of it. The Rust workspace in `rust/` builds `context-guard-filter`, `context-guard`, `bash-budget`, `output-budget` and `ctxwarn`.
 
 **`install.sh` and `update.sh` build and install them** whenever `cargo` is available, into `~/.claude/scripts/bin/`. Each build is checked on a short sample before it is moved into place, and its checksum is recorded in `~/.claude/context-guard/rust-binaries.sha256`. Without cargo, the binaries are moved aside to `~/.claude/scripts/bin/.stale/` and the Python hooks run. Install Rust with `brew install rust` if you want the fast path.
 
