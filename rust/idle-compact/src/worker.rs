@@ -20,6 +20,7 @@ const POLL_SECONDS: f64 = 10.0;
 const CONFIRM_SECONDS: f64 = 300.0;
 
 static OUTCOME_WRITTEN: AtomicBool = AtomicBool::new(false);
+static COMPACT_SENT: AtomicBool = AtomicBool::new(false);
 
 fn parse_outcome_kwargs(raw: &str) -> Option<Map<String, Value>> {
     match serde_json::from_str::<Value>(raw) {
@@ -71,12 +72,16 @@ pub fn record_worker_outcome(path: &str, kwargs: Option<&Map<String, Value>>, co
     OUTCOME_WRITTEN.store(true, Ordering::SeqCst);
 }
 
+/// Once `/compact` was typed the outcome is `compacted: true` with decision `worker-error-after-send`; before that it is
+/// `compacted: false` with `worker-error`.
 fn record_worker_error(args: &[String], kwargs: Option<&Map<String, Value>>) {
     if OUTCOME_WRITTEN.load(Ordering::SeqCst) {
         return;
     }
     let path = args.get(1).map(String::as_str).unwrap_or("");
-    record_worker_outcome(path, kwargs, false, "worker-error");
+    let sent = COMPACT_SENT.load(Ordering::SeqCst);
+    let decision = if sent { "worker-error-after-send" } else { "worker-error" };
+    record_worker_outcome(path, kwargs, sent, decision);
 }
 
 fn watch_details(watch: &IdleWatch) -> Map<String, Value> {
@@ -171,6 +176,7 @@ fn status_for(result: &str) -> &'static str {
 
 fn finish_attempt(job: &Job, watch: &mut IdleWatch) -> R<()> {
     let (result, details) = attempt_if_still_there(job)?;
+    COMPACT_SENT.store(result == "sent", Ordering::SeqCst);
     finish_idle(job.session_id, job.mtime, status_for(&result))?;
     log(merged(result_fields(&result, job.tty, job.session_id, details), watch_details(watch)));
     if result == "sent" {
