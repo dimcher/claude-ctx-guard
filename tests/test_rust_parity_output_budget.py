@@ -249,6 +249,10 @@ class TestOutputBudgetParity(ParityCase):
 
         self.check(mcp(BIG), setup=seed)
 
+    def test_lone_surrogates_read_as_replacement_characters(self):
+        noisy = "".join(f"{index} abc \ud800 Error: x\n" for index in range(2500))
+        self.check_each([mcp(noisy), mcp("short \ud800"), mcp([text_block("x\udbff" * 9000)])])
+
 
 if __name__ == "__main__":
     unittest.main()

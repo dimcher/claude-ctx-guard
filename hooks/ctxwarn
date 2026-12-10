@@ -8,6 +8,7 @@ compaction warnings, with no cooldowns.
 import fcntl
 import hashlib
 import json
+import math
 import os
 import sys
 import time
@@ -42,14 +43,39 @@ def remaining_ms(start):
     return max(0, HOOK_TIME_BUDGET_MS - elapsed)
 
 
+I64_MIN, I64_MAX = -2 ** 63, 2 ** 63 - 1
+
+
+def clamp_i64(value):
+    return max(I64_MIN, min(I64_MAX, value))
+
+
+def token_count(usage, key):
+    """A count that is not a finite number reads as 0; a float is cut toward zero, like the compiled hook."""
+    value = usage.get(key)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0
+    if isinstance(value, int) and abs(value) > sys.float_info.max:
+        return 0
+    if isinstance(value, float) and not math.isfinite(value):
+        return 0
+    return clamp_i64(int(value))
+
+
 def context_size(usage):
-    return (usage.get('input_tokens', 0) + usage.get('cache_read_input_tokens', 0)
-            + (usage.get('cache_creation_input_tokens') or 0))
+    keys = ('input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens')
+    return clamp_i64(sum(token_count(usage, key) for key in keys))
+
+
+def usage_of(entry):
+    message = entry.get('message') if isinstance(entry, dict) else None
+    usage = message.get('usage') if isinstance(message, dict) else None
+    return usage if isinstance(usage, dict) else None
 
 
 def last_usage_size(line):
     try:
-        usage = json.loads(line).get('message', {}).get('usage') or {}
+        usage = usage_of(json.loads(line))
     except ValueError:
         return None
     return context_size(usage) if usage else None

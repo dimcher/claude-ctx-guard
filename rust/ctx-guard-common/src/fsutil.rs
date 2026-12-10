@@ -77,7 +77,8 @@ pub(crate) fn write_json_atomic(dir: &Path, prefix: &str, target: &Path, value: 
     result
 }
 
-pub(crate) fn is_truthy(value: &Value) -> bool {
+/// Python truthiness for a JSON value: null, false, 0, "", [] and {} are false.
+pub fn is_truthy(value: &Value) -> bool {
     match value {
         Value::Null => false,
         Value::Bool(b) => *b,

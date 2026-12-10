@@ -55,7 +55,9 @@ fn count(usage: &serde_json::Map<String, Value>, key: &str) -> i64 {
 }
 
 fn context_size(usage: &serde_json::Map<String, Value>) -> i64 {
-    count(usage, "input_tokens") + count(usage, "cache_read_input_tokens") + count(usage, "cache_creation_input_tokens")
+    ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"]
+        .iter()
+        .fold(0i64, |total, key| total.saturating_add(count(usage, key)))
 }
 
 fn usage_size(line: &str) -> Option<i64> {

@@ -8,6 +8,7 @@ mod payload;
 mod spill;
 mod view;
 
+use ctx_guard_common::crash::guard;
 use config::Mode;
 use ctx_guard_common::trim_check::record_trim;
 use ctx_guard_common::log_event;
@@ -21,6 +22,10 @@ const BUDGET: usize = 8000;
 const ERROR_TEXT_CHARS: usize = 200;
 
 fn main() {
+    guard(HOOK, run_hook);
+}
+
+fn run_hook() {
     let limit = match config::harness_limit() {
         Ok(limit) => limit,
         Err(message) => fail_import(&message),
