@@ -5,12 +5,32 @@
 #
 # Each hook comes from the release asset built for the same sources (matched by content
 # key), else from cargo, else the Python hook runs. CTX_GUARD_BUILD=prebuilt|source|off
-# limits this to one source, or to none.
+# limits this to one source, or to none. Prebuilt hooks exist for macOS and for Linux on x86_64
+# and arm64; idle-compact drives iTerm2, so it is left out on Linux.
 
 RUST_HELPERS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+RUST_MACOS_ONLY=(idle-compact)
+
+rust_platform() {
+    case "$(uname -s) $(uname -m)" in
+        Darwin\ *) echo macos ;;
+        "Linux x86_64") echo linux-x86_64 ;;
+        "Linux aarch64"|"Linux arm64") echo linux-aarch64 ;;
+        *) echo "" ;;
+    esac
+}
+
+rust_runs_here() {
+    local binary="$1" only
+    [ "$(uname -s)" = Darwin ] && return 0
+    for only in "${RUST_MACOS_ONLY[@]}"; do
+        [ "$binary" != "$only" ] || return 1
+    done
+}
+
 RUST_BINARIES=()
 while read -r rust_listed; do
-    [ -z "$rust_listed" ] || RUST_BINARIES+=("$rust_listed")
+    [ -z "$rust_listed" ] || ! rust_runs_here "$rust_listed" || RUST_BINARIES+=("$rust_listed")
 done < "$RUST_HELPERS_DIR/rust-binaries.list"
 unset rust_listed
 RUST_STATE_DIR="${RUST_STATE_DIR:-$HOME/.claude/context-guard}"
@@ -22,8 +42,16 @@ RUST_RELEASES_API="https://api.github.com/repos/$RUST_REPO/releases?per_page=20"
 RUST_SIGNER_WORKFLOW="$RUST_REPO/.github/workflows/auto-release.yml"
 RUST_PYTHON="${RUST_PYTHON:-python3}"
 
+rust_sha_tool() {
+    if command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$@"
+    else
+        sha256sum "$@"
+    fi
+}
+
 rust_file_sha() {
-    shasum -a 256 "$1" | cut -d' ' -f1
+    rust_sha_tool "$1" | cut -d' ' -f1
 }
 
 rust_recorded_sha() {
@@ -156,11 +184,11 @@ rust_content_key() {
 }
 
 rust_asset_name() {
-    echo "ctx-guard-bin-$1-macos.tar.gz"
+    echo "ctx-guard-bin-$1-${2:-$(rust_platform)}.tar.gz"
 }
 
 rust_prebuilt_supported() {
-    [ "$(uname -s)" = Darwin ]
+    [ -n "$(rust_platform)" ]
 }
 
 rust_download() {

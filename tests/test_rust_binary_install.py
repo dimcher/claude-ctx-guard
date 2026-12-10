@@ -74,7 +74,13 @@ class BinaryInstallHarness(unittest.TestCase):
         for name, body in (("curl", FAKE_CURL), ("gh", FAKE_GH)):
             (self.fakes / name).write_text(body)
             (self.fakes / name).chmod(0o755)
+        self.pretend_system("Darwin", "arm64")
         self.write_release("new")
+
+    def pretend_system(self, name, machine="x86_64"):
+        fake = self.fakes / "uname"
+        fake.write_text(f'#!/bin/sh\ncase "$1" in -m) echo {machine} ;; *) echo {name} ;; esac\n')
+        fake.chmod(0o755)
 
     def tearDown(self):
         shutil.rmtree(self.root, ignore_errors=True)
@@ -298,22 +304,33 @@ class TestPrebuiltBinaries(BinaryInstallHarness):
     def setUp(self):
         super().setUp()
         self.key = self.KEY
-        self.pretend_system("Darwin")
-
-    def pretend_system(self, name):
-        fake = self.fakes / "uname"
-        fake.write_text(f'#!/bin/sh\necho {name}\n')
-        fake.chmod(0o755)
+        self.platform = "macos"
 
     def test_other_systems_never_download_and_build_with_cargo(self):
         self.publish()
-        self.pretend_system("Linux")
+        self.pretend_system("FreeBSD", "amd64")
         self.refresh()
         self.assertFalse((self.server / "requests.log").exists())
         self.assertNotIn("prebuilt", set(self.versions().values()))
 
+    def test_linux_installs_the_asset_built_for_its_cpu(self):
+        for machine, platform in (("x86_64", "linux-x86_64"), ("aarch64", "linux-aarch64")):
+            with self.subTest(machine=machine):
+                shutil.rmtree(self.bin_dir, ignore_errors=True)
+                self.pretend_system("Linux", machine)
+                self.platform = platform
+                self.publish()
+                self.refresh(cargo=False)
+                self.assertEqual(set(self.versions().values()), {"prebuilt"})
+
+    def test_linux_does_not_take_the_macos_asset(self):
+        self.publish()
+        self.pretend_system("Linux", "x86_64")
+        self.refresh(cargo=False)
+        self.assertEqual(self.installed(), [])
+
     def asset_name(self, key=None):
-        return f"ctx-guard-bin-{key or self.KEY}-macos.tar.gz"
+        return f"ctx-guard-bin-{key or self.KEY}-{self.platform}.tar.gz"
 
     def prebuilt_files(self, broken=()):
         return {name: fake_binary(name, "prebuilt", 1 if name in broken else 0).encode() for name in BINARIES}
@@ -458,6 +475,27 @@ class TestPrebuiltBinaries(BinaryInstallHarness):
         self.refresh()
         self.assertEqual(len(self.requests()), 2)
         self.assertTrue(all("--proto =https" in line for line in self.requests()))
+
+
+class TestPlatformBinaries(unittest.TestCase):
+    """idle-compact drives iTerm2, so the Linux installs and assets leave it out."""
+
+    def runs_here(self, system, binary):
+        fakes = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, fakes, ignore_errors=True)
+        (fakes / "uname").write_text(f'#!/bin/sh\ncase "$1" in -m) echo x86_64 ;; *) echo {system} ;; esac\n')
+        (fakes / "uname").chmod(0o755)
+        script = f'export PATH="{fakes}:$PATH"\nsource "{HELPERS}"\nrust_runs_here {binary}\n'
+        return subprocess.run(["bash", "-c", script], capture_output=True).returncode == 0
+
+    def test_idle_compact_is_macos_only(self):
+        self.assertTrue(self.runs_here("Darwin", "idle-compact"))
+        self.assertFalse(self.runs_here("Linux", "idle-compact"))
+
+    def test_the_other_hooks_run_on_linux(self):
+        for binary in BINARIES:
+            with self.subTest(binary=binary):
+                self.assertTrue(self.runs_here("Linux", binary))
 
 
 class TestContentKey(unittest.TestCase):

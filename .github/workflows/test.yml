@@ -27,6 +27,13 @@ jobs:
       - name: Run Python vs Rust parity tests
         run: python3 -m unittest discover -s tests -p 'test_rust_parity_*.py' -v
 
+      - name: Pack the static Linux hooks the way a release does
+        run: |
+          sudo apt-get install -y --no-install-recommends musl-tools
+          rustup target add x86_64-unknown-linux-musl
+          cargo build --release --locked --target x86_64-unknown-linux-musl
+          scripts/package-prebuilt-linux.sh "$(scripts/rust-key.sh .)" dist x86_64-unknown-linux-musl
+
       - name: Time each hook as Python and as Rust
         continue-on-error: true
         run: python3 scripts/bench-hooks.py --summary "$GITHUB_STEP_SUMMARY"
@@ -123,5 +130,5 @@ jobs:
         run: |
           python3 -m pip install --quiet pyyaml
           python3 -c "import yaml; [yaml.safe_load(open(f)) for f in ('.github/workflows/auto-release.yml', '.github/workflows/test.yml', '.github/workflows/nightly.yml', '.github/dependabot.yml')]"
-          for f in scripts/next-version.sh scripts/rust-binaries.sh scripts/rust-key.sh scripts/package-prebuilt.sh scripts/touches-compiled.sh scripts/report-fuzz-failure.sh scripts/open-or-comment-issue.sh install.sh update.sh; do bash -n "$f"; done
+          for f in scripts/next-version.sh scripts/rust-binaries.sh scripts/rust-key.sh scripts/package-prebuilt.sh scripts/package-prebuilt-linux.sh scripts/touches-compiled.sh scripts/report-fuzz-failure.sh scripts/open-or-comment-issue.sh install.sh update.sh; do bash -n "$f"; done
           echo 'YAML and bash syntax OK'
