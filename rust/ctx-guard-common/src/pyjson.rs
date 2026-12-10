@@ -2,7 +2,7 @@
 //! order, big ints kept as digits, `NaN`/`Infinity` accepted, float text like `repr`.
 //! Positions are counted in code points, as Python counts them.
 
-const MAX_DEPTH: usize = 900;
+const MAX_DEPTH: usize = 9998;
 
 #[derive(Clone)]
 pub enum Value {
@@ -230,6 +230,15 @@ impl<'a> Parser<'a> {
         if end > digits_at { Some(end) } else { None }
     }
 
+    /// Python 3.13 reports a comma right before the closing bracket at the comma itself.
+    fn after_comma(&self, comma: usize, close: char, kind: &str) -> Result<usize, Fail> {
+        let next = self.skip_space(comma + 1);
+        if self.at(next) == Some(close) {
+            return Err(self.fail(&format!("Illegal trailing comma before end of {kind}"), comma));
+        }
+        Ok(next)
+    }
+
     fn array(&mut self, start: usize) -> Scan {
         let mut items = Vec::new();
         let mut pos = self.skip_space(start);
@@ -242,7 +251,7 @@ impl<'a> Parser<'a> {
             pos = self.skip_space(end);
             match self.at(pos) {
                 Some(']') => return Ok((Value::List(items), pos + 1)),
-                Some(',') => pos = self.skip_space(pos + 1),
+                Some(',') => pos = self.after_comma(pos, ']', "array")?,
                 _ => return Err(self.fail("Expecting ',' delimiter", pos)),
             }
         }
@@ -269,7 +278,7 @@ impl<'a> Parser<'a> {
             pos = self.skip_space(end);
             match self.at(pos) {
                 Some('}') => return Ok((Value::Dict(pairs), pos + 1)),
-                Some(',') => pos = self.skip_space(pos + 1),
+                Some(',') => pos = self.after_comma(pos, '}', "object")?,
                 _ => return Err(self.fail("Expecting ',' delimiter", pos)),
             }
         }

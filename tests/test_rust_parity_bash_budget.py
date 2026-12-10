@@ -235,6 +235,8 @@ class TestBashBudgetParity(ParityCase):
             '{"a": "bad \\x escape"}',
             "NaN",
             "[" * 1100 + "]" * 1100,
+            "[" * 9998 + "]" * 9998,
+            "[" * 9999 + "]" * 9999,
         ])
 
     def test_valid_json_that_is_not_an_object_logs_an_error(self):

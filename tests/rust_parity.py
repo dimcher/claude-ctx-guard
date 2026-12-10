@@ -18,7 +18,24 @@ HOOKS_DIR = ROOT / "hooks"
 BIN_DIR = Path(os.environ.get("CTX_GUARD_RUST_BIN_DIR", ROOT / "target" / "release"))
 STATE_REL = Path(".claude") / "context-guard"
 VOLATILE_KEYS = {"ts"}
+TARGET_PYTHON = (3, 13)
+ON_TARGET_PYTHON = sys.version_info[:2] == TARGET_PYTHON
 MILLIS_PATTERN = re.compile(r"\d{13}-\d+")
+
+
+def mask_error_text(value):
+    """Python words its json errors differently from version to version (trailing commas in 3.13,
+    nesting depth, unterminated strings), and the Rust port follows TARGET_PYTHON. On any other
+    version only the wording of logged errors is left out of the comparison."""
+    if isinstance(value, dict):
+        return {key: "<error>" if key == "error" else mask_error_text(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [mask_error_text(item) for item in value]
+    return value
+
+
+def comparable(value):
+    return value if ON_TARGET_PYTHON else mask_error_text(value)
 
 
 def binary_path(name):
@@ -119,5 +136,5 @@ class ParityCase(unittest.TestCase):
 
     def assert_parity(self, python, rust):
         self.assertEqual(rust.returncode, python.returncode, rust.stderr[-500:])
-        self.assertEqual(rust.stdout, python.stdout)
-        self.assertEqual(rust.state, python.state)
+        self.assertEqual(comparable(rust.stdout), comparable(python.stdout))
+        self.assertEqual(comparable(rust.state), comparable(python.state))
