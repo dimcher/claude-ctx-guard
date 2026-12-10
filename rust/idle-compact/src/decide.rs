@@ -274,7 +274,7 @@ fn paused_after_misses(kwargs: &Map<String, Value>, tokens: i64) -> R<bool> {
         return Ok(false);
     };
     log(json!({"result": "paused-after-misses", "until": until}));
-    let mut outcome = from_kwargs(kwargs, json!(tokens), json!(false), None);
+    let mut outcome = from_kwargs(kwargs, json!(tokens), json!(false), Some("paused-after-misses"));
     outcome.would_compact = Some(false);
     record_session_outcome(&outcome);
     Ok(true)

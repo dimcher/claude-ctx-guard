@@ -5,7 +5,7 @@ use crate::pyfmt::{io_text, py_float, py_int, repr_str, R};
 use crate::screen::attempt_compact;
 use crate::settings::log_cache_wait_candidate;
 use crate::tty::session_left_terminal;
-use crate::state::{finish_idle, load_state, locked, register_miss, reset_misses, scaled_wait_seconds};
+use crate::state::{active_pause, finish_idle, SHADOW_STATUS, load_state, locked, register_miss, reset_misses, scaled_wait_seconds};
 use crate::transcript::context_tokens;
 use crate::watch::{file_size, IdleWatch};
 use ctx_guard_common::now_secs;
@@ -16,7 +16,7 @@ use std::thread;
 use std::time::Duration;
 
 const POLL_SECONDS: f64 = 10.0;
-const CONFIRM_SECONDS: f64 = 180.0;
+const CONFIRM_SECONDS: f64 = 300.0;
 
 fn parse_outcome_kwargs(raw: &str) -> Option<Map<String, Value>> {
     match serde_json::from_str::<Value>(raw) {
@@ -96,6 +96,9 @@ fn attempt_if_still_there(job: &Job) -> R<(String, Value)> {
     if session_left_terminal(job.tty, job.owner)? {
         return Ok(("session-gone".to_string(), json!({"owner_pid": job.owner})));
     }
+    if let Some(until) = active_pause()? {
+        return Ok(("paused-after-misses".to_string(), json!({"until": until})));
+    }
     attempt_compact(job.tty)
 }
 
@@ -124,6 +127,11 @@ fn record_confirmed(job: &Job) -> R<()> {
     Ok(())
 }
 
+fn record_unconfirmed(job: &Job) {
+    log(json!({"result": "compact-unconfirmed", "tty": job.tty, "session_id": job.session_id, "reason": "session-gone"}));
+    record_worker_outcome(job.path, job.kwargs, false, "compact-unconfirmed");
+}
+
 fn record_missed(job: &Job) -> R<()> {
     let (misses, until) = register_miss()?;
     log(json!({"result": "compact-missed", "tty": job.tty, "session_id": job.session_id, "misses": misses}));
@@ -137,14 +145,21 @@ fn record_missed(job: &Job) -> R<()> {
 fn confirm_sent(job: &Job, watch: &mut IdleWatch) -> R<()> {
     if wait_for_compact_marker(watch, confirm_seconds())? {
         record_confirmed(job)
+    } else if session_left_terminal(job.tty, job.owner)? {
+        record_unconfirmed(job);
+        Ok(())
     } else {
         record_missed(job)
     }
 }
 
+fn status_for(result: &str) -> &'static str {
+    if result == "would-send" { SHADOW_STATUS } else { "done" }
+}
+
 fn finish_attempt(job: &Job, watch: &mut IdleWatch) -> R<()> {
     let (result, details) = attempt_if_still_there(job)?;
-    finish_idle(job.session_id, job.mtime)?;
+    finish_idle(job.session_id, job.mtime, status_for(&result))?;
     log(merged(result_fields(&result, job.tty, job.session_id, details), watch_details(watch)));
     if result == "sent" {
         return confirm_sent(job, watch);

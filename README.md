@@ -469,7 +469,7 @@ Existing `config.json` is never overwritten on upgrade. Non-interactive installs
 | `OUTPUT_BUDGET_EXEMPT` | — | *(unset)* | Comma-separated tool-name prefixes never cut, e.g. `mcp__codegraph__` |
 | `CLAUDE_CODE_AUTO_COMPACT_WINDOW` | — | *(Claude Code's)* | Read by idle-compact to keep the ceiling below Claude Code's own compact point |
 | `IDLE_COMPACT` | — | *(unset)* | `off` disables idle-compact. `shadow` runs everything except the typing: the worker logs `would-send` instead of typing `/compact` |
-| `IDLE_COMPACT_CONFIRM_SECONDS` | — | 180 | After a send, how long the worker watches the transcript for the compact boundary. A bad or negative value falls back to 180 |
+| `IDLE_COMPACT_CONFIRM_SECONDS` | — | 300 | After a send, how long the worker watches the transcript for the compact boundary. A bad or negative value falls back to 300 |
 
 ### Calibrated thresholds
 
@@ -542,11 +542,11 @@ export CONTEXT_GUARD=off
 
 ### Does the compact really happen
 
-After the worker types `/compact`, it keeps watching the transcript for the compact boundary line. If the line shows up it logs `compact-confirmed`. If not, it logs `compact-missed`. Each worker outcome in `session-outcomes.jsonl` is written after this check, so `compacted` is true only for a confirmed compact.
+After the worker types `/compact`, it keeps watching the transcript for the compact boundary line. If the line shows up it logs `compact-confirmed`. If not, it logs `compact-missed`. If the session has left its terminal by then, it logs `compact-unconfirmed` instead and does not count a miss. Each worker outcome in `session-outcomes.jsonl` is written after this check, so `compacted` is true only for a confirmed compact.
 
-Three misses in a row pause idle-compact for 24 hours. A `paused` line (with `until`) is logged when the pause starts. While it lasts, each idle prompt that would compact logs `paused-after-misses` and starts no worker. When the 24 hours are over, the miss count resets. A confirmed compact also resets the count. The count lives in `idle-compact.json` under the `_confirm` key.
+A miss more than 24 hours after the last one starts the count again at 1. Three misses in a row pause idle-compact for 24 hours. A `paused` line (with `until`) is logged when the pause starts. While it lasts, each idle prompt that would compact logs `paused-after-misses` and starts no worker. A worker that was already waiting checks the pause again just before it types, and logs `paused-after-misses` instead of typing. When the 24 hours are over, the miss count resets. A confirmed compact also resets the count. The count lives in `idle-compact.json` under the `_confirm` key.
 
-To try idle-compact without typing anything, set `IDLE_COMPACT=shadow`. The decision, the queue, the wait and the screen check all run as usual, and the log shows `would-send` where `sent` would be.
+To try idle-compact without typing anything, set `IDLE_COMPACT=shadow`. The decision, the queue, the wait and the screen check all run as usual, and the log shows `would-send` where `sent` would be. A shadow run marks the idle period `shadow` in `idle-compact.json`, so it stops a re-queue but does not count as a compact and does not lengthen the wait. `calibrate-thresholds` ignores outcomes with decision `would-send`, `compact-missed` or `paused-after-misses`.
 
 `IDLE_COMPACT=off` stops new compacts. It does not stop a worker that is already waiting to send one. To cancel that worker too:
 

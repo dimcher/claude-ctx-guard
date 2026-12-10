@@ -6,7 +6,7 @@ The hook claims the idle period (keyed on the transcript last-write time) and st
 waits until IDLE_COMPACT_WAIT seconds of idle have passed. The worker gives up if the transcript changes, and
 it makes one attempt per idle period. Set IDLE_COMPACT=off to disable, IDLE_COMPACT=shadow to run everything
 except the typing (the worker logs would-send instead), IDLE_COMPACT_TOKENS to change the threshold. After a send
-the worker watches the transcript for the compact boundary for IDLE_COMPACT_CONFIRM_SECONDS (default 180); three
+the worker watches the transcript for the compact boundary for IDLE_COMPACT_CONFIRM_SECONDS (default 300); three
 misses in a row pause the hook for 24 hours. Fails open on any error.
 """
 import contextlib
@@ -188,7 +188,9 @@ STATE_PATH = os.path.join(STATE_DIR, "idle-compact.json")
 LOG_PATH = os.path.join(STATE_DIR, "log.jsonl")
 LOCK_PATH = os.path.join(STATE_DIR, "idle-compact.lock")
 STATE_KEEP_SECONDS = 24 * 3600
-CONFIRM_SECONDS = 180
+CONFIRM_SECONDS = 300
+SHADOW_STATUS = "shadow"
+STALE_MISS_SECONDS = 24 * 3600
 CONFIRM_KEY = "_confirm"
 MISS_LIMIT = 3
 PAUSE_SECONDS = 24 * 3600
@@ -429,7 +431,7 @@ def idle_entry(status, mtime, wait=None):
 def already_handled(entry, mtime):
     if not entry or entry.get("mtime") != mtime:
         return False
-    if entry.get("status") == "done":
+    if entry.get("status") in ("done", SHADOW_STATUS):
         return True
     lifetime = entry.get("wait") or longest_wait_seconds()
     return time.time() - entry.get("ts", 0) < lifetime + PENDING_GRACE_SECONDS
@@ -495,7 +497,13 @@ def miss_count(entry, now):
     misses = entry.get("misses")
     if (until is not None and until <= now) or not isinstance(misses, int) or isinstance(misses, bool):
         return 0
-    return max(misses, 0)
+    return 0 if miss_is_stale(entry, now) else max(misses, 0)
+
+
+def miss_is_stale(entry, now):
+    """True when the last miss is more than a day old, so the count starts again."""
+    last = entry.get("ts")
+    return isinstance(last, (int, float)) and not isinstance(last, bool) and now - last > STALE_MISS_SECONDS
 
 
 def active_pause():
@@ -545,9 +553,9 @@ def reset_misses():
         save_state(state)
 
 
-def finish_idle(session_id, mtime):
+def finish_idle(session_id, mtime, status="done"):
     with locked():
-        record_idle(session_id, "done", mtime)
+        record_idle(session_id, status, mtime)
 
 
 def process_info(pid):
@@ -812,6 +820,9 @@ def attempt_compact(tty):
 def attempt_if_still_there(tty, owner):
     if session_left_terminal(tty, owner):
         return "session-gone", {"owner_pid": owner}
+    until = active_pause()
+    if until is not None:
+        return "paused-after-misses", {"until": until}
     return attempt_compact(tty)
 
 
@@ -823,10 +834,10 @@ def compact_when_idle(session_id, path, mtime, tty, outcome_kwargs=None, offset=
                                decision="activity-during-wait")
         return
     result, details = attempt_if_still_there(tty, owner)
-    finish_idle(session_id, mtime)
+    finish_idle(session_id, mtime, SHADOW_STATUS if result == "would-send" else "done")
     log({"result": result, "tty": tty, "session_id": session_id, **details, **safe_watch_details(watch)})
     if result == "sent":
-        confirm_sent(session_id, path, tty, outcome_kwargs, watch)
+        confirm_sent(session_id, path, tty, outcome_kwargs, watch, owner)
     else:
         _record_worker_outcome(path, outcome_kwargs, compacted=False, decision=result)
 
@@ -856,9 +867,11 @@ def wait_for_compact_marker(watch, seconds):
     return True
 
 
-def confirm_sent(session_id, path, tty, outcome_kwargs, watch):
+def confirm_sent(session_id, path, tty, outcome_kwargs, watch, owner=None):
     if wait_for_compact_marker(watch, confirm_seconds()):
         record_confirmed(session_id, path, tty, outcome_kwargs)
+    elif session_left_terminal(tty, owner):
+        record_unconfirmed(session_id, path, tty, outcome_kwargs)
     else:
         record_missed(session_id, path, tty, outcome_kwargs)
 
@@ -867,6 +880,11 @@ def record_confirmed(session_id, path, tty, outcome_kwargs):
     reset_misses()
     log({"result": "compact-confirmed", "tty": tty, "session_id": session_id})
     _record_worker_outcome(path, outcome_kwargs, compacted=True, decision="sent")
+
+
+def record_unconfirmed(session_id, path, tty, outcome_kwargs):
+    log({"result": "compact-unconfirmed", "tty": tty, "session_id": session_id, "reason": "session-gone"})
+    _record_worker_outcome(path, outcome_kwargs, compacted=False, decision="compact-unconfirmed")
 
 
 def record_missed(session_id, path, tty, outcome_kwargs):
@@ -1083,7 +1101,7 @@ def paused_after_misses(outcome_kwargs):
     if until is None:
         return False
     log({"result": "paused-after-misses", "until": until})
-    record_session_outcome(compacted=False, would_compact=False, **outcome_kwargs)
+    record_session_outcome(compacted=False, would_compact=False, decision="paused-after-misses", **outcome_kwargs)
     return True
 
 

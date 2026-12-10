@@ -12,6 +12,8 @@ const STATE_KEEP_SECONDS: f64 = 24.0 * 3600.0;
 const PENDING_GRACE_SECONDS: f64 = 120.0;
 pub const CONFIRM_KEY: &str = "_confirm";
 const MISS_LIMIT: i64 = 3;
+const STALE_MISS_SECONDS: f64 = 24.0 * 3600.0;
+pub const SHADOW_STATUS: &str = "shadow";
 const PAUSE_SECONDS: f64 = 24.0 * 3600.0;
 
 pub type State = Map<String, Value>;
@@ -97,7 +99,7 @@ pub fn already_handled(entry: Option<&Value>, mtime: f64) -> bool {
     if entry.get("mtime").and_then(Value::as_f64) != Some(mtime) {
         return false;
     }
-    if entry.get("status").and_then(Value::as_str) == Some("done") {
+    if matches!(entry.get("status").and_then(Value::as_str), Some("done") | Some(SHADOW_STATUS)) {
         return true;
     }
     let ts = entry.get("ts").and_then(Value::as_f64).unwrap_or(0.0);
@@ -121,8 +123,8 @@ pub fn claim_idle(session_id: &str, mtime: f64, path: &str) -> R<bool> {
     })
 }
 
-pub fn finish_idle(session_id: &str, mtime: f64) -> R<()> {
-    locked(|| record_idle(session_id, "done", mtime, None))
+pub fn finish_idle(session_id: &str, mtime: f64, status: &str) -> R<()> {
+    locked(|| record_idle(session_id, status, mtime, None))
 }
 
 fn without_confirm(state: State) -> State {
@@ -140,9 +142,14 @@ fn pause_value(entry: &Map<String, Value>) -> Option<f64> {
 fn miss_count(entry: &Map<String, Value>, now: f64) -> i64 {
     let expired = pause_value(entry).is_some_and(|until| until <= now);
     match entry.get("misses").and_then(Value::as_i64) {
-        Some(misses) if !expired => misses.max(0),
+        Some(misses) if !expired && !miss_is_stale(entry, now) => misses.max(0),
         _ => 0,
     }
+}
+
+/// True when the last miss is more than a day old, so the count starts again.
+fn miss_is_stale(entry: &Map<String, Value>, now: f64) -> bool {
+    entry.get("ts").filter(|value| value.is_number()).and_then(Value::as_f64).is_some_and(|last| now - last > STALE_MISS_SECONDS)
 }
 
 /// The time the current pause ends, if one is running. An ended pause is cleared, which also resets the count.
@@ -277,6 +284,20 @@ mod tests {
         let entry = json!({"misses": 3, "paused_until": 50.0}).as_object().cloned().unwrap_or_default();
         assert_eq!(miss_count(&entry, 100.0), 0);
         assert_eq!(miss_count(&entry, 10.0), 3);
+    }
+
+    #[test]
+    fn a_stale_miss_count_starts_again() {
+        let old = json!({"misses": 2, "ts": 100.0}).as_object().cloned().unwrap_or_default();
+        assert_eq!(miss_count(&old, 100.0 + STALE_MISS_SECONDS + 1.0), 0);
+        assert_eq!(miss_count(&old, 200.0), 2);
+    }
+
+    #[test]
+    fn shadow_entries_stop_a_requeue() {
+        let entry = idle_entry(SHADOW_STATUS, 5.5, None);
+        assert!(already_handled(Some(&entry), 5.5));
+        assert_eq!(recent_compact_count(&[("s".to_string(), entry)].into_iter().collect()), 0);
     }
 
     #[test]
