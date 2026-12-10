@@ -365,7 +365,21 @@ Add to `~/.claude/settings.json`:
 
 The hooks that run on every tool call pay Python start-up each time. Behavior-identical Rust builds remove most of it. The Rust workspace in `rust/` builds `context-guard-filter`, `context-guard`, `bash-budget`, `output-budget` and `ctxwarn`.
 
-**`install.sh` and `update.sh` build and install them** whenever `cargo` is available, into `~/.claude/scripts/bin/`. Each build is checked on a short sample before it is moved into place, and its checksum is recorded in `~/.claude/context-guard/rust-binaries.sha256`. Without cargo, the binaries are moved aside to `~/.claude/scripts/bin/.stale/` and the Python hooks run. Install Rust with `brew install rust` if you want the fast path.
+**`install.sh` and `update.sh` install them** into `~/.claude/scripts/bin/`, from the first source that works:
+
+1. The prebuilt macOS binaries on a GitHub release built from the same Rust sources. The release asset is named after a hash of `rust/`, `Cargo.toml`, `Cargo.lock`, the list of binaries and the packaging script, so a binary is only used for the sources it was built from. The archive is checked against its `SHA256SUMS`. When `gh` is signed in, it is also checked with `gh attestation verify`, which must show it was built by this repo's release workflow from `main`. Without `gh`, the checksums are the only check, and they come from the same release.
+2. A local `cargo build --release --locked`.
+3. Neither: the Python hooks run. Binaries already installed from the same sources stay.
+
+Each binary is checked on a short sample before it is moved into place, and its checksum is recorded in `~/.claude/context-guard/rust-binaries.sha256`. Binaries that cannot be refreshed are moved aside to `~/.claude/scripts/bin/.stale/`, never deleted.
+
+To pick the source:
+
+```bash
+CTX_GUARD_BUILD=prebuilt ./update.sh   # release binaries only
+CTX_GUARD_BUILD=source ./update.sh     # cargo only, no download
+CTX_GUARD_BUILD=off ./update.sh        # no compiled hooks, Python only
+```
 
 To build by hand:
 
@@ -524,6 +538,14 @@ export IDLE_COMPACT=off
 # Disable output capping but keep auto-compact
 export CONTEXT_GUARD=off
 ```
+
+`IDLE_COMPACT=off` stops new compacts. It does not stop a worker that is already waiting to send one. To cancel that worker too:
+
+```bash
+pkill -f 'idle-compact --worker'
+```
+
+When the worker sees background work on screen, it logs `screen-not-safe` with `failed_check: background-work` and `busy_match`, the text that matched (for example `2 shells`).
 
 ## Testing
 
