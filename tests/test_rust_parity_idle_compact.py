@@ -35,6 +35,13 @@ if [ "$4" = read ]; then
   printf "%s\n" "${FAKE_SCREEN:-❯}"
 elif [ "$5" = "${FAKE_SCREEN_AT_SEND:-${FAKE_SCREEN:-❯}}" ]; then
   touch "$HOME/sent.flag"
+  if [ -n "$FAKE_BREAK_LOCK_NOW" ]; then
+    rm -f "$HOME/.claude/context-guard/idle-compact.lock"
+    mkdir "$HOME/.claude/context-guard/idle-compact.lock"
+  fi
+  if [ -n "$FAKE_BREAK_LOCK_ON_SEND" ]; then
+    (sleep "$FAKE_BREAK_LOCK_ON_SEND"; rm -f "$HOME/.claude/context-guard/idle-compact.lock"; mkdir "$HOME/.claude/context-guard/idle-compact.lock") >/dev/null 2>&1 &
+  fi
   [ -n "$FAKE_APPEND_ON_SEND" ] && printf "%s\n" "$FAKE_APPEND_ON_SEND" >> "$HOME/t.jsonl"
   echo sent
 else
@@ -577,6 +584,21 @@ class TestWorkerError(IdleCompactParity):
     def test_error_without_outcome_kwargs_records_nothing(self):
         python = self.check_worker([{"type": "ai-title"}], kwargs=None, owner="x")
         self.assertNotIn("session-outcomes.jsonl", python.state)
+
+    def assert_sent_but_unconfirmed(self, python, results):
+        self.assertEqual(self.results(python), results)
+        rows = outcomes_of(python)
+        self.assertEqual([(r["compacted"], r["decision"]) for r in rows], [(True, "worker-error-after-send")])
+        self.assertNotIn("_confirm", python.state.get("idle-compact.json", {}))
+
+    def test_error_while_closing_the_idle_period_after_the_send_is_sent_but_unconfirmed(self):
+        python = self.check_worker([{"type": "ai-title"}], env={"FAKE_BREAK_LOCK_NOW": "1"})
+        self.assert_sent_but_unconfirmed(python, ["error"])
+
+    def test_error_registering_a_miss_is_sent_but_unconfirmed(self):
+        env = {"FAKE_BREAK_LOCK_ON_SEND": "0.5", "IDLE_COMPACT_CONFIRM_SECONDS": "1.5"}
+        python = self.check_worker([{"type": "ai-title"}], env=env)
+        self.assert_sent_but_unconfirmed(python, ["sent", "error"])
 
     def test_a_normal_miss_is_not_followed_by_a_worker_error(self):
         python = self.check_worker([{"type": "ai-title"}])
