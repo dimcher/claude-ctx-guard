@@ -20,6 +20,7 @@ mod tty;
 mod watch;
 mod worker;
 
+use ctx_guard_common::crash::guard;
 use pyfmt::R;
 use serde_json::json;
 use std::env;
@@ -41,6 +42,10 @@ fn dispatch(args: &[String]) -> R<()> {
 }
 
 fn main() {
+    guard(log::HOOK, run_hook);
+}
+
+fn run_hook() {
     if env::var("IDLE_COMPACT").is_ok_and(|value| value == "off") {
         return;
     }

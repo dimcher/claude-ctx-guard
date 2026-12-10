@@ -4,7 +4,7 @@ use serde_json::{json, Map, Value};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 
-const HOOK: &str = "idle-compact";
+pub(crate) const HOOK: &str = "idle-compact";
 
 fn log_line(fields: Value) -> String {
     let mut line = Map::new();
