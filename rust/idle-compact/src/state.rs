@@ -10,6 +10,11 @@ use std::path::PathBuf;
 
 const STATE_KEEP_SECONDS: f64 = 24.0 * 3600.0;
 const PENDING_GRACE_SECONDS: f64 = 120.0;
+pub const CONFIRM_KEY: &str = "_confirm";
+const MISS_LIMIT: i64 = 3;
+const STALE_MISS_SECONDS: f64 = 24.0 * 3600.0;
+pub const SHADOW_STATUS: &str = "shadow";
+const PAUSE_SECONDS: f64 = 24.0 * 3600.0;
 
 pub type State = Map<String, Value>;
 
@@ -66,7 +71,10 @@ fn entry_ts(value: &Value) -> Option<f64> {
 
 pub fn fresh_entries(state: State) -> State {
     let cutoff = now_secs() - STATE_KEEP_SECONDS;
-    state.into_iter().filter(|(_, value)| entry_ts(value).is_some_and(|ts| ts >= cutoff)).collect()
+    state
+        .into_iter()
+        .filter(|(key, value)| key == CONFIRM_KEY || entry_ts(value).is_some_and(|ts| ts >= cutoff))
+        .collect()
 }
 
 pub fn idle_entry(status: &str, mtime: f64, wait: Option<i64>) -> Value {
@@ -91,7 +99,7 @@ pub fn already_handled(entry: Option<&Value>, mtime: f64) -> bool {
     if entry.get("mtime").and_then(Value::as_f64) != Some(mtime) {
         return false;
     }
-    if entry.get("status").and_then(Value::as_str) == Some("done") {
+    if matches!(entry.get("status").and_then(Value::as_str), Some("done") | Some(SHADOW_STATUS)) {
         return true;
     }
     let ts = entry.get("ts").and_then(Value::as_f64).unwrap_or(0.0);
@@ -115,8 +123,83 @@ pub fn claim_idle(session_id: &str, mtime: f64, path: &str) -> R<bool> {
     })
 }
 
-pub fn finish_idle(session_id: &str, mtime: f64) -> R<()> {
-    locked(|| record_idle(session_id, "done", mtime, None))
+pub fn finish_idle(session_id: &str, mtime: f64, status: &str) -> R<()> {
+    locked(|| record_idle(session_id, status, mtime, None))
+}
+
+fn without_confirm(state: State) -> State {
+    state.into_iter().filter(|(key, _)| key != CONFIRM_KEY).collect()
+}
+
+fn confirm_entry(state: &State) -> Map<String, Value> {
+    state.get(CONFIRM_KEY).and_then(Value::as_object).cloned().unwrap_or_default()
+}
+
+fn pause_value(entry: &Map<String, Value>) -> Option<f64> {
+    entry.get("paused_until").filter(|value| value.is_number()).and_then(Value::as_f64)
+}
+
+fn miss_count(entry: &Map<String, Value>, now: f64) -> i64 {
+    let expired = pause_value(entry).is_some_and(|until| until <= now);
+    match entry.get("misses").and_then(Value::as_i64) {
+        Some(misses) if !expired && !miss_is_stale(entry, now) => misses.max(0),
+        _ => 0,
+    }
+}
+
+/// True when the last miss is more than a day old, so the count starts again.
+fn miss_is_stale(entry: &Map<String, Value>, now: f64) -> bool {
+    entry.get("ts").filter(|value| value.is_number()).and_then(Value::as_f64).is_some_and(|last| now - last > STALE_MISS_SECONDS)
+}
+
+/// The time the current pause ends, if one is running. An ended pause is cleared, which also resets the count.
+pub fn active_pause() -> R<Option<f64>> {
+    locked(|| {
+        let state = fresh_entries(load_state());
+        let Some(until) = pause_value(&confirm_entry(&state)) else {
+            return Ok(None);
+        };
+        if until > now_secs() {
+            return Ok(Some(until));
+        }
+        save_state(&without_confirm(state))?;
+        Ok(None)
+    })
+}
+
+/// `(until, started)`: keeps a pause already running, starts one when misses reach the limit.
+fn pause_after(entry: &Map<String, Value>, misses: i64, now: f64) -> (Option<f64>, bool) {
+    match pause_value(entry) {
+        Some(running) if running > now => (Some(running), false),
+        _ if misses >= MISS_LIMIT => (Some(now + PAUSE_SECONDS), true),
+        _ => (None, false),
+    }
+}
+
+fn miss_entry(misses: i64, now: f64, until: Option<f64>) -> Value {
+    let mut entry = json!({"misses": misses, "ts": now});
+    if let (Some(until), Some(map)) = (until, entry.as_object_mut()) {
+        map.insert("paused_until".into(), json!(until));
+    }
+    entry
+}
+
+/// Counts one more missed compact. Returns the miss count and the pause end when this miss starts a pause.
+pub fn register_miss() -> R<(i64, Option<f64>)> {
+    locked(|| {
+        let mut state = fresh_entries(load_state());
+        let entry = confirm_entry(&state);
+        let now = now_secs();
+        let misses = miss_count(&entry, now) + 1;
+        let (until, started) = pause_after(&entry, misses, now);
+        state.insert(CONFIRM_KEY.to_string(), miss_entry(misses, now, until));
+        save_state(&state)?;
+        Ok((misses, if started { until } else { None }))
+    })
+}
+
+pub fn reset_misses() -> R<()> {
+    locked(|| save_state(&without_confirm(fresh_entries(load_state()))))
 }
 
 fn recent_compact_count(state: &State) -> i64 {
@@ -185,5 +268,42 @@ mod tests {
         state.insert("b".into(), idle_entry("pending", 1.0, None));
         state.insert("c".into(), json!({"status": "done", "ts": 1.0}));
         assert_eq!(recent_compact_count(&state), 1);
+    }
+
+    #[test]
+    fn third_miss_starts_a_pause_and_a_running_pause_is_kept() {
+        let none = Map::new();
+        assert_eq!(pause_after(&none, 2, 100.0), (None, false));
+        assert_eq!(pause_after(&none, 3, 100.0), (Some(100.0 + PAUSE_SECONDS), true));
+        let running = json!({"paused_until": 500.0}).as_object().cloned().unwrap_or_default();
+        assert_eq!(pause_after(&running, 4, 100.0), (Some(500.0), false));
+    }
+
+    #[test]
+    fn an_ended_pause_resets_the_miss_count() {
+        let entry = json!({"misses": 3, "paused_until": 50.0}).as_object().cloned().unwrap_or_default();
+        assert_eq!(miss_count(&entry, 100.0), 0);
+        assert_eq!(miss_count(&entry, 10.0), 3);
+    }
+
+    #[test]
+    fn a_stale_miss_count_starts_again() {
+        let old = json!({"misses": 2, "ts": 100.0}).as_object().cloned().unwrap_or_default();
+        assert_eq!(miss_count(&old, 100.0 + STALE_MISS_SECONDS + 1.0), 0);
+        assert_eq!(miss_count(&old, 200.0), 2);
+    }
+
+    #[test]
+    fn shadow_entries_stop_a_requeue() {
+        let entry = idle_entry(SHADOW_STATUS, 5.5, None);
+        assert!(already_handled(Some(&entry), 5.5));
+        assert_eq!(recent_compact_count(&[("s".to_string(), entry)].into_iter().collect()), 0);
+    }
+
+    #[test]
+    fn the_confirm_entry_survives_the_daily_cleanup() {
+        let mut state = State::new();
+        state.insert(CONFIRM_KEY.into(), json!({"misses": 1, "ts": 1.0}));
+        assert!(fresh_entries(state).contains_key(CONFIRM_KEY));
     }
 }

@@ -19,6 +19,7 @@ from collections import defaultdict
 OUTCOMES_PATH = os.path.expanduser("~/.claude/context-guard/session-outcomes.jsonl")
 CALIBRATED_PATH = os.path.expanduser("~/.claude/context-guard/calibrated_thresholds.json")
 LOG_PATH = os.path.expanduser("~/.claude/context-guard/log.jsonl")
+NOT_A_DECISION = frozenset({"would-send", "compact-missed", "paused-after-misses", "worker-error"})
 MIN_SESSIONS_PER_PROJECT = 5
 MIN_REGRET_SAMPLES = 3
 DECAY_HALF_LIFE_DAYS = 30
@@ -120,7 +121,7 @@ def calibrate(outcomes, previous_calibrated=None):
             # not evidence either way and must not enter either pool.
             if r.get("compacted") is True:
                 weighted_compact_tokens.append((tokens, w))
-            elif r.get("compacted") is False:
+            elif r.get("compacted") is False and r.get("decision") not in NOT_A_DECISION:
                 weighted_noncompact_tokens.append((tokens, w))
 
         if not weighted_tokens:
@@ -137,6 +138,7 @@ def calibrate(outcomes, previous_calibrated=None):
             (r.get("tokens", 0), decay_weight(r.get("ts", 0)))
             for r in records
             if r.get("compacted") is False
+            and r.get("decision") not in NOT_A_DECISION
             and r.get("threshold") is not None
             and r.get("tokens", 0) >= r.get("threshold")
         ]
