@@ -356,7 +356,9 @@ class TestSettingsMerge(unittest.TestCase):
     def test_paths_with_spaces_are_quoted_and_still_recognised(self):
         subprocess.run([sys.executable, str(SETTINGS_SCRIPT), str(self.path), "/My Home/hooks", "/opt/my py/python3"], check=True)
         entry = json.loads(self.path.read_text())["hooks"]["Notification"][0]
-        self.assertEqual(entry["hooks"][0]["command"], f"[ -f '/My Home/hooks/idle-compact' ] || exit 0; exec '/opt/my py/python3' '/My Home/hooks/idle-compact'")
+        binary = shlex.quote(os.path.join(os.path.expanduser("~"), ".claude/scripts/bin/idle-compact"))
+        compiled = f'[ "${{CTX_GUARD_COMPILED:-}}" != off ] && [ -x {binary} ] && exec {binary}; '
+        self.assertEqual(entry["hooks"][0]["command"], f"[ -f '/My Home/hooks/idle-compact' ] || exit 0; {compiled}exec '/opt/my py/python3' '/My Home/hooks/idle-compact'")
         subprocess.run([sys.executable, str(SETTINGS_SCRIPT), "--remove", str(self.path)], check=True)
         self.assertEqual(json.loads(self.path.read_text()).get("hooks"), {})
 
