@@ -176,11 +176,22 @@ fn unsafe_details(screen: &str, reason: &str, prompt_line: String) -> Value {
     details
 }
 
+fn shadow_mode() -> bool {
+    std::env::var("IDLE_COMPACT").is_ok_and(|value| value == "shadow")
+}
+
+fn send_or_shadow(tty: &str, screen: &str) -> R<String> {
+    if shadow_mode() {
+        return Ok("would-send".to_string());
+    }
+    Ok(strip(&run_iterm(tty, "send", screen)?).to_string())
+}
+
 /// The result text and the extra log fields of one compact attempt.
 pub fn attempt_compact(tty: &str) -> R<(String, Value)> {
     let screen = run_iterm(tty, "read", "")?;
     match screen_check(&screen) {
-        (None, _) => Ok((strip(&run_iterm(tty, "send", &screen)?).to_string(), json!({}))),
+        (None, _) => Ok((send_or_shadow(tty, &screen)?, json!({}))),
         (Some(reason), prompt_line) => Ok(("screen-not-safe".to_string(), unsafe_details(&screen, reason, prompt_line))),
     }
 }
