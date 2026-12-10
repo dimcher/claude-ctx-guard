@@ -1,0 +1,229 @@
+//! The detached worker: waits out the idle period, then types `/compact` once if the screen is safe.
+use crate::log::{log, merged};
+use crate::outcome::{from_kwargs, record_session_outcome, Outcome};
+use crate::pyfmt::{io_text, py_float, py_int, repr_str, R};
+use crate::screen::attempt_compact;
+use crate::settings::log_cache_wait_candidate;
+use crate::tty::session_left_terminal;
+use crate::state::{finish_idle, load_state, locked, scaled_wait_seconds};
+use crate::transcript::context_tokens;
+use crate::watch::{file_size, IdleWatch};
+use ctx_guard_common::now_secs;
+use serde_json::{json, Map, Value};
+use std::os::unix::process::CommandExt;
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::Duration;
+
+const POLL_SECONDS: f64 = 10.0;
+
+fn parse_outcome_kwargs(raw: &str) -> Option<Map<String, Value>> {
+    match serde_json::from_str::<Value>(raw) {
+        Ok(Value::Object(map)) => Some(map),
+        _ => None,
+    }
+}
+
+fn start_offset(path: &str, offset: Option<u64>) -> R<u64> {
+    match offset {
+        Some(offset) => Ok(offset),
+        None => file_size(path),
+    }
+}
+
+fn pause(seconds: f64) {
+    thread::sleep(Duration::from_secs_f64(seconds.clamp(0.0, POLL_SECONDS)));
+}
+
+fn wait_for_idle(watch: &mut IdleWatch, mtime: f64) -> R<bool> {
+    let wait = locked(|| scaled_wait_seconds(&load_state(), Some(watch.path())))?;
+    log_cache_wait_candidate(Some(watch.path()), wait)?;
+    let deadline = mtime + wait as f64;
+    while now_secs() < deadline {
+        pause(deadline - now_secs());
+        if !watch.check()? {
+            return Ok(false);
+        }
+    }
+    Ok(watch.check()? && watch.settled()?)
+}
+
+fn decision_tokens(path: &str, kwargs: &Map<String, Value>) -> Value {
+    match kwargs.get("tokens") {
+        Some(Value::Number(number)) if number.as_f64().is_some_and(|n| n > 0.0) => Value::Number(number.clone()),
+        _ => json!(context_tokens(path).unwrap_or(0)),
+    }
+}
+
+/// Appends the authoritative outcome; the decision-time token count is kept because the compact may already
+/// have landed in the transcript by now.
+pub fn record_worker_outcome(path: &str, kwargs: Option<&Map<String, Value>>, compacted: bool, decision: &str) {
+    let Some(kwargs) = kwargs else {
+        return;
+    };
+    let tokens = decision_tokens(path, kwargs);
+    let outcome: Outcome = from_kwargs(kwargs, tokens, json!(compacted), Some(decision));
+    record_session_outcome(&outcome);
+}
+
+fn watch_details(watch: &IdleWatch) -> Map<String, Value> {
+    watch.details()
+}
+
+fn result_fields(result: &str, tty: &str, session_id: &str, details: Value) -> Value {
+    let base = json!({"result": result, "tty": tty, "session_id": session_id});
+    merged(base, details.as_object().cloned().unwrap_or_default())
+}
+
+struct Job<'a> {
+    session_id: &'a str,
+    path: &'a str,
+    mtime: f64,
+    tty: &'a str,
+    kwargs: Option<&'a Map<String, Value>>,
+    offset: Option<u64>,
+    owner: Option<i64>,
+}
+
+fn abandon_wait(job: &Job, watch: &IdleWatch) {
+    let base = json!({"result": "activity-during-wait", "tty": job.tty});
+    log(merged(base, watch_details(watch)));
+    record_worker_outcome(job.path, job.kwargs, false, "activity-during-wait");
+}
+
+fn attempt_if_still_there(job: &Job) -> R<(String, Value)> {
+    if session_left_terminal(job.tty, job.owner)? {
+        return Ok(("session-gone".to_string(), json!({"owner_pid": job.owner})));
+    }
+    attempt_compact(job.tty)
+}
+
+fn finish_attempt(job: &Job, watch: &IdleWatch) -> R<()> {
+    let (result, details) = attempt_if_still_there(job)?;
+    finish_idle(job.session_id, job.mtime)?;
+    log(merged(result_fields(&result, job.tty, job.session_id, details), watch_details(watch)));
+    record_worker_outcome(job.path, job.kwargs, result == "sent", &result);
+    Ok(())
+}
+
+fn compact_when_idle(job: &Job) -> R<()> {
+    let mut watch = IdleWatch::new(job.path, start_offset(job.path, job.offset)?, job.mtime)?;
+    if !wait_for_idle(&mut watch, job.mtime)? {
+        abandon_wait(job, &watch);
+        return Ok(());
+    }
+    finish_attempt(job, &watch)
+}
+
+fn parse_offset(raw: &str) -> R<u64> {
+    let value = py_int(raw).ok_or_else(|| format!("invalid literal for int() with base 10: {}", repr_str(raw)))?;
+    u64::try_from(value).map_err(|_| "[Errno 22] Invalid argument".to_string())
+}
+
+fn parse_owner(raw: &str) -> R<i64> {
+    py_int(raw).ok_or_else(|| format!("invalid literal for int() with base 10: {}", repr_str(raw)))
+}
+
+fn parse_mtime(raw: &str) -> R<f64> {
+    py_float(raw).ok_or_else(|| format!("could not convert string to float: {}", repr_str(raw)))
+}
+
+fn required_args(args: &[String]) -> R<&[String]> {
+    if args.len() < 4 {
+        return Err(format!("not enough values to unpack (expected 4, got {})", args.len()));
+    }
+    Ok(args)
+}
+
+/// `args` are the values after `--worker`: session id, transcript path, mtime, tty, outcome JSON, offset, owner pid.
+pub fn run_worker(args: &[String]) -> R<()> {
+    let args = required_args(args)?;
+    let kwargs = args.get(4).and_then(|raw| parse_outcome_kwargs(raw));
+    let offset = args.get(5).map(|raw| parse_offset(raw)).transpose()?;
+    let owner = args.get(6).map(|raw| parse_owner(raw)).transpose()?;
+    let job = Job {
+        session_id: &args[0],
+        path: &args[1],
+        mtime: parse_mtime(&args[2])?,
+        tty: &args[3],
+        kwargs: kwargs.as_ref(),
+        offset,
+        owner,
+    };
+    compact_when_idle(&job)
+}
+
+fn worker_args(session_id: &str, path: &str, mtime: f64, tty: &str, kwargs: &Map<String, Value>, offset: u64, owner: i64) -> Vec<String> {
+    vec![
+        "--worker".to_string(),
+        session_id.to_string(),
+        path.to_string(),
+        format!("{:?}", mtime),
+        tty.to_string(),
+        Value::Object(kwargs.clone()).to_string(),
+        offset.to_string(),
+        owner.to_string(),
+    ]
+}
+
+/// Starts this same binary as a detached worker: new session, no stdio, never waited on.
+pub fn spawn_worker(session_id: &str, path: &str, mtime: f64, tty: &str, kwargs: &Map<String, Value>, offset: u64, owner: i64) -> R<()> {
+    let exe = std::env::current_exe().map_err(|error| io_text(&error, "idle-compact"))?;
+    let mut command = Command::new(&exe);
+    command
+        .args(worker_args(session_id, path, mtime, tty, kwargs, offset, owner))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    unsafe {
+        command.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    command.spawn().map(|_| ()).map_err(|error| io_text(&error, &exe.to_string_lossy()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn worker_args_put_the_mode_flag_first_and_the_offset_last() {
+        let kwargs = json!({"tokens": 5}).as_object().cloned().unwrap_or_default();
+        let args = worker_args("s1", "/t.jsonl", 12.5, "/dev/ttys1", &kwargs, 99, 4242);
+        assert_eq!(args[0], "--worker");
+        assert_eq!(args[3], "12.5");
+        assert_eq!(args[5], "{\"tokens\":5}");
+        assert_eq!(args[6], "99");
+        assert_eq!(args[7], "4242");
+    }
+
+    #[test]
+    fn worker_args_round_trip_through_the_parsers() {
+        let kwargs = json!({"tokens": 5}).as_object().cloned().unwrap_or_default();
+        let args = worker_args("s1", "/t.jsonl", 1733750000.25, "/dev/ttys1", &kwargs, 4096, 4242);
+        assert_eq!(parse_mtime(&args[3]).unwrap(), 1733750000.25);
+        assert_eq!(parse_outcome_kwargs(&args[5]), Some(kwargs));
+        assert_eq!(parse_offset(&args[6]).unwrap(), 4096);
+        assert_eq!(parse_owner(&args[7]).unwrap(), 4242);
+    }
+
+    #[test]
+    fn bad_outcome_json_becomes_none() {
+        assert_eq!(parse_outcome_kwargs("{not json"), None);
+        assert_eq!(parse_outcome_kwargs("[1]"), None);
+    }
+
+    #[test]
+    fn too_few_arguments_report_python_style_error() {
+        let args = vec!["a".to_string(), "b".to_string()];
+        assert_eq!(required_args(&args).unwrap_err(), "not enough values to unpack (expected 4, got 2)");
+    }
+
+    #[test]
+    fn bad_numbers_report_python_style_errors() {
+        assert_eq!(parse_offset("x").unwrap_err(), "invalid literal for int() with base 10: 'x'");
+        assert_eq!(parse_mtime("x").unwrap_err(), "could not convert string to float: 'x'");
+    }
+}

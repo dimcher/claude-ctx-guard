@@ -7,6 +7,7 @@ members = [
     "rust/bash-budget",
     "rust/output-budget",
     "rust/ctxwarn",
+    "rust/idle-compact",
 ]
 
 [workspace.package]

@@ -296,6 +296,7 @@ install_bin_scripts() {
 
 load_rust_helpers() {
     [ -f "$CLONE_DIR/scripts/rust-binaries.sh" ] || return 1
+    RUST_PYTHON="${PYTHON_BIN:-python3}"
     source "$CLONE_DIR/scripts/rust-binaries.sh"
 }
 
@@ -304,11 +305,8 @@ install_rust_filter() {
         info "No compiled hook sources in this checkout — skipping"
         return 0
     fi
-    if rust_cargo_available; then
-        info "Building compiled hooks (${RUST_BINARIES[*]})..."
-    else
-        warn "cargo not found — compiled hooks skipped, the Python hooks run. Install with: brew install rust"
-    fi
+    info "Installing compiled hooks (${RUST_BINARIES[*]}): prebuilt from the release, else built with cargo..."
+    rust_cargo_available || info "cargo not found — without a prebuilt release the Python hooks run. Install with: brew install rust"
     rust_refresh_binaries
 }
 
