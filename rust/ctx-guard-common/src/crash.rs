@@ -30,13 +30,29 @@ pub fn log_crash(hook: &str, text: &str) {
     log_event(hook, "crash_error", json!({ "result": "error", "error": shorten(text) }));
 }
 
+/// Panics when CTX_GUARD_FORCE_PANIC names this hook. Only in a build with the `crash-test`
+/// feature, so the tests can crash a real binary; release builds never read the variable.
+#[cfg(feature = "crash-test")]
+fn forced_panic(hook: &str) {
+    if std::env::var("CTX_GUARD_FORCE_PANIC").as_deref() == Ok(hook) {
+        panic!("forced panic for {hook}");
+    }
+}
+
+#[cfg(not(feature = "crash-test"))]
+fn forced_panic(_hook: &str) {}
+
 /// Runs a hook's body and turns a panic into a logged crash instead of exit code 101.
 ///
 /// Returns false when the body panicked. The default panic message on stderr is silenced, because
 /// Claude Code would show it as a hook error; the text goes to the log instead.
 pub fn guard<F: FnOnce() + UnwindSafe>(hook: &str, body: F) -> bool {
     panic::set_hook(Box::new(remember_panic));
-    let finished = panic::catch_unwind(body).is_ok();
+    let finished = panic::catch_unwind(|| {
+        forced_panic(hook);
+        body()
+    })
+    .is_ok();
     if !finished {
         let text = take_panic_text();
         let _ = panic::catch_unwind(|| log_crash(hook, &text));

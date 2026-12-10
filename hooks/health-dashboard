@@ -6,6 +6,7 @@ Analyzes log.jsonl, signals/*.json, and session-outcomes.jsonl to report:
 - Compact success/failure/skip rates
 - Signal staleness per source
 - Anomaly detection (rapid re-compacts, etc.)
+- Which hooks run as Rust and which as Python, and the error rate per hook
 
 Usage:
   health-dashboard              # full report to stdout
@@ -18,12 +19,18 @@ import sys
 import time
 from collections import defaultdict
 
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+from ctx_guard_settings import COMPILED, UnreadableSettings, load_settings
+
 STATE_DIR = os.path.expanduser("~/.claude/context-guard")
 LOG_PATH = os.path.join(STATE_DIR, "log.jsonl")
 SIGNALS_DIR = os.path.join(STATE_DIR, "signals")
 OUTCOMES_PATH = os.path.join(STATE_DIR, "session-outcomes.jsonl")
 TRIM_CHECK_PATH = os.path.join(STATE_DIR, "trim-check.json")
 COMPACT_POINTS_PATH = os.path.join(STATE_DIR, "compact-points.json")
+BIN_DIR = os.path.expanduser("~/.claude/scripts/bin")
+SETTINGS_PATH = os.path.expanduser("~/.claude/settings.json")
+RUST_KEY_PATH = os.path.join(STATE_DIR, "rust-binaries.key")
 DEFAULT_DAYS = 7
 RAPID_COMPACT_SECONDS = 600
 
@@ -60,12 +67,13 @@ def percentile(values, p):
 
 def compute_hook_stats(entries):
     """Compute execution statistics per hook."""
-    stats = defaultdict(lambda: {"times": [], "results": defaultdict(int)})
+    stats = defaultdict(lambda: {"times": [], "results": defaultdict(int), "errors": 0})
     for entry in entries:
         hook = entry.get("hook", "unknown")
         result = entry.get("result", entry.get("event", "unknown"))
         elapsed = entry.get("elapsed_ms")
         stats[hook]["results"][result] += 1
+        stats[hook]["errors"] += 1 if is_error_entry(entry) else 0
         if elapsed is not None:
             stats[hook]["times"].append(elapsed)
     return stats
@@ -266,6 +274,45 @@ def compute_session_summary():
     }
 
 
+def settings_env():
+    try:
+        env = load_settings(SETTINGS_PATH).get("env")
+    except UnreadableSettings:
+        return {}
+    return env if isinstance(env, dict) else {}
+
+
+def compiled_switched_off():
+    """CTX_GUARD_COMPILED=off in settings.json's env, or in this shell, forces the Python hooks."""
+    value = settings_env().get("CTX_GUARD_COMPILED", os.environ.get("CTX_GUARD_COMPILED", ""))
+    return str(value).strip().lower() == "off"
+
+
+def read_rust_key():
+    try:
+        with open(RUST_KEY_PATH) as handle:
+            return handle.read().strip() or None
+    except OSError:
+        return None
+
+
+def implementation(binary, switched_off):
+    if switched_off:
+        return "python (CTX_GUARD_COMPILED=off)"
+    if os.access(os.path.join(BIN_DIR, binary), os.X_OK):
+        return "rust"
+    return "python (no binary)"
+
+
+def compiled_summary():
+    switched_off = compiled_switched_off()
+    return {
+        "switched_off": switched_off,
+        "key": read_rust_key(),
+        "hooks": {script: implementation(binary, switched_off) for script, binary in sorted(COMPILED.items())},
+    }
+
+
 def generate_report(days):
     """Generate the full health dashboard report."""
     entries = load_log_entries(days)
@@ -283,6 +330,7 @@ def generate_report(days):
         "anomalies": anomalies,
         "sessions": sessions,
         "budgets": compute_budget_summary(entries),
+        "compiled": compiled_summary(),
     }
 
     for hook, data in hook_stats.items():
@@ -290,6 +338,7 @@ def generate_report(days):
         report["hooks"][hook] = {
             "invocations": sum(data["results"].values()),
             "results": dict(data["results"]),
+            "error_rate": round(data["errors"] / max(1, sum(data["results"].values())), 3),
             "timing": {
                 "p50_ms": round(percentile(times, 50), 1) if times else None,
                 "p95_ms": round(percentile(times, 95), 1) if times else None,
@@ -298,6 +347,16 @@ def generate_report(days):
         }
 
     return report
+
+
+def print_compiled(compiled):
+    print("--- Compiled Hooks ---")
+    print(f"  Content key: {compiled['key'] or 'none recorded'}")
+    if compiled["switched_off"]:
+        print("  CTX_GUARD_COMPILED=off: every hook runs as Python")
+    for script, runs_as in compiled["hooks"].items():
+        print(f"  {script}: {runs_as}")
+    print()
 
 
 def print_text_report(report):
@@ -309,13 +368,15 @@ def print_text_report(report):
 
     print("--- Hook Statistics ---")
     for hook, data in report["hooks"].items():
-        print(f"  {hook}: {data['invocations']} invocations")
+        print(f"  {hook}: {data['invocations']} invocations, {data['error_rate']:.1%} errors")
         for result, count in sorted(data["results"].items()):
             print(f"    {result}: {count}")
         if data.get("timing"):
             t = data["timing"]
             print(f"    timing: p50={t['p50_ms']}ms p95={t['p95_ms']}ms p99={t['p99_ms']}ms")
     print()
+
+    print_compiled(report["compiled"])
 
     print("--- Signal Staleness ---")
     for source, info in report["signal_staleness"].items():
