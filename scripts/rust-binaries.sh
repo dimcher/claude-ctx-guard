@@ -2,11 +2,25 @@
 # The caller sets BIN_DIR and CLONE_DIR and defines info, ok and warn.
 # A file is only replaced or removed when its checksum is on our list; anything else
 # with one of our names is moved to $BIN_DIR/.stale, never deleted.
+#
+# Each hook comes from the release asset built for the same sources (matched by content
+# key), else from cargo, else the Python hook runs. CTX_GUARD_BUILD=prebuilt|source|off
+# limits this to one source, or to none.
 
-RUST_BINARIES=(context-guard-filter context-guard bash-budget output-budget ctxwarn)
+RUST_HELPERS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+RUST_BINARIES=()
+while read -r rust_listed; do
+    [ -z "$rust_listed" ] || RUST_BINARIES+=("$rust_listed")
+done < "$RUST_HELPERS_DIR/rust-binaries.list"
+unset rust_listed
 RUST_STATE_DIR="${RUST_STATE_DIR:-$HOME/.claude/context-guard}"
 RUST_MANIFEST="$RUST_STATE_DIR/rust-binaries.sha256"
+RUST_KEY_FILE="$RUST_STATE_DIR/rust-binaries.key"
 RUST_STALE_DIR="$BIN_DIR/.stale"
+RUST_REPO="dimcher/claude-ctx-guard"
+RUST_RELEASES_API="https://api.github.com/repos/$RUST_REPO/releases?per_page=20"
+RUST_SIGNER_WORKFLOW="$RUST_REPO/.github/workflows/auto-release.yml"
+RUST_PYTHON="${RUST_PYTHON:-python3}"
 
 rust_file_sha() {
     shasum -a 256 "$1" | cut -d' ' -f1
@@ -57,7 +71,7 @@ rust_cargo_available() {
 }
 
 rust_build_binary() {
-    (cd "$CLONE_DIR" && cargo build --release --locked --quiet -p "$1")
+    (cd "$CLONE_DIR" && CARGO_TARGET_DIR="$CLONE_DIR/target" cargo build --release --locked --quiet -p "$1")
 }
 
 rust_clear_quarantine() {
@@ -65,26 +79,40 @@ rust_clear_quarantine() {
     return 0
 }
 
-rust_run_limited() {
-    perl -e 'alarm 10; exec @ARGV or exit 127' "$@"
+rust_idle_compact_skipped() {
+    local state="$1/.claude/context-guard"
+    grep -q '"result": "skipped"' "$state/log.jsonl" 2>/dev/null && [ ! -e "$state/idle-compact.json" ]
+}
+
+# The check runs with an empty environment so the user's own switches (IDLE_COMPACT=off and the like)
+# cannot make a good binary look broken.
+rust_run_clean() {
+    local home="$1"
+    shift
+    env -i HOME="$home" PATH="/usr/bin:/bin" perl -e 'alarm 10; exec @ARGV or exit 127' "$@"
 }
 
 rust_smoke_test() {
     local binary="$1" path="$2" scratch status=0
     scratch=$(mktemp -d)
-    if [ "$binary" = context-guard-filter ]; then
-        printf 'ok\n' | HOME="$scratch" rust_run_limited "$path" "$scratch/spill" "$scratch/done" >/dev/null 2>&1 || status=$?
-    else
-        printf '{}' | HOME="$scratch" rust_run_limited "$path" >/dev/null 2>&1 || status=$?
-    fi
+    case "$binary" in
+        context-guard-filter)
+            printf 'ok\n' | rust_run_clean "$scratch" "$path" "$scratch/spill" "$scratch/done" >/dev/null 2>&1 || status=$? ;;
+        idle-compact)
+            printf '{"notification_type":"idle_prompt"}' | rust_run_clean "$scratch" "$path" >/dev/null 2>&1 || status=$?
+            [ $status -ne 0 ] || rust_idle_compact_skipped "$scratch" || status=1 ;;
+        *)
+            printf '{}' | rust_run_clean "$scratch" "$path" >/dev/null 2>&1 || status=$? ;;
+    esac
     rm -r "$scratch"
     return $status
 }
 
 rust_stage_binary() {
-    local binary="$1" staged
+    local binary="$1" source_dir="$2" staged
+    [ -f "$source_dir/$binary" ] || return 1
     staged=$(mktemp "$BIN_DIR/.$binary.XXXXXX") || return 1
-    if cp "$CLONE_DIR/target/release/$binary" "$staged" && chmod 755 "$staged" \
+    if cp "$source_dir/$binary" "$staged" && chmod 755 "$staged" \
         && rust_clear_quarantine "$staged" && rust_smoke_test "$binary" "$staged"; then
         echo "$staged"
         return 0
@@ -94,8 +122,8 @@ rust_stage_binary() {
 }
 
 rust_place_binary() {
-    local binary="$1" staged
-    staged=$(rust_stage_binary "$binary") || return 1
+    local binary="$1" source_dir="$2" staged
+    staged=$(rust_stage_binary "$binary" "$source_dir") || return 1
     if rust_present "$binary" && ! rust_is_ours "$binary"; then
         rust_move_aside "$binary" "was not installed by us"
     fi
@@ -105,23 +133,144 @@ rust_place_binary() {
 rust_build_and_place() {
     rust_cargo_available || return 1
     rust_build_binary "$1" || { warn "$1 did not build"; return 1; }
-    rust_place_binary "$1" || { warn "$1 failed its start-up check, so it was not installed"; return 1; }
+    rust_place_binary "$1" "$CLONE_DIR/target/release" \
+        || { warn "$1 failed its start-up check, so it was not installed"; return 1; }
+}
+
+rust_place_prebuilt() {
+    local binary="$1" prebuilt_dir="$2"
+    [ -n "$prebuilt_dir" ] && [ -f "$prebuilt_dir/$binary" ] || return 1
+    rust_place_binary "$binary" "$prebuilt_dir" \
+        || { warn "prebuilt $binary failed its start-up check"; return 1; }
+}
+
+rust_build_mode() {
+    case "${CTX_GUARD_BUILD:-auto}" in
+        auto|prebuilt|source|off) echo "${CTX_GUARD_BUILD:-auto}" ;;
+        *) echo invalid ;;
+    esac
+}
+
+rust_content_key() {
+    "$RUST_HELPERS_DIR/rust-key.sh" "$CLONE_DIR" 2>/dev/null
+}
+
+rust_asset_name() {
+    echo "ctx-guard-bin-$1-macos.tar.gz"
+}
+
+rust_prebuilt_supported() {
+    [ "$(uname -s)" = Darwin ]
+}
+
+rust_download() {
+    curl -fsSL --proto =https --max-time "$3" -o "$2" "$1"
+}
+
+rust_asset_url() {
+    local key="$1" listing="$2"
+    rust_download "$RUST_RELEASES_API" "$listing" 30 || { info "Could not list releases" >&2; return 1; }
+    "$RUST_PYTHON" -I "$RUST_HELPERS_DIR/prebuilt.py" find "$listing" "$RUST_REPO" "$(rust_asset_name "$key")" \
+        || { info "No release has prebuilt hooks for these sources" >&2; return 1; }
+}
+
+rust_gh_signed_in() {
+    command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1
+}
+
+rust_provenance_ok() {
+    if ! rust_gh_signed_in; then
+        info "gh is not signed in, so the build provenance check was skipped"
+        return 0
+    fi
+    gh attestation verify "$1" --repo "$RUST_REPO" --signer-workflow "$RUST_SIGNER_WORKFLOW" \
+        --source-ref refs/heads/main --deny-self-hosted-runners >/dev/null 2>&1 \
+        || { warn "The prebuilt hooks failed the build provenance check"; return 1; }
+}
+
+rust_unpack_prebuilt() {
+    "$RUST_PYTHON" -I "$RUST_HELPERS_DIR/prebuilt.py" extract "$1" "$2" "${RUST_BINARIES[@]}" >/dev/null \
+        || { warn "The prebuilt hooks archive was rejected"; return 1; }
+}
+
+rust_fetch_prebuilt() {
+    local key="$1" work="$2" url
+    [ -n "$key" ] || return 1
+    url=$(rust_asset_url "$key" "$work/releases.json") || return 1
+    rust_download "$url" "$work/hooks.tar.gz" 120 || { warn "Could not download $url"; return 1; }
+    rust_provenance_ok "$work/hooks.tar.gz" || return 1
+    rust_unpack_prebuilt "$work/hooks.tar.gz" "$work/bin"
+}
+
+rust_wants_prebuilt() {
+    case "$1" in auto|prebuilt) rust_prebuilt_supported ;; *) return 1 ;; esac
+}
+
+rust_install_one() {
+    local binary="$1" mode="$2" prebuilt_dir="$3"
+    case "$mode" in
+        auto) rust_place_prebuilt "$binary" "$prebuilt_dir" || rust_build_and_place "$binary" ;;
+        prebuilt) rust_place_prebuilt "$binary" "$prebuilt_dir" ;;
+        source) rust_build_and_place "$binary" ;;
+        *) return 1 ;;
+    esac
+}
+
+rust_recorded_key() {
+    [ -f "$RUST_KEY_FILE" ] && cat "$RUST_KEY_FILE"
+}
+
+# An installed binary built from these same sources stays when nothing new could be placed
+# and cargo is missing: moving it aside would only swap a good binary for the slower Python.
+rust_keeps_current() {
+    local binary="$1" mode="$2" key="$3"
+    [ "$mode" != off ] && [ -n "$key" ] && ! rust_cargo_available \
+        && [ "$(rust_recorded_key || true)" = "$key" ] && rust_is_ours "$binary"
+}
+
+rust_write_key() {
+    local key="$1" staged
+    staged=$(mktemp "$RUST_STATE_DIR/.rust-binaries-key.XXXXXX")
+    echo "$key" > "$staged"
+    mv -f "$staged" "$RUST_KEY_FILE"
+}
+
+rust_resolved_mode() {
+    local mode
+    mode=$(rust_build_mode)
+    if [ "$mode" = invalid ]; then
+        warn "CTX_GUARD_BUILD=$CTX_GUARD_BUILD is not prebuilt, source or off; trying both" >&2
+        mode=auto
+    fi
+    echo "$mode"
 }
 
 rust_refresh_binaries() {
-    local binary manifest placed=()
+    local binary manifest mode key work prebuilt_dir="" placed=() kept=()
     mkdir -p "$BIN_DIR" "$RUST_STATE_DIR"
+    mode=$(rust_resolved_mode)
+    key=$(rust_content_key || true)
+    work=$(mktemp -d)
+    if rust_wants_prebuilt "$mode" && rust_fetch_prebuilt "$key" "$work"; then
+        prebuilt_dir="$work/bin"
+    fi
     manifest=$(mktemp "$RUST_STATE_DIR/.rust-binaries.XXXXXX")
     for binary in "${RUST_BINARIES[@]}"; do
-        if rust_build_and_place "$binary"; then
+        if rust_install_one "$binary" "$mode" "$prebuilt_dir"; then
             echo "$(rust_file_sha "$BIN_DIR/$binary")  $binary" >> "$manifest"
             placed+=("$binary")
+        elif rust_keeps_current "$binary" "$mode" "$key"; then
+            echo "$(rust_file_sha "$BIN_DIR/$binary")  $binary" >> "$manifest"
+            kept+=("$binary")
         else
             rust_set_aside_unplaced "$binary"
         fi
     done
+    rm -r "$work"
     mv -f "$manifest" "$RUST_MANIFEST"
+    [ -z "$key" ] || rust_write_key "$key"
     [ ${#placed[@]} -eq 0 ] || ok "Compiled hooks installed to $BIN_DIR: ${placed[*]}"
+    [ ${#kept[@]} -eq 0 ] || ok "Compiled hooks already up to date: ${kept[*]}"
 }
 
 rust_safe_name() {
@@ -142,5 +291,5 @@ rust_remove_ours() {
             warn "$BIN_DIR/$name does not match what we installed; left as is"
         fi
     done < "$RUST_MANIFEST"
-    rm -f "$RUST_MANIFEST"
+    rm -f "$RUST_MANIFEST" "$RUST_KEY_FILE"
 }

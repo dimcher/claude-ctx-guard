@@ -572,7 +572,13 @@ class TestIdleCompactWorkerArgs(unittest.TestCase):
         command = self.mod.worker_command("s1", "/t/x.jsonl", 123.5, "/dev/ttys001", outcome)
         with patch.dict(os.environ, {"IDLE_COMPACT": ""}):
             compact = self.run_main_with_command(command)
-        compact.assert_called_once_with("s1", "/t/x.jsonl", 123.5, "/dev/ttys001", outcome, None)
+        compact.assert_called_once_with("s1", "/t/x.jsonl", 123.5, "/dev/ttys001", outcome, None, None)
+
+    def test_owner_pid_round_trips_through_main(self):
+        command = self.mod.worker_command("s1", "/t/x.jsonl", 1.0, "/dev/ttys001", {}, 4096, 4242)
+        with patch.dict(os.environ, {"IDLE_COMPACT": ""}):
+            compact = self.run_main_with_command(command)
+        self.assertEqual(compact.call_args[0][5:], (4096, 4242))
 
     def test_offset_round_trips_through_main(self):
         command = self.mod.worker_command("s1", "/t/x.jsonl", 1.0, "/dev/ttys001", {}, 4096)
