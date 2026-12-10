@@ -6,6 +6,8 @@
 //! - PreToolUse Read: cap large text reads to READ_LINES; shrink big images first.
 //! - SessionStart (source compact): name the biggest tool results before the compact.
 //! Reads hook JSON on stdin, writes hook JSON on stdout. Fails open on any error.
+use ctx_guard_common::crash::guard;
+use ctx_guard_common::{is_truthy, parse_lenient};
 use regex::Regex;
 use serde_json::{json, Map, Value};
 use std::env;
@@ -14,6 +16,8 @@ use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+const HOOK: &str = "context-guard";
 
 const BASH_BUDGET: usize = 8000;
 const READ_BUDGET: u64 = 60000;
@@ -100,7 +104,7 @@ fn pre_tool_output(updated_input: Option<&Value>, note: Option<&str>) -> Value {
 }
 
 fn is_main_thread(payload: &Value) -> bool {
-    payload.get("agent_id").is_none() || payload.get("agent_id") == Some(&Value::Null)
+    !payload.get("agent_id").is_some_and(is_truthy)
 }
 
 fn prune_spill() {
@@ -157,8 +161,7 @@ fn bash_should_skip(tool_input: &Map<String, Value>, re: &Regex) -> bool {
         .unwrap_or("");
     let background = tool_input
         .get("run_in_background")
-        .map(|v| v == &json!(true))
-        .unwrap_or(false);
+        .is_some_and(is_truthy);
     if background {
         return true;
     }
@@ -244,11 +247,15 @@ fn guard_image(tool_input: &Map<String, Value>, path: &str, size: u64) -> Option
     Some(pre_tool_output(Some(&Value::Object(updated)), Some(&note)))
 }
 
+fn has_paging(tool_input: &Map<String, Value>) -> bool {
+    ["limit", "offset", "pages"].iter().any(|key| tool_input.get(*key).is_some_and(is_truthy))
+}
+
 fn guard_text_read(payload: &Value, tool_input: &Map<String, Value>, path: &str, size: u64) -> Option<Value> {
     if !is_main_thread(payload) || size <= READ_BUDGET {
         return None;
     }
-    if tool_input.contains_key("limit") || tool_input.contains_key("offset") || tool_input.contains_key("pages") {
+    if has_paging(tool_input) {
         return None;
     }
     if path.to_ascii_lowercase().ends_with(".pdf") || path.to_ascii_lowercase().ends_with(".ipynb") {
@@ -402,18 +409,21 @@ fn after_compact(payload: &Value) -> Option<Value> {
 }
 
 fn decide(payload: &Value, re: &Regex) -> Option<Value> {
-    match payload.get("hook_event_name").and_then(Value::as_str) {
-        Some("SessionStart") => after_compact(payload),
-        Some("PreToolUse") => match payload.get("tool_name").and_then(Value::as_str) {
-            Some("Bash") => guard_bash(payload, re),
-            Some("Read") => guard_read(payload),
-            _ => None,
-        },
+    if payload.get("hook_event_name").and_then(Value::as_str) == Some("SessionStart") {
+        return after_compact(payload);
+    }
+    match payload.get("tool_name").and_then(Value::as_str) {
+        Some("Bash") => guard_bash(payload, re),
+        Some("Read") => guard_read(payload),
         _ => None,
     }
 }
 
 fn main() {
+    guard(HOOK, run_hook);
+}
+
+fn run_hook() {
     unsafe {
         libc::umask(0o077);
     }
@@ -425,9 +435,7 @@ fn main() {
     if io::stdin().read_to_string(&mut input).is_err() {
         return;
     }
-    let result = serde_json::from_str::<Value>(&input)
-        .ok()
-        .and_then(|payload| decide(&payload, &re));
+    let result = parse_lenient(&input).and_then(|payload| decide(&payload, &re));
     if let Some(out) = result {
         println!("{}", out);
     }
