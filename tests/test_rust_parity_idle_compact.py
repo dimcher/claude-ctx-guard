@@ -56,6 +56,10 @@ def install_fake(name, text):
 
 install_fake("ps", FAKE_PS)
 install_fake("osascript", FAKE_OSASCRIPT)
+NO_OSASCRIPT_BIN = Path(tempfile.mkdtemp(prefix="idle-compact-noosa-"))
+(NO_OSASCRIPT_BIN / "ps").write_text(FAKE_PS)
+(NO_OSASCRIPT_BIN / "ps").chmod(0o755)
+NO_OSASCRIPT_ENV = {"PATH": str(NO_OSASCRIPT_BIN)}
 
 
 def usage(total, read=0, creation=None, **extra):
@@ -517,6 +521,53 @@ class TestShadowMode(IdleCompactParity):
         entries = [usage(20000), usage(70000, read=10)]
         self.check_results(idle_payload, with_transcript(entries), ["needs-compact", "no-tty"],
                            env={"IDLE_COMPACT": "shadow"})
+
+
+class TestWorkerError(IdleCompactParity):
+    def last_worker_error(self, side):
+        rows = outcomes_of(side)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0]["compacted"], rows[0]["decision"]), (False, "worker-error"))
+        return rows[0]
+
+    def test_osascript_failure_closes_the_outcome_and_logs_the_error(self):
+        python = self.check_worker([{"type": "ai-title"}], env=NO_OSASCRIPT_ENV)
+        self.assertEqual(self.results(python), ["error"])
+        self.assertIn("osascript", python.state["log.jsonl"][-1]["error"])
+        row = self.last_worker_error(python)
+        self.assertEqual((row["tokens"], row["session_id"], row["threshold"], row["would_compact"]), (90000, "s1", 60000, True))
+
+    def test_bad_owner_pid_closes_the_outcome(self):
+        python = self.check_worker([{"type": "ai-title"}], owner="x")
+        self.assertEqual(self.results(python), ["error"])
+        self.last_worker_error(python)
+
+    def test_bad_offset_closes_the_outcome(self):
+        python = self.check_worker([{"type": "user"}], offset="x")
+        self.last_worker_error(python)
+
+    def test_bad_mtime_closes_the_outcome(self):
+        python = self.check_worker([{"type": "user"}], mtime="soon")
+        self.last_worker_error(python)
+
+    def test_unreadable_transcript_closes_the_outcome(self):
+        python, rust = self.run_worker_pair(lambda home: None, worker_args(), None)
+        self.assert_parity(python, rust)
+        self.assertEqual(self.results(python), ["error"])
+        self.last_worker_error(python)
+
+    def test_unreadable_transcript_without_decision_tokens_still_closes_the_outcome(self):
+        python, rust = self.run_worker_pair(lambda home: None, worker_args(kwargs={**WORKER_KWARGS, "tokens": 0}), None)
+        self.assert_parity(python, rust)
+        self.assertEqual(self.last_worker_error(python)["tokens"], 0)
+
+    def test_error_without_outcome_kwargs_records_nothing(self):
+        python = self.check_worker([{"type": "ai-title"}], kwargs=None, owner="x")
+        self.assertNotIn("session-outcomes.jsonl", python.state)
+
+    def test_a_normal_miss_is_not_followed_by_a_worker_error(self):
+        python = self.check_worker([{"type": "ai-title"}])
+        self.assertEqual([row["decision"] for row in outcomes_of(python)], ["compact-missed"])
 
 
 class TestConfirmation(IdleCompactParity):

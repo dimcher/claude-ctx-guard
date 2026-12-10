@@ -895,6 +895,9 @@ def record_missed(session_id, path, tty, outcome_kwargs):
     _record_worker_outcome(path, outcome_kwargs, compacted=False, decision="compact-missed")
 
 
+WORKER_OUTCOME_WRITTEN = {"done": False}
+
+
 def _record_worker_outcome(path, outcome_kwargs, compacted, decision):
     """Append the authoritative outcome from the worker process.
 
@@ -919,6 +922,17 @@ def _record_worker_outcome(path, outcome_kwargs, compacted, decision):
                            threshold_source=outcome_kwargs.get("threshold_source"),
                            cwd=outcome_kwargs.get("cwd"),
                            session_id=outcome_kwargs.get("session_id"))
+    WORKER_OUTCOME_WRITTEN["done"] = True
+
+
+def record_worker_error(path, outcome_kwargs):
+    """Close the pending outcome as worker-error unless the worker already wrote one."""
+    if WORKER_OUTCOME_WRITTEN["done"]:
+        return
+    try:
+        _record_worker_outcome(path, outcome_kwargs, compacted=False, decision="worker-error")
+    except Exception:
+        pass
 
 
 def worker_command(session_id, path, mtime, tty, outcome_kwargs=None, offset=None, owner=None):
@@ -1146,12 +1160,22 @@ def parse_outcome_kwargs(raw):
     return loaded if isinstance(loaded, dict) else None
 
 
-def run_worker(args):
+def run_worker_job(args, outcome_kwargs):
     session_id, path, mtime, tty = args[:4]
-    outcome_kwargs = parse_outcome_kwargs(args[4]) if len(args) > 4 else None
     offset = int(args[5]) if len(args) > 5 else None
     owner = int(args[6]) if len(args) > 6 else None
     compact_when_idle(session_id, path, float(mtime), tty, outcome_kwargs, offset, owner)
+
+
+def run_worker(args):
+    """Run the worker; on any error close the pending outcome as worker-error, then re-raise for the log."""
+    outcome_kwargs = parse_outcome_kwargs(args[4]) if len(args) > 4 else None
+    WORKER_OUTCOME_WRITTEN["done"] = False
+    try:
+        run_worker_job(args, outcome_kwargs)
+    except Exception:
+        record_worker_error(args[1] if len(args) > 1 else None, outcome_kwargs)
+        raise
 
 
 def main():

@@ -19,7 +19,7 @@ from collections import defaultdict
 OUTCOMES_PATH = os.path.expanduser("~/.claude/context-guard/session-outcomes.jsonl")
 CALIBRATED_PATH = os.path.expanduser("~/.claude/context-guard/calibrated_thresholds.json")
 LOG_PATH = os.path.expanduser("~/.claude/context-guard/log.jsonl")
-NOT_A_DECISION = frozenset({"would-send", "compact-missed", "paused-after-misses"})
+NOT_A_DECISION = frozenset({"would-send", "compact-missed", "paused-after-misses", "worker-error"})
 MIN_SESSIONS_PER_PROJECT = 5
 MIN_REGRET_SAMPLES = 3
 DECAY_HALF_LIFE_DAYS = 30

@@ -834,6 +834,71 @@ class TestIdleCompactShadow(IdleCompactWorkerCase):
         self.assertEqual(self.results(), ["screen-not-safe"])
 
 
+class TestIdleCompactWorkerError(IdleCompactWorkerCase):
+
+    def worker_args(self, extra=()):
+        return ["s1", self.path, "1.0", "/dev/ttys9", json.dumps(self.kwargs), "0", *extra]
+
+    def run_failing(self, args, target="run_iterm", error=OSError("boom")):
+        with patch.object(self.mod, target, side_effect=error):
+            with self.assertRaises(type(error)):
+                self.mod.run_worker(args)
+
+    def test_osascript_failure_closes_the_pending_outcome(self):
+        self.run_failing(self.worker_args())
+        self.assertEqual((self.last_outcome()["compacted"], self.last_outcome()["decision"]), (False, "worker-error"))
+        self.assertEqual(len(self.read_jsonl("session-outcomes.jsonl")), 1)
+
+    def test_error_outcome_keeps_the_decision_context(self):
+        self.run_failing(self.worker_args())
+        row = self.last_outcome()
+        self.assertEqual((row["tokens"], row["threshold"], row["session_id"], row["would_compact"]),
+                         (90000, 60000, "s1", True))
+
+    def test_transcript_read_failure_closes_the_outcome(self):
+        self.run_failing(self.worker_args(), target="IdleWatch", error=OSError("cannot read"))
+        self.assertEqual(self.last_outcome()["decision"], "worker-error")
+
+    def test_state_lock_failure_closes_the_outcome(self):
+        self.run_failing(self.worker_args(), target="scaled_wait_seconds", error=OSError("lock"))
+        self.assertEqual(self.last_outcome()["decision"], "worker-error")
+
+    def test_failure_after_the_send_closes_the_outcome(self):
+        with patch.object(self.mod, "run_iterm", side_effect=lambda tty, action, expected="": "❯\n" if action == "read" else "sent"), \
+                patch.object(self.mod, "wait_for_compact_marker", side_effect=OSError("gone")):
+            with self.assertRaises(OSError):
+                self.mod.run_worker(self.worker_args())
+        self.assertEqual(self.last_outcome()["decision"], "worker-error")
+
+    def test_bad_argument_closes_the_outcome(self):
+        with self.assertRaises(ValueError):
+            self.mod.run_worker(self.worker_args()[:5] + ["x"])
+        self.assertEqual(self.last_outcome()["decision"], "worker-error")
+
+    def test_an_outcome_already_written_is_not_doubled(self):
+        def fail_after_recording(*args, **kwargs):
+            self.mod._record_worker_outcome(self.path, self.kwargs, compacted=False, decision="compact-missed")
+            raise OSError("late")
+        with patch.object(self.mod, "compact_when_idle", side_effect=fail_after_recording):
+            with self.assertRaises(OSError):
+                self.mod.run_worker(self.worker_args())
+        self.assertEqual([r["decision"] for r in self.read_jsonl("session-outcomes.jsonl")], ["compact-missed"])
+
+    def test_no_outcome_kwargs_means_no_outcome_on_error(self):
+        args = self.worker_args()[:4]
+        self.run_failing(args)
+        self.assertEqual(self.read_jsonl("session-outcomes.jsonl"), [])
+
+    def test_main_still_logs_the_error_line(self):
+        with patch.object(self.mod, "run_iterm", side_effect=OSError("boom")), \
+                patch.object(sys, "argv", ["idle-compact", "--worker", *self.worker_args()]), \
+                patch.dict(os.environ, {"IDLE_COMPACT": "on"}):
+            self.mod.main()
+        self.assertEqual(self.results(), ["error"])
+        self.assertEqual(self.read_jsonl("log.jsonl")[-1]["error"], "boom")
+        self.assertEqual(self.last_outcome()["decision"], "worker-error")
+
+
 @patch.dict(os.environ, {"IDLE_COMPACT_CONFIRM_SECONDS": "0"})
 class TestIdleCompactConfirmation(IdleCompactWorkerCase):
     BOUNDARY = {"type": "system", "subtype": "compact_boundary"}

@@ -385,8 +385,13 @@ class TestCalibrationIgnoresNonDecisions(unittest.TestCase):
 
     def test_shadow_misses_and_pauses_do_not_push_the_threshold_up(self):
         base = [self.record(100000) for _ in range(5)]
-        noise = [self.record(300000, d) for d in ("would-send", "compact-missed", "paused-after-misses") * 3]
+        noise = [self.record(300000, d) for d in ("would-send", "compact-missed", "paused-after-misses", "worker-error") * 3]
         self.assertEqual(self.threshold_for(base + noise), self.threshold_for(base))
+
+    def test_worker_errors_do_not_push_the_threshold_up(self):
+        base = [self.record(100000) for _ in range(5)]
+        errors = [self.record(300000, "worker-error") for _ in range(20)]
+        self.assertEqual(self.threshold_for(base + errors), self.threshold_for(base))
 
     def test_screen_not_safe_still_counts(self):
         base = [self.record(100000) for _ in range(5)]

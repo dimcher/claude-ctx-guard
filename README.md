@@ -546,7 +546,9 @@ After the worker types `/compact`, it keeps watching the transcript for the comp
 
 A miss more than 24 hours after the last one starts the count again at 1. Three misses in a row pause idle-compact for 24 hours. A `paused` line (with `until`) is logged when the pause starts. While it lasts, each idle prompt that would compact logs `paused-after-misses` and starts no worker. A worker that was already waiting checks the pause again just before it types, and logs `paused-after-misses` instead of typing. When the 24 hours are over, the miss count resets. A confirmed compact also resets the count. The count lives in `idle-compact.json` under the `_confirm` key.
 
-To try idle-compact without typing anything, set `IDLE_COMPACT=shadow`. The decision, the queue, the wait and the screen check all run as usual, and the log shows `would-send` where `sent` would be. A shadow run marks the idle period `shadow` in `idle-compact.json`, so it stops a re-queue but does not count as a compact and does not lengthen the wait. `calibrate-thresholds` ignores outcomes with decision `would-send`, `compact-missed` or `paused-after-misses`.
+To try idle-compact without typing anything, set `IDLE_COMPACT=shadow`. The decision, the queue, the wait and the screen check all run as usual, and the log shows `would-send` where `sent` would be. A shadow run marks the idle period `shadow` in `idle-compact.json`, so it stops a re-queue but does not count as a compact and does not lengthen the wait. `calibrate-thresholds` ignores outcomes with decision `would-send`, `compact-missed`, `paused-after-misses` or `worker-error`.
+
+If the worker fails before it writes its outcome (a transcript read, osascript or state lock error), it writes one with `compacted` false and decision `worker-error`, so the pending record never stays open. The error line is still logged.
 
 `IDLE_COMPACT=off` stops new compacts. It does not stop a worker that is already waiting to send one. To cancel that worker too:
 

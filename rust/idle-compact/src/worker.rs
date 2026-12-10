@@ -12,11 +12,14 @@ use ctx_guard_common::now_secs;
 use serde_json::{json, Map, Value};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
 const POLL_SECONDS: f64 = 10.0;
 const CONFIRM_SECONDS: f64 = 300.0;
+
+static OUTCOME_WRITTEN: AtomicBool = AtomicBool::new(false);
 
 fn parse_outcome_kwargs(raw: &str) -> Option<Map<String, Value>> {
     match serde_json::from_str::<Value>(raw) {
@@ -65,6 +68,15 @@ pub fn record_worker_outcome(path: &str, kwargs: Option<&Map<String, Value>>, co
     let tokens = decision_tokens(path, kwargs);
     let outcome: Outcome = from_kwargs(kwargs, tokens, json!(compacted), Some(decision));
     record_session_outcome(&outcome);
+    OUTCOME_WRITTEN.store(true, Ordering::SeqCst);
+}
+
+fn record_worker_error(args: &[String], kwargs: Option<&Map<String, Value>>) {
+    if OUTCOME_WRITTEN.load(Ordering::SeqCst) {
+        return;
+    }
+    let path = args.get(1).map(String::as_str).unwrap_or("");
+    record_worker_outcome(path, kwargs, false, "worker-error");
 }
 
 fn watch_details(watch: &IdleWatch) -> Map<String, Value> {
@@ -197,10 +209,8 @@ fn required_args(args: &[String]) -> R<&[String]> {
     Ok(args)
 }
 
-/// `args` are the values after `--worker`: session id, transcript path, mtime, tty, outcome JSON, offset, owner pid.
-pub fn run_worker(args: &[String]) -> R<()> {
+fn run_job(args: &[String], kwargs: Option<&Map<String, Value>>) -> R<()> {
     let args = required_args(args)?;
-    let kwargs = args.get(4).and_then(|raw| parse_outcome_kwargs(raw));
     let offset = args.get(5).map(|raw| parse_offset(raw)).transpose()?;
     let owner = args.get(6).map(|raw| parse_owner(raw)).transpose()?;
     let job = Job {
@@ -208,11 +218,22 @@ pub fn run_worker(args: &[String]) -> R<()> {
         path: &args[1],
         mtime: parse_mtime(&args[2])?,
         tty: &args[3],
-        kwargs: kwargs.as_ref(),
+        kwargs,
         offset,
         owner,
     };
     compact_when_idle(&job)
+}
+
+/// `args` are the values after `--worker`: session id, transcript path, mtime, tty, outcome JSON, offset, owner pid.
+/// On any error the pending outcome is closed as `worker-error` (unless one was already written) and the error is returned for the log.
+pub fn run_worker(args: &[String]) -> R<()> {
+    let kwargs = args.get(4).and_then(|raw| parse_outcome_kwargs(raw));
+    let result = run_job(args, kwargs.as_ref());
+    if result.is_err() {
+        record_worker_error(args, kwargs.as_ref());
+    }
+    result
 }
 
 fn worker_args(session_id: &str, path: &str, mtime: f64, tty: &str, kwargs: &Map<String, Value>, offset: u64, owner: i64) -> Vec<String> {
