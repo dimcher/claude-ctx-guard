@@ -27,6 +27,14 @@ jobs:
       - name: Run Python vs Rust parity tests
         run: python3 -m unittest discover -s tests -p 'test_rust_parity_*.py' -v
 
+  package:
+    name: Pack prebuilt hooks (macOS)
+    if: github.event_name != 'pull_request'
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
       - name: Pack the prebuilt hooks the way a release does, without publishing
         env:
           MACOSX_DEPLOYMENT_TARGET: "11.0"
