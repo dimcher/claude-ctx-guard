@@ -1,0 +1,71 @@
+name: Nightly checks
+
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: "Fuzz seed to replay (empty picks a new one)"
+        required: false
+      cases:
+        description: "Fuzz cases per hook"
+        required: false
+        default: "500"
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    name: Fuzz Python vs Rust with a new seed
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build release binaries
+        run: cargo build --release --locked
+
+      - name: Set up the Python the parity tests target
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13.17"
+
+      - name: Pick the seed
+        id: seed
+        env:
+          GIVEN: ${{ inputs.seed }}
+        run: echo "seed=${GIVEN:-$(date +%s)}" >> "$GITHUB_OUTPUT"
+
+      - name: Run the fuzz parity tests
+        env:
+          CTX_GUARD_FUZZ_SEED: ${{ steps.seed.outputs.seed }}
+          CTX_GUARD_FUZZ_CASES: ${{ inputs.cases || '500' }}
+        shell: bash
+        run: python3 -m unittest tests.test_rust_parity_fuzz -v 2>&1 | tee fuzz.log
+
+      - name: Open or update an issue with the seed
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SEED: ${{ steps.seed.outputs.seed }}
+          CASES: ${{ inputs.cases || '500' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: scripts/report-fuzz-failure.sh fuzz.log
+
+  audit:
+    name: Check Rust dependencies for known advisories
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+
+      - name: Run cargo audit
+        run: cargo audit --deny warnings
