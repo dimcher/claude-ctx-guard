@@ -397,6 +397,25 @@ class TestCtxwarnParity(ParityCase):
         ws.write(usage_line(90000))
         self.assertIsNone(self.check(ws.payload(), env={"HOOK_TIME_BUDGET_MS": "0"}).stdout)
 
+    def test_odd_usage_lines_count_as_no_usage_on_both_sides(self):
+        odd_lines = [
+            '[1]', '"text"', '7', 'null', '{"message": "x"}', '{"message": null}', '{"message": [1]}',
+            '{"message": {"usage": "x"}}', '{"message": {"usage": [1, 2]}}', '{"message": {"usage": null}}',
+            '{"message": {"usage": {"input_tokens": null}}}', '{"message": {"usage": {"input_tokens": "90000"}}}',
+            '{"message": {"usage": {"input_tokens": true}}}', '{"message": {"usage": {"input_tokens": 90000.9}}}',
+            '{"message": {"usage": {"input_tokens": -5}}}', '{"message": {"usage": {"input_tokens": NaN}}}',
+            '{"message": {"usage": {"input_tokens": Infinity}}}', '{"message": {"usage": {"input_tokens": 1e400}}}',
+            '{"message": {"usage": {"input_tokens": 99999999999999999999, "cache_read_input_tokens": 9223372036854775807}}}',
+            '{"message": {"usage": {"input_tokens": {"a": 1}, "cache_read_input_tokens": 80000}}}',
+            '{"message": {"usage": {"input_tokens": 1' + "0" * 400 + '}}}',
+        ]
+        for odd in odd_lines:
+            with self.subTest(line=odd):
+                self.workspaces = []
+                ws = Workspace(self)
+                ws.write(usage_line(70000) + odd + "\n")
+                self.check(ws.payload())
+
     def test_signals_file_matches(self):
         ws = Workspace(self)
         ws.write(usage_line(12345) + compact_boundary_line())

@@ -55,6 +55,12 @@ def with_transcript(body, version="2.1.339", name="transcript.jsonl"):
     return build
 
 
+def lone_surrogate_payload():
+    body = json.dumps(bash(stdout=long_text(middle="x\ud83dy\n" * 700)))
+    assert "\\ud83d" in body
+    return body
+
+
 @skip_without("bash-budget")
 class TestBashBudgetParity(ParityCase):
     def check(self, payload, env=None, setup=None, args=()):
@@ -321,25 +327,10 @@ class TestBashBudgetParity(ParityCase):
                    for index in range(25)]
         (state / "trim-check.json").write_text(json.dumps({"pending": pending, "verdicts": {}}))
 
+    def test_lone_surrogates_read_as_replacement_characters(self):
+        noisy = "".join(f"{index} abc \ud800 Error: x\n" for index in range(2500))
+        self.check_each([bash(noisy, "\udc00"), bash("short \ud800"), lone_surrogate_payload()])
+
 
 if __name__ == "__main__":
     unittest.main()
-
-
-def lone_surrogate_payload():
-    body = json.dumps(bash(stdout=long_text(middle="x\ud83dy\n" * 700)))
-    assert "\\ud83d" in body
-    return body
-
-
-@skip_without("bash-budget")
-class TestBashBudgetKnownDifferences(unittest.TestCase):
-    """Cases where the binary is meant to differ from Python, pinned so a change is noticed."""
-
-    def test_lone_surrogate_output_is_trimmed_by_rust_while_python_lets_it_through(self):
-        python, rust = run_pair("bash-budget", "bash-budget", lone_surrogate_payload())
-        self.assertEqual(python.returncode, 0)
-        self.assertIsNone(python.stdout)
-        self.assertEqual(rust.returncode, 0)
-        shown = rust.stdout["hookSpecificOutput"]["updatedToolOutput"]["stdout"]
-        self.assertIn("bash-budget: stdout was", shown)

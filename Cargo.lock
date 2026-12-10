@@ -25,6 +25,7 @@ dependencies = [
 name = "context-guard"
 version = "0.1.0"
 dependencies = [
+ "ctx-guard-common",
  "libc",
  "regex",
  "serde_json",
@@ -34,6 +35,7 @@ dependencies = [
 name = "context-guard-filter"
 version = "0.1.0"
 dependencies = [
+ "ctx-guard-common",
  "regex",
 ]
 
