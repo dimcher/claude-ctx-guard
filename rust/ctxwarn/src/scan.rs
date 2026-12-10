@@ -1,0 +1,219 @@
+//! Reads only the transcript bytes added since the last prompt and tracks context size and compactions.
+use crate::settings::Budget;
+use crate::state::{history, load_state, number, reset_state, save_state, state_file, whole, State};
+use ctx_guard_common::{now_secs, parse_lenient};
+use serde_json::{json, Value};
+use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
+
+const COMPACTION_MARK: &str = "This session is being continued";
+const GROWTH_HISTORY_MAX: usize = 20;
+
+pub struct Scan {
+    pub size: i64,
+    pub compactions: i64,
+}
+
+enum Reading {
+    Compaction,
+    Usage(i64),
+    Nothing,
+}
+
+fn is_truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(flag) => *flag,
+        Value::Number(n) => n.as_f64().map(|f| f != 0.0).unwrap_or(true),
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(map) => !map.is_empty(),
+    }
+}
+
+fn is_compact_marker(line: &str) -> bool {
+    let Some(Value::Object(entry)) = parse_lenient(line) else {
+        return false;
+    };
+    if entry.get("isCompactSummary").map(is_truthy).unwrap_or(false) {
+        return true;
+    }
+    entry.get("type").and_then(Value::as_str) == Some("system")
+        && entry.get("subtype").and_then(Value::as_str) == Some("compact_boundary")
+}
+
+fn is_continuation_message(line: &str) -> bool {
+    line.contains(COMPACTION_MARK) && line.replace(' ', "").contains("\"type\":\"user\"")
+}
+
+fn count(usage: &serde_json::Map<String, Value>, key: &str) -> i64 {
+    match usage.get(key) {
+        Some(value) => value.as_i64().or_else(|| value.as_f64().map(|f| f as i64)).unwrap_or(0),
+        None => 0,
+    }
+}
+
+fn context_size(usage: &serde_json::Map<String, Value>) -> i64 {
+    count(usage, "input_tokens") + count(usage, "cache_read_input_tokens") + count(usage, "cache_creation_input_tokens")
+}
+
+fn usage_size(line: &str) -> Option<i64> {
+    let entry = parse_lenient(line)?;
+    let usage = entry.get("message")?.get("usage")?.as_object()?;
+    if usage.is_empty() {
+        return None;
+    }
+    Some(context_size(usage))
+}
+
+fn read_line(line: &str) -> Reading {
+    if is_compact_marker(line) || is_continuation_message(line) {
+        return Reading::Compaction;
+    }
+    if line.contains("\"usage\"") {
+        if let Some(size) = usage_size(line) {
+            return Reading::Usage(size);
+        }
+    }
+    Reading::Nothing
+}
+
+fn decode_ignoring_errors(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).replace('\u{FFFD}', "")
+}
+
+/// Splits on newline bytes only and holds back a trailing line that is still being written.
+fn complete_lines(chunk: &[u8]) -> Vec<&[u8]> {
+    match chunk.iter().rposition(|&b| b == b'\n') {
+        Some(last) => chunk[..last].split(|&b| b == b'\n').collect(),
+        None => Vec::new(),
+    }
+}
+
+fn read_from(path: &str, offset: u64) -> Option<Vec<u8>> {
+    let mut file = File::open(path).ok()?;
+    file.seek(SeekFrom::Start(offset)).ok()?;
+    let mut chunk = Vec::new();
+    file.read_to_end(&mut chunk).ok()?;
+    Some(chunk)
+}
+
+fn file_size(path: &str) -> Option<u64> {
+    fs::metadata(Path::new(path)).ok().map(|meta| meta.len())
+}
+
+fn grow_history(state: &mut State, size: i64) {
+    let mut samples = history(state);
+    samples.push(json!({"ts": now_secs(), "tokens": size}));
+    let excess = samples.len().saturating_sub(GROWTH_HISTORY_MAX);
+    samples.drain(..excess);
+    state.insert("growth_history".into(), Value::Array(samples));
+}
+
+fn record_history(state: &mut State, saw_usage: bool, size: i64) {
+    if saw_usage && size > 0 {
+        grow_history(state, size);
+    } else if !state.get("growth_history").map(Value::is_array).unwrap_or(false) {
+        state.insert("growth_history".into(), json!([]));
+    }
+}
+
+struct Tally {
+    consumed: u64,
+    compactions: i64,
+    size: i64,
+    saw_usage: bool,
+}
+
+fn tally_lines(chunk: &[u8], start: Tally, budget: &Budget) -> Tally {
+    let mut tally = start;
+    for raw in complete_lines(chunk) {
+        if budget.exhausted() {
+            break;
+        }
+        tally.consumed += raw.len() as u64 + 1;
+        match read_line(&decode_ignoring_errors(raw)) {
+            Reading::Compaction => {
+                tally.compactions += 1;
+                tally.size = 0;
+            }
+            Reading::Usage(size) => {
+                tally.size = size;
+                tally.saw_usage = true;
+            }
+            Reading::Nothing => {}
+        }
+    }
+    tally
+}
+
+fn state_for_scan(path: &Path, current_size: u64) -> State {
+    let state = load_state(path);
+    if (current_size as f64) < number(&state, "size") {
+        return reset_state();
+    }
+    state
+}
+
+/// Err means the state file could not be saved, which stops the hook silently like the Python `OSError`.
+pub fn scan_incremental(state_dir: &Path, transcript: &str, budget: &Budget) -> Result<Scan, ()> {
+    let path = state_file(state_dir, transcript);
+    let empty = Scan { size: 0, compactions: 0 };
+    let Some(current_size) = file_size(transcript) else {
+        return Ok(empty);
+    };
+    let mut state = state_for_scan(&path, current_size);
+    let offset = whole(&state, "offset").max(0) as u64;
+    let Some(chunk) = read_from(transcript, offset) else {
+        return Ok(empty);
+    };
+    let start = Tally { consumed: 0, compactions: whole(&state, "compactions"), size: whole(&state, "tokens"), saw_usage: false };
+    let tally = tally_lines(&chunk, start, budget);
+    let end = (offset + tally.consumed) as i64;
+    state.insert("tokens".into(), json!(tally.size));
+    state.insert("offset".into(), json!(end));
+    state.insert("size".into(), json!(end));
+    state.insert("compactions".into(), json!(tally.compactions));
+    record_history(&mut state, tally.saw_usage, tally.size);
+    save_state(&path, &state).map_err(|_| ())?;
+    Ok(Scan { size: tally.size, compactions: tally.compactions })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trailing_partial_line_is_held_back() {
+        assert_eq!(complete_lines(b"a\nb\npart"), vec![&b"a"[..], &b"b"[..]]);
+    }
+
+    #[test]
+    fn no_newline_means_no_complete_line() {
+        assert!(complete_lines(b"partial").is_empty());
+    }
+
+    #[test]
+    fn lone_newline_is_one_empty_line() {
+        assert_eq!(complete_lines(b"\n"), vec![&b""[..]]);
+    }
+
+    #[test]
+    fn usage_adds_input_cache_read_and_creation() {
+        let line = r#"{"message":{"usage":{"input_tokens":1,"cache_read_input_tokens":20,"cache_creation_input_tokens":300}}}"#;
+        assert_eq!(usage_size(line), Some(321));
+    }
+
+    #[test]
+    fn empty_usage_is_ignored() {
+        assert_eq!(usage_size(r#"{"message":{"usage":{}}}"#), None);
+    }
+
+    #[test]
+    fn compact_boundary_and_summary_are_markers() {
+        assert!(is_compact_marker(r#"{"type":"system","subtype":"compact_boundary"}"#));
+        assert!(is_compact_marker(r#"{"isCompactSummary":true}"#));
+        assert!(!is_compact_marker(r#"{"isCompactSummary":false}"#));
+    }
+}
