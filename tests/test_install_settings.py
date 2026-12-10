@@ -103,7 +103,7 @@ class TestInstallMergeSettings(unittest.TestCase):
         subprocess.run([sys.executable, str(SETTINGS_SCRIPT), str(settings_path), "/h", "/opt/py"],
                        check=True, env={**os.environ, "HOME": self.home})
         settings = json.loads(settings_path.read_text())
-        self.assertEqual(settings["hooks"]["Notification"][0]["hooks"][0]["command"], f"[ -f /h/idle-compact ] || exit 0; exec /opt/py /h/idle-compact")
+        self.assertEqual(settings["hooks"]["Notification"][0]["hooks"][0]["command"], f"[ -f /h/idle-compact ] || exit 0; {compiled_prefix('idle-compact', self.home)}exec /opt/py /h/idle-compact")
 
 
 if __name__ == "__main__":
@@ -157,7 +157,7 @@ class TestMergeShapes(unittest.TestCase):
     def test_idle_compact_starts_without_s(self):
         settings = merged({})
         commands = [h["command"] for e in settings["hooks"]["Notification"] for h in e["hooks"]]
-        self.assertEqual(commands, [f"[ -f /h/idle-compact ] || exit 0; exec /usr/bin/python3 /h/idle-compact"])
+        self.assertEqual(commands, [f"[ -f /h/idle-compact ] || exit 0; {compiled_prefix('idle-compact')}exec /usr/bin/python3 /h/idle-compact"])
 
     def test_context_guard_covers_bash_and_read_by_default(self):
         settings = merged({})

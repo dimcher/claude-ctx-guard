@@ -50,6 +50,7 @@ COMPILED = {
     "bash-budget": "bash-budget",
     "output-budget": "output-budget",
     "ctxwarn": "ctxwarn",
+    "idle-compact": "idle-compact",
 }
 """Hook script name -> compiled binary under ~/.claude/scripts/bin, run instead of the script when present."""
 

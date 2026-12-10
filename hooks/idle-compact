@@ -200,7 +200,8 @@ ACTIVITY_SYSTEM_SUBTYPES = frozenset({"local_command", "compact_boundary"})
 SCREEN_TAIL_LINES = 14
 PROMPT_LINE_LOG_CHARS = 80
 DIALOG_MARKERS = ("Esc to cancel", "Do you want", "Enter to select", "Enter to confirm", "-- NORMAL --", "reverse-i-search", "(esc to")
-BUSY_PATTERN = re.compile(r"esc to interrupt|\d+ (agents?|shells?|tasks?|monitors?)\b")
+BUSY_PATTERN = re.compile(r"esc to interrupt|\d+ (agents?|shells?|tasks?|monitors?)\b|↓ to manage|^\s*◯ \S", re.M)
+AGENT_VIEW_PILL = re.compile(r"←\s*\d+ agents?\b")
 PROMPT_CHAR = "❯"
 
 
@@ -652,12 +653,17 @@ def prompt_is_empty(lines):
     return bool(prompts) and prompts[-1] == PROMPT_CHAR
 
 
+def work_text(lines):
+    """The footer's "← N agents" pill counts other sessions on the machine, not this one's work."""
+    return AGENT_VIEW_PILL.sub("", "\n".join(lines))
+
+
 def has_background_work(lines):
-    return bool(BUSY_PATTERN.search("\n".join(lines)))
+    return bool(BUSY_PATTERN.search(work_text(lines)))
 
 
 def busy_match(lines):
-    match = BUSY_PATTERN.search("\n".join(lines))
+    match = BUSY_PATTERN.search(work_text(lines))
     return match.group(0) if match else ""
 
 
