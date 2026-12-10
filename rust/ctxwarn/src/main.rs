@@ -11,11 +11,14 @@ mod signals;
 mod state;
 mod warn;
 
+use ctx_guard_common::crash::guard;
 use ctx_guard_common::read_stdin_json;
 use serde_json::{json, Value};
 use settings::{Budget, Settings};
 use state::{load_state, state_file};
 use warn::Context;
+
+const HOOK: &str = "ctxwarn";
 
 fn transcript_path(event: &Value) -> Option<String> {
     let object = event.as_object()?;
@@ -47,6 +50,10 @@ fn print_warnings(found: &[String]) {
 }
 
 fn main() {
+    guard(HOOK, run_hook);
+}
+
+fn run_hook() {
     let Some(event) = read_stdin_json() else {
         return;
     };

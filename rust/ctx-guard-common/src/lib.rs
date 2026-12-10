@@ -2,9 +2,10 @@
 //! transcript tail reads. Each helper fails open, because a hook must never block Claude Code.
 pub mod compact_points;
 pub mod config;
+pub mod crash;
 pub mod pyjson;
 mod fsutil;
-pub use fsutil::parse_lenient;
+pub use fsutil::{is_truthy, parse_lenient};
 pub mod trim_check;
 
 #[cfg(test)]
