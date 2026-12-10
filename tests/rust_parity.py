@@ -1,0 +1,141 @@
+"""Runs a Python hook and its compiled Rust twin on the same input and returns both sides.
+
+Each side gets its own temp HOME, prepared by the same setup callable, so the state files each
+writes can be compared. Binaries come from CTX_GUARD_RUST_BIN_DIR, else target/release. Test
+classes call skip_without(binary) so the suite still passes where nothing was built.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).parent.parent
+HOOKS_DIR = ROOT / "hooks"
+BIN_DIR = Path(os.environ.get("CTX_GUARD_RUST_BIN_DIR", ROOT / "target" / "release"))
+STATE_REL = Path(".claude") / "context-guard"
+VOLATILE_KEYS = {"ts"}
+TARGET_PYTHON = (3, 13, 17)
+ON_TARGET_PYTHON = sys.version_info[:3] == TARGET_PYTHON
+MILLIS_PATTERN = re.compile(r"\d{13}-\d+")
+
+
+def mask_error_text(value):
+    """Python words its json errors differently from version to version (trailing commas in 3.13,
+    nesting depth, even a 3.13 patch release for a \\u escape at the end of input), and the Rust
+    port follows TARGET_PYTHON. On any other version only the wording of logged errors is left
+    out of the comparison."""
+    if isinstance(value, dict):
+        return {key: "<error>" if key == "error" else mask_error_text(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [mask_error_text(item) for item in value]
+    return value
+
+
+def comparable(value):
+    return value if ON_TARGET_PYTHON else mask_error_text(value)
+
+
+def binary_path(name):
+    return BIN_DIR / name
+
+
+def skip_without(name):
+    return unittest.skipUnless(binary_path(name).is_file(), f"{name} binary not built")
+
+
+def normalize_text(text, home):
+    return MILLIS_PATTERN.sub("<ID>", text.replace(str(home), "<HOME>"))
+
+
+def normalize_value(value, home):
+    if isinstance(value, dict):
+        return {k: normalize_value(v, home) for k, v in value.items() if k not in VOLATILE_KEYS}
+    if isinstance(value, list):
+        return [normalize_value(v, home) for v in value]
+    if isinstance(value, str):
+        return normalize_text(value, home)
+    return value
+
+
+def parse_json_lines(text, home):
+    rows = []
+    for line in text.splitlines():
+        try:
+            rows.append(normalize_value(json.loads(line), home))
+        except ValueError:
+            rows.append(normalize_text(line, home))
+    return rows
+
+
+def parse_stdout(text, home):
+    try:
+        return normalize_value(json.loads(text), home)
+    except ValueError:
+        return normalize_text(text, home)
+
+
+def snapshot_file(path, home):
+    text = path.read_text(errors="ignore")
+    if path.suffix == ".jsonl":
+        return parse_json_lines(text, home)
+    if path.suffix == ".json":
+        return parse_stdout(text, home)
+    return normalize_text(text, home)
+
+
+def snapshot_state(home):
+    state = home / STATE_REL
+    if not state.is_dir():
+        return {}
+    files = sorted(p for p in state.rglob("*") if p.is_file() and not p.name.endswith(".lock"))
+    return {normalize_text(str(p.relative_to(state)), home): snapshot_file(p, home) for p in files}
+
+
+class Side:
+    """What one run produced: exit code, parsed stdout, stderr and the state dir snapshot."""
+
+    def __init__(self, result, home):
+        self.returncode = result.returncode
+        self.stdout = parse_stdout(result.stdout, home) if result.stdout.strip() else None
+        self.stderr = result.stderr
+        self.state = snapshot_state(home)
+        self.home = home
+
+
+def run_side(command, home, payload, env, args):
+    stdin = payload if isinstance(payload, str) else json.dumps(payload) if payload is not None else ""
+    clean_env = {"HOME": str(home), "PATH": os.environ.get("PATH", "/usr/bin:/bin"), **(env or {})}
+    result = subprocess.run([*command, *args], input=stdin, capture_output=True, text=True, env=clean_env, timeout=60)
+    return Side(result, home)
+
+
+def payload_for(payload, home):
+    if callable(payload):
+        return payload(home)
+    return payload
+
+
+def run_pair(script, binary, payload=None, setup=None, env=None, args=()):
+    """(python_side, rust_side). `setup(home)` and a callable `payload(home)` run once per side."""
+    sides = []
+    for command in ([sys.executable, str(HOOKS_DIR / script)], [str(binary_path(binary))]):
+        home = Path(tempfile.mkdtemp())
+        if setup:
+            setup(home)
+        sides.append(run_side(command, home, payload_for(payload, home), env, args))
+    return tuple(sides)
+
+
+class ParityCase(unittest.TestCase):
+    """assert_parity checks exit code, stdout and every state file the two sides wrote."""
+
+    maxDiff = None
+
+    def assert_parity(self, python, rust):
+        self.assertEqual(rust.returncode, python.returncode, rust.stderr[-500:])
+        self.assertEqual(comparable(rust.stdout), comparable(python.stdout))
+        self.assertEqual(comparable(rust.state), comparable(python.state))

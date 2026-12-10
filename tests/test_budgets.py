@@ -4,6 +4,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import shlex
 import stat
 import subprocess
 import sys
@@ -299,6 +300,11 @@ class TestTrimSelfCheck(unittest.TestCase):
         self.assertEqual(len(json.loads(trim_state_path().read_text())["pending"]), 1)
 
 
+def compiled_prefix(name, home=None):
+    binary = os.path.join(home or os.path.expanduser("~"), ".claude/scripts/bin", name)
+    return f'[ "${{CTX_GUARD_COMPILED:-}}" != off ] && [ -x {shlex.quote(binary)} ] && exec {shlex.quote(binary)}; '
+
+
 class TestSettingsMerge(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
@@ -315,8 +321,8 @@ class TestSettingsMerge(unittest.TestCase):
     def test_both_post_tool_hooks_survive_one_merge(self):
         self.merge()
         self.assertEqual(self.post_tool_scripts(),
-                         [("Bash", "[ -f /h/bash-budget ] || exit 0; exec /opt/py -S /h/bash-budget"),
-                          ("mcp__.*", "[ -f /h/output-budget ] || exit 0; exec /opt/py -S /h/output-budget")])
+                         [("Bash", f"[ -f /h/bash-budget ] || exit 0; {compiled_prefix('bash-budget')}exec /opt/py -S /h/bash-budget"),
+                          ("mcp__.*", f"[ -f /h/output-budget ] || exit 0; {compiled_prefix('output-budget')}exec /opt/py -S /h/output-budget")])
 
     def test_second_merge_changes_nothing(self):
         self.merge()
@@ -350,7 +356,7 @@ class TestSettingsMerge(unittest.TestCase):
     def test_paths_with_spaces_are_quoted_and_still_recognised(self):
         subprocess.run([sys.executable, str(SETTINGS_SCRIPT), str(self.path), "/My Home/hooks", "/opt/my py/python3"], check=True)
         entry = json.loads(self.path.read_text())["hooks"]["Notification"][0]
-        self.assertEqual(entry["hooks"][0]["command"], "[ -f '/My Home/hooks/idle-compact' ] || exit 0; exec '/opt/my py/python3' '/My Home/hooks/idle-compact'")
+        self.assertEqual(entry["hooks"][0]["command"], f"[ -f '/My Home/hooks/idle-compact' ] || exit 0; exec '/opt/my py/python3' '/My Home/hooks/idle-compact'")
         subprocess.run([sys.executable, str(SETTINGS_SCRIPT), "--remove", str(self.path)], check=True)
         self.assertEqual(json.loads(self.path.read_text()).get("hooks"), {})
 
