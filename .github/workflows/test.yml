@@ -31,6 +31,14 @@ jobs:
         continue-on-error: true
         run: python3 scripts/bench-hooks.py --summary "$GITHUB_STEP_SUMMARY"
 
+      - name: Build the hooks with the test-only forced panic
+        run: cargo build --locked --features ctx-guard-common/crash-test --target-dir target/crash-test
+
+      - name: Crash each compiled hook for real
+        env:
+          CTX_GUARD_CRASH_BIN_DIR: target/crash-test/debug
+        run: python3 -m unittest tests.test_rust_crash -v
+
   changes:
     name: Find what the change touches
     runs-on: ubuntu-latest
