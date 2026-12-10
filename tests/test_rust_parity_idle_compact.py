@@ -24,6 +24,7 @@ FAKE_BIN = Path(tempfile.mkdtemp(prefix="idle-compact-fakebin-"))
 FAKE_PS = r"""#!/bin/sh
 [ -n "$FAKE_PS_LOG" ] && echo "$4" >> "$FAKE_PS_LOG"
 [ "$4" = "${FAKE_PS_GONE_PID:-none}" ] && exit 0
+[ -f "$HOME/sent.flag" ] && [ "$4" = "${FAKE_PS_GONE_AFTER_SEND:-none}" ] && exit 0
 echo "1 ${FAKE_TTY:-??}"
 """
 FAKE_OSASCRIPT = r"""#!/bin/sh
@@ -33,13 +34,16 @@ fi
 if [ "$4" = read ]; then
   printf "%s\n" "${FAKE_SCREEN:-❯}"
 elif [ "$5" = "${FAKE_SCREEN_AT_SEND:-${FAKE_SCREEN:-❯}}" ]; then
+  touch "$HOME/sent.flag"
+  [ -n "$FAKE_APPEND_ON_SEND" ] && printf "%s\n" "$FAKE_APPEND_ON_SEND" >> "$HOME/t.jsonl"
   echo sent
 else
   echo screen-changed
 fi
 """
 SAFE_PATH = f"{FAKE_BIN}:/usr/bin:/bin"
-BASE_ENV = {"PATH": SAFE_PATH, "IDLE_COMPACT_AUTO_CALIBRATE": "off"}
+BASE_ENV = {"PATH": SAFE_PATH, "IDLE_COMPACT_AUTO_CALIBRATE": "off", "IDLE_COMPACT_CONFIRM_SECONDS": "0"}
+BOUNDARY_LINE = json.dumps({"type": "system", "subtype": "compact_boundary"})
 WORKER_KWARGS = {"threshold": 60000, "ceiling": 120000, "threshold_source": "default",
                  "cwd": "/work", "session_id": "s1", "tokens": 90000}
 
@@ -52,6 +56,10 @@ def install_fake(name, text):
 
 install_fake("ps", FAKE_PS)
 install_fake("osascript", FAKE_OSASCRIPT)
+NO_OSASCRIPT_BIN = Path(tempfile.mkdtemp(prefix="idle-compact-noosa-"))
+(NO_OSASCRIPT_BIN / "ps").write_text(FAKE_PS)
+(NO_OSASCRIPT_BIN / "ps").chmod(0o755)
+NO_OSASCRIPT_ENV = {"PATH": str(NO_OSASCRIPT_BIN)}
 
 
 def usage(total, read=0, creation=None, **extra):
@@ -92,12 +100,23 @@ def idle_payload(home, **fields):
             "transcript_path": str(home / "t.jsonl"), **fields}
 
 
+PAUSE_TIME_KEYS = ("seconds_after_idle", "until", "paused_until")
+
+
+def scrub_row(row):
+    if isinstance(row, dict):
+        for key in PAUSE_TIME_KEYS:
+            if key in row:
+                row[key] = "<TIME>"
+        for value in row.values():
+            scrub_row(value)
+    elif isinstance(row, list):
+        for value in row:
+            scrub_row(value)
+
+
 def scrub_timing(side):
-    for rows in side.state.values():
-        if isinstance(rows, list):
-            for row in rows:
-                if isinstance(row, dict) and "seconds_after_idle" in row:
-                    row["seconds_after_idle"] = "<SECONDS>"
+    scrub_row(side.state)
 
 
 def worker_args(session="s1", mtime="1.0", tty="/dev/ttys099", kwargs=WORKER_KWARGS, offset="0", owner=None):
@@ -388,7 +407,7 @@ class TestWorker(IdleCompactParity):
 
     def test_quiet_transcript_with_a_safe_screen_sends_compact(self):
         python = self.check_worker([{"type": "ai-title"}, {"type": "system", "subtype": "away_summary"}])
-        self.assertEqual(self.results(python), ["sent"])
+        self.assertEqual(self.results(python), ["sent", "compact-missed"])
         self.assertEqual(python.state["idle-compact.json"]["s1"]["status"], "done")
 
     def test_typed_text_in_the_prompt_is_not_safe(self):
@@ -404,7 +423,7 @@ class TestWorker(IdleCompactParity):
 
     def test_owner_still_on_the_tty_lets_the_compact_through(self):
         python = self.check_worker([{"type": "ai-title"}], owner="4242", env={"FAKE_TTY": "ttys099"})
-        self.assertEqual(self.results(python), ["sent"])
+        self.assertEqual(self.results(python), ["sent", "compact-missed"])
 
     def test_owner_gone_means_no_compact_is_typed(self):
         python = self.check_worker([{"type": "ai-title"}], owner="4242",
@@ -477,6 +496,216 @@ class TestWorker(IdleCompactParity):
         self.assertNotIn("cache-wait-candidate", self.results(python))
 
 
+def outcomes_of(side):
+    return side.state.get("session-outcomes.jsonl", [])
+
+
+class TestShadowMode(IdleCompactParity):
+    def test_shadow_logs_would_send_and_never_types(self):
+        python = self.check_worker([{"type": "ai-title"}], env={"IDLE_COMPACT": "shadow", "FAKE_OSA_LOG": "/dev/null"})
+        self.assertEqual(self.results(python), ["would-send"])
+        self.assertEqual(python.state["log.jsonl"][-1]["session_id"], "s1")
+        self.assertEqual(python.state["idle-compact.json"]["s1"]["status"], "shadow")
+
+    def test_shadow_records_an_unsent_outcome(self):
+        python = self.check_worker([{"type": "ai-title"}], env={"IDLE_COMPACT": "shadow"})
+        last = outcomes_of(python)[-1]
+        self.assertEqual((last["compacted"], last["decision"]), (False, "would-send"))
+        self.assertNotIn("_confirm", python.state["idle-compact.json"])
+
+    def test_shadow_still_checks_the_screen(self):
+        python = self.check_worker([{"type": "ai-title"}], env={"IDLE_COMPACT": "shadow", "FAKE_SCREEN": "❯ half typed"})
+        self.assertEqual(self.results(python), ["screen-not-safe"])
+
+    def test_shadow_hook_still_decides_and_queues(self):
+        entries = [usage(20000), usage(70000, read=10)]
+        self.check_results(idle_payload, with_transcript(entries), ["needs-compact", "no-tty"],
+                           env={"IDLE_COMPACT": "shadow"})
+
+
+class TestWorkerError(IdleCompactParity):
+    def last_worker_error(self, side):
+        rows = outcomes_of(side)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0]["compacted"], rows[0]["decision"]), (False, "worker-error"))
+        return rows[0]
+
+    def test_osascript_failure_closes_the_outcome_and_logs_the_error(self):
+        python = self.check_worker([{"type": "ai-title"}], env=NO_OSASCRIPT_ENV)
+        self.assertEqual(self.results(python), ["error"])
+        self.assertIn("osascript", python.state["log.jsonl"][-1]["error"])
+        row = self.last_worker_error(python)
+        self.assertEqual((row["tokens"], row["session_id"], row["threshold"], row["would_compact"]), (90000, "s1", 60000, True))
+
+    def test_bad_owner_pid_closes_the_outcome(self):
+        python = self.check_worker([{"type": "ai-title"}], owner="x")
+        self.assertEqual(self.results(python), ["error"])
+        self.last_worker_error(python)
+
+    def test_bad_offset_closes_the_outcome(self):
+        python = self.check_worker([{"type": "user"}], offset="x")
+        self.last_worker_error(python)
+
+    def test_bad_mtime_closes_the_outcome(self):
+        python = self.check_worker([{"type": "user"}], mtime="soon")
+        self.last_worker_error(python)
+
+    def test_unreadable_transcript_closes_the_outcome(self):
+        python, rust = self.run_worker_pair(lambda home: None, worker_args(), None)
+        self.assert_parity(python, rust)
+        self.assertEqual(self.results(python), ["error"])
+        self.last_worker_error(python)
+
+    def test_unreadable_transcript_without_decision_tokens_still_closes_the_outcome(self):
+        python, rust = self.run_worker_pair(lambda home: None, worker_args(kwargs={**WORKER_KWARGS, "tokens": 0}), None)
+        self.assert_parity(python, rust)
+        self.assertEqual(self.last_worker_error(python)["tokens"], 0)
+
+    def test_error_without_outcome_kwargs_records_nothing(self):
+        python = self.check_worker([{"type": "ai-title"}], kwargs=None, owner="x")
+        self.assertNotIn("session-outcomes.jsonl", python.state)
+
+    def test_a_normal_miss_is_not_followed_by_a_worker_error(self):
+        python = self.check_worker([{"type": "ai-title"}])
+        self.assertEqual([row["decision"] for row in outcomes_of(python)], ["compact-missed"])
+
+
+class TestConfirmation(IdleCompactParity):
+    SENT_ENV = {"FAKE_APPEND_ON_SEND": BOUNDARY_LINE}
+
+    def test_boundary_after_send_confirms(self):
+        python = self.check_worker([{"type": "ai-title"}], env=self.SENT_ENV)
+        self.assertEqual(self.results(python), ["sent", "compact-confirmed"])
+        last = outcomes_of(python)[-1]
+        self.assertEqual((last["compacted"], last["decision"]), (True, "sent"))
+
+    def test_compact_summary_line_confirms_too(self):
+        line = json.dumps({"type": "user", "isCompactSummary": True})
+        python = self.check_worker([{"type": "ai-title"}], env={"FAKE_APPEND_ON_SEND": line})
+        self.assertEqual(self.results(python)[-1], "compact-confirmed")
+
+    def test_no_boundary_is_a_miss(self):
+        python = self.check_worker([{"type": "ai-title"}])
+        self.assertEqual(self.results(python), ["sent", "compact-missed"])
+        last = outcomes_of(python)[-1]
+        self.assertEqual((last["compacted"], last["decision"]), (False, "compact-missed"))
+        self.assertEqual(python.state["idle-compact.json"]["_confirm"]["misses"], 1)
+
+    def test_unrelated_line_after_send_is_a_miss(self):
+        python = self.check_worker([{"type": "ai-title"}], env={"FAKE_APPEND_ON_SEND": '{"type": "ai-title"}'})
+        self.assertEqual(self.results(python)[-1], "compact-missed")
+
+    def test_confirmation_resets_the_miss_count(self):
+        def setup(home):
+            write_transcript(home, [{"type": "ai-title"}])
+            state_file(home, "idle-compact.json", {"_confirm": {"misses": 2, "ts": time.time()}})
+        python, rust = self.run_worker_pair(setup, worker_args(), self.SENT_ENV)
+        self.assert_parity(python, rust)
+        self.assertNotIn("_confirm", python.state["idle-compact.json"])
+
+    def test_third_miss_starts_a_pause(self):
+        def setup(home):
+            write_transcript(home, [{"type": "ai-title"}])
+            state_file(home, "idle-compact.json", {"_confirm": {"misses": 2, "ts": time.time()}})
+        python, rust = self.run_worker_pair(setup, worker_args(), None)
+        scrub_timing(python)
+        scrub_timing(rust)
+        self.assert_parity(python, rust)
+        self.assertEqual(self.results(python), ["sent", "compact-missed", "paused"])
+        self.assertEqual(python.state["idle-compact.json"]["_confirm"]["misses"], 3)
+        self.assertIn("until", python.state["log.jsonl"][-1])
+
+    def miss_with_previous(self, misses, age):
+        def setup(home):
+            write_transcript(home, [{"type": "ai-title"}])
+            state_file(home, "idle-compact.json", {"_confirm": {"misses": misses, "ts": time.time() - age}})
+        python, rust = self.run_worker_pair(setup, worker_args(), None)
+        self.assert_parity(python, rust)
+        return python
+
+    def test_miss_more_than_a_day_after_the_last_one_starts_the_count_again(self):
+        python = self.miss_with_previous(2, 24 * 3600 + 60)
+        self.assertEqual(python.state["idle-compact.json"]["_confirm"]["misses"], 1)
+        self.assertNotIn("paused", self.results(python))
+
+    def test_miss_within_a_day_adds_to_the_count(self):
+        python = self.miss_with_previous(1, 3600)
+        self.assertEqual(python.state["idle-compact.json"]["_confirm"]["misses"], 2)
+
+    def test_session_gone_during_the_confirm_wait_is_unconfirmed_not_a_miss(self):
+        python = self.check_worker([{"type": "ai-title"}], owner="4242",
+                                   env={"FAKE_TTY": "ttys099", "FAKE_PS_GONE_AFTER_SEND": "4242"})
+        self.assertEqual(self.results(python), ["sent", "compact-unconfirmed"])
+        self.assertEqual(python.state["log.jsonl"][-1]["reason"], "session-gone")
+        last = outcomes_of(python)[-1]
+        self.assertEqual((last["compacted"], last["decision"]), (False, "compact-unconfirmed"))
+        self.assertNotIn("_confirm", python.state["idle-compact.json"])
+
+    def test_boundary_beats_a_gone_session(self):
+        python = self.check_worker([{"type": "ai-title"}], owner="4242",
+                                   env={"FAKE_TTY": "ttys099", "FAKE_PS_GONE_AFTER_SEND": "4242",
+                                        "FAKE_APPEND_ON_SEND": BOUNDARY_LINE})
+        self.assertEqual(self.results(python)[-1], "compact-confirmed")
+
+    def test_worker_that_waited_through_a_pause_does_not_type(self):
+        def setup(home):
+            write_transcript(home, [{"type": "ai-title"}])
+            state_file(home, "idle-compact.json",
+                       {"_confirm": {"misses": 3, "paused_until": time.time() + 3600, "ts": time.time()}})
+        python, rust = self.run_worker_pair(setup, worker_args(), {"FAKE_OSA_LOG": "/dev/null"})
+        scrub_timing(python)
+        scrub_timing(rust)
+        self.assert_parity(python, rust)
+        self.assertEqual(self.results(python), ["paused-after-misses"])
+        last = outcomes_of(python)[-1]
+        self.assertEqual((last["compacted"], last["decision"]), (False, "paused-after-misses"))
+        self.assertFalse((python.home / "sent.flag").exists())
+        self.assertFalse((rust.home / "sent.flag").exists())
+
+    def test_short_confirm_window_still_sees_the_boundary(self):
+        def setup(home):
+            write_transcript(home, [{"type": "ai-title"}])
+        env = {"IDLE_COMPACT_CONFIRM_SECONDS": "1", "FAKE_APPEND_ON_SEND": BOUNDARY_LINE}
+        python, rust = self.run_worker_pair(setup, worker_args(), env)
+        self.assert_parity(python, rust)
+        self.assertEqual(self.results(python)[-1], "compact-confirmed")
+
+    def test_bad_confirm_seconds_fall_back_to_the_default(self):
+        python = self.check_worker([{"type": "ai-title"}], env={"IDLE_COMPACT_CONFIRM_SECONDS": "-5", "FAKE_APPEND_ON_SEND": BOUNDARY_LINE})
+        self.assertEqual(self.results(python)[-1], "compact-confirmed")
+
+
+class TestPause(IdleCompactParity):
+    NEEDS = [usage(20000), usage(70000, read=10)]
+
+    def paused_setup(self, until, misses=3):
+        def extra(home):
+            state_file(home, "idle-compact.json", {"_confirm": {"misses": misses, "paused_until": until, "ts": time.time()}})
+        return with_transcript(self.NEEDS, extra)
+
+    def test_active_pause_skips_queueing(self):
+        python = self.check_results(idle_payload, self.paused_setup(time.time() + 3600),
+                                    ["needs-compact", "paused-after-misses"], env={"FAKE_TTY": "ttys099"})
+        last = outcomes_of(python)[-1]
+        self.assertEqual((last["compacted"], last["would_compact"]), (False, False))
+        self.assertNotIn("s1", python.state["idle-compact.json"])
+
+    def test_pause_keeps_the_state_entry(self):
+        python = self.check(idle_payload, self.paused_setup(time.time() + 3600))
+        self.assertEqual(python.state["idle-compact.json"]["_confirm"]["misses"], 3)
+        self.assertEqual(outcomes_of(python)[-1]["decision"], "paused-after-misses")
+
+    def test_ended_pause_resets_the_count_and_works_again(self):
+        python = self.check_results(idle_payload, self.paused_setup(time.time() - 5),
+                                    ["needs-compact", "no-tty"])
+        self.assertNotIn("_confirm", python.state["idle-compact.json"])
+
+    def test_misses_below_the_limit_do_not_pause(self):
+        def extra(home):
+            state_file(home, "idle-compact.json", {"_confirm": {"misses": 2, "ts": time.time()}})
+        self.check_results(idle_payload, with_transcript(self.NEEDS, extra), ["needs-compact", "no-tty"])
+
+
 def raw_state_shape(home):
     path = home / STATE_REL / "idle-compact.json"
     return re.sub(r"-?[0-9][0-9.e+-]*", "N", path.read_text()) if path.exists() else None
@@ -535,7 +764,7 @@ class TestDetachedWorker(ParityCase):
     def test_clean_screen_sends_compact_once_from_a_detached_worker(self):
         (python, py_calls), (rust, rs_calls) = self.run_both()
         self.assert_parity(python, rust)
-        self.assertEqual(self.results(python)[-1], "sent")
+        self.assertEqual(self.results(python)[-2:], ["sent", "compact-missed"])
         self.assertEqual(raw_log_shape(rust.home), raw_log_shape(python.home))
         for calls in (py_calls, rs_calls):
             self.assertEqual([c.split()[0] for c in calls], ["read", "send"])
