@@ -27,9 +27,30 @@ jobs:
       - name: Run Python vs Rust parity tests
         run: python3 -m unittest discover -s tests -p 'test_rust_parity_*.py' -v
 
+      - name: Time each hook as Python and as Rust
+        continue-on-error: true
+        run: python3 scripts/bench-hooks.py --summary "$GITHUB_STEP_SUMMARY"
+
+  changes:
+    name: Find what the change touches
+    runs-on: ubuntu-latest
+    outputs:
+      compiled: ${{ steps.diff.outputs.compiled }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - id: diff
+        name: Does it touch the compiled hooks or their packaging?
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: scripts/touches-compiled.sh "$BASE" HEAD >> "$GITHUB_OUTPUT"
+
   package:
     name: Pack prebuilt hooks (macOS)
-    if: github.event_name != 'pull_request'
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.compiled == 'true'
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -87,9 +108,12 @@ jobs:
       - name: Run release version tests
         run: python3 -m unittest tests.test_release_version -v
 
+      - name: Run CI helper script tests
+        run: python3 -m unittest tests.test_ci_scripts -v
+
       - name: Validate workflow YAML and bash syntax
         run: |
           python3 -m pip install --quiet pyyaml
-          python3 -c "import yaml; [yaml.safe_load(open(f)) for f in ('.github/workflows/auto-release.yml', '.github/workflows/test.yml')]"
-          for f in scripts/next-version.sh scripts/rust-binaries.sh scripts/rust-key.sh scripts/package-prebuilt.sh install.sh update.sh; do bash -n "$f"; done
+          python3 -c "import yaml; [yaml.safe_load(open(f)) for f in ('.github/workflows/auto-release.yml', '.github/workflows/test.yml', '.github/workflows/nightly.yml', '.github/dependabot.yml')]"
+          for f in scripts/next-version.sh scripts/rust-binaries.sh scripts/rust-key.sh scripts/package-prebuilt.sh scripts/touches-compiled.sh scripts/report-fuzz-failure.sh scripts/open-or-comment-issue.sh install.sh update.sh; do bash -n "$f"; done
           echo 'YAML and bash syntax OK'
