@@ -876,11 +876,42 @@ class TestIdleCompactWorkerError(IdleCompactWorkerCase):
         self.run_failing(self.worker_args(), target="scaled_wait_seconds", error=OSError("lock"))
         self.assertEqual(self.last_outcome()["decision"], "worker-error")
 
-    def test_failure_after_the_send_closes_the_outcome(self):
-        with patch.object(self.mod, "run_iterm", side_effect=lambda tty, action, expected="": "❯\n" if action == "read" else "sent"), \
-                patch.object(self.mod, "wait_for_compact_marker", side_effect=OSError("gone")):
+    def fail_in_confirm_phase(self, target):
+        def fake_iterm(tty, action, expected=""):
+            return "❯\n" if action == "read" else "sent"
+        with patch.object(self.mod, "run_iterm", side_effect=fake_iterm), \
+                patch.object(self.mod, target, side_effect=OSError("gone")):
             with self.assertRaises(OSError):
                 self.mod.run_worker(self.worker_args())
+
+    def assert_sent_but_unconfirmed(self):
+        row = self.last_outcome()
+        self.assertEqual((row["compacted"], row["decision"]), (True, "worker-error-after-send"))
+        self.assertEqual(len(self.read_jsonl("session-outcomes.jsonl")), 1)
+        self.assertNotIn("_confirm", self.state())
+
+    def test_failure_while_waiting_for_the_boundary_is_sent_but_unconfirmed(self):
+        self.fail_in_confirm_phase("wait_for_compact_marker")
+        self.assert_sent_but_unconfirmed()
+
+    def test_failure_resetting_misses_is_sent_but_unconfirmed(self):
+        with patch.object(self.mod, "wait_for_compact_marker", return_value=True):
+            self.fail_in_confirm_phase("reset_misses")
+        self.assert_sent_but_unconfirmed()
+
+    def test_failure_registering_a_miss_is_sent_but_unconfirmed(self):
+        with patch.object(self.mod, "wait_for_compact_marker", return_value=False):
+            self.fail_in_confirm_phase("register_miss")
+        self.assert_sent_but_unconfirmed()
+
+    def test_a_failure_before_the_send_stays_a_plain_worker_error(self):
+        self.run_failing(self.worker_args())
+        self.run_failing(self.worker_args(), target="IdleWatch")
+        self.assertEqual([r["decision"] for r in self.read_jsonl("session-outcomes.jsonl")], ["worker-error", "worker-error"])
+
+    def test_the_sent_flag_does_not_leak_into_the_next_run(self):
+        self.fail_in_confirm_phase("wait_for_compact_marker")
+        self.run_failing(self.worker_args())
         self.assertEqual(self.last_outcome()["decision"], "worker-error")
 
     def test_bad_argument_closes_the_outcome(self):
