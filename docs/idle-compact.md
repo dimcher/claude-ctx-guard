@@ -15,7 +15,8 @@ otherwise                      ──► queue a background compact worker
   └─ wait for continued idle (scaled by recent compacts — backoff)
      (IDLE_COMPACT_CACHE_WAIT=on, no IDLE_COMPACT_WAIT and a 1-hour
       prompt cache: 3000s, not scaled; the default, log, only records it)
-  └─ screen safe? (no dialogs/prompts on screen)
+  └─ screen safe? (empty prompt, no dialog, no background work of
+     this session: running tools, shells or subagents)
        └─ yes ──► type /compact into the iTerm2 tab
        └─ no  ──► skip (screen-not-safe)
 ```
@@ -34,5 +35,6 @@ After a compact fires, the session's post-compact re-accumulation is measured in
 
 - `queue_compact` → `spawn_worker`: the actual typing happens in a detached worker so the hook returns fast (hook execution budgets are monitored).
 - iTerm2 required for auto-typing; without it the hook logs `no-tty`.
+- The screen check reads the last lines of the tab. The footer's `← N agents` pill counts other sessions on the machine, so it is ignored. The session's own subagents still block, through the `↓ to manage` hint and the `◯ name` rows.
 - The worker remembers which process owned the terminal (Claude Code itself). If that process has quit or moved to another tty by the time the wait ends, nothing is typed and the result is `session-gone`.
 - Concurrency is guarded by locks (`idle-compact.lock`) and one-release-at-a-time state.

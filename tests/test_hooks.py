@@ -710,6 +710,19 @@ class TestIdleCompactScreenReasons(unittest.TestCase):
     def test_background_work_is_reported(self):
         self.assertEqual(self.mod.screen_unsafe_reason(["2 shells running", "❯"]), "background-work")
 
+    def test_agent_view_pill_is_not_background_work(self):
+        self.assertIsNone(self.mod.screen_unsafe_reason(["❯", "  ⏵⏵ auto mode on · ← 5 agents"]))
+        self.assertIsNone(self.mod.screen_unsafe_reason(["❯", "← 1 agent"]))
+
+    def test_own_subagent_without_a_shell_is_background_work(self):
+        frame = "❯\n  ⏵⏵ auto mode on (shift+tab to cycle) · ← 5 agents · ↓ to manage\n  ⏺ main\n  ◯ general-purpose  Read dict words file in chunks".split("\n")
+        self.assertEqual(self.mod.screen_unsafe_reason(frame), "background-work")
+        self.assertEqual(self.mod.screen_unsafe_reason(["❯", "  ◯ general-purpose  Reading files"]), "background-work")
+        self.assertEqual(self.mod.screen_unsafe_reason(["❯", "  ⏵⏵ auto mode on · ← 5 agents · ↓ to manage"]), "background-work")
+
+    def test_real_work_next_to_the_agent_view_pill_is_reported(self):
+        self.assertEqual(self.mod.screen_unsafe_reason(["❯", "← 5 agents · 3 agents"]), "background-work")
+
     def test_last_prompt_line_is_cut_to_80_chars(self):
         line = "❯ " + "x" * 200
         self.assertEqual(len(self.mod.last_prompt_line([line])), 80)
