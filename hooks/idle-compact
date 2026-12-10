@@ -200,7 +200,7 @@ ACTIVITY_SYSTEM_SUBTYPES = frozenset({"local_command", "compact_boundary"})
 SCREEN_TAIL_LINES = 14
 PROMPT_LINE_LOG_CHARS = 80
 DIALOG_MARKERS = ("Esc to cancel", "Do you want", "Enter to select", "Enter to confirm", "-- NORMAL --", "reverse-i-search", "(esc to")
-BUSY_PATTERN = re.compile(r"esc to interrupt|\d+ (agents?|shells?|tasks?|monitors?)\b")
+BUSY_PATTERN = re.compile(r"esc to interrupt|\d+ (agents?|shells?|tasks?|monitors?)\b|↓ to manage|^\s*◯ \S", re.M)
 AGENT_VIEW_PILL = re.compile(r"←\s*\d+ agents?\b")
 PROMPT_CHAR = "❯"
 

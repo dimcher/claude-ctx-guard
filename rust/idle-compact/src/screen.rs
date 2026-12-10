@@ -19,7 +19,8 @@ const DIALOG_MARKERS: [&str; 7] = [
     "reverse-i-search",
     "(esc to",
 ];
-const BUSY_PATTERN: &str = r"esc to interrupt|\d+ (agents?|shells?|tasks?|monitors?)\b";
+/// "↓ to manage" and the "◯ name" rows show this session's own running subagents, which have no counted pill.
+const BUSY_PATTERN: &str = r"(?m)esc to interrupt|\d+ (agents?|shells?|tasks?|monitors?)\b|↓ to manage|^\s*◯ \S";
 const AGENT_VIEW_PILL: &str = r"←\s*\d+ agents?\b";
 const PROMPT_CHAR: &str = "❯";
 
@@ -244,6 +245,13 @@ mod tests {
     fn agent_view_pill_is_not_background_work() {
         assert_eq!(reason("❯\n  ⏵⏵ auto mode on · ← 5 agents"), None);
         assert_eq!(reason("❯\n← 1 agent"), None);
+    }
+
+    #[test]
+    fn own_subagent_without_a_shell_is_background_work() {
+        assert_eq!(reason("❯\n  ⏵⏵ auto mode on (shift+tab to cycle) · ← 5 agents · ↓ to manage\n  ⏺ main\n  ◯ general-purpose  Read dict words file in chunks"), Some("background-work"));
+        assert_eq!(reason("❯\n  ◯ general-purpose  Reading files"), Some("background-work"));
+        assert_eq!(reason("❯\n  ⏵⏵ auto mode on · ← 5 agents · ↓ to manage"), Some("background-work"));
     }
 
     #[test]

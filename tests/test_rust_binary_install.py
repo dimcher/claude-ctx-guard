@@ -25,6 +25,8 @@ def listed_binaries():
 
 
 BINARIES = listed_binaries()
+MACOS_ONLY = ("idle-compact",)
+LINUX_BINARIES = tuple(name for name in BINARIES if name not in MACOS_ONLY)
 
 
 IDLE_COMPACT_SKIP_LOG = ('mkdir -p "$HOME/.claude/context-guard"\n'
@@ -324,9 +326,9 @@ class TestPrebuiltBinaries(BinaryInstallHarness):
                 shutil.rmtree(self.bin_dir, ignore_errors=True)
                 self.pretend_system("Linux", machine)
                 self.platform = platform
-                self.publish()
+                self.publish(self.prebuilt_files(names=LINUX_BINARIES))
                 self.refresh(cargo=False)
-                self.assertEqual(set(self.versions().values()), {"prebuilt"})
+                self.assertEqual(self.versions(), dict.fromkeys(LINUX_BINARIES, "prebuilt"))
 
     def test_linux_does_not_take_the_macos_asset(self):
         self.publish()
@@ -337,8 +339,8 @@ class TestPrebuiltBinaries(BinaryInstallHarness):
     def asset_name(self, key=None):
         return f"ctx-guard-bin-{key or self.KEY}-{self.platform}.tar.gz"
 
-    def prebuilt_files(self, broken=()):
-        return {name: fake_binary(name, "prebuilt", 1 if name in broken else 0).encode() for name in BINARIES}
+    def prebuilt_files(self, broken=(), names=BINARIES):
+        return {name: fake_binary(name, "prebuilt", 1 if name in broken else 0).encode() for name in names}
 
     def publish(self, files=None, sums=None, links=(), key=None, url_prefix=ASSET_PREFIX):
         files = self.prebuilt_files() if files is None else files
@@ -498,7 +500,7 @@ class TestPlatformBinaries(unittest.TestCase):
         self.assertFalse(self.runs_here("Linux", "idle-compact"))
 
     def test_the_other_hooks_run_on_linux(self):
-        for binary in BINARIES:
+        for binary in LINUX_BINARIES:
             with self.subTest(binary=binary):
                 self.assertTrue(self.runs_here("Linux", binary))
 

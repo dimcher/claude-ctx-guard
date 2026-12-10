@@ -714,6 +714,12 @@ class TestIdleCompactScreenReasons(unittest.TestCase):
         self.assertIsNone(self.mod.screen_unsafe_reason(["❯", "  ⏵⏵ auto mode on · ← 5 agents"]))
         self.assertIsNone(self.mod.screen_unsafe_reason(["❯", "← 1 agent"]))
 
+    def test_own_subagent_without_a_shell_is_background_work(self):
+        frame = "❯\n  ⏵⏵ auto mode on (shift+tab to cycle) · ← 5 agents · ↓ to manage\n  ⏺ main\n  ◯ general-purpose  Read dict words file in chunks".split("\n")
+        self.assertEqual(self.mod.screen_unsafe_reason(frame), "background-work")
+        self.assertEqual(self.mod.screen_unsafe_reason(["❯", "  ◯ general-purpose  Reading files"]), "background-work")
+        self.assertEqual(self.mod.screen_unsafe_reason(["❯", "  ⏵⏵ auto mode on · ← 5 agents · ↓ to manage"]), "background-work")
+
     def test_real_work_next_to_the_agent_view_pill_is_reported(self):
         self.assertEqual(self.mod.screen_unsafe_reason(["❯", "← 5 agents · 3 agents"]), "background-work")
 
