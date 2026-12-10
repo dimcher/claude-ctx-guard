@@ -29,9 +29,10 @@ jobs:
 
       - name: Pack the static Linux hooks the way a release does
         run: |
+          sudo apt-get update -q
           sudo apt-get install -y --no-install-recommends musl-tools
           rustup target add x86_64-unknown-linux-musl
-          cargo build --release --locked --target x86_64-unknown-linux-musl
+          cargo build --release --locked --target x86_64-unknown-linux-musl $(grep -vx idle-compact scripts/rust-binaries.list | sed 's/^/-p /')
           scripts/package-prebuilt-linux.sh "$(scripts/rust-key.sh .)" dist x86_64-unknown-linux-musl
 
       - name: Time each hook as Python and as Rust

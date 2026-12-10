@@ -31,10 +31,16 @@ check_target() {
     [ "${TARGET%%-*}" = "$(uname -m)" ] || { warn "$TARGET does not run on this $(uname -m) runner"; exit 1; }
 }
 
+check_static() {
+    command -v file >/dev/null 2>&1 || return 0
+    file "$1" | grep -Eq 'statically linked|static-pie linked' || { warn "$1 is not a static binary"; exit 1; }
+}
+
 place() {
     local binary="$1"
     cp "$ROOT/target/$TARGET/release/$binary" "$BIN_DIR/$binary"
     chmod 755 "$BIN_DIR/$binary"
+    check_static "$BIN_DIR/$binary"
     rust_smoke_test "$binary" "$BIN_DIR/$binary" || { warn "$binary failed its start-up check"; exit 1; }
 }
 
