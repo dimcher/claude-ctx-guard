@@ -299,6 +299,18 @@ class TestDashboardCompiledHooks(unittest.TestCase):
         self.assertTrue(summary["switched_off"])
         self.assertEqual(set(summary["hooks"].values()), {"python (CTX_GUARD_COMPILED=off)"})
 
+    def test_only_the_exact_word_off_switches_like_the_hook_command(self):
+        for value, off in (("off", True), ("OFF", False), (" off", False), ("", False)):
+            with self.subTest(value=value):
+                Path(self.mod.SETTINGS_PATH).write_text(json.dumps({"env": {"CTX_GUARD_COMPILED": value}}))
+                with patch.dict(os.environ, {"CTX_GUARD_COMPILED": "off"}):
+                    self.assertEqual(self.mod.compiled_summary()["switched_off"], off)
+
+    def test_without_a_settings_value_the_shell_decides_and_is_named(self):
+        with patch.dict(os.environ, {"CTX_GUARD_COMPILED": "off"}):
+            summary = self.mod.compiled_summary()
+        self.assertEqual((summary["switched_off"], summary["switch_source"]), (True, "this shell"))
+
     def test_a_broken_settings_file_does_not_stop_the_report(self):
         Path(self.mod.SETTINGS_PATH).write_text("{not json")
         with patch.dict(os.environ, {"CTX_GUARD_COMPILED": ""}):

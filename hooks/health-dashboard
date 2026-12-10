@@ -282,10 +282,18 @@ def settings_env():
     return env if isinstance(env, dict) else {}
 
 
-def compiled_switched_off():
-    """CTX_GUARD_COMPILED=off in settings.json's env, or in this shell, forces the Python hooks."""
-    value = settings_env().get("CTX_GUARD_COMPILED", os.environ.get("CTX_GUARD_COMPILED", ""))
-    return str(value).strip().lower() == "off"
+def compiled_switch():
+    """Where CTX_GUARD_COMPILED comes from and its value. settings.json's env wins, as it does for
+    the hooks; the shell is only a guess at the environment Claude Code was started with."""
+    env = settings_env()
+    if "CTX_GUARD_COMPILED" in env:
+        return "settings.json", str(env["CTX_GUARD_COMPILED"])
+    return "this shell", os.environ.get("CTX_GUARD_COMPILED", "")
+
+
+def switched_off(value):
+    """The same exact test the hook command does: [ "$CTX_GUARD_COMPILED" != off ]."""
+    return value == "off"
 
 
 def read_rust_key():
@@ -296,8 +304,8 @@ def read_rust_key():
         return None
 
 
-def implementation(binary, switched_off):
-    if switched_off:
+def implementation(binary, off):
+    if off:
         return "python (CTX_GUARD_COMPILED=off)"
     if os.access(os.path.join(BIN_DIR, binary), os.X_OK):
         return "rust"
@@ -305,11 +313,13 @@ def implementation(binary, switched_off):
 
 
 def compiled_summary():
-    switched_off = compiled_switched_off()
+    source, value = compiled_switch()
+    off = switched_off(value)
     return {
-        "switched_off": switched_off,
+        "switched_off": off,
+        "switch_source": source,
         "key": read_rust_key(),
-        "hooks": {script: implementation(binary, switched_off) for script, binary in sorted(COMPILED.items())},
+        "hooks": {script: implementation(binary, off) for script, binary in sorted(COMPILED.items())},
     }
 
 
@@ -353,7 +363,7 @@ def print_compiled(compiled):
     print("--- Compiled Hooks ---")
     print(f"  Content key: {compiled['key'] or 'none recorded'}")
     if compiled["switched_off"]:
-        print("  CTX_GUARD_COMPILED=off: every hook runs as Python")
+        print(f"  CTX_GUARD_COMPILED=off (from {compiled['switch_source']}): every hook runs as Python")
     for script, runs_as in compiled["hooks"].items():
         print(f"  {script}: {runs_as}")
     print()

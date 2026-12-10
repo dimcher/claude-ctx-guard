@@ -66,8 +66,8 @@ class TestReleaseBuildIgnoresTheSwitch(unittest.TestCase):
         for hook in HOOKS:
             with self.subTest(hook=hook):
                 home = fresh_home(self)
-                run(RELEASE_BIN_DIR / hook, home)
-                self.assertEqual(crash_lines(home), [])
+                result = run(RELEASE_BIN_DIR / hook, home)
+                self.assertEqual((result.returncode, crash_lines(home)), (0, []))
 
 
 if __name__ == "__main__":
