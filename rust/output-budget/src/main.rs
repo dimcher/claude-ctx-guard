@@ -8,6 +8,7 @@ mod payload;
 mod spill;
 mod text;
 
+use ctx_guard_common::crash::guard;
 use config::Mode;
 use ctx_guard_common::log_event;
 use ctx_guard_common::pyjson;
@@ -18,6 +19,10 @@ const HOOK: &str = "output-budget";
 const ERROR_TEXT_CHARS: usize = 200;
 
 fn main() {
+    guard(HOOK, run_hook);
+}
+
+fn run_hook() {
     let mode = config::mode();
     if mode == Mode::Off {
         return;
