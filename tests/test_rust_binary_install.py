@@ -298,6 +298,19 @@ class TestPrebuiltBinaries(BinaryInstallHarness):
     def setUp(self):
         super().setUp()
         self.key = self.KEY
+        self.pretend_system("Darwin")
+
+    def pretend_system(self, name):
+        fake = self.fakes / "uname"
+        fake.write_text(f'#!/bin/sh\necho {name}\n')
+        fake.chmod(0o755)
+
+    def test_other_systems_never_download_and_build_with_cargo(self):
+        self.publish()
+        self.pretend_system("Linux")
+        self.refresh()
+        self.assertFalse((self.server / "requests.log").exists())
+        self.assertNotIn("prebuilt", set(self.versions().values()))
 
     def asset_name(self, key=None):
         return f"ctx-guard-bin-{key or self.KEY}-macos.tar.gz"
