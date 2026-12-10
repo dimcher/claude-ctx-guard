@@ -441,6 +441,37 @@ class TestCalibrationChangeLog(unittest.TestCase):
         self.assertEqual(record["changes"], {"/p": {"ceiling": [1, 2]}})
 
 
+class TestCalibrationIgnoresNonDecisions(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = load_hook("calibrate-thresholds")
+
+    def record(self, tokens, decision=None):
+        found = {"ts": time.time(), "tokens": tokens, "compacted": False, "cwd": "/p", "threshold": 60000}
+        if decision:
+            found["decision"] = decision
+        return found
+
+    def threshold_for(self, outcomes):
+        return self.mod.calibrate(outcomes, {})["/p"]["compact_threshold"]
+
+    def test_shadow_misses_and_pauses_do_not_push_the_threshold_up(self):
+        base = [self.record(100000) for _ in range(5)]
+        noise = [self.record(300000, d) for d in ("would-send", "compact-missed", "paused-after-misses", "worker-error") * 3]
+        self.assertEqual(self.threshold_for(base + noise), self.threshold_for(base))
+
+    def test_worker_errors_do_not_push_the_threshold_up(self):
+        base = [self.record(100000) for _ in range(5)]
+        errors = [self.record(300000, "worker-error") for _ in range(20)]
+        self.assertEqual(self.threshold_for(base + errors), self.threshold_for(base))
+
+    def test_screen_not_safe_still_counts(self):
+        base = [self.record(100000) for _ in range(5)]
+        unsafe = [self.record(300000, "screen-not-safe") for _ in range(20)]
+        self.assertGreater(self.threshold_for(base + unsafe), self.threshold_for(base))
+
+
 class TestAutoCalibrateSwitch(unittest.TestCase):
 
     @classmethod
