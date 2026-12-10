@@ -3,3 +3,4 @@ context-guard
 bash-budget
 output-budget
 ctxwarn
+idle-compact
