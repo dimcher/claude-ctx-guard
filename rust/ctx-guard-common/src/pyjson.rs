@@ -60,7 +60,28 @@ impl Value {
     }
 }
 
+const DEEP_NESTING_HINT: usize = 500;
+const DEEP_PARSE_STACK: usize = 256 * 1024 * 1024;
+
+fn may_nest_deeply(text: &str) -> bool {
+    text.bytes().filter(|byte| matches!(byte, b'[' | b'{')).count() > DEEP_NESTING_HINT
+}
+
+/// Nesting up to MAX_DEPTH needs more stack than the 8 MB main thread safely has, so input with
+/// many brackets is parsed on a thread with a large stack. Most input never takes this path.
 pub fn parse(text: &str) -> Result<Value, ParseError> {
+    if !may_nest_deeply(text) {
+        return parse_here(text);
+    }
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(DEEP_PARSE_STACK)
+            .spawn_scoped(scope, || parse_here(text))
+            .map_or_else(|_| parse_here(text), |worker| worker.join().unwrap_or_else(|_| parse_here(text)))
+    })
+}
+
+fn parse_here(text: &str) -> Result<Value, ParseError> {
     let chars: Vec<char> = text.chars().collect();
     if chars.first() == Some(&'\u{feff}') {
         return Err(syntax(&chars, "Unexpected UTF-8 BOM (decode using utf-8-sig)", 0));
@@ -341,7 +362,7 @@ impl<'a> Parser<'a> {
 
     fn unicode_escape(&self, next: usize, out: &mut String) -> Result<usize, Fail> {
         let mut end = next + 4;
-        if end >= self.chars.len() {
+        if end > self.chars.len() {
             return Err(self.fail("Invalid \\uXXXX escape", next - 1));
         }
         let mut code = self.hex4(next, end - 5)?;
@@ -495,8 +516,45 @@ fn fixed_notation(digits: &str, exponent: i32) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::py_dumps;
+    use super::{parse, py_dumps, ParseError};
     use serde_json::json;
+
+    fn syntax_error(text: &str) -> String {
+        match parse(text) {
+            Err(ParseError::Syntax(message)) => message,
+            _ => panic!("expected a syntax error for {text:?}"),
+        }
+    }
+
+    fn escape(hex: &str) -> String {
+        format!("\"{}{}", r"\u", hex)
+    }
+
+    #[test]
+    fn a_full_escape_at_the_end_of_input_is_an_unterminated_string_like_python_3_13_17() {
+        assert_eq!(syntax_error(&escape("00e9")), "Unterminated string starting at: line 1 column 1 (char 0)");
+    }
+
+    #[test]
+    fn a_short_escape_at_the_end_of_input_is_an_invalid_escape() {
+        assert_eq!(syntax_error(&escape("00e")), "Invalid \\uXXXX escape: line 1 column 3 (char 2)");
+    }
+
+    #[test]
+    fn a_trailing_comma_is_reported_at_the_comma_like_python_3_13() {
+        assert_eq!(syntax_error("[1,]"), "Illegal trailing comma before end of array: line 1 column 3 (char 2)");
+        assert_eq!(syntax_error("{\"a\":1, }"), "Illegal trailing comma before end of object: line 1 column 7 (char 6)");
+    }
+
+    #[test]
+    fn nesting_stops_one_level_past_python_3_13() {
+        let deep = |n: usize| format!("{}{}", "[".repeat(n), "]".repeat(n));
+        let check = move || {
+            assert!(parse(&deep(9998)).is_ok());
+            assert!(matches!(parse(&deep(9999)), Err(ParseError::Depth(_))));
+        };
+        std::thread::Builder::new().stack_size(super::DEEP_PARSE_STACK).spawn(check).unwrap().join().unwrap();
+    }
 
     #[test]
     fn writes_the_same_bytes_as_python_json_dumps() {

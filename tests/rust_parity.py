@@ -18,15 +18,16 @@ HOOKS_DIR = ROOT / "hooks"
 BIN_DIR = Path(os.environ.get("CTX_GUARD_RUST_BIN_DIR", ROOT / "target" / "release"))
 STATE_REL = Path(".claude") / "context-guard"
 VOLATILE_KEYS = {"ts"}
-TARGET_PYTHON = (3, 13)
-ON_TARGET_PYTHON = sys.version_info[:2] == TARGET_PYTHON
+TARGET_PYTHON = (3, 13, 17)
+ON_TARGET_PYTHON = sys.version_info[:3] == TARGET_PYTHON
 MILLIS_PATTERN = re.compile(r"\d{13}-\d+")
 
 
 def mask_error_text(value):
     """Python words its json errors differently from version to version (trailing commas in 3.13,
-    nesting depth, unterminated strings), and the Rust port follows TARGET_PYTHON. On any other
-    version only the wording of logged errors is left out of the comparison."""
+    nesting depth, even a 3.13 patch release for a \\u escape at the end of input), and the Rust
+    port follows TARGET_PYTHON. On any other version only the wording of logged errors is left
+    out of the comparison."""
     if isinstance(value, dict):
         return {key: "<error>" if key == "error" else mask_error_text(item) for key, item in value.items()}
     if isinstance(value, list):
