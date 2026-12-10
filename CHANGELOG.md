@@ -9,6 +9,8 @@ All notable changes to claude-ctx-guard are documented here.
 - ctxwarn's cache-drop and slow-response warnings. They read a signal file that only the smart score wrote, so they could not fire. The growth, size and compaction warnings stay. `CTXWARN_SMART_THRESHOLD` is gone.
 
 ### Fixes
+- The install smoke test finds `perl` (or `timeout`) on your own PATH instead of the clean one, so it no longer throws away every binary on systems without `/usr/bin/perl`. With neither, the binary runs without a time limit.
+- Tests now cover the `sha256sum` fallback used when `shasum` is missing.
 - Compiled hooks: a crash no longer exits 101 with a Rust panic message on stderr. It is logged as a `crash_error` line with `result: "error"`, so health-dashboard's `hook_failing` sees it, and the hook exits 0 with no output. If the output filter crashes partway through a command, it keeps reading so the command is not killed, saves the rest to the spill file, writes its done marker, and prints a note that points at the spill file.
 - Compiled context-guard now reads `run_in_background`, `agent_id`, `limit`, `offset` and `pages` with Python's idea of true and false. Before, `run_in_background: 1` still got wrapped, `agent_id: ""` was taken as a subagent, and `limit: 0` turned the read cap off. It also guards Bash and Read when `hook_event_name` is missing, as the Python hook does, and reads a payload with a lone surrogate escape instead of skipping it.
 - bash-budget, output-budget and context-guard (Python): a lone surrogate escape such as `\ud800` in the payload reads as U+FFFD, as it does in the compiled hooks. Before, the Python hook failed to write the spill file and let the whole output through.

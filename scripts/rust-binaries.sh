@@ -112,12 +112,25 @@ rust_idle_compact_skipped() {
     grep -q '"result": "skipped"' "$state/log.jsonl" 2>/dev/null && [ ! -e "$state/idle-compact.json" ]
 }
 
+rust_time_limit_prefix() {
+    local perl_bin timeout_bin
+    if perl_bin=$(command -v perl); then
+        printf '%s\n' "$perl_bin" -e 'alarm 10; exec @ARGV or exit 127'
+    elif timeout_bin=$(command -v timeout); then
+        printf '%s\n' "$timeout_bin" 10
+    fi
+}
+
 # The check runs with an empty environment so the user's own switches (IDLE_COMPACT=off and the like)
-# cannot make a good binary look broken.
+# cannot make a good binary look broken. The time limiter is looked up on the caller's PATH and run by
+# its full path, because the clean PATH may not hold it (NixOS, slim containers). With neither perl nor
+# timeout the binary runs without a limit: its input is closed, so it ends on its own, and failing here
+# would throw away every good binary on such a system.
 rust_run_clean() {
-    local home="$1"
+    local home="$1" limit=()
     shift
-    env -i HOME="$home" PATH="/usr/bin:/bin" perl -e 'alarm 10; exec @ARGV or exit 127' "$@"
+    while IFS= read -r part; do limit+=("$part"); done < <(rust_time_limit_prefix)
+    env -i HOME="$home" PATH="/usr/bin:/bin" ${limit[@]+"${limit[@]}"} "$@"
 }
 
 rust_smoke_test() {
