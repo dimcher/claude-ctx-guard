@@ -560,6 +560,8 @@ pkill -f 'idle-compact --worker'
 
 When the worker sees background work on screen, it logs `screen-not-safe` with `failed_check: background-work` and `busy_match`, the text that matched (for example `2 shells`).
 
+Background work is this session's own: `esc to interrupt`, a count like `2 shells` or `1 agent`, the `↓ to manage` hint, or a `◯ name` row in the agent list. A subagent with no shell shows only the last two. The footer's `← N agents` pill is ignored, because it counts other Claude Code sessions on the machine.
+
 ## Testing
 
 ```bash
