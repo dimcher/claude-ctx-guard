@@ -20,6 +20,7 @@ const DIALOG_MARKERS: [&str; 7] = [
     "(esc to",
 ];
 const BUSY_PATTERN: &str = r"esc to interrupt|\d+ (agents?|shells?|tasks?|monitors?)\b";
+const AGENT_VIEW_PILL: &str = r"←\s*\d+ agents?\b";
 const PROMPT_CHAR: &str = "❯";
 
 const ITERM_SCRIPT: &str = r#"
@@ -135,14 +136,23 @@ fn prompt_is_empty(lines: &[String]) -> bool {
     prompt_lines(lines).last().is_some_and(|last| *last == PROMPT_CHAR)
 }
 
+/// The footer's "← N agents" pill counts other sessions on the machine, not this one's work.
+fn work_text(lines: &[String]) -> String {
+    let joined = lines.join("\n");
+    match Regex::new(AGENT_VIEW_PILL) {
+        Ok(pill) => pill.replace_all(&joined, "").into_owned(),
+        Err(_) => joined,
+    }
+}
+
 fn has_background_work(lines: &[String]) -> bool {
-    Regex::new(BUSY_PATTERN).is_ok_and(|pattern| pattern.is_match(&lines.join("\n")))
+    Regex::new(BUSY_PATTERN).is_ok_and(|pattern| pattern.is_match(&work_text(lines)))
 }
 
 fn busy_match(lines: &[String]) -> String {
     Regex::new(BUSY_PATTERN)
         .ok()
-        .and_then(|pattern| pattern.find(&lines.join("\n")).map(|found| found.as_str().to_string()))
+        .and_then(|pattern| pattern.find(&work_text(lines)).map(|found| found.as_str().to_string()))
         .unwrap_or_default()
 }
 
@@ -228,6 +238,18 @@ mod tests {
     fn background_work_is_unsafe() {
         assert_eq!(reason("2 shells\n❯"), Some("background-work"));
         assert_eq!(reason("esc to interrupt\n❯"), Some("background-work"));
+    }
+
+    #[test]
+    fn agent_view_pill_is_not_background_work() {
+        assert_eq!(reason("❯\n  ⏵⏵ auto mode on · ← 5 agents"), None);
+        assert_eq!(reason("❯\n← 1 agent"), None);
+    }
+
+    #[test]
+    fn real_work_next_to_the_pill_still_counts() {
+        assert_eq!(reason("❯\n2 shells · ← 5 agents"), Some("background-work"));
+        assert_eq!(reason("❯\n← 5 agents · 3 agents"), Some("background-work"));
     }
 
     #[test]

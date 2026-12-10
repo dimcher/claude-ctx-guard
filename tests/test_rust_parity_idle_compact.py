@@ -421,6 +421,14 @@ class TestWorker(IdleCompactParity):
         python = self.check_worker([{"type": "ai-title"}], env={"FAKE_SCREEN": "2 shells\n❯"})
         self.assertEqual(python.state["log.jsonl"][-1]["busy_match"], "2 shells")
 
+    def test_agent_view_pill_alone_lets_the_compact_through(self):
+        python = self.check_worker([{"type": "ai-title"}], env={"FAKE_SCREEN": "❯\n  ⏵⏵ auto mode on · ← 5 agents"})
+        self.assertEqual(self.results(python), ["sent"])
+
+    def test_real_work_next_to_the_agent_view_pill_is_still_reported(self):
+        python = self.check_worker([{"type": "ai-title"}], env={"FAKE_SCREEN": "❯\n2 shells · ← 5 agents"})
+        self.assertEqual(python.state["log.jsonl"][-1]["busy_match"], "2 shells")
+
     def test_owner_still_on_the_tty_lets_the_compact_through(self):
         python = self.check_worker([{"type": "ai-title"}], owner="4242", env={"FAKE_TTY": "ttys099"})
         self.assertEqual(self.results(python), ["sent", "compact-missed"])
