@@ -10,8 +10,10 @@
 use regex::bytes::Regex;
 use std::env;
 use std::fs::{self, File};
+use ctx_guard_common::crash::guard;
 use std::io::{self, BufWriter, Read, Write};
 
+const HOOK: &str = "context-guard-filter";
 const BUDGET: usize = 8000;
 const HEAD: usize = 3000;
 const TAIL: usize = 2000;
@@ -151,37 +153,69 @@ fn main() {
         eprintln!("Usage: context-guard-filter <spill-file> <done-marker>");
         std::process::exit(2);
     }
-    let spill = &args[1];
-    let marker = &args[2];
-    let re = alert_regex();
+    let (spill, marker) = (args[1].clone(), args[2].clone());
+    let body_spill = spill.clone();
+    if !guard(HOOK, move || filter(&body_spill)) {
+        recover_after_crash(&spill);
+    }
+    let _ = File::create(&marker);
+}
 
+fn filter(spill: &str) {
+    let re = alert_regex();
     let stdout = io::stdout();
     let mut out = BufWriter::new(stdout.lock());
     let mut capped = Capped::new(&mut out);
-
     let mut spill_handle = File::create(spill).ok();
-    {
-        let stdin = io::stdin();
-        let mut input = stdin.lock();
-        let mut buf = vec![0u8; CHUNK];
-        loop {
-            match input.read(&mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    if let Some(h) = spill_handle.as_mut() {
-                        let _ = h.write_all(&buf[..n]);
-                    }
-                    capped.feed(&buf[..n], &re);
-                }
-            }
-        }
-    }
+    copy_input(&mut capped, &mut spill_handle, &re);
     if !capped.finish(spill, &re) {
         let _ = fs::remove_file(spill);
     }
     let _ = out.flush();
-    // Done marker written last so the shell can wait for the final print.
-    let _ = File::create(marker);
+}
+
+fn copy_input(capped: &mut Capped<'_>, spill_handle: &mut Option<File>, re: &Regex) {
+    let stdin = io::stdin();
+    let mut input = stdin.lock();
+    let mut buf = vec![0u8; CHUNK];
+    loop {
+        match input.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                if let Some(h) = spill_handle.as_mut() {
+                    let _ = h.write_all(&buf[..n]);
+                }
+                capped.feed(&buf[..n], re);
+            }
+        }
+    }
+}
+
+fn recover_after_crash(spill: &str) {
+    let mut stdout = io::stdout();
+    write_crash_note(&mut io::stdin().lock(), &mut stdout, spill);
+    let _ = stdout.flush();
+}
+
+/// After a crash the command may still be writing: keep reading so it is not killed by a broken
+/// pipe, save the rest to the spill file, and point at that file instead of flooding the context.
+fn write_crash_note(input: &mut dyn Read, out: &mut dyn Write, spill: &str) {
+    let note = if save_rest_of_input(input, spill) {
+        format!("\n[context-guard: the output filter crashed. Full output so far: {}. Grep it or read only the part you need.]\n", spill)
+    } else {
+        "\n[context-guard: the output filter crashed and the rest of the output was dropped.]\n".to_string()
+    };
+    let _ = out.write_all(note.as_bytes());
+}
+
+fn save_rest_of_input(input: &mut dyn Read, spill: &str) -> bool {
+    match fs::OpenOptions::new().create(true).append(true).open(spill) {
+        Ok(mut file) => io::copy(input, &mut file).is_ok(),
+        Err(_) => {
+            let _ = io::copy(input, &mut io::sink());
+            false
+        }
+    }
 }
 
 #[cfg(test)]
@@ -212,5 +246,34 @@ mod tests {
         let shown = run_filter(&payload_with_error_in_cut_line());
         assert!(shown.contains("error-looking lines"));
         assert!(shown.contains("fatal boom"));
+    }
+
+    fn scratch_spill(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("cg-filter-{}-{}", std::process::id(), name));
+        let _ = fs::create_dir_all(&dir);
+        dir.join("spill.txt")
+    }
+
+    #[test]
+    fn after_a_crash_the_rest_goes_to_the_spill_file_and_a_note_points_at_it() {
+        let spill = scratch_spill("saved");
+        fs::write(&spill, b"first part ").unwrap();
+        let mut out = Vec::new();
+        write_crash_note(&mut &b"rest of the output"[..], &mut out, spill.to_str().unwrap());
+        assert_eq!(fs::read(&spill).unwrap(), b"first part rest of the output");
+        let note = String::from_utf8(out).unwrap();
+        assert!(note.contains("the output filter crashed"));
+        assert!(note.contains(spill.to_str().unwrap()));
+        let _ = fs::remove_dir_all(spill.parent().unwrap());
+    }
+
+    #[test]
+    fn after_a_crash_with_no_spill_file_the_input_is_still_drained() {
+        let spill = scratch_spill("missing").join("no-such-dir/spill.txt");
+        let mut input: &[u8] = b"rest";
+        let mut out = Vec::new();
+        write_crash_note(&mut input, &mut out, spill.to_str().unwrap());
+        assert!(input.is_empty());
+        assert!(String::from_utf8(out).unwrap().contains("dropped"));
     }
 }

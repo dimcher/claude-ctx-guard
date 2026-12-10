@@ -165,13 +165,44 @@ def mode():
     return value if value in ("off", "log", "trim") else "trim"
 
 
+LONE_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+def clean_text(text):
+    return LONE_SURROGATE.sub("\ufffd", text) if isinstance(text, str) else text
+
+
+def clean_item(container, key, stack):
+    item = container[key]
+    if isinstance(item, str):
+        container[key] = clean_text(item)
+    elif isinstance(item, list):
+        stack.extend((item, index) for index in range(len(item)))
+    elif isinstance(item, dict):
+        cleaned = {clean_text(name): value for name, value in item.items()}
+        container[key] = cleaned
+        stack.extend((cleaned, name) for name in cleaned)
+
+
+def without_lone_surrogates(value):
+    """Lone surrogates read as U+FFFD, the way the compiled hooks read them: they cannot be written as UTF-8.
+
+    Walks with a stack, not recursion, so a deeply nested payload does not hit the recursion limit.
+    """
+    root = [value]
+    stack = [(root, 0)]
+    while stack:
+        clean_item(*stack.pop(), stack)
+    return root[0]
+
+
 def main():
     current_mode = mode()
     if current_mode == "off":
         return
     os.umask(0o077)
     try:
-        result = decide(json.load(sys.stdin), current_mode == "log" or "--log" in sys.argv[1:])
+        result = decide(without_lone_surrogates(json.load(sys.stdin)), current_mode == "log" or "--log" in sys.argv[1:])
     except Exception as error:
         try:
             log_event("bash_error", {"error": str(error)[:200]})
