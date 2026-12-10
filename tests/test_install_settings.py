@@ -2,6 +2,7 @@
 """Tests for the settings.json merge done by install.sh and the Homebrew formula."""
 import json
 import os
+import shlex
 import re
 import subprocess
 import sys
@@ -102,11 +103,16 @@ class TestInstallMergeSettings(unittest.TestCase):
         subprocess.run([sys.executable, str(SETTINGS_SCRIPT), str(settings_path), "/h", "/opt/py"],
                        check=True, env={**os.environ, "HOME": self.home})
         settings = json.loads(settings_path.read_text())
-        self.assertEqual(settings["hooks"]["Notification"][0]["hooks"][0]["command"], "[ -f /h/idle-compact ] || exit 0; exec /opt/py /h/idle-compact")
+        self.assertEqual(settings["hooks"]["Notification"][0]["hooks"][0]["command"], f"[ -f /h/idle-compact ] || exit 0; exec /opt/py /h/idle-compact")
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def compiled_prefix(name, home=None):
+    binary = os.path.join(home or os.path.expanduser("~"), ".claude/scripts/bin", name)
+    return f'[ "${{CTX_GUARD_COMPILED:-}}" != off ] && [ -x {shlex.quote(binary)} ] && exec {shlex.quote(binary)}; '
 
 
 def merged(settings):
@@ -146,12 +152,12 @@ class TestMergeShapes(unittest.TestCase):
         old = {"type": "command", "command": "python3 /any/where/ctxwarn"}
         settings = merged({"hooks": {"UserPromptSubmit": [{"hooks": [old]}]}})
         commands = [h["command"] for e in settings["hooks"]["UserPromptSubmit"] for h in e["hooks"]]
-        self.assertEqual(commands, ["[ -f /h/ctxwarn ] || exit 0; exec /usr/bin/python3 -S /h/ctxwarn"])
+        self.assertEqual(commands, [f"[ -f /h/ctxwarn ] || exit 0; exec /usr/bin/python3 -S /h/ctxwarn"])
 
     def test_idle_compact_starts_without_s(self):
         settings = merged({})
         commands = [h["command"] for e in settings["hooks"]["Notification"] for h in e["hooks"]]
-        self.assertEqual(commands, ["[ -f /h/idle-compact ] || exit 0; exec /usr/bin/python3 /h/idle-compact"])
+        self.assertEqual(commands, [f"[ -f /h/idle-compact ] || exit 0; exec /usr/bin/python3 /h/idle-compact"])
 
     def test_context_guard_covers_bash_and_read_by_default(self):
         settings = merged({})
@@ -286,3 +292,75 @@ class TestUninstallSettings(unittest.TestCase):
         self.assertIn("WARN", output)
         self.assertEqual(json.loads(settings_path.read_text()), original)
 
+
+
+class TestCompiledSwitch(unittest.TestCase):
+    """CTX_GUARD_COMPILED=off makes a wired hook run its Python script even when a binary is present."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: subprocess.run(["rm", "-r", str(self.root)]))
+        self.home = self.root / "home"
+        bin_dir = self.home / ".claude/scripts/bin"
+        bin_dir.mkdir(parents=True)
+        binary = bin_dir / "bash-budget"
+        binary.write_text("#!/bin/sh\necho compiled\n")
+        binary.chmod(0o755)
+        self.hooks = self.root / "hooks"
+        self.hooks.mkdir()
+        (self.hooks / "bash-budget").write_text("print('python')\n")
+
+    def run_hook(self, **env):
+        sys.path.insert(0, str(Path(__file__).parent.parent / "hooks"))
+        import ctx_guard_settings
+        full_env = {"PATH": os.environ["PATH"], "HOME": str(self.home), **env}
+        old_home = os.environ["HOME"]
+        os.environ["HOME"] = str(self.home)
+        try:
+            command = ctx_guard_settings.hook_command(sys.executable, str(self.hooks), "bash-budget")
+        finally:
+            os.environ["HOME"] = old_home
+        return subprocess.run(["sh", "-c", command], capture_output=True, text=True, env=full_env).stdout.strip()
+
+    def test_binary_runs_by_default(self):
+        self.assertEqual(self.run_hook(), "compiled")
+
+    def test_switch_off_runs_the_python_hook(self):
+        self.assertEqual(self.run_hook(CTX_GUARD_COMPILED="off"), "python")
+
+    def test_any_other_value_keeps_the_binary(self):
+        self.assertEqual(self.run_hook(CTX_GUARD_COMPILED="on"), "compiled")
+
+
+class TestUpdatePythonChoice(unittest.TestCase):
+    """update.sh keeps the interpreter install.sh recorded, and otherwise picks the same way."""
+
+    ROOT = Path(__file__).parent.parent
+
+    def update_block(self):
+        text = (self.ROOT / "update.sh").read_text()
+        return text[text.index("PYTHON_CANDIDATES=("):text.index("rewire_settings() {")]
+
+    def choose(self, home, **env):
+        script = f'set -euo pipefail\nHOME="{home}"\n' + self.update_block() + "choose_python\n"
+        full_env = {"PATH": os.environ["PATH"], **env}
+        return subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=full_env)
+
+    def test_recorded_interpreter_wins(self):
+        home = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: subprocess.run(["rm", "-r", str(home)]))
+        (home / ".claude/context-guard").mkdir(parents=True)
+        (home / ".claude/context-guard/python").write_text(sys.executable + "\n")
+        self.assertEqual(self.choose(home).stdout.strip(), sys.executable)
+
+    def test_missing_record_falls_back_to_a_real_interpreter(self):
+        home = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: subprocess.run(["rm", "-r", str(home)]))
+        chosen = self.choose(home).stdout.strip()
+        self.assertTrue(os.access(chosen, os.X_OK), chosen)
+
+    def test_install_and_update_try_the_same_interpreters(self):
+        pattern = re.compile(r"^PYTHON_CANDIDATES=\(.*\)$", re.M)
+        install = pattern.search((self.ROOT / "install.sh").read_text()).group(0)
+        update = pattern.search((self.ROOT / "update.sh").read_text()).group(0)
+        self.assertEqual(install, update)
