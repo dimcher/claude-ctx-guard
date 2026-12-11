@@ -5,7 +5,8 @@ PreToolUse: caps large text Reads in the main thread and shrinks big images befo
 It can also wrap Bash so long output streams through context-guard-filter into a spill file.
 CONTEXT_GUARD_BASH_WRAP=on always wraps, off never does, and auto (the default) wraps only when
 bash-budget's after-the-call trim is not known to work on this Claude Code version (see
-ctx_guard_trim_check). Wrapping rewrites the command, which auto mode sometimes refuses.
+ctx_guard_trim_check). Wrapping rewrites the command, which auto mode sometimes refuses, so
+subagent Bash calls (payload has agent_id) are never wrapped.
 SessionStart (source compact): names the biggest tool results from before the compact.
 Set CONTEXT_GUARD=off to disable. Fails open on any error.
 """
@@ -119,7 +120,7 @@ def bash_wrap_enabled(payload):
 
 
 def guard_bash(payload):
-    if not bash_wrap_enabled(payload):
+    if not is_main_thread(payload) or not bash_wrap_enabled(payload):
         return None
     tool_input = dict(payload.get("tool_input") or {})
     if bash_should_skip(tool_input):
