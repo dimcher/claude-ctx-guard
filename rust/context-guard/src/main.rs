@@ -70,25 +70,7 @@ fn now_millis() -> u128 {
 }
 
 fn log_event(kind: &str, detail: Value) {
-    let dir = state_dir();
-    if fs::create_dir_all(&dir).is_err() {
-        return;
-    }
-    let mut event = Map::new();
-    event.insert("ts".into(), json!(now_secs()));
-    event.insert("hook".into(), json!("context-guard"));
-    event.insert("event".into(), json!(kind));
-    if let Value::Object(map) = detail {
-        for (k, v) in map {
-            event.insert(k, v);
-        }
-    }
-    let line = Value::Object(event).to_string();
-    let _ = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(dir.join("log.jsonl"))
-        .and_then(|mut f| std::io::Write::write_all(&mut f, format!("{}\n", line).as_bytes()));
+    ctx_guard_common::log_event("context-guard", kind, detail);
 }
 
 fn pre_tool_output(updated_input: Option<&Value>, note: Option<&str>) -> Value {
