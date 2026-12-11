@@ -203,6 +203,7 @@ DIALOG_MARKERS = ("Esc to cancel", "Do you want", "Enter to select", "Enter to c
 BUSY_PATTERN = re.compile(r"esc to interrupt|\d+ (agents?|shells?|tasks?|monitors?)\b|↓ to manage|^\s*◯ \S", re.M)
 AGENT_VIEW_PILL = re.compile(r"←\s*\d+ agents?\b")
 PROMPT_CHAR = "❯"
+PROMPT_HINT = re.compile(r'❯ Try "[^"]*"')
 
 
 def read_tail_lines(path):
@@ -650,7 +651,12 @@ def has_dialog(lines):
 
 def prompt_is_empty(lines):
     prompts = [line.strip() for line in lines if line.strip().startswith(PROMPT_CHAR)]
-    return bool(prompts) and prompts[-1] == PROMPT_CHAR
+    return bool(prompts) and shows_no_typed_text(prompts[-1])
+
+
+def shows_no_typed_text(prompt):
+    """A fresh empty prompt shows a grey hint like 'Try "how does <filepath> work?"', which is not typed text."""
+    return prompt == PROMPT_CHAR or bool(PROMPT_HINT.fullmatch(prompt))
 
 
 def work_text(lines):

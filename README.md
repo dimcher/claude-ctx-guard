@@ -564,6 +564,8 @@ When the worker sees background work on screen, it logs `screen-not-safe` with `
 
 Background work is this session's own: `esc to interrupt`, a count like `2 shells` or `1 agent`, the `↓ to manage` hint, or a `◯ name` row in the agent list. A subagent with no shell shows only the last two. The footer's `← N agents` pill is ignored, because it counts other Claude Code sessions on the machine.
 
+The prompt counts as empty when the `❯` line has nothing after it, or only the grey hint a fresh prompt shows, like `Try "how does <filepath> work?"`. Anything else on that line is `prompt-not-empty`, and the log keeps the first 80 characters of it.
+
 ## Testing
 
 ```bash

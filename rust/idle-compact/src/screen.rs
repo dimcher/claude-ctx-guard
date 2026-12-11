@@ -23,6 +23,7 @@ const DIALOG_MARKERS: [&str; 7] = [
 const BUSY_PATTERN: &str = r"(?m)esc to interrupt|\d+ (agents?|shells?|tasks?|monitors?)\b|↓ to manage|^\s*◯ \S";
 const AGENT_VIEW_PILL: &str = r"←\s*\d+ agents?\b";
 const PROMPT_CHAR: &str = "❯";
+const PROMPT_HINT: &str = r#"^❯ Try "[^"]*"$"#;
 
 const ITERM_SCRIPT: &str = r#"
 on run argv
@@ -134,7 +135,12 @@ fn prompt_lines(lines: &[String]) -> Vec<&str> {
 }
 
 fn prompt_is_empty(lines: &[String]) -> bool {
-    prompt_lines(lines).last().is_some_and(|last| *last == PROMPT_CHAR)
+    prompt_lines(lines).last().is_some_and(|last| shows_no_typed_text(last))
+}
+
+/// A fresh empty prompt shows a grey hint like `Try "how does <filepath> work?"`, which is not typed text.
+fn shows_no_typed_text(prompt: &str) -> bool {
+    prompt == PROMPT_CHAR || Regex::new(PROMPT_HINT).is_ok_and(|hint| hint.is_match(prompt))
 }
 
 /// The footer's "← N agents" pill counts other sessions on the machine, not this one's work.
@@ -264,6 +270,25 @@ mod tests {
     fn only_the_last_fourteen_lines_count() {
         let screen = format!("Do you want\n{}❯", "x\n".repeat(14));
         assert_eq!(reason(&screen), None);
+    }
+
+    #[test]
+    fn fresh_prompt_hint_is_an_empty_prompt() {
+        let screen = "────\n❯ Try \"how does <filepath> work?\" \n────\n  ⏵⏵ auto mode on (shift+tab to cycle) · ← 5 agents";
+        assert_eq!(screen_check(screen).0, None);
+    }
+
+    #[test]
+    fn text_typed_after_a_hint_like_line_is_still_typed() {
+        assert_eq!(screen_check("❯ Try \"this\" and that").0, Some("prompt-not-empty"));
+    }
+
+    #[test]
+    fn hint_edge_cases() {
+        assert_eq!(screen_check("❯ Try \"x\"").0, None);
+        assert_eq!(screen_check("❯ Try \"\"").0, None);
+        assert_eq!(screen_check("❯ Try \"a \"b\" c\"").0, Some("prompt-not-empty"));
+        assert_eq!(screen_check("❯  Try \"x\"").0, Some("prompt-not-empty"));
     }
 
     #[test]
