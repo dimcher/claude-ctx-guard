@@ -438,10 +438,16 @@
  </section>
  </div>
 
- <!-- Hourly activity -->
+ <!-- Hook activity with resolution toggle -->
  <section class="chart-card" aria-label="Hook activity over time">
- <h2>Hook Activity (Hourly)</h2>
- <canvas id="activityChart" role="img" aria-label="Stacked bar chart showing hook invocations per hour"></canvas>
+ <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
+ <h2 style="margin-bottom:0;">Hook Activity</h2>
+ <div style="display:flex;gap:4px;" role="radiogroup" aria-label="Time resolution">
+ <button class="btn" id="res-minutes" onclick="setResolution('minutes')" aria-pressed="false" style="padding:4px 10px;font-size:11px;">Minutes</button>
+ <button class="btn" id="res-hours" onclick="setResolution('hours')" aria-pressed="true" style="padding:4px 10px;font-size:11px;background:var(--accent-subtle);border-color:var(--accent);">Hours</button>
+ </div>
+ </div>
+ <canvas id="activityChart" role="img" aria-label="Stacked bar chart showing hook invocations over time"></canvas>
  </section>
 
  <!-- Hook health table -->
@@ -468,15 +474,15 @@
  <!-- Footer -->
  <footer class="footer">
  <span>Reading from <code>~/.claude/context-guard/</code></span>
- <span><a href="https://github.com/dimcher/claude-ctx-guard" target="_blank" rel="noopener noreferrer">claude-ctx-guard</a> · Auto-refreshes every 30s</span>
+ <span><a href="https://github.com/dimcher/claude-ctx-guard" target="_blank" rel="noopener noreferrer">claude-ctx-guard</a> · Live updates via SSE (5s)</span>
  </footer>
 </div>
 
 <script>
 /* ── State ──────────────────────────────────────────────────── */
 let tokenChart, savingsChart, idleChart, activityChart;
-let refreshTimer = null;
-const REFRESH_INTERVAL = 30000;
+let eventSource = null;
+let activityResolution = 'hours'; // 'minutes' or 'hours'
 
 /* ── Theme ──────────────────────────────────────────────────── */
 function getPreferredTheme() {
@@ -529,7 +535,66 @@ function getChartColors() {
  };
 }
 
-/* ── Data fetching ──────────────────────────────────────────── */
+/* ── Resolution toggle ──────────────────────────────────────── */
+function setResolution(res) {
+ activityResolution = res;
+ document.getElementById('res-minutes').setAttribute('aria-pressed', res === 'minutes');
+ document.getElementById('res-hours').setAttribute('aria-pressed', res === 'hours');
+ document.getElementById('res-minutes').style.background = res === 'minutes' ? 'var(--accent-subtle)' : '';
+ document.getElementById('res-minutes').style.borderColor = res === 'minutes' ? 'var(--accent)' : '';
+ document.getElementById('res-hours').style.background = res === 'hours' ? 'var(--accent-subtle)' : '';
+ document.getElementById('res-hours').style.borderColor = res === 'hours' ? 'var(--accent)' : '';
+ // Re-render activity chart with new resolution
+ if (window.__lastTimeline && window.__lastStats) {
+ updateCharts(window.__lastTimeline, window.__lastStats);
+ }
+}
+
+/* ── Live SSE connection ────────────────────────────────────── */
+function connectSSE() {
+ if (eventSource) eventSource.close();
+ const statusDot = document.getElementById('status-dot');
+ const statusText = document.getElementById('status-text');
+ const errorBanner = document.getElementById('error-banner');
+
+ statusDot.className = 'status-dot';
+ statusText.textContent = 'Connecting…';
+
+ eventSource = new EventSource('/api/live');
+
+ eventSource.onopen = () => {
+ statusDot.className = 'status-dot live';
+ statusText.textContent = 'Live · ' + new Date().toLocaleTimeString();
+ errorBanner.classList.remove('visible');
+ };
+
+ eventSource.onmessage = (event) => {
+ try {
+ const data = JSON.parse(event.data);
+ window.__lastStats = data.stats;
+ window.__lastTimeline = data.timeline;
+ updateStats(data.stats);
+ updateCharts(data.timeline, data.stats);
+ updateHookTable(data.stats.hooks);
+ statusText.textContent = 'Live · ' + new Date().toLocaleTimeString();
+ } catch (e) {
+ console.error('SSE parse error:', e);
+ }
+ };
+
+ eventSource.onerror = () => {
+ statusDot.className = 'status-dot error';
+ statusText.textContent = 'Reconnecting…';
+ // EventSource auto-reconnects; if it stays broken, fall back to polling
+ if (eventSource.readyState === EventSource.CLOSED) {
+ statusText.textContent = 'Disconnected — using polling';
+ fallbackToPolling();
+ }
+ };
+}
+
+/* ── Fallback polling when SSE unavailable ──────────────────── */
+let pollTimer = null;
 async function loadData() {
  const statusDot = document.getElementById('status-dot');
  const statusText = document.getElementById('status-text');
@@ -566,6 +631,12 @@ async function loadData() {
  document.getElementById('error-message').textContent = 'Failed to load data: ' + e.message;
  errorBanner.classList.add('visible');
  }
+}
+
+function fallbackToPolling() {
+ if (pollTimer) clearInterval(pollTimer);
+ loadData();
+ pollTimer = setInterval(loadData, 30000);
 }
 
 /* ── Stats cards ────────────────────────────────────────────── */
@@ -676,18 +747,21 @@ function updateCharts(timeline, stats) {
  },
  });
 
- // Hourly activity stacked bar
+ // Hook activity stacked bar — uses selected resolution (minutes or hours)
  if (activityChart) activityChart.destroy();
- const hours = Object.keys(timeline.hourly_activity).sort();
- const hookNames = [...new Set(hours.flatMap(h => Object.keys(timeline.hourly_activity[h])))];
+ const activityData = activityResolution === 'minutes' ? timeline.minute_activity : timeline.hourly_activity;
+ const timeKeys = Object.keys(activityData).sort();
+ const hookNames = [...new Set(timeKeys.flatMap(k => Object.keys(activityData[k])))];
  const palette = [c.accent, c.green, c.orange, c.red, c.purple, '#79c0ff', '#56d364', '#e3b341'];
+ // For minute view, show only last 60 entries to keep chart readable
+ const displayKeys = activityResolution === 'minutes' ? timeKeys.slice(-60) : timeKeys;
  activityChart = new Chart(document.getElementById('activityChart'), {
  type: 'bar',
  data: {
- labels: hours,
+ labels: displayKeys,
  datasets: hookNames.map((hook, i) => ({
  label: hook,
- data: hours.map(h => timeline.hourly_activity[h][hook] || 0),
+ data: displayKeys.map(k => activityData[k][hook] || 0),
  backgroundColor: palette[i % palette.length] + '88',
  borderColor: palette[i % palette.length],
  borderWidth: 1, borderRadius: 2,
@@ -698,7 +772,7 @@ function updateCharts(timeline, stats) {
  interaction: { mode: 'index', intersect: false },
  plugins: { legend: { ...legendOpts, maxHeight: 60 } },
  scales: {
- x: { ...commonScales.x, stacked: true },
+ x: { ...commonScales.x, stacked: true, ticks: { ...commonScales.x.ticks, maxTicksLimit: activityResolution === 'minutes' ? 15 : 12 } },
  y: { ...commonScales.y, stacked: true },
  },
  },
@@ -729,13 +803,16 @@ function updateHookTable(hooks) {
 }
 
 /* ── Init ───────────────────────────────────────────────────── */
-loadData();
-refreshTimer = setInterval(loadData, REFRESH_INTERVAL);
+// Try SSE first for instant live updates; fall back to polling if unavailable
+connectSSE();
 
-// Pause auto-refresh when tab is hidden
+// Pause/resume SSE when tab visibility changes
 document.addEventListener('visibilitychange', () => {
- if (document.hidden) { clearInterval(refreshTimer); }
- else { loadData(); refreshTimer = setInterval(loadData, REFRESH_INTERVAL); }
+ if (document.hidden) {
+ if (eventSource) eventSource.close();
+ } else {
+ connectSSE();
+ }
 });
 </script>
 </body>
