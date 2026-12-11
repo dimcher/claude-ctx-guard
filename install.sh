@@ -254,11 +254,6 @@ install_hooks() {
     info "Installing hook scripts..."
     mkdir -p "$HOOKS_DIR"
 
-    for hook in "${CORE_HOOKS[@]}"; do
-        cp "$CLONE_DIR/hooks/$hook" "$HOOKS_DIR/"
-        chmod +x "$HOOKS_DIR/$hook"
-    done
-
     # Shared config module (not executable, required by hooks and CLI)
     cp "$CLONE_DIR/hooks/ctx_guard_config.py" "$HOOKS_DIR/"
     chmod 644 "$HOOKS_DIR/ctx_guard_config.py"
@@ -267,6 +262,11 @@ install_hooks() {
     for module in ctx_guard_trim_check.py ctx_guard_compact_points.py ctx_guard_log.py; do
         cp "$CLONE_DIR/hooks/$module" "$HOOKS_DIR/"
         chmod 644 "$HOOKS_DIR/$module"
+    done
+
+    for hook in "${CORE_HOOKS[@]}"; do
+        cp "$CLONE_DIR/hooks/$hook" "$HOOKS_DIR/"
+        chmod +x "$HOOKS_DIR/$hook"
     done
 
     # CLI config tool

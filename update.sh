@@ -41,6 +41,29 @@ git clone --depth 1 "$REPO_URL" "$CLONE_DIR" 2>/dev/null || {
 HOOK_NAMES=(idle-compact context-guard context-guard-filter ctxwarn bash-budget output-budget calibrate-thresholds health-dashboard context-base)
 OUTDATED=0; UPDATED=0; NEW=0
 
+sync_file() {
+  local remote=$1 local=$2 mode=$3 label=$4
+  [ ! -f "$remote" ] && return 0
+  if [ -f "$local" ] && diff -q "$remote" "$local" >/dev/null 2>&1; then
+    return 0
+  fi
+  if [ -f "$local" ] && [ "$mode" = 755 ] && ! grep -q "claude-ctx-guard" "$local"; then
+    warn "$label: $local exists and is not ours; left as is"
+    return 0
+  fi
+  warn "$label: outdated or missing"
+  OUTDATED=$((OUTDATED + 1))
+  if ! $CHECK_ONLY && ! $DRY_RUN; then
+    mkdir -p "$(dirname "$local")"
+    cp "$remote" "$local"; chmod "$mode" "$local"
+    ok "$label: updated"; UPDATED=$((UPDATED + 1))
+  fi
+}
+
+for module in ctx_guard_config.py ctx_guard_settings.py ctx_guard_trim_check.py ctx_guard_compact_points.py ctx_guard_log.py; do
+  sync_file "$CLONE_DIR/hooks/$module" "$HOOKS_DIR/$module" 644 "$module"
+done
+
 for hook in "${HOOK_NAMES[@]}"; do
   remote="$CLONE_DIR/hooks/$hook"
   local="$HOOKS_DIR/$hook"
@@ -65,28 +88,6 @@ for hook in "${HOOK_NAMES[@]}"; do
   fi
 done
 
-sync_file() {
-  local remote=$1 local=$2 mode=$3 label=$4
-  [ ! -f "$remote" ] && return 0
-  if [ -f "$local" ] && diff -q "$remote" "$local" >/dev/null 2>&1; then
-    return 0
-  fi
-  if [ -f "$local" ] && [ "$mode" = 755 ] && ! grep -q "claude-ctx-guard" "$local"; then
-    warn "$label: $local exists and is not ours; left as is"
-    return 0
-  fi
-  warn "$label: outdated or missing"
-  OUTDATED=$((OUTDATED + 1))
-  if ! $CHECK_ONLY && ! $DRY_RUN; then
-    mkdir -p "$(dirname "$local")"
-    cp "$remote" "$local"; chmod "$mode" "$local"
-    ok "$label: updated"; UPDATED=$((UPDATED + 1))
-  fi
-}
-
-for module in ctx_guard_config.py ctx_guard_settings.py ctx_guard_trim_check.py ctx_guard_compact_points.py ctx_guard_log.py; do
-  sync_file "$CLONE_DIR/hooks/$module" "$HOOKS_DIR/$module" 644 "$module"
-done
 for script in shrink claude-roomy; do
   sync_file "$CLONE_DIR/bin/$script" "$BIN_DIR/$script" 755 "$script"
 done
