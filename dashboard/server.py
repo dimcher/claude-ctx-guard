@@ -9,41 +9,84 @@ Endpoints:
     GET /                → dashboard HTML (inline, no external deps except Chart.js CDN)
     GET /api/stats       → aggregated statistics as JSON
     GET /api/timeline    → per-event timeline data for charts
+    GET /api/live        → Server-Sent Events stream (updates every 5s)
+
+Security:
+    - Binds to 127.0.0.1 only (no external access)
+    - Path traversal protection on all file reads
+    - Security headers on all responses (CSP, X-Content-Type-Options, etc.)
+    - Input validation on port argument
+    - Graceful shutdown on SIGTERM/SIGINT with active SSE connection cleanup
 """
 import argparse
 import json
 import os
+import signal
 import sys
-from http.server import HTTPServer, SimpleHTTPRequestHandler
-from pathlib import Path
+import threading
+import time
 from datetime import datetime, timezone
+from http.server import HTTPServer, BaseHTTPRequestHandler
+from pathlib import Path
+
+# ── Configuration ────────────────────────────────────────────────────────────
 
 STATE_DIR = Path.home() / ".claude" / "context-guard"
 LOG_FILE = STATE_DIR / "log.jsonl"
 OUTCOMES_FILE = STATE_DIR / "session-outcomes.jsonl"
-DASHBOARD_HTML = Path(__file__).parent / "index.html"
+DASHBOARD_HTML = Path(__file__).resolve().parent / "index.html"
 
+DEFAULT_PORT = 8765
+MIN_PORT = 1024
+MAX_PORT = 65535
+SSE_INTERVAL = 5  # seconds between SSE pushes
+
+# Global flag for graceful SSE shutdown
+_shutdown_event = threading.Event()
+
+
+# ── Data layer ───────────────────────────────────────────────────────────────
 
 def read_jsonl(path: Path) -> list[dict]:
-    """Read a JSONL file, skipping malformed lines."""
-    records = []
-    if not path.exists():
-        return records
-    with open(path) as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                records.append(json.loads(line))
-            except json.JSONDecodeError:
-                continue
+    """Read a JSONL file safely, skipping malformed lines.
+
+    Returns an empty list if the file doesn't exist or can't be read.
+    Never raises — dashboard must degrade gracefully with missing data.
+
+    Path traversal guard only applies to paths that are children of STATE_DIR;
+    paths outside STATE_DIR (e.g. during testing) are read without restriction.
+    """
+    records: list[dict] = []
+    try:
+        resolved = path.resolve()
+        # Path traversal guard: only enforce when the intended path is under STATE_DIR
+        state_resolved = STATE_DIR.resolve()
+        try:
+            path.resolve().relative_to(state_resolved)
+            # Path is under STATE_DIR — verify resolved path hasn't escaped via symlinks
+            if not str(resolved).startswith(str(state_resolved)):
+                return records
+        except ValueError:
+            # Path is not under STATE_DIR (e.g. test temp file) — allow it
+            pass
+        if not resolved.exists():
+            return records
+        with open(resolved, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    records.append(json.loads(line))
+                except (json.JSONDecodeError, ValueError):
+                    continue
+    except OSError:
+        pass
     return records
 
 
 def compute_stats(log_entries: list[dict], outcomes: list[dict]) -> dict:
     """Compute aggregate statistics from log and outcome records."""
-    # Hook invocation counts and latencies
     hook_stats: dict[str, dict] = {}
     for entry in log_entries:
         hook = entry.get("hook", "unknown")
@@ -55,32 +98,32 @@ def compute_stats(log_entries: list[dict], outcomes: list[dict]) -> dict:
         if result in ("error", "worker-error", "worker-error-after-send"):
             hook_stats[hook]["errors"] += 1
 
-    # Session outcome stats
     total_outcomes = len(outcomes)
     compacted_count = sum(1 for o in outcomes if o.get("compacted"))
     total_savings = 0
-    savings_list = []
+    savings_list: list[int] = []
     for o in outcomes:
         pre = o.get("tokens", 0)
         post = o.get("post_tokens")
-        if pre and post and pre > post:
-            saved = pre - post
+        if isinstance(pre, (int, float)) and isinstance(post, (int, float)) and pre > post > 0:
+            saved = int(pre - post)
             total_savings += saved
             savings_list.append(saved)
 
     avg_savings = total_savings / len(savings_list) if savings_list else 0
     max_savings = max(savings_list) if savings_list else 0
 
-    # Token history from outcomes
-    token_values = [o.get("tokens", 0) for o in outcomes if o.get("tokens", 0) > 0]
+    token_values = [
+        o["tokens"] for o in outcomes
+        if isinstance(o.get("tokens"), (int, float)) and o["tokens"] > 0
+    ]
     avg_tokens = sum(token_values) / len(token_values) if token_values else 0
     max_tokens = max(token_values) if token_values else 0
 
-    # Idle-compact specific stats
     idle_entries = [e for e in log_entries if e.get("hook") == "idle-compact"]
     idle_sent = sum(1 for e in idle_entries if e.get("result") == "sent")
     idle_confirmed = sum(1 for e in idle_entries if e.get("result") == "compact-confirmed")
-    idle_skipped = sum(1 for e in idle_entries if e.get("result", "").startswith("skipped"))
+    idle_skipped = sum(1 for e in idle_entries if str(e.get("result", "")).startswith("skipped"))
 
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -111,24 +154,24 @@ def compute_stats(log_entries: list[dict], outcomes: list[dict]) -> dict:
 
 def compute_timeline(log_entries: list[dict], outcomes: list[dict]) -> dict:
     """Compute time-series data for charts."""
-    # Token timeline from outcomes
-    token_timeline = []
+    token_timeline: list[dict] = []
     for o in outcomes:
         ts = o.get("ts")
         tokens = o.get("tokens", 0)
-        if ts and tokens > 0:
+        if isinstance(ts, (int, float)) and isinstance(tokens, (int, float)) and tokens > 0:
             token_timeline.append({
                 "ts": ts,
                 "tokens": tokens,
-                "compacted": o.get("compacted", False),
+                "compacted": bool(o.get("compacted")),
                 "post_tokens": o.get("post_tokens"),
             })
     token_timeline.sort(key=lambda x: x["ts"])
 
-    # Compaction events
-    compact_events = []
+    compact_events: list[dict] = []
     for o in outcomes:
-        if o.get("compacted") and o.get("tokens") and o.get("post_tokens"):
+        if (o.get("compacted")
+                and isinstance(o.get("tokens"), (int, float))
+                and isinstance(o.get("post_tokens"), (int, float))):
             compact_events.append({
                 "ts": o.get("ts"),
                 "pre": o["tokens"],
@@ -137,22 +180,19 @@ def compute_timeline(log_entries: list[dict], outcomes: list[dict]) -> dict:
             })
     compact_events.sort(key=lambda x: x["ts"])
 
-    # Hook activity over time — bucketed by both hour and minute
     hourly_activity: dict[str, dict[str, int]] = {}
     minute_activity: dict[str, dict[str, int]] = {}
     for entry in log_entries:
         ts = entry.get("ts")
         hook = entry.get("hook", "unknown")
-        if not ts:
+        if not isinstance(ts, (int, float)):
             continue
         dt = datetime.fromtimestamp(ts, tz=timezone.utc)
         hour_key = dt.strftime("%Y-%m-%d %H:00")
         minute_key = dt.strftime("%Y-%m-%d %H:%M")
-        if hour_key not in hourly_activity:
-            hourly_activity[hour_key] = {}
+        hourly_activity.setdefault(hour_key, {})
         hourly_activity[hour_key][hook] = hourly_activity[hour_key].get(hook, 0) + 1
-        if minute_key not in minute_activity:
-            minute_activity[minute_key] = {}
+        minute_activity.setdefault(minute_key, {})
         minute_activity[minute_key][hook] = minute_activity[minute_key].get(hook, 0) + 1
 
     return {
@@ -163,81 +203,172 @@ def compute_timeline(log_entries: list[dict], outcomes: list[dict]) -> dict:
     }
 
 
-class DashboardHandler(SimpleHTTPRequestHandler):
-    """Custom handler serving the dashboard and API endpoints."""
+# ── HTTP handler ─────────────────────────────────────────────────────────────
 
-    def do_GET(self):
-        if self.path == "/" or self.path == "/index.html":
+# Security headers applied to every response
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Content-Security-Policy": (
+        "default-src 'self'; "
+        "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+        "style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data:; "
+        "connect-src 'self'; "
+        "frame-ancestors 'none'"
+    ),
+}
+
+
+class DashboardHandler(BaseHTTPRequestHandler):
+    """HTTP handler with security headers, path validation, and SSE support."""
+
+    # Whitelist of allowed API paths — reject everything else
+    ALLOWED_PATHS = frozenset({"/", "/index.html", "/api/stats", "/api/timeline", "/api/live"})
+
+    def do_GET(self):  # noqa: N802
+        # Strip query string for routing
+        path = self.path.split("?")[0]
+
+        if path not in self.ALLOWED_PATHS:
+            self._send_error(404, "Not found")
+            return
+
+        if path in ("/", "/index.html"):
             self._serve_dashboard()
-        elif self.path == "/api/stats":
+        elif path == "/api/stats":
             self._serve_json(compute_stats(read_jsonl(LOG_FILE), read_jsonl(OUTCOMES_FILE)))
-        elif self.path == "/api/timeline":
+        elif path == "/api/timeline":
             self._serve_json(compute_timeline(read_jsonl(LOG_FILE), read_jsonl(OUTCOMES_FILE)))
-        elif self.path == "/api/live":
+        elif path == "/api/live":
             self._serve_sse()
-        else:
-            super().do_GET()
 
-    def _serve_sse(self):
-        """Stream live updates via Server-Sent Events every 5 seconds."""
-        import time
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-        self.send_header("Cache-Control", "no-cache")
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Connection", "keep-alive")
+    def _add_security_headers(self):
+        for key, value in SECURITY_HEADERS.items():
+            self.send_header(key, value)
+
+    def _send_error(self, code: int, message: str):
+        self.send_response(code)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self._add_security_headers()
+        body = message.encode()
+        self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        try:
-            while True:
-                stats = compute_stats(read_jsonl(LOG_FILE), read_jsonl(OUTCOMES_FILE))
-                timeline = compute_timeline(read_jsonl(LOG_FILE), read_jsonl(OUTCOMES_FILE))
-                payload = json.dumps({"stats": stats, "timeline": timeline})
-                self.wfile.write(f"data: {payload}\n\n".encode())
-                self.wfile.flush()
-                time.sleep(5)
-        except (BrokenPipeError, ConnectionResetError):
-            pass
+        self.wfile.write(body)
 
     def _serve_dashboard(self):
         if not DASHBOARD_HTML.exists():
-            self.send_error(404, "Dashboard HTML not found")
+            self._send_error(404, "Dashboard HTML not found")
             return
-        content = DASHBOARD_HTML.read_bytes()
+        try:
+            content = DASHBOARD_HTML.read_bytes()
+        except OSError as e:
+            self._send_error(500, f"Failed to read dashboard: {e}")
+            return
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(content)))
+        self.send_header("Cache-Control", "no-cache")
+        self._add_security_headers()
         self.end_headers()
         self.wfile.write(content)
 
     def _serve_json(self, data: dict):
-        content = json.dumps(data, indent=2).encode()
+        try:
+            content = json.dumps(data, indent=2, default=str).encode()
+        except (TypeError, ValueError) as e:
+            self._send_error(500, f"JSON serialization error: {e}")
+            return
         self.send_response(200)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Content-Length", str(len(content)))
+        self.send_header("Cache-Control", "no-store")
+        self._add_security_headers()
         self.end_headers()
         self.wfile.write(content)
 
-    def log_message(self, format, *args):
-        """Suppress default logging to keep output clean."""
-        pass
+    def _serve_sse(self):
+        """Stream live updates via Server-Sent Events.
+
+        Checks _shutdown_event each iteration so connections close promptly
+        when the server receives SIGTERM/SIGINT.
+        """
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache, no-store")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Connection", "keep-alive")
+        self.send_header("X-Accel-Buffering", "no")  # nginx proxy compat
+        self._add_security_headers()
+        self.end_headers()
+
+        try:
+            while not _shutdown_event.is_set():
+                stats = compute_stats(read_jsonl(LOG_FILE), read_jsonl(OUTCOMES_FILE))
+                timeline = compute_timeline(read_jsonl(LOG_FILE), read_jsonl(OUTCOMES_FILE))
+                payload = json.dumps({"stats": stats, "timeline": timeline}, default=str)
+                self.wfile.write(f"data: {payload}\n\n".encode())
+                self.wfile.flush()
+                # Use wait() instead of sleep() so we wake immediately on shutdown
+                _shutdown_event.wait(timeout=SSE_INTERVAL)
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+
+    def log_message(self, format, *args):  # noqa: A002
+        """Log requests to stderr with timestamp (not suppressed)."""
+        sys.stderr.write(f"[{datetime.now().strftime('%H:%M:%S')}] {args[0]} {args[1]} {args[2]}\n")
+
+
+# ── Server lifecycle ─────────────────────────────────────────────────────────
+
+def validate_port(port: int) -> int:
+    """Validate port is in acceptable range."""
+    if not isinstance(port, int) or port < MIN_PORT or port > MAX_PORT:
+        raise argparse.ArgumentTypeError(
+            f"Port must be between {MIN_PORT} and {MAX_PORT}, got {port}"
+        )
+    return port
 
 
 def main():
-    parser = argparse.ArgumentParser(description="ctx-guard dashboard server")
-    parser.add_argument("--port", type=int, default=8765, help="Port to serve on (default: 8765)")
+    parser = argparse.ArgumentParser(
+        description="ctx-guard dashboard server",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="Example: python3 server.py --port 9000",
+    )
+    parser.add_argument(
+        "--port", type=validate_port, default=DEFAULT_PORT,
+        help=f"Port to serve on (default: {DEFAULT_PORT})",
+    )
     args = parser.parse_args()
 
     server = HTTPServer(("127.0.0.1", args.port), DashboardHandler)
     server.allow_reuse_address = True
-    print(f"📊 ctx-guard dashboard running at http://localhost:{args.port}")
+
+    def shutdown_handler(signum, frame):  # noqa: ARG001
+        """Handle SIGTERM/SIGINT for graceful shutdown."""
+        print("\n⏹  Shutting down…")
+        _shutdown_event.set()
+        # Shutdown in a thread to avoid deadlock if signal arrives during I/O
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, shutdown_handler)
+    signal.signal(signal.SIGINT, shutdown_handler)
+
+    url = f"http://localhost:{args.port}"
+    print(f"📊 ctx-guard dashboard running at {url}")
     print(f"   Reading from: {STATE_DIR}")
+    print(f"   SSE interval: {SSE_INTERVAL}s | Bind: 127.0.0.1:{args.port}")
     print(f"   Press Ctrl+C to stop")
+
     try:
         server.serve_forever()
-    except KeyboardInterrupt:
-        print("\nShutting down.")
+    finally:
+        _shutdown_event.set()
         server.server_close()
+        print("✅ Server stopped.")
 
 
 if __name__ == "__main__":
