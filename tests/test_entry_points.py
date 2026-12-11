@@ -152,3 +152,29 @@ class TestReportProcesses(HookProcessCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestCtxStatus(HookProcessCase):
+    def test_ctx_status_returns_nothing_on_normal_prompt(self):
+        result = self.run_hook("ctx-status", self.payload(hook_event_name="UserPromptSubmit", prompt="hello"))
+        self.assertEqual(result.stdout.strip(), "")
+
+    def test_ctx_status_responds_to_command(self):
+        # Create signals dir and ctxwarn.json so the hook has data to read
+        signals_dir = self.home / ".claude" / "context-guard" / "signals"
+        signals_dir.mkdir(parents=True, exist_ok=True)
+        import json as _json
+        (signals_dir / "ctxwarn.json").write_text(_json.dumps({"tokens": 42000, "compactions": 1, "growth": {"rate_per_turn": 500}}))
+        result = self.run_hook("ctx-status", self.payload(hook_event_name="UserPromptSubmit", prompt="/ctx-status"))
+        output = self.json_output(result)
+        self.assertIsNotNone(output)
+        msg = output.get("systemMessage", "")
+        self.assertIn("42k tokens", msg)
+        self.assertIn("Compactions: 1", msg)
+
+    def test_ctx_status_handles_missing_signals(self):
+        result = self.run_hook("ctx-status", self.payload(hook_event_name="UserPromptSubmit", prompt="/ctx-status"))
+        output = self.json_output(result)
+        self.assertIsNotNone(output)
+        msg = output.get("systemMessage", "")
+        self.assertIn("no data yet", msg)

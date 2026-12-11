@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""UserPromptSubmit hook: show app status when the user types /ctx-status.
+
+Reads existing signal files and reports context size, version, compaction
+count, and hook health. Does nothing on any other prompt.
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+
+STATE_DIR = os.path.expanduser('~/.claude/context-guard')
+SIGNALS_DIR = os.path.join(STATE_DIR, 'signals')
+LOG_FILE = os.path.join(STATE_DIR, 'log.jsonl')
+COMMAND = '/ctx-status'
+
+
+def read_version():
+    """Try git describe first, then fall back to a VERSION file or 'unknown'."""
+    hooks_dir = os.path.dirname(os.path.abspath(__file__))
+    repo_dir = os.path.dirname(hooks_dir)
+    for candidate in (repo_dir, os.path.expanduser('~/.claude/scripts')):
+        try:
+            result = subprocess.run(
+                ['git', 'describe', '--tags', '--always'],
+                capture_output=True, text=True, timeout=2, cwd=candidate,
+            )
+            if result.returncode == 0 and result.stdout.strip():
+                return result.stdout.strip()
+        except Exception:
+            pass
+    version_file = os.path.join(repo_dir, 'VERSION')
+    if os.path.isfile(version_file):
+        try:
+            with open(version_file) as f:
+                return f.read().strip()
+        except OSError:
+            pass
+    return 'unknown'
+
+
+def read_signals():
+    """Read ctxwarn signals for current token count and compaction count."""
+    path = os.path.join(SIGNALS_DIR, 'ctxwarn.json')
+    try:
+        with open(path) as f:
+            data = json.load(f)
+        tokens = data.get('tokens', 0)
+        compactions = data.get('compactions', 0)
+        growth = data.get('growth', {})
+        rate = growth.get('rate_per_turn', 0)
+        return tokens, compactions, rate
+    except (OSError, ValueError, KeyError):
+        return None, None, None
+
+
+def recent_hook_health():
+    """Count errors in the last 20 log lines per hook."""
+    health = {}
+    try:
+        with open(LOG_FILE) as f:
+            lines = f.readlines()
+        recent = lines[-100:]
+        for line in recent:
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            hook = entry.get('hook', '')
+            result = entry.get('result', '')
+            if not hook:
+                continue
+            if hook not in health:
+                health[hook] = {'total': 0, 'errors': 0}
+            health[hook]['total'] += 1
+            if result == 'error':
+                health[hook]['errors'] += 1
+    except OSError:
+        pass
+    return health
+
+
+def format_status(tokens, compactions, rate, version, health):
+    parts = [f'**claude-ctx-guard {version}**']
+    if tokens is not None:
+        parts.append(f'Context: {tokens // 1000}k tokens')
+        if rate:
+            parts.append(f'Growth: ~{int(rate)} tokens/turn')
+    else:
+        parts.append('Context: no data yet (run a prompt first)')
+    if compactions is not None:
+        parts.append(f'Compactions: {compactions}')
+    failing = [f'{h} ({info["errors"]}/{info["total"]})'
+               for h, info in sorted(health.items())
+               if info['errors'] > 0 and info['total'] >= 3]
+    if failing:
+        parts.append(f'Hooks with errors: {", ".join(failing)}')
+    else:
+        parts.append('Hooks: all healthy')
+    return ' · '.join(parts)
+
+
+def main():
+    try:
+        event = json.load(sys.stdin)
+    except (OSError, ValueError):
+        return
+    prompt = ''
+    if isinstance(event, dict):
+        prompt = str(event.get('prompt', '')).strip()
+    if prompt != COMMAND:
+        return
+    tokens, compactions, rate = read_signals()
+    version = read_version()
+    health = recent_hook_health()
+    message = format_status(tokens, compactions, rate, version, health)
+    print(json.dumps({'systemMessage': message}))
+
+
+if __name__ == '__main__':
+    main()
