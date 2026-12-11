@@ -11,7 +11,7 @@ class ClaudeCtxGuard < Formula
     # Install hook scripts with correct filenames
     (libexec/"hooks").mkpath
     %w[idle-compact context-guard context-guard-filter ctxwarn bash-budget output-budget
-       calibrate-thresholds health-dashboard context-base].each do |hook_name|
+       calibrate-thresholds health-dashboard context-base ctx-status].each do |hook_name|
       (libexec/"hooks"/hook_name).write(File.read("hooks/#{hook_name}"))
       chmod 0755, libexec/"hooks"/hook_name
     end
@@ -24,9 +24,11 @@ class ClaudeCtxGuard < Formula
       chmod 0644, libexec/"hooks"/mod
     end
 
-    # Install CLI config tool
+    # Install CLI tools
     bin.install "hooks/claude-ctx-guard-config" => "claude-ctx-guard-config"
     chmod 0755, bin/"claude-ctx-guard-config"
+    bin.install "bin/ctx-guard" => "ctx-guard"
+    chmod 0755, bin/"ctx-guard"
 
     (libexec/"bin").install "bin/shrink", "bin/claude-roomy"
     bin.install_symlink libexec/"bin/claude-roomy"
