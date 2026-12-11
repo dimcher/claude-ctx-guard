@@ -701,6 +701,19 @@ class TestIdleCompactScreenReasons(unittest.TestCase):
     def test_typed_prompt_is_reported(self):
         self.assertEqual(self.mod.screen_unsafe_reason(["❯ half typed"]), "prompt-not-empty")
 
+    def test_fresh_prompt_hint_is_an_empty_prompt(self):
+        screen = ["────", '❯ Try "how does <filepath> work?" ', "────", "  ⏵⏵ auto mode on (shift+tab to cycle) · ← 5 agents"]
+        self.assertIsNone(self.mod.screen_unsafe_reason(screen))
+
+    def test_text_typed_after_a_hint_like_line_is_still_typed(self):
+        self.assertEqual(self.mod.screen_unsafe_reason(['❯ Try "this" and that']), "prompt-not-empty")
+
+    def test_hint_edge_cases(self):
+        cases = {'❯ Try "x"': None, '❯ Try ""': None, '❯ Try "a "b" c"': "prompt-not-empty", '❯  Try "x"': "prompt-not-empty"}
+        for line, expected in cases.items():
+            with self.subTest(line=line):
+                self.assertEqual(self.mod.screen_unsafe_reason([line]), expected)
+
     def test_missing_prompt_is_reported(self):
         self.assertEqual(self.mod.screen_unsafe_reason(["just output"]), "prompt-not-empty")
 
