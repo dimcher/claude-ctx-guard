@@ -287,6 +287,17 @@ SECURITY_HEADERS = {
 }
 
 
+class QuietHTTPServer(HTTPServer):
+    """HTTPServer that suppresses ConnectionResetError tracebacks from SSE reconnects."""
+
+    def handle_error(self, request, client_address):
+        import sys
+        exc_type = sys.exc_info()[0]
+        if exc_type in (ConnectionResetError, BrokenPipeError):
+            return  # Normal SSE client disconnect; suppress traceback
+        super().handle_error(request, client_address)
+
+
 class DashboardHandler(BaseHTTPRequestHandler):
     """HTTP handler with security headers, path validation, and SSE support."""
 
@@ -424,7 +435,7 @@ def main():
     )
     args = parser.parse_args()
 
-    server = HTTPServer(("127.0.0.1", args.port), DashboardHandler)
+    server = QuietHTTPServer(("127.0.0.1", args.port), DashboardHandler)
     server.allow_reuse_address = True
 
     def shutdown_handler(signum, frame):  # noqa: ARG001
