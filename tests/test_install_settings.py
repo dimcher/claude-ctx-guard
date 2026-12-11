@@ -152,7 +152,10 @@ class TestMergeShapes(unittest.TestCase):
         old = {"type": "command", "command": "python3 /any/where/ctxwarn"}
         settings = merged({"hooks": {"UserPromptSubmit": [{"hooks": [old]}]}})
         commands = [h["command"] for e in settings["hooks"]["UserPromptSubmit"] for h in e["hooks"]]
-        self.assertEqual(commands, [f"[ -f /h/ctxwarn ] || exit 0; {compiled_prefix('ctxwarn')}exec /usr/bin/python3 -S /h/ctxwarn"])
+        self.assertEqual(commands, [
+            f"[ -f /h/ctxwarn ] || exit 0; {compiled_prefix('ctxwarn')}exec /usr/bin/python3 -S /h/ctxwarn",
+            "[ -f /h/ctx-status ] || exit 0; exec /usr/bin/python3 -S /h/ctx-status",
+        ])
 
     def test_idle_compact_starts_without_s(self):
         settings = merged({})
