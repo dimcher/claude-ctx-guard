@@ -37,6 +37,13 @@ class ClaudeCtxGuard < Formula
       chmod 0755, bin/"claude-ctx-guard-#{script.sub('.sh', '')}"
     end
 
+    # Install /ctxGuard skill
+    (libexec/"skills/ctxGuard").mkpath
+    if File.exist?("skills/ctxGuard/SKILL.md")
+      (libexec/"skills/ctxGuard/SKILL.md").write(File.read("skills/ctxGuard/SKILL.md"))
+      chmod 0644, libexec/"skills/ctxGuard/SKILL.md"
+    end
+
     # Install tests
     (libexec/"tests").mkpath
     Dir["tests/*.py"].each { |f| (libexec/"tests"/File.basename(f)).write(File.read(f)) }
@@ -106,6 +113,20 @@ class ClaudeCtxGuard < Formula
     end
 
     ohai "Hooks installed and wired into settings.json"
+
+    # Install /ctxGuard skill (opt-out via CONTEXT_GUARD_SKIP_SKILL=1)
+    unless ENV["CONTEXT_GUARD_SKIP_SKILL"] == "1"
+      skill_src = libexec/"skills/ctxGuard/SKILL.md"
+      if skill_src.exist?
+        skills_dir = Pathname.new(ENV["HOME"])/".claude/skills/ctxGuard"
+        skills_dir.mkpath
+        skill_target = skills_dir/"SKILL.md"
+        skill_target.unlink if skill_target.exist? || skill_target.symlink?
+        skill_target.make_symlink(skill_src)
+        ohai "/ctxGuard skill installed at #{skills_dir}"
+      end
+    end
+
     ohai "Run 'claude-ctx-guard-config show' to review thresholds, or 'claude-ctx-guard-config wizard' to customize."
     ohai "Restart Claude Code to activate."
   end
@@ -121,6 +142,10 @@ class ClaudeCtxGuard < Formula
         python3 #{opt_libexec}/hooks/ctx_guard_settings.py --remove ~/.claude/settings.json
       Hooks set up by this version skip quietly when their script is gone. Hooks set up by
       older versions block every prompt and Read once the files are deleted.
+
+      The /ctxGuard skill symlink at ~/.claude/skills/ctxGuard/SKILL.md becomes a broken
+      link after uninstall. Remove it manually:
+        rm -rf ~/.claude/skills/ctxGuard
     EOS
   end
 
