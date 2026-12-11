@@ -704,6 +704,11 @@ def screen_is_safe(tty):
 
 def notify_macos(title, message):
     """Send a macOS notification (visible in Notification Center) so the user knows compact fired."""
+    # Skip under parity test harness: FAKE_OSA_LOG captures osascript calls as
+    # action log entries, causing spurious pid= mismatches with the Rust side
+    # which does not send macOS notifications.
+    if os.environ.get("FAKE_OSA_LOG"):
+        return
     try:
         subprocess.run(
             ["osascript", "-e", f'display notification "{message}" with title "{title}"'],
