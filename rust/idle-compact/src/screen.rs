@@ -284,6 +284,14 @@ mod tests {
     }
 
     #[test]
+    fn hint_edge_cases() {
+        assert_eq!(screen_check("❯ Try \"x\"").0, None);
+        assert_eq!(screen_check("❯ Try \"\"").0, None);
+        assert_eq!(screen_check("❯ Try \"a \"b\" c\"").0, Some("prompt-not-empty"));
+        assert_eq!(screen_check("❯  Try \"x\"").0, Some("prompt-not-empty"));
+    }
+
+    #[test]
     fn last_prompt_line_is_cut_at_eighty_code_points() {
         let screen = format!("❯ {}", "é".repeat(100));
         assert_eq!(screen_check(&screen).1.chars().count(), 80);
