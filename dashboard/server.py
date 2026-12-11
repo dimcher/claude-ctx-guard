@@ -323,9 +323,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
 # ── Server lifecycle ─────────────────────────────────────────────────────────
 
-def validate_port(port: int) -> int:
-    """Validate port is in acceptable range."""
-    if not isinstance(port, int) or port < MIN_PORT or port > MAX_PORT:
+def validate_port(value) -> int:
+    """Validate and convert port to int within acceptable range.
+
+    Accepts both int and str (argparse may pass either depending on context).
+    """
+    try:
+        port = int(value)
+    except (TypeError, ValueError):
+        raise argparse.ArgumentTypeError(f"Port must be an integer, got {value!r}")
+    if port < MIN_PORT or port > MAX_PORT:
         raise argparse.ArgumentTypeError(
             f"Port must be between {MIN_PORT} and {MAX_PORT}, got {port}"
         )
