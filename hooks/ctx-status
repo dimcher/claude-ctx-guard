@@ -91,6 +91,43 @@ def confidence_score(health, staleness_secs):
     return max(0, min(100, score))
 
 
+def last_compact_with_savings():
+    """Return the most recent confirmed compact with before/after token counts, or None."""
+    try:
+        with open(OUTCOMES_FILE) as f:
+            lines = f.readlines()
+        for line in reversed(lines):
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if not entry.get('compacted'):
+                continue
+            pre = entry.get('tokens')
+            post = entry.get('post_tokens')
+            ts = entry.get('ts', 0)
+            if pre and post and ts:
+                age_secs = int(time.time() - ts)
+                saved = pre - post
+                pct = int(saved / pre * 100) if pre > 0 else 0
+                if age_secs < 60:
+                    age_str = f'{age_secs}s ago'
+                elif age_secs < 3600:
+                    age_str = f'{age_secs // 60}m ago'
+                else:
+                    age_str = f'{age_secs // 3600}h ago'
+                return {
+                    'age': age_str,
+                    'pre': pre,
+                    'post': post,
+                    'saved': saved,
+                    'pct': pct,
+                }
+    except OSError:
+        pass
+    return None
+
+
 def idle_compact_stats():
     """Read session-outcomes.jsonl for recent idle-compact decision breakdown."""
     stats = {'total': 0, 'compacted': 0, 'skipped': 0, 'worker_lost': 0, 'errors': 0}
@@ -195,6 +232,11 @@ def format_status(tokens, compactions, rate, version, health, staleness_secs, co
     else:
         lines.append('Hooks: all healthy')
 
+    # Last compact with savings (always shown when data exists)
+    last = last_compact_with_savings()
+    if last:
+        lines.append(f'Last compact: {last["age"]}, {last["pre"] // 1000}k → {last["post"] // 1000}k tokens ({last["pct"]}% saved)')
+
     # Idle-compact dimension (verbose only unless there are problems)
     has_idle_problem = idle_stats['worker_lost'] > 0 or idle_stats['errors'] > 0
     if verbose or has_idle_problem:
@@ -217,6 +259,35 @@ def format_status(tokens, compactions, rate, version, health, staleness_secs, co
         for hook, info in sorted(health.items()):
             err_pct = (info['errors'] / info['total'] * 100) if info['total'] else 0
             lines.append(f'  {hook}: {info["total"]} calls, {info["errors"]} errors ({err_pct:.1f}%)')
+
+        # Recent idle-compact decisions
+        lines.append('')
+        lines.append('**Recent idle-compact decisions (last 5):**')
+        try:
+            with open(OUTCOMES_FILE) as f:
+                all_lines = f.readlines()
+            recent_decisions = []
+            for line in reversed(all_lines):
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                if entry.get('hook') != 'idle-compact' and 'decision' not in entry:
+                    continue
+                ts = entry.get('ts', 0)
+                decision = entry.get('decision', entry.get('compacted', 'unknown'))
+                tokens = entry.get('tokens', '?')
+                age = int(time.time() - ts) if ts else '?'
+                age_str = f'{age}s ago' if isinstance(age, int) and age < 3600 else f'{age // 60}m ago' if isinstance(age, int) else '?'
+                recent_decisions.append(f'  {age_str}: {decision} (tokens={tokens})')
+                if len(recent_decisions) >= 5:
+                    break
+            if recent_decisions:
+                lines.extend(reversed(recent_decisions))
+            else:
+                lines.append('  No recent idle-compact decisions recorded')
+        except OSError:
+            lines.append('  Could not read session-outcomes.jsonl')
 
     return '\n'.join(lines)
 
