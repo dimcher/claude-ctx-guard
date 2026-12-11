@@ -231,10 +231,14 @@ mod tests {
     #[test]
     fn every_shared_screen_sample_gets_its_verdict() {
         let samples: Value = serde_json::from_str(SAMPLES).expect("samples parse");
-        for sample in samples.as_array().expect("samples are a list") {
-            let verdict = reason(&sample_screen(sample)).unwrap_or("safe");
-            assert_eq!(verdict, sample["expected"].as_str().unwrap(), "{}", sample["name"]);
-        }
+        let wrong: Vec<String> = samples.as_array().expect("samples are a list").iter().filter_map(wrong_verdict).collect();
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    fn wrong_verdict(sample: &Value) -> Option<String> {
+        let verdict = reason(&sample_screen(sample)).unwrap_or("safe");
+        let expected = sample["expected"].as_str().expect("expected is text");
+        (verdict != expected).then(|| format!("{}: got {verdict}, expected {expected}", sample["name"]))
     }
 
     #[test]

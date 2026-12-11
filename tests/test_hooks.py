@@ -25,7 +25,7 @@ from isolated_home import IsolatedHome  # noqa: E402
 
 HOOKS_DIR = Path(__file__).parent.parent / "hooks"
 ISOLATED_HOME = IsolatedHome()
-SCREEN_SAMPLES = json.loads((Path(__file__).parent / "fixtures" / "idle-compact-screens.json").read_text())
+SCREEN_SAMPLES = json.loads((Path(__file__).parent / "fixtures" / "idle-compact-screens.json").read_text(encoding="utf-8"))
 
 
 def setUpModule():
