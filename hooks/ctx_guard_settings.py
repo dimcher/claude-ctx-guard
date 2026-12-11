@@ -11,8 +11,8 @@ import shlex
 import sys
 import tempfile
 
-OUR_SCRIPTS = ("context-guard", "ctxwarn", "idle-compact", "bash-budget", "output-budget")
-FAST_START_SCRIPTS = ("context-guard", "ctxwarn", "bash-budget", "output-budget")
+OUR_SCRIPTS = ("context-guard", "ctxwarn", "idle-compact", "bash-budget", "output-budget", "ctx-status")
+FAST_START_SCRIPTS = ("context-guard", "ctxwarn", "bash-budget", "output-budget", "ctx-status")
 """Hooks that run on every prompt or tool call. They import only the standard library, so they
 start with -S (no site module), which saves about 10 ms per call."""
 READ_ONLY_MATCHER = "Read"
@@ -24,6 +24,7 @@ HOOK_SPECS = (
     ("PostToolUse", "mcp__.*", "output-budget", 15),
     ("SessionStart", "compact", "context-guard", 15),
     ("UserPromptSubmit", None, "ctxwarn", 15),
+    ("UserPromptSubmit", None, "ctx-status", 10),
     ("Notification", "idle_prompt", "idle-compact", 15),
 )
 
