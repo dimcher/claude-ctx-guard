@@ -956,6 +956,119 @@ class TestIdleCompactWorkerError(IdleCompactWorkerCase):
         self.assertEqual(self.last_outcome()["decision"], "worker-error")
 
 
+class TestIdleCompactLostOutcomes(IdleCompactWorkerCase):
+    ENV = {"IDLE_COMPACT_WAIT": "300", "IDLE_COMPACT_CONFIRM_SECONDS": "300", "IDLE_COMPACT_CACHE_WAIT": "off"}
+
+    def write_outcomes(self, rows):
+        with open(self.mod.SESSION_OUTCOMES_PATH, "w") as handle:
+            handle.writelines(json.dumps(row) + "\n" for row in rows)
+
+    def pending(self, age, session="s1"):
+        return {"ts": time.time() - age, "tokens": 90000, "compacted": None, "cwd": "/w", "threshold": 60000,
+                "ceiling": 120000, "threshold_source": "default", "would_compact": True, "session_id": session}
+
+    def answer(self, age, session="s1", compacted=False):
+        return {**self.pending(age, session), "compacted": compacted, "decision": "compact-missed"}
+
+    def close(self):
+        with patch.dict(os.environ, self.ENV):
+            self.mod.close_lost_outcomes()
+        return self.read_jsonl("session-outcomes.jsonl")
+
+    def test_a_pending_record_past_every_wait_is_closed_as_worker_lost(self):
+        self.write_outcomes([self.pending(7200)])
+        rows = self.close()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual((rows[1]["compacted"], rows[1]["decision"]), (False, "worker-lost"))
+
+    def test_the_closing_record_keeps_the_decision_context(self):
+        self.write_outcomes([self.pending(7200)])
+        row = self.close()[1]
+        self.assertEqual((row["tokens"], row["threshold"], row["ceiling"], row["cwd"], row["session_id"]),
+                         (90000, 60000, 120000, "/w", "s1"))
+        self.assertIs(row["would_compact"], True)
+
+    def test_a_pending_record_inside_the_longest_wait_is_left_alone(self):
+        self.write_outcomes([self.pending(600)])
+        self.assertEqual(len(self.close()), 1)
+
+    def test_a_pending_record_answered_by_its_worker_is_left_alone(self):
+        self.write_outcomes([self.pending(7200), self.answer(7100)])
+        self.assertEqual(len(self.close()), 2)
+
+    def test_an_answer_for_another_session_does_not_close_it(self):
+        self.write_outcomes([self.pending(7200), self.answer(7100, session="s2")])
+        self.assertEqual(len(self.close()), 3)
+
+    def test_a_skipped_record_does_not_answer_a_pending_one(self):
+        skipped = {**self.answer(7100), "would_compact": False}
+        self.write_outcomes([self.pending(7200), skipped])
+        self.assertEqual(len(self.close()), 3)
+
+    def test_closing_twice_adds_one_record(self):
+        self.write_outcomes([self.pending(7200)])
+        self.close()
+        self.assertEqual(len(self.close()), 2)
+
+    def test_each_worker_outcome_answers_one_pending_record(self):
+        self.write_outcomes([self.pending(9000), self.pending(8000), self.answer(7900)])
+        rows = self.close()
+        self.assertEqual([r.get("decision") for r in rows[3:]], ["worker-lost"])
+
+    def test_a_pending_record_without_a_session_is_left_alone(self):
+        self.write_outcomes([{**self.pending(7200), "session_id": None}])
+        self.assertEqual(len(self.close()), 1)
+
+    def test_a_week_old_pending_record_is_left_alone(self):
+        self.write_outcomes([self.pending(8 * 24 * 3600)])
+        self.assertEqual(len(self.close()), 1)
+
+    def test_a_missing_outcomes_file_is_not_created(self):
+        self.close()
+        self.assertFalse(os.path.exists(self.mod.SESSION_OUTCOMES_PATH))
+
+    def test_a_longer_wait_setting_keeps_the_record_open_longer(self):
+        self.write_outcomes([self.pending(7200)])
+        with patch.dict(os.environ, {**self.ENV, "IDLE_COMPACT_WAIT": "3000"}):
+            self.mod.close_lost_outcomes()
+        self.assertEqual(len(self.read_jsonl("session-outcomes.jsonl")), 1)
+
+    def test_the_cache_wait_counts_toward_the_longest_wait(self):
+        self.write_outcomes([self.pending(7200)])
+        with patch.dict(os.environ, {**self.ENV, "IDLE_COMPACT_CACHE_WAIT": "on"}):
+            self.mod.close_lost_outcomes()
+        self.assertEqual(len(self.read_jsonl("session-outcomes.jsonl")), 1)
+
+    def test_a_regret_record_does_not_answer_a_pending_one(self):
+        regret = {**self.answer(7100, compacted=True), "decision": "regret"}
+        self.write_outcomes([self.pending(7200), regret])
+        self.assertEqual(len(self.close()), 3)
+
+    def test_already_handled_queue_writes_its_own_outcome(self):
+        with patch.object(self.mod, "find_terminal", return_value=("/dev/ttys9", None)), \
+                patch.object(self.mod, "claim_idle", return_value=False):
+            self.mod.queue_compact({"session_id": "s1", "transcript_path": self.path}, self.kwargs)
+        row = self.last_outcome()
+        self.assertEqual((row["compacted"], row["would_compact"], row["decision"]), (False, True, "already-handled"))
+
+    def test_an_already_handled_decision_leaves_nothing_to_close(self):
+        handled = self.answer(7100)
+        handled["decision"] = "already-handled"
+        rows = [self.pending(9000), self.answer(8900), self.pending(8000), handled,
+                self.pending(7000), self.answer(6900)]
+        self.write_outcomes(rows)
+        self.assertEqual(len(self.close()), len(rows))
+
+    def test_run_closes_lost_outcomes_on_an_idle_prompt(self):
+        self.write_outcomes([self.pending(7200)])
+        self.write_lines([{"type": "ai-title"}])
+        payload = {"notification_type": "idle_prompt", "session_id": "s9", "cwd": "/w", "transcript_path": self.path}
+        with patch.dict(os.environ, self.ENV):
+            self.mod.run(payload)
+        decisions = [r.get("decision") for r in self.read_jsonl("session-outcomes.jsonl")]
+        self.assertIn("worker-lost", decisions)
+
+
 @patch.dict(os.environ, {"IDLE_COMPACT_CONFIRM_SECONDS": "0"})
 class TestIdleCompactConfirmation(IdleCompactWorkerCase):
     BOUNDARY = {"type": "system", "subtype": "compact_boundary"}
