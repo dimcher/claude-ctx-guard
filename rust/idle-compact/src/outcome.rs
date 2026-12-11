@@ -1,8 +1,6 @@
 //! Appends session outcome records to `session-outcomes.jsonl`, the training data for calibrate-thresholds.
 use ctx_guard_common::{now_secs, state_dir};
 use serde_json::{json, Map, Value};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
 use std::path::PathBuf;
 
 use crate::pyfmt::truthy;
@@ -59,9 +57,7 @@ fn record_of(outcome: &Outcome) -> Value {
 }
 
 fn append(outcome: &Outcome) -> std::io::Result<()> {
-    fs::create_dir_all(state_dir())?;
-    let mut file = OpenOptions::new().create(true).append(true).open(outcomes_path())?;
-    file.write_all(format!("{}\n", ctx_guard_common::pyjson::py_dumps(&record_of(outcome))).as_bytes())
+    ctx_guard_common::logfile::append_line(&outcomes_path(), &ctx_guard_common::pyjson::py_dumps(&record_of(outcome)))
 }
 
 pub fn record_session_outcome(outcome: &Outcome) {

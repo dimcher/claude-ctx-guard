@@ -22,6 +22,8 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
+import ctx_guard_log
+
 BUDGET = 8000
 HARNESS_LIMIT = int(os.environ.get("BASH_MAX_OUTPUT_LENGTH") or 30000)
 HEAD = 3000
@@ -37,9 +39,7 @@ STREAMS = ("stdout", "stderr")
 
 
 def log_event(event, detail):
-    os.makedirs(STATE_DIR, exist_ok=True)
-    with open(LOG_PATH, "a") as handle:
-        handle.write(json.dumps({"ts": time.time(), "hook": "bash-budget", "event": event, **detail}) + "\n")
+    ctx_guard_log.append_line(LOG_PATH, json.dumps({"ts": time.time(), "hook": "bash-budget", "event": event, **detail}))
 
 
 def response_shape(response):

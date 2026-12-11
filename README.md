@@ -502,6 +502,8 @@ All hooks write to `~/.claude/context-guard/log.jsonl`:
 {"ts": 1796487725.4, "hook": "context-guard", "event": "read", "path": "/large/file.txt", "bytes": 120000}
 ```
 
+Both `log.jsonl` and `session-outcomes.jsonl` stay small on their own. When a file passes 1 MB, the next write cuts it down to its newest lines (about half a MB) first. Old lines are gone for good, so a `grep` over the log only sees recent history. The health dashboard and the calibration read what is left, and the calibration weights old sessions low anyway.
+
 ### Signals Store
 
 ctxwarn writes its latest reading to `~/.claude/context-guard/signals/ctxwarn.json`:
