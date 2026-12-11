@@ -6,7 +6,7 @@ Smart auto-compaction hooks for [Claude Code](https://claude.com/claude-code) th
 
 See [CHANGELOG.md](CHANGELOG.md) for version history and release notes.
 
-> **Changed defaults after v0.600.11.** MCP results over 20 KB in the main thread are cut to their first 6 KB and last 2 KB (`OUTPUT_BUDGET=off` to keep them whole). Bash output is trimmed after the call instead of by rewriting the command, on Claude Code 2.1.339 and newer only; older versions keep the wrapper (`CONTEXT_GUARD_BASH_WRAP=on BASH_BUDGET=off` for the old behaviour everywhere). idle-compact keeps its ceiling 20K below Claude Code's own compact point, learned from past compacts, so it can only go down.
+> **Changed defaults after v0.600.11.** MCP results over 20 KB in the main thread are cut to their first 6 KB and last 2 KB (`OUTPUT_BUDGET=off` to keep them whole). Bash output is trimmed after the call instead of by rewriting the command, on Claude Code 2.1.339 and newer only; older versions keep the wrapper (`CONTEXT_GUARD_BASH_WRAP=on BASH_BUDGET=off` for the old behaviour in the main thread; subagent Bash is never wrapped). idle-compact keeps its ceiling 20K below Claude Code's own compact point, learned from past compacts, so it can only go down.
 
 ## Quick Install
 
@@ -160,7 +160,7 @@ Runs **before** tool output enters the context. This is the most important layer
 - **File reads** (`context-guard`): Large text files (>60KB) are capped at 500 lines in the main thread. The hook suggests using `offset`/`limit`, Grep, or a subagent for the rest.
 - **Images** (`context-guard` + `~/.claude/scripts/bin/shrink`): Files over 250KB are shrunk to at most 1000px with `sips` before reading (macOS). The model can also call `shrink <png> [max-px] [WxH+X+Y]` itself to crop a screenshot.
 
-**Why Bash is trimmed after the call now.** The old PreToolUse wrapper rewrote every Bash command to pipe it through `context-guard-filter`. In auto mode Claude Code sometimes refuses a call whose input a hook changed. `bash-budget` gets the same result without touching the command. But a Claude Code version that ignores the trimmed output would let full output through without any error, so the wrapper stays on where that is not known: `CONTEXT_GUARD_BASH_WRAP=auto` (default) turns it off only on Claude Code 2.1.339 and newer, and back on for any version where a trim is seen ignored in the transcript. See [docs/budgets.md](docs/budgets.md).
+**Why Bash is trimmed after the call now.** The old PreToolUse wrapper rewrote every Bash command to pipe it through `context-guard-filter`. In auto mode Claude Code sometimes refuses a call whose input a hook changed, so Bash calls from subagents are never wrapped. `bash-budget` gets the same result without touching the command. But a Claude Code version that ignores the trimmed output would let full output through without any error, so the wrapper stays on where that is not known: `CONTEXT_GUARD_BASH_WRAP=auto` (default) turns it off only on Claude Code 2.1.339 and newer, and back on for any version where a trim is seen ignored in the transcript. See [docs/budgets.md](docs/budgets.md).
 
 ### What it saves you (measured, not guessed)
 
@@ -460,7 +460,7 @@ Existing `config.json` is never overwritten on upgrade. Non-interactive installs
 | `IDLE_COMPACT_CACHE_WAIT` | — | `log` | `on` waits 3000s on 1-hour-cache sessions; `log` only records it; `off` neither |
 | `IDLE_COMPACT_AUTO_CALIBRATE` | — | *(unset)* | `off` stops idle-compact from starting `calibrate-thresholds` by itself; you can still run it by hand. Every value it changes is logged as a `calibrated` event |
 | `CONTEXT_GUARD` | — | *(unset)* | Set to `off` to disable context-guard, bash-budget and output-budget |
-| `CONTEXT_GUARD_BASH_WRAP` | — | `auto` | `auto` wraps Bash only where the after-call trim is not known to work; `on` always (old behaviour); `off` never. With `off` in settings.json, install.sh wires context-guard for `Read` only, so no process starts on Bash calls; run install.sh again after changing it |
+| `CONTEXT_GUARD_BASH_WRAP` | — | `auto` | `auto` wraps Bash only where the after-call trim is not known to work; `on` always in the main thread (old behaviour; subagents are never wrapped); `off` never. With `off` in settings.json, install.sh wires context-guard for `Read` only, so no process starts on Bash calls; run install.sh again after changing it |
 | `BASH_BUDGET` | — | `trim` | `off` disables bash-budget; `log` only records the response shape |
 | `OUTPUT_BUDGET` | — | `trim` | `off` disables output-budget; `log` records what it would cut |
 | `OUTPUT_BUDGET_BYTES` | — | 20000 | MCP results above this many bytes are cut (main thread only) |

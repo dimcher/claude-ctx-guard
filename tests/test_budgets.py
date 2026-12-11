@@ -263,6 +263,58 @@ class TestContextGuardBashWrapMode(unittest.TestCase):
         self.assertFalse(self.wrapped(self.payload(), {"CONTEXT_GUARD_BASH_WRAP": "off"}))
 
 
+class TestContextGuardBashWrapKeepsShellState(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = load_hook("context-guard")
+
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp()
+        self.target = os.path.realpath(tempfile.mkdtemp())
+
+    def wrapped_command(self, command):
+        spill = Path(self.tmpdir) / "spill.txt"
+        with patch.object(self.mod, "FILTER_BIN", "/nonexistent"), patch.object(self.mod, "FILTER", str(HOOKS_DIR / "context-guard-filter")):
+            return self.mod.bash_wrapper(command, str(spill))
+
+    def run_like_the_harness(self, command):
+        cwd_file = Path(self.tmpdir) / "cwd"
+        script = f"eval \"$CMD\" < /dev/null && pwd -P >| {shlex.quote(str(cwd_file))}"
+        env = {**os.environ, "CMD": self.wrapped_command(command)}
+        result = subprocess.run(["bash", "-c", script], cwd=self.tmpdir, env=env, capture_output=True, text=True, timeout=30)
+        cwd = cwd_file.read_text().strip() if cwd_file.exists() else None
+        return result, cwd
+
+    def test_cd_carries_over_to_the_shell_after_the_command(self):
+        result, cwd = self.run_like_the_harness(f"cd {shlex.quote(self.target)} && echo moved")
+        self.assertEqual(result.stdout, "moved\n")
+        self.assertEqual(cwd, self.target)
+
+    def test_exit_status_survives(self):
+        result, cwd = self.run_like_the_harness("echo before; exit 7")
+        self.assertEqual(result.returncode, 7)
+        self.assertEqual(result.stdout, "before\n")
+        self.assertIsNone(cwd)
+
+    def test_failing_last_command_status_survives(self):
+        result, _ = self.run_like_the_harness(f"cd {shlex.quote(self.target)}; false")
+        self.assertEqual(result.returncode, 1)
+
+    def test_exported_variable_is_visible_to_later_commands_in_the_same_call(self):
+        result, _ = self.run_like_the_harness("export CG_X=5; echo $CG_X")
+        self.assertEqual(result.stdout, "5\n")
+
+    def test_subagent_bash_is_never_wrapped(self):
+        payload = {"tool_name": "Bash", "tool_input": {"command": "ls"}, "agent_id": "agent-1"}
+        with patch.dict(os.environ, {"CONTEXT_GUARD_BASH_WRAP": "on"}):
+            self.assertIsNone(self.mod.guard_bash(payload))
+
+    def test_main_thread_bash_is_still_wrapped(self):
+        payload = {"tool_name": "Bash", "tool_input": {"command": "ls"}}
+        with patch.dict(os.environ, {"CONTEXT_GUARD_BASH_WRAP": "on"}):
+            self.assertIsNotNone(self.mod.guard_bash(payload))
+
+
 class TestTrimSelfCheck(unittest.TestCase):
     """bash-budget records each trim; the next call reads the transcript and judges the version."""
 
