@@ -575,6 +575,18 @@ cd /path/to/claude-ctx-guard
 python3 -m unittest discover -s tests -v
 ```
 
+For a quick local check, run the fast set. It skips the slow modules (`test_rust_parity_*`, `test_rust_crash`, `test_rust_binary_install`) and says which ones it skipped:
+
+```bash
+scripts/run-tests.py
+```
+
+To run every module, one process each and four at a time, use `--all`. It fails if any module fails and prints the output of each failing module. Build the Rust hooks first (`cargo build --release`) so the parity tests run against fresh binaries. CI still runs the full suite.
+
+```bash
+scripts/run-tests.py --all
+```
+
 The suite runs with a temp `HOME`. `tests/test_budgets.py` covers bash-budget, output-budget, the Bash wrapper modes and the trim self-check, learned compact points, the settings merge (two PostToolUse hooks, unparseable settings left alone), and the transcript-reading fixes in ctxwarn and idle-compact. `tests/test_context_base.py` covers the context-base report on fake transcripts. `tests/test_entry_points.py` starts every hook and report as its own process with a JSON payload on stdin, the way Claude Code does, and fails on any error line in the log.
 
 ## Versioning
