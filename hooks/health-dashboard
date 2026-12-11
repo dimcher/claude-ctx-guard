@@ -7,6 +7,7 @@ Analyzes log.jsonl, signals/*.json, and session-outcomes.jsonl to report:
 - Signal staleness per source
 - Anomaly detection (rapid re-compacts, etc.)
 - Which hooks run as Rust and which as Python, and the error rate per hook
+- How idle-compact's sends went: results per worker, confirm rate, time from sent to confirmed
 
 Usage:
   health-dashboard              # full report to stdout
@@ -16,6 +17,7 @@ Usage:
 import json
 import os
 import sys
+import statistics
 import time
 from collections import defaultdict
 
@@ -33,6 +35,14 @@ SETTINGS_PATH = os.path.expanduser("~/.claude/settings.json")
 RUST_KEY_PATH = os.path.join(STATE_DIR, "rust-binaries.key")
 DEFAULT_DAYS = 7
 RAPID_COMPACT_SECONDS = 600
+SEND_RESULTS = ("sent", "compact-confirmed", "compact-missed", "compact-unconfirmed", "screen-not-safe",
+                "session-gone", "paused", "paused-after-misses", "would-send", "activity-during-wait")
+OUTCOME_ERROR_DECISIONS = ("worker-error", "worker-error-after-send")
+NON_WORKER_RESULTS = frozenset((
+    "needs-compact", "skipped", "skipped-cache", "skipped-low-gain", "queued", "already-handled",
+    "no-tty", "cache-wait-candidate", "error",
+))
+TOP_BUSY_MATCHES = 3
 
 
 def load_log_entries(days):
@@ -323,6 +333,111 @@ def compiled_summary():
     }
 
 
+def idle_compact_entries(entries):
+    return [e for e in entries if e.get("hook") == "idle-compact" and isinstance(e.get("result"), str)]
+
+
+def load_outcomes_in_window(days):
+    """Session outcome records from the last N days."""
+    cutoff = time.time() - (days * 86400)
+    records = []
+    try:
+        with open(OUTCOMES_PATH) as f:
+            for line in f:
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(record, dict) and record.get("ts", 0) >= cutoff:
+                    records.append(record)
+    except OSError:
+        pass
+    return records
+
+
+def count_send_results(entries):
+    """Worker results by name, with every result that is not a decision-time line and not named counted as other."""
+    counts = {name: 0 for name in SEND_RESULTS}
+    counts["other"] = 0
+    for entry in idle_compact_entries(entries):
+        result = entry["result"]
+        if result in counts:
+            counts[result] += 1
+        elif result not in NON_WORKER_RESULTS:
+            counts["other"] += 1
+    return counts
+
+
+def count_worker_errors(outcomes):
+    """Worker errors come from session outcomes: the log line for them is a plain error."""
+    decisions = [o.get("decision") for o in outcomes]
+    return {name: decisions.count(name) for name in OUTCOME_ERROR_DECISIONS}
+
+
+def refusal_reasons(entries):
+    """screen-not-safe lines counted by failed_check, most common first."""
+    refusals = [e for e in idle_compact_entries(entries) if e["result"] == "screen-not-safe"]
+    reasons = defaultdict(int)
+    for entry in refusals:
+        reasons[str(entry.get("failed_check") or "unknown")] += 1
+    return dict(sorted(reasons.items(), key=lambda item: (-item[1], item[0])))
+
+
+def top_busy_matches(entries):
+    """The most common busy_match texts on background-work refusals."""
+    texts = defaultdict(int)
+    for entry in idle_compact_entries(entries):
+        if entry["result"] == "screen-not-safe" and entry.get("busy_match"):
+            texts[str(entry["busy_match"])] += 1
+    ranked = sorted(texts.items(), key=lambda item: (-item[1], item[0]))
+    return [{"text": text, "count": count} for text, count in ranked[:TOP_BUSY_MATCHES]]
+
+
+def seconds_from_sent_to_confirmed(entries):
+    """Per confirmed compact, the seconds since the latest earlier sent line of the same session."""
+    last_sent = {}
+    seconds = []
+    for entry in sorted(idle_compact_entries(entries), key=lambda e: e.get("ts", 0)):
+        session = entry.get("session_id")
+        if entry["result"] == "sent":
+            last_sent[session] = entry.get("ts", 0)
+        elif entry["result"] == "compact-confirmed" and session in last_sent:
+            seconds.append(max(0.0, entry.get("ts", 0) - last_sent.pop(session)))
+    return seconds
+
+
+def confirm_summary(sent, confirmed, seconds):
+    """Confirm rate is confirmed over sent; the times are null when no confirmed compact has a matching sent line."""
+    return {
+        "confirm_rate": round(confirmed / sent, 3) if sent else None,
+        "median_seconds_to_confirm": round(statistics.median(seconds), 1) if seconds else None,
+        "max_seconds_to_confirm": round(max(seconds), 1) if seconds else None,
+    }
+
+
+def zero_send_note(sent, refusals, reasons):
+    """A plain line for the case where nothing was sent but the screen check refused."""
+    if sent or not refusals:
+        return None
+    reason, count = next(iter(reasons.items()))
+    return f"No compact was sent, but the screen check refused {refusals} time{'' if refusals == 1 else 's'}. Biggest reason: {reason} ({count} of {refusals})."
+
+
+def compute_idle_compact_sends(entries, outcomes):
+    """How idle-compact's sends went over the window."""
+    counts = count_send_results(entries)
+    reasons = refusal_reasons(entries)
+    refusals = counts["screen-not-safe"]
+    return {
+        "results": counts,
+        "worker_errors": count_worker_errors(outcomes),
+        "refusal_reasons": reasons,
+        "top_busy_matches": top_busy_matches(entries),
+        **confirm_summary(counts["sent"], counts["compact-confirmed"], seconds_from_sent_to_confirmed(entries)),
+        "note": zero_send_note(counts["sent"], refusals, reasons),
+    }
+
+
 def generate_report(days):
     """Generate the full health dashboard report."""
     entries = load_log_entries(days)
@@ -341,6 +456,7 @@ def generate_report(days):
         "sessions": sessions,
         "budgets": compute_budget_summary(entries),
         "compiled": compiled_summary(),
+        "idle_compact_sends": compute_idle_compact_sends(entries, load_outcomes_in_window(days)),
     }
 
     for hook, data in hook_stats.items():
@@ -369,6 +485,27 @@ def print_compiled(compiled):
     print()
 
 
+def format_seconds(seconds):
+    return "n/a" if seconds is None else f"{seconds:g}s"
+
+
+def print_idle_compact_sends(sends):
+    print("--- Idle-Compact Sends ---")
+    results = {**sends["results"], **sends["worker_errors"]}
+    shown = [f"{name}: {count}" for name, count in results.items() if count]
+    print("  " + (", ".join(shown) if shown else "no worker results"))
+    for reason, count in sends["refusal_reasons"].items():
+        print(f"  Refused ({reason}): {count}")
+    for match in sends["top_busy_matches"]:
+        print(f"    busy match: {match['text']} x{match['count']}")
+    rate = sends["confirm_rate"]
+    print(f"  Confirm rate: {'n/a (nothing sent)' if rate is None else f'{rate:.0%}'}")
+    print(f"  Sent to confirmed: median {format_seconds(sends['median_seconds_to_confirm'])}, max {format_seconds(sends['max_seconds_to_confirm'])}")
+    if sends["note"]:
+        print(f"  {sends['note']}")
+    print()
+
+
 def print_text_report(report):
     """Print human-readable text report."""
     print(f"=== Auto-Compact Health Dashboard ({report['period']}) ===")
@@ -387,6 +524,7 @@ def print_text_report(report):
     print()
 
     print_compiled(report["compiled"])
+    print_idle_compact_sends(report["idle_compact_sends"])
 
     print("--- Signal Staleness ---")
     for source, info in report["signal_staleness"].items():

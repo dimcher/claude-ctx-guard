@@ -6,6 +6,7 @@ isolation, adaptive warnings, calibration,
 and health dashboard functionality.
 """
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -14,6 +15,7 @@ import sys
 import tempfile
 import time
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -325,6 +327,107 @@ class TestDashboardCompiledHooks(unittest.TestCase):
         report = self.mod.generate_report(7)
         self.assertEqual(report["hooks"]["ctxwarn"]["error_rate"], 0.25)
         self.assertIn("compiled", report)
+
+
+class TestDashboardIdleCompactSends(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.home, True)
+        self.mod = load_dashboard()
+        self.mod.LOG_PATH = str(self.home / "log.jsonl")
+        self.mod.SIGNALS_DIR = str(self.home / "signals")
+        self.mod.OUTCOMES_PATH = str(self.home / "outcomes.jsonl")
+        self.now = time.time()
+
+    def write_log(self, rows):
+        Path(self.mod.LOG_PATH).write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+    def row(self, result, ago=0, **fields):
+        return {"ts": self.now - ago, "hook": "idle-compact", "result": result, **fields}
+
+    def sends(self, days=7):
+        return self.mod.generate_report(days)["idle_compact_sends"]
+
+    def test_results_are_counted_and_decision_time_lines_are_ignored(self):
+        self.write_log([
+            self.row("sent", session_id="a"), self.row("compact-confirmed", session_id="a"),
+            self.row("compact-missed"), self.row("compact-unconfirmed"), self.row("session-gone"),
+            self.row("paused"), self.row("paused-after-misses"), self.row("would-send"),
+            self.row("needs-compact"), self.row("queued"), self.row("skipped"),
+            self.row("brand-new-result"),
+            {"ts": self.now, "hook": "ctxwarn", "result": "sent"},
+        ])
+        results = self.sends()["results"]
+        self.assertEqual(results["sent"], 1)
+        self.assertEqual(results["compact-confirmed"], 1)
+        self.assertEqual(results["paused"], 1)
+        self.assertEqual(results["would-send"], 1)
+        self.assertEqual(results["other"], 1)
+
+    def test_confirm_rate_and_times_pair_sent_with_confirmed_by_session(self):
+        self.write_log([
+            self.row("sent", ago=100, session_id="a"), self.row("compact-confirmed", ago=90, session_id="a"),
+            self.row("sent", ago=200, session_id="b"), self.row("compact-confirmed", ago=170, session_id="b"),
+            self.row("sent", ago=50, session_id="c"), self.row("compact-missed", ago=0, session_id="c"),
+            self.row("sent", ago=40, session_id="d"),
+        ])
+        sends = self.sends()
+        self.assertEqual(sends["confirm_rate"], 0.5)
+        self.assertEqual(sends["median_seconds_to_confirm"], 20.0)
+        self.assertEqual(sends["max_seconds_to_confirm"], 30.0)
+
+    def test_no_sends_gives_no_rate_and_no_times(self):
+        self.write_log([])
+        sends = self.sends()
+        self.assertIsNone(sends["confirm_rate"])
+        self.assertIsNone(sends["max_seconds_to_confirm"])
+        self.assertIsNone(sends["note"])
+
+    def test_refusals_are_split_by_failed_check_with_top_busy_matches(self):
+        self.write_log(
+            [self.row("screen-not-safe", failed_check="background-work", busy_match="1 shell") for _ in range(3)]
+            + [self.row("screen-not-safe", failed_check="background-work", busy_match="2 agents")]
+            + [self.row("screen-not-safe", failed_check="dialog"), self.row("screen-not-safe", failed_check="prompt-not-empty")]
+        )
+        sends = self.sends()
+        self.assertEqual(sends["refusal_reasons"], {"background-work": 4, "dialog": 1, "prompt-not-empty": 1})
+        self.assertEqual(sends["top_busy_matches"][0], {"text": "1 shell", "count": 3})
+
+    def test_zero_sends_with_refusals_names_the_biggest_reason(self):
+        self.write_log([self.row("screen-not-safe", failed_check="background-work") for _ in range(5)])
+        note = self.sends()["note"]
+        self.assertIn("No compact was sent", note)
+        self.assertIn("background-work (5 of 5)", note)
+
+    def test_a_send_removes_the_note(self):
+        self.write_log([self.row("sent", session_id="a"), self.row("screen-not-safe", failed_check="dialog")])
+        self.assertIsNone(self.sends()["note"])
+
+    def test_worker_errors_come_from_outcomes_in_the_window(self):
+        rows = [
+            {"ts": self.now, "decision": "worker-error"},
+            {"ts": self.now, "decision": "worker-error-after-send"},
+            {"ts": self.now, "decision": "worker-error-after-send"},
+            {"ts": self.now - 30 * 86400, "decision": "worker-error"},
+        ]
+        Path(self.mod.OUTCOMES_PATH).write_text("".join(json.dumps(r) + "\n" for r in rows))
+        self.write_log([])
+        self.assertEqual(self.sends()["worker_errors"], {"worker-error": 1, "worker-error-after-send": 2})
+
+    def test_old_log_lines_fall_outside_the_window(self):
+        self.write_log([self.row("sent", ago=10 * 86400, session_id="a")])
+        self.assertEqual(self.sends(days=7)["results"]["sent"], 0)
+
+    def test_text_report_prints_the_section(self):
+        self.write_log([self.row("screen-not-safe", failed_check="background-work", busy_match="1 shell")])
+        output = io.StringIO()
+        with redirect_stdout(output):
+            self.mod.print_text_report(self.mod.generate_report(7))
+        text = output.getvalue()
+        self.assertIn("--- Idle-Compact Sends ---", text)
+        self.assertIn("Refused (background-work): 1", text)
+        self.assertIn("Confirm rate: n/a (nothing sent)", text)
+        self.assertIn("No compact was sent, but the screen check refused 1 time", text)
 
 
 class TestSessionOutcomeTracking(unittest.TestCase):
