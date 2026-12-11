@@ -316,9 +316,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, OSError):
             pass
 
+    def do_HEAD(self):  # noqa: N802
+        """Handle HEAD requests by delegating to GET logic (headers only)."""
+        self.do_GET()
+
     def log_message(self, format, *args):  # noqa: A002
         """Log requests to stderr with timestamp (not suppressed)."""
-        sys.stderr.write(f"[{datetime.now().strftime('%H:%M:%S')}] {args[0]} {args[1]} {args[2]}\n")
+        try:
+            sys.stderr.write(f"[{datetime.now().strftime('%H:%M:%S')}] {format % args}\n")
+        except (IndexError, TypeError):
+            sys.stderr.write(f"[{datetime.now().strftime('%H:%M:%S')}] {' '.join(str(a) for a in args)}\n")
 
 
 # ── Server lifecycle ─────────────────────────────────────────────────────────
