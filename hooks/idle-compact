@@ -349,7 +349,8 @@ SESSION_OUTCOMES_PATH = os.path.join(STATE_DIR, "session-outcomes.jsonl")
 
 def record_session_outcome(tokens, compacted, threshold=None,
                            ceiling=None, threshold_source=None, would_compact=None,
-                           decision=None, regret=None, cwd=None, session_id=None):
+                           decision=None, regret=None, cwd=None, session_id=None,
+                           post_tokens=None):
     """Append a session outcome record for cross-session learning.
 
     Records the decision context (threshold/ceiling active at decision time,
@@ -382,6 +383,8 @@ def record_session_outcome(tokens, compacted, threshold=None,
             record["regret"] = regret
         if session_id is not None:
             record["session_id"] = session_id
+        if post_tokens is not None:
+            record["post_tokens"] = post_tokens
         ctx_guard_log.append_line(SESSION_OUTCOMES_PATH, json.dumps(record))
     except Exception:
         pass
@@ -711,10 +714,8 @@ def notify_macos(title, message):
 
 
 def send_compact(tty, screen):
-    result = run_iterm(tty, "send", screen).strip()
-    # Fire a visible notification so the user knows idle-compact acted
-    notify_macos("claude-ctx-guard", "Auto-compaction triggered — context window trimmed")
-    return result
+    # Notification moved to record_confirmed() so it fires after confirmation with actual savings
+    return run_iterm(tty, "send", screen).strip()
 
 
 def shadow_mode():
@@ -904,8 +905,28 @@ def confirm_sent(session_id, path, tty, outcome_kwargs, watch, owner=None):
 
 def record_confirmed(session_id, path, tty, outcome_kwargs):
     reset_misses()
-    log({"result": "compact-confirmed", "tty": tty, "session_id": session_id})
-    _record_worker_outcome(path, outcome_kwargs, compacted=True, decision="sent")
+    # Capture post-compact token count for before/after visibility
+    post_tokens = context_tokens(path)
+    pre_tokens = outcome_kwargs.get("tokens")
+    log({"result": "compact-confirmed", "tty": tty, "session_id": session_id,
+         "pre_tokens": pre_tokens, "post_tokens": post_tokens})
+    # Terminal summary line — visible in scrollback so users see compaction live
+    if pre_tokens and post_tokens and pre_tokens > 0:
+        saved = pre_tokens - post_tokens
+        pct = int(saved / pre_tokens * 100)
+        summary = f"⚡ ctx-guard: compacted {pre_tokens // 1000}k → {post_tokens // 1000}k tokens ({pct}% saved)"
+        try:
+            run_iterm(tty, "echo", summary)
+        except Exception:
+            pass
+    # macOS notification at confirm time (not send time) with actual savings
+    if pre_tokens and post_tokens:
+        msg = f"Compacted: {pre_tokens // 1000}k → {post_tokens // 1000}k tokens"
+    else:
+        msg = "Auto-compaction confirmed"
+    notify_macos("claude-ctx-guard", msg)
+    _record_worker_outcome(path, outcome_kwargs, compacted=True, decision="sent",
+                           post_tokens=post_tokens)
 
 
 def record_unconfirmed(session_id, path, tty, outcome_kwargs):
@@ -1004,7 +1025,7 @@ WORKER_OUTCOME_WRITTEN = {"done": False}
 WORKER_COMPACT_SENT = {"done": False}
 
 
-def _record_worker_outcome(path, outcome_kwargs, compacted, decision):
+def _record_worker_outcome(path, outcome_kwargs, compacted, decision, post_tokens=None):
     """Append the authoritative outcome from the worker process.
 
     The decision-time record (run()) marks compacted=None as pending; this
@@ -1027,7 +1048,8 @@ def _record_worker_outcome(path, outcome_kwargs, compacted, decision):
                            ceiling=outcome_kwargs.get("ceiling"),
                            threshold_source=outcome_kwargs.get("threshold_source"),
                            cwd=outcome_kwargs.get("cwd"),
-                           session_id=outcome_kwargs.get("session_id"))
+                           session_id=outcome_kwargs.get("session_id"),
+                           post_tokens=post_tokens)
     WORKER_OUTCOME_WRITTEN["done"] = True
 
 
