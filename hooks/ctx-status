@@ -218,6 +218,35 @@ def format_status(tokens, compactions, rate, version, health, staleness_secs, co
             err_pct = (info['errors'] / info['total'] * 100) if info['total'] else 0
             lines.append(f'  {hook}: {info["total"]} calls, {info["errors"]} errors ({err_pct:.1f}%)')
 
+        # Recent idle-compact decisions
+        lines.append('')
+        lines.append('**Recent idle-compact decisions (last 5):**')
+        try:
+            with open(OUTCOMES_FILE) as f:
+                all_lines = f.readlines()
+            recent_decisions = []
+            for line in reversed(all_lines):
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                if entry.get('hook') != 'idle-compact' and 'decision' not in entry:
+                    continue
+                ts = entry.get('ts', 0)
+                decision = entry.get('decision', entry.get('compacted', 'unknown'))
+                tokens = entry.get('tokens', '?')
+                age = int(time.time() - ts) if ts else '?'
+                age_str = f'{age}s ago' if isinstance(age, int) and age < 3600 else f'{age // 60}m ago' if isinstance(age, int) else '?'
+                recent_decisions.append(f'  {age_str}: {decision} (tokens={tokens})')
+                if len(recent_decisions) >= 5:
+                    break
+            if recent_decisions:
+                lines.extend(reversed(recent_decisions))
+            else:
+                lines.append('  No recent idle-compact decisions recorded')
+        except OSError:
+            lines.append('  Could not read session-outcomes.jsonl')
+
     return '\n'.join(lines)
 
 

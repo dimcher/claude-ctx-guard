@@ -699,8 +699,22 @@ def screen_is_safe(tty):
     return screen_check(run_iterm(tty, "read"))[0] is None
 
 
+def notify_macos(title, message):
+    """Send a macOS notification (visible in Notification Center) so the user knows compact fired."""
+    try:
+        subprocess.run(
+            ["osascript", "-e", f'display notification "{message}" with title "{title}"'],
+            capture_output=True, text=True, timeout=5,
+        )
+    except Exception:
+        pass  # fail-open — never block compaction
+
+
 def send_compact(tty, screen):
-    return run_iterm(tty, "send", screen).strip()
+    result = run_iterm(tty, "send", screen).strip()
+    # Fire a visible notification so the user knows idle-compact acted
+    notify_macos("claude-ctx-guard", "Auto-compaction triggered — context window trimmed")
+    return result
 
 
 def shadow_mode():
