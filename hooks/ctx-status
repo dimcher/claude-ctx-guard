@@ -5,6 +5,7 @@ Reads existing signal files and reports context size, version, compaction
 count, hook health, signal staleness, and confidence. Does nothing on any
 other prompt. Supports /ctx-status --verbose for multi-dimensional detail.
 """
+import collections
 import json
 import os
 import subprocess
@@ -19,10 +20,23 @@ COMMAND = '/ctx-status'
 VERBOSE_FLAG = '--verbose'
 STALE_THRESHOLD_SECS = 300  # 5 minutes
 CONFIDENCE_WINDOW_LOG_LINES = 200
+HOOK_TIME_BUDGET_MS = int(os.environ.get('HOOK_TIME_BUDGET_MS', '800'))
+IDLE_COMPACT_TAIL_LINES = 50
+
+_cached_version = None
+
+
+def remaining_ms(start):
+    elapsed = (time.monotonic() - start) * 1000
+    return max(0, HOOK_TIME_BUDGET_MS - elapsed)
 
 
 def read_version():
-    """Try git describe first, then fall back to a VERSION file or 'unknown'."""
+    """Try git describe first, then fall back to a VERSION file or 'unknown'.
+    Cached after first call since version never changes during a session."""
+    global _cached_version
+    if _cached_version is not None:
+        return _cached_version
     hooks_dir = os.path.dirname(os.path.abspath(__file__))
     repo_dir = os.path.dirname(hooks_dir)
     for candidate in (repo_dir, os.path.expanduser('~/.claude/scripts')):
@@ -32,17 +46,20 @@ def read_version():
                 capture_output=True, text=True, timeout=2, cwd=candidate,
             )
             if result.returncode == 0 and result.stdout.strip():
-                return result.stdout.strip()
+                _cached_version = result.stdout.strip()
+                return _cached_version
         except Exception:
             pass
     version_file = os.path.join(repo_dir, 'VERSION')
     if os.path.isfile(version_file):
         try:
             with open(version_file) as f:
-                return f.read().strip()
+                _cached_version = f.read().strip()
+                return _cached_version
         except OSError:
             pass
-    return 'unknown'
+    _cached_version = 'unknown'
+    return _cached_version
 
 
 def read_signals():
@@ -92,18 +109,19 @@ def confidence_score(health, staleness_secs):
 
 
 def idle_compact_stats():
-    """Read session-outcomes.jsonl for recent idle-compact decision breakdown."""
+    """Read last N lines of session-outcomes.jsonl for idle-compact decision breakdown.
+    Uses a deque ring buffer to avoid loading the entire file into memory."""
     stats = {'total': 0, 'compacted': 0, 'skipped': 0, 'worker_lost': 0, 'errors': 0}
     try:
         with open(OUTCOMES_FILE) as f:
-            lines = f.readlines()
-        recent = lines[-50:]
+            recent = collections.deque(f, maxlen=IDLE_COMPACT_TAIL_LINES)
         for line in recent:
             try:
                 entry = json.loads(line)
             except ValueError:
                 continue
-            if entry.get('hook') != 'idle-compact' and 'decision' not in entry:
+            # Only count idle-compact outcomes (entries with a 'decision' field)
+            if 'decision' not in entry:
                 continue
             stats['total'] += 1
             decision = entry.get('decision', '')
@@ -121,12 +139,12 @@ def idle_compact_stats():
 
 
 def recent_hook_health():
-    """Count errors in recent log lines per hook."""
+    """Count errors in recent log lines per hook.
+    Uses a deque ring buffer to avoid loading the entire file into memory."""
     health = {}
     try:
         with open(LOG_FILE) as f:
-            lines = f.readlines()
-        recent = lines[-CONFIDENCE_WINDOW_LOG_LINES:]
+            recent = collections.deque(f, maxlen=CONFIDENCE_WINDOW_LOG_LINES)
         for line in recent:
             try:
                 entry = json.loads(line)
@@ -222,6 +240,7 @@ def format_status(tokens, compactions, rate, version, health, staleness_secs, co
 
 
 def main():
+    start = time.monotonic()
     try:
         event = json.load(sys.stdin)
     except (OSError, ValueError):
@@ -231,6 +250,8 @@ def main():
         prompt = str(event.get('prompt', '')).strip()
     if not prompt.startswith(COMMAND):
         return
+    if remaining_ms(start) <= 0:
+        return
     verbose = VERBOSE_FLAG in prompt
     tokens, compactions, rate, ts = read_signals()
     version = read_version()
@@ -238,6 +259,8 @@ def main():
     staleness_secs = signal_staleness(ts)
     conf = confidence_score(health, staleness_secs)
     idle_stats = idle_compact_stats()
+    if remaining_ms(start) <= 0:
+        return
     message = format_status(tokens, compactions, rate, version, health, staleness_secs, conf, idle_stats, verbose)
     print(json.dumps({'systemMessage': message}))
 
