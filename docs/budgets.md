@@ -40,4 +40,6 @@ context-guard used to do the Bash part before the call, by rewriting the command
 
 The version comes from the session transcript, so it follows a Claude Code upgrade without a reinstall. The self-check (`hooks/ctx_guard_trim_check.py`): each trim is recorded with its spill file name, which only the trimmed text contains, and a slice of the hidden middle, which only the full text contains. The next Bash call looks for both in the transcript tail and stores a verdict per version in `~/.claude/context-guard/trim-check.json`. While the wrapper is on, its output is already small, so `bash-budget` does nothing and the two never trim twice.
 
+On Claude Code versions where the after-call trim is ignored, subagents get no Bash trim at all now, since their Bash calls are never wrapped (the main thread still gets the wrap). That costs only the subagent's own context.
+
 For MCP tools, `updatedToolOutput` was checked on a real transcript: a 34,864-byte Postman result reached the context as 6,808 characters. Claude Code also knows a field named `updatedMCPToolOutput`; if a later version drops the generic name for MCP tools, that is the field to switch to.

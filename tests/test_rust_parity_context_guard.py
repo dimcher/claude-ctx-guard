@@ -55,6 +55,15 @@ class TestContextGuardParity(ParityCase):
     def test_agent_id_uses_python_truthiness(self):
         self.check_each([{**bash(), "agent_id": value} for value in ("", "agent-1", 0, False, None, [], {"x": 1})])
 
+    def test_a_subagent_bash_call_is_not_wrapped(self):
+        python, rust = run_pair("context-guard", "context-guard", {**bash(), "agent_id": "agent-1"})
+        self.assert_parity(python, rust)
+        for result in (python, rust):
+            self.assertNotIn("updatedInput", json.dumps(result.stdout))
+
+    def test_a_main_thread_bash_call_is_wrapped(self):
+        self.assertIn("updatedInput", json.dumps(self.check(bash()).stdout))
+
     def test_a_missing_event_name_still_guards_the_tool(self):
         self.assertIsNotNone(self.check(bash(event=None)).stdout)
 

@@ -19,9 +19,11 @@ For a guarded Bash command the hook emits a shell snippet that:
 3. a `trap ... EXIT` waiter polls for the marker (up to `WAIT_TICKS` × 50ms) so the tool result includes the filter's final capped print;
 4. cleans up the marker afterwards.
 
+The command runs inside `{ ...; }` in the current shell, not in a pipeline, so `cd`, `export` and the exit status carry over to the next call exactly as without the wrapper (a test runs the wrapped command in bash to prove it). The only visible difference is that stderr is merged into stdout.
+
 ## Skips (what it deliberately doesn't touch)
 
-Certain commands bypass the guard (see `bash_should_skip`) — e.g. commands whose output the harness itself consumes — so the guard never breaks tool plumbing.
+Certain commands bypass the guard (see `bash_should_skip`) — e.g. commands whose output the harness itself consumes — so the guard never breaks tool plumbing. Bash calls from subagents (the payload has `agent_id`) are never wrapped, even with `CONTEXT_GUARD_BASH_WRAP=on`: auto mode can refuse a call whose input a hook changed, and a subagent then reports that the hook rewrote its commands.
 
 ## Housekeeping
 
