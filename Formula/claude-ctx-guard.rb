@@ -40,6 +40,8 @@ class ClaudeCtxGuard < Formula
     # Install tests
     (libexec/"tests").mkpath
     Dir["tests/*.py"].each { |f| (libexec/"tests"/File.basename(f)).write(File.read(f)) }
+    (libexec/"tests/fixtures").mkpath
+    Dir["tests/fixtures/*.json"].each { |f| (libexec/"tests/fixtures"/File.basename(f)).write(File.read(f)) }
   end
 
   def python3_path

@@ -1,0 +1,215 @@
+[
+ {
+  "name": "idle empty prompt",
+  "screen": [
+   "hello",
+   "────",
+   "❯",
+   "────",
+   "  ⏵⏵ auto mode on (shift+tab to cycle)"
+  ],
+  "expected": "safe"
+ },
+ {
+  "name": "idle empty prompt, plain",
+  "screen": [
+   "hello",
+   "❯"
+  ],
+  "expected": "safe"
+ },
+ {
+  "name": "fresh Try hint with agents pill",
+  "screen": [
+   "────",
+   "❯ Try \"how does <filepath> work?\" ",
+   "────",
+   "  ⏵⏵ auto mode on (shift+tab to cycle) · ← 5 agents"
+  ],
+  "expected": "safe"
+ },
+ {
+  "name": "Try hint with short text",
+  "screen": [
+   "❯ Try \"x\""
+  ],
+  "expected": "safe"
+ },
+ {
+  "name": "Try hint with empty quotes",
+  "screen": [
+   "❯ Try \"\""
+  ],
+  "expected": "safe"
+ },
+ {
+  "name": "Try hint with inner quotes is typed text",
+  "screen": [
+   "❯ Try \"a \"b\" c\""
+  ],
+  "expected": "prompt-not-empty"
+ },
+ {
+  "name": "Try hint with two spaces is typed text",
+  "screen": [
+   "❯  Try \"x\""
+  ],
+  "expected": "prompt-not-empty"
+ },
+ {
+  "name": "text typed after a hint-like line",
+  "screen": [
+   "❯ Try \"this\" and that"
+  ],
+  "expected": "prompt-not-empty"
+ },
+ {
+  "name": "text typed in prompt",
+  "screen": [
+   "────",
+   "❯ half typed",
+   "────",
+   "  ⏵⏵ auto mode on (shift+tab to cycle)"
+  ],
+  "expected": "prompt-not-empty"
+ },
+ {
+  "name": "no prompt on screen",
+  "screen": [
+   "nothing here"
+  ],
+  "expected": "prompt-not-empty"
+ },
+ {
+  "name": "permission dialog with the cursor on an option",
+  "screen": [
+   "Bash command",
+   "  rm -rf build",
+   "",
+   "Do you want to proceed?",
+   "❯ 1. Yes",
+   "  2. No",
+   "",
+   "Esc to cancel"
+  ],
+  "expected": "prompt-not-empty"
+ },
+ {
+  "name": "dialog footer under an empty prompt",
+  "screen": [
+   "────",
+   "❯",
+   "────",
+   "  Do you want to proceed?",
+   "  Enter to confirm · Esc to cancel"
+  ],
+  "expected": "dialog"
+ },
+ {
+  "name": "dialog text with empty prompt",
+  "screen": [
+   "Do you want to proceed?",
+   "❯"
+  ],
+  "expected": "dialog"
+ },
+ {
+  "name": "busy with esc to interrupt",
+  "screen": [
+   "✻ Thinking… (12s · esc to interrupt)",
+   "────",
+   "❯",
+   "────",
+   "  ⏵⏵ auto mode on (shift+tab to cycle)"
+  ],
+  "expected": "background-work"
+ },
+ {
+  "name": "two shells running",
+  "screen": [
+   "2 shells running",
+   "❯"
+  ],
+  "expected": "background-work"
+ },
+ {
+  "name": "agents pill alone is safe",
+  "screen": [
+   "❯",
+   "  ⏵⏵ auto mode on (shift+tab to cycle) · ← 5 agents"
+  ],
+  "expected": "safe"
+ },
+ {
+  "name": "singular agents pill alone is safe",
+  "screen": [
+   "❯",
+   "← 1 agent"
+  ],
+  "expected": "safe"
+ },
+ {
+  "name": "pill plus 2 shells is busy",
+  "screen": [
+   "❯",
+   "2 shells · ← 5 agents"
+  ],
+  "expected": "background-work"
+ },
+ {
+  "name": "pill plus own 3 agents is busy",
+  "screen": [
+   "❯",
+   "← 5 agents · 3 agents"
+  ],
+  "expected": "background-work"
+ },
+ {
+  "name": "manage hint with pill",
+  "screen": [
+   "❯",
+   "  ⏵⏵ auto mode on (shift+tab to cycle) · ← 5 agents · ↓ to manage"
+  ],
+  "expected": "background-work"
+ },
+ {
+  "name": "own subagent rows with manage hint",
+  "screen": [
+   "❯",
+   "  ⏵⏵ auto mode on (shift+tab to cycle) · ← 5 agents · ↓ to manage",
+   "  ⏺ main",
+   "  ◯ general-purpose  Read dict words file in chunks"
+  ],
+  "expected": "background-work"
+ },
+ {
+  "name": "own subagent row alone",
+  "screen": [
+   "❯",
+   "  ◯ general-purpose  Reading files"
+  ],
+  "expected": "background-work"
+ },
+ {
+  "name": "dialog marker above the last 14 lines is ignored",
+  "screen": [
+   "Do you want",
+   "x",
+   "x",
+   "x",
+   "x",
+   "x",
+   "x",
+   "x",
+   "x",
+   "x",
+   "x",
+   "x",
+   "x",
+   "x",
+   "x",
+   "❯"
+  ],
+  "expected": "safe"
+ }
+]
