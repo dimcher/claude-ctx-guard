@@ -16,6 +16,10 @@ import sys
 import time
 from collections import defaultdict
 
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
+import ctx_guard_log
+
 OUTCOMES_PATH = os.path.expanduser("~/.claude/context-guard/session-outcomes.jsonl")
 CALIBRATED_PATH = os.path.expanduser("~/.claude/context-guard/calibrated_thresholds.json")
 LOG_PATH = os.path.expanduser("~/.claude/context-guard/log.jsonl")
@@ -252,9 +256,8 @@ def log_changes(changes):
     if not changes:
         return
     try:
-        with open(LOG_PATH, "a") as f:
-            f.write(json.dumps({"ts": time.time(), "hook": "calibrate-thresholds",
-                                "event": "calibrated", "changes": changes}) + "\n")
+        ctx_guard_log.append_line(LOG_PATH, json.dumps({"ts": time.time(), "hook": "calibrate-thresholds",
+                                                        "event": "calibrated", "changes": changes}))
     except OSError:
         pass
 

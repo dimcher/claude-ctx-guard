@@ -17,6 +17,10 @@ import re
 import sys
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
+import ctx_guard_log
+
 STATE_DIR = os.path.expanduser("~/.claude/context-guard")
 SPILL_DIR = os.path.join(STATE_DIR, "spill")
 LOG_PATH = os.path.join(STATE_DIR, "log.jsonl")
@@ -56,9 +60,7 @@ def exempt_prefixes():
 
 
 def log_event(event, detail):
-    os.makedirs(STATE_DIR, exist_ok=True)
-    with open(LOG_PATH, "a") as handle:
-        handle.write(json.dumps({"ts": time.time(), "hook": "output-budget", "event": event, **detail}) + "\n")
+    ctx_guard_log.append_line(LOG_PATH, json.dumps({"ts": time.time(), "hook": "output-budget", "event": event, **detail}))
 
 
 def is_text_block(block):

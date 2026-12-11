@@ -14,7 +14,7 @@ HOOKS_DIR="$HOME/.claude/scripts/hooks"
 BIN_DIR="$HOME/.claude/scripts/bin"
 CORE_HOOKS=(idle-compact context-guard context-guard-filter ctxwarn bash-budget output-budget calibrate-thresholds health-dashboard context-base)
 BIN_SCRIPTS=(shrink claude-roomy)
-SHARED_FILES=(ctx_guard_config.py ctx_guard_settings.py ctx_guard_trim_check.py ctx_guard_compact_points.py claude-ctx-guard-config)
+SHARED_FILES=(ctx_guard_config.py ctx_guard_settings.py ctx_guard_trim_check.py ctx_guard_compact_points.py ctx_guard_log.py claude-ctx-guard-config)
 PYTHON_BIN=""
 STATE_DIR="$HOME/.claude/context-guard"
 SIGNALS_DIR="$STATE_DIR/signals"
@@ -254,19 +254,19 @@ install_hooks() {
     info "Installing hook scripts..."
     mkdir -p "$HOOKS_DIR"
 
-    for hook in "${CORE_HOOKS[@]}"; do
-        cp "$CLONE_DIR/hooks/$hook" "$HOOKS_DIR/"
-        chmod +x "$HOOKS_DIR/$hook"
-    done
-
     # Shared config module (not executable, required by hooks and CLI)
     cp "$CLONE_DIR/hooks/ctx_guard_config.py" "$HOOKS_DIR/"
     chmod 644 "$HOOKS_DIR/ctx_guard_config.py"
     cp "$CLONE_DIR/hooks/ctx_guard_settings.py" "$HOOKS_DIR/"
     chmod 644 "$HOOKS_DIR/ctx_guard_settings.py"
-    for module in ctx_guard_trim_check.py ctx_guard_compact_points.py; do
+    for module in ctx_guard_trim_check.py ctx_guard_compact_points.py ctx_guard_log.py; do
         cp "$CLONE_DIR/hooks/$module" "$HOOKS_DIR/"
         chmod 644 "$HOOKS_DIR/$module"
+    done
+
+    for hook in "${CORE_HOOKS[@]}"; do
+        cp "$CLONE_DIR/hooks/$hook" "$HOOKS_DIR/"
+        chmod +x "$HOOKS_DIR/$hook"
     done
 
     # CLI config tool
