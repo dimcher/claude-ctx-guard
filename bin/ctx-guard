@@ -151,7 +151,7 @@ def cmd_help():
 
 def main():
     args = sys.argv[1:]
-    subcommand = args[0] if args else "status"
+    subcommand = args[0] if args else "dashboard"
     remaining = args[1:]
 
     if subcommand not in SUBCOMMANDS:

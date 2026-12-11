@@ -229,6 +229,7 @@ def main():
     args = parser.parse_args()
 
     server = HTTPServer(("127.0.0.1", args.port), DashboardHandler)
+    server.allow_reuse_address = True
     print(f"📊 ctx-guard dashboard running at http://localhost:{args.port}")
     print(f"   Reading from: {STATE_DIR}")
     print(f"   Press Ctrl+C to stop")
