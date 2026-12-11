@@ -152,3 +152,69 @@ class TestReportProcesses(HookProcessCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestCtxStatus(HookProcessCase):
+    def test_ctx_status_returns_nothing_on_normal_prompt(self):
+        result = self.run_hook("ctx-status", self.payload(hook_event_name="UserPromptSubmit", prompt="hello"))
+        self.assertEqual(result.stdout.strip(), "")
+
+    def test_ctx_status_responds_to_command(self):
+        import time as _time
+        signals_dir = self.home / ".claude" / "context-guard" / "signals"
+        signals_dir.mkdir(parents=True, exist_ok=True)
+        import json as _json
+        (signals_dir / "ctxwarn.json").write_text(_json.dumps({
+            "tokens": 42000, "compactions": 1,
+            "growth": {"rate_per_turn": 500},
+            "ts": _time.time()
+        }))
+        result = self.run_hook("ctx-status", self.payload(hook_event_name="UserPromptSubmit", prompt="/ctx-status"))
+        output = self.json_output(result)
+        self.assertIsNotNone(output)
+        msg = output.get("systemMessage", "")
+        self.assertIn("42k tokens", msg)
+        self.assertIn("Compactions: 1", msg)
+        self.assertIn("Confidence:", msg)
+        self.assertIn("Signal:", msg)
+
+    def test_ctx_status_handles_missing_signals(self):
+        result = self.run_hook("ctx-status", self.payload(hook_event_name="UserPromptSubmit", prompt="/ctx-status"))
+        output = self.json_output(result)
+        self.assertIsNotNone(output)
+        msg = output.get("systemMessage", "")
+        self.assertIn("no data yet", msg)
+        self.assertIn("no signal", msg)  # staleness reported when no signal file
+
+    def test_ctx_status_verbose_shows_per_hook(self):
+        import time as _time
+        signals_dir = self.home / ".claude" / "context-guard" / "signals"
+        signals_dir.mkdir(parents=True, exist_ok=True)
+        import json as _json
+        (signals_dir / "ctxwarn.json").write_text(_json.dumps({
+            "tokens": 30000, "compactions": 0,
+            "growth": {"rate_per_turn": 200},
+            "ts": _time.time()
+        }))
+        result = self.run_hook("ctx-status", self.payload(hook_event_name="UserPromptSubmit", prompt="/ctx-status --verbose"))
+        output = self.json_output(result)
+        self.assertIsNotNone(output)
+        msg = output.get("systemMessage", "")
+        self.assertIn("Per-hook", msg)
+
+    def test_ctx_status_detects_stale_signal(self):
+        import time as _time
+        signals_dir = self.home / ".claude" / "context-guard" / "signals"
+        signals_dir.mkdir(parents=True, exist_ok=True)
+        import json as _json
+        # Signal from 10 minutes ago
+        (signals_dir / "ctxwarn.json").write_text(_json.dumps({
+            "tokens": 50000, "compactions": 2,
+            "growth": {"rate_per_turn": 300},
+            "ts": _time.time() - 600
+        }))
+        result = self.run_hook("ctx-status", self.payload(hook_event_name="UserPromptSubmit", prompt="/ctx-status"))
+        output = self.json_output(result)
+        self.assertIsNotNone(output)
+        msg = output.get("systemMessage", "")
+        self.assertIn("10m ago", msg)

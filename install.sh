@@ -427,15 +427,29 @@ assert 'Notification' in hooks, 'Missing Notification'
 
 # ─── Summary ─────────────────────────────────────────────────────────
 
+installed_version() {
+    if command -v git >/dev/null 2>&1 && [ -d "$CLONE_DIR/.git" ]; then
+        git -C "$CLONE_DIR" describe --tags --always 2>/dev/null
+    elif [ -f "$CLONE_DIR/VERSION" ]; then
+        cat "$CLONE_DIR/VERSION"
+    else
+        echo "unknown"
+    fi
+}
+
 print_summary() {
+    local version
+    version=$(installed_version)
     echo ""
     echo -e "${CYAN}=== Installation Complete ===${NC}"
+    echo -e "${GREEN}Version: ${version}${NC}"
     echo ""
     echo "Installed components:"
     echo "  ✓ context-guard    (PreToolUse Read and image capping)"
     echo "  ✓ bash-budget      (PostToolUse Bash output capping)"
     echo "  ✓ output-budget    (PostToolUse MCP result capping)"
     echo "  ✓ ctxwarn          (UserPromptSubmit context warnings)"
+    echo "  ✓ ctx-status       (UserPromptSubmit /ctx-status command)"
     echo "  ✓ idle-compact     (Notification auto-compaction)"
     echo "  ✓ calibrate-thresholds (cross-session calibration)"
     echo "  ✓ health-dashboard (system health reporting)"
@@ -446,6 +460,7 @@ print_summary() {
     echo "Log file:         $STATE_DIR/log.jsonl"
     echo ""
     echo "Quick start:"
+    echo "  /ctx-status               # show context size, version, hook health"
     echo "  health-dashboard          # check system health"
     echo "  context-base              # what fills the context before any work"
     echo "  calibrate-thresholds      # calibrate after 5+ sessions"

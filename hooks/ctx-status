@@ -1,0 +1,246 @@
+#!/usr/bin/env python3
+"""UserPromptSubmit hook: show app status when the user types /ctx-status.
+
+Reads existing signal files and reports context size, version, compaction
+count, hook health, signal staleness, and confidence. Does nothing on any
+other prompt. Supports /ctx-status --verbose for multi-dimensional detail.
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+
+STATE_DIR = os.path.expanduser('~/.claude/context-guard')
+SIGNALS_DIR = os.path.join(STATE_DIR, 'signals')
+LOG_FILE = os.path.join(STATE_DIR, 'log.jsonl')
+OUTCOMES_FILE = os.path.join(STATE_DIR, 'session-outcomes.jsonl')
+COMMAND = '/ctx-status'
+VERBOSE_FLAG = '--verbose'
+STALE_THRESHOLD_SECS = 300  # 5 minutes
+CONFIDENCE_WINDOW_LOG_LINES = 200
+
+
+def read_version():
+    """Try git describe first, then fall back to a VERSION file or 'unknown'."""
+    hooks_dir = os.path.dirname(os.path.abspath(__file__))
+    repo_dir = os.path.dirname(hooks_dir)
+    for candidate in (repo_dir, os.path.expanduser('~/.claude/scripts')):
+        try:
+            result = subprocess.run(
+                ['git', 'describe', '--tags', '--always'],
+                capture_output=True, text=True, timeout=2, cwd=candidate,
+            )
+            if result.returncode == 0 and result.stdout.strip():
+                return result.stdout.strip()
+        except Exception:
+            pass
+    version_file = os.path.join(repo_dir, 'VERSION')
+    if os.path.isfile(version_file):
+        try:
+            with open(version_file) as f:
+                return f.read().strip()
+        except OSError:
+            pass
+    return 'unknown'
+
+
+def read_signals():
+    """Read ctxwarn signals for current token count, compaction count, and timestamp."""
+    path = os.path.join(SIGNALS_DIR, 'ctxwarn.json')
+    try:
+        with open(path) as f:
+            data = json.load(f)
+        tokens = data.get('tokens', 0)
+        compactions = data.get('compactions', 0)
+        growth = data.get('growth', {})
+        rate = growth.get('rate_per_turn', 0)
+        ts = data.get('ts', 0)
+        return tokens, compactions, rate, ts
+    except (OSError, ValueError, KeyError):
+        return None, None, None, None
+
+
+def signal_staleness(ts):
+    """Return seconds since signal was written, or None if no timestamp."""
+    if not ts:
+        return None
+    now = time.time()
+    age = max(0, now - ts)
+    return age
+
+
+def confidence_score(health, staleness_secs):
+    """Compute a 0-100 confidence score from hook health and signal freshness.
+
+    - Starts at 100
+    - Each hook with >5% error rate in recent window deducts 15 points
+    - Stale signals (>5 min) deduct 20 points
+    - No signal data deducts 30 points
+    """
+    score = 100
+    for _hook, info in health.items():
+        total = info.get('total', 0)
+        errors = info.get('errors', 0)
+        if total >= 5 and errors / total > 0.05:
+            score -= 15
+    if staleness_secs is None:
+        score -= 30
+    elif staleness_secs > STALE_THRESHOLD_SECS:
+        score -= 20
+    return max(0, min(100, score))
+
+
+def idle_compact_stats():
+    """Read session-outcomes.jsonl for recent idle-compact decision breakdown."""
+    stats = {'total': 0, 'compacted': 0, 'skipped': 0, 'worker_lost': 0, 'errors': 0}
+    try:
+        with open(OUTCOMES_FILE) as f:
+            lines = f.readlines()
+        recent = lines[-50:]
+        for line in recent:
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if entry.get('hook') != 'idle-compact' and 'decision' not in entry:
+                continue
+            stats['total'] += 1
+            decision = entry.get('decision', '')
+            if entry.get('compacted'):
+                stats['compacted'] += 1
+            elif decision == 'worker-lost':
+                stats['worker_lost'] += 1
+            elif decision in ('worker-error', 'worker-error-after-send'):
+                stats['errors'] += 1
+            else:
+                stats['skipped'] += 1
+    except OSError:
+        pass
+    return stats
+
+
+def recent_hook_health():
+    """Count errors in recent log lines per hook."""
+    health = {}
+    try:
+        with open(LOG_FILE) as f:
+            lines = f.readlines()
+        recent = lines[-CONFIDENCE_WINDOW_LOG_LINES:]
+        for line in recent:
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            hook = entry.get('hook', '')
+            result = entry.get('result', '')
+            if not hook:
+                continue
+            if hook not in health:
+                health[hook] = {'total': 0, 'errors': 0}
+            health[hook]['total'] += 1
+            if result == 'error':
+                health[hook]['errors'] += 1
+    except OSError:
+        pass
+    return health
+
+
+def format_staleness(staleness_secs):
+    if staleness_secs is None:
+        return 'no signal'
+    if staleness_secs < 60:
+        return f'{int(staleness_secs)}s ago'
+    mins = int(staleness_secs // 60)
+    if mins < 60:
+        return f'{mins}m ago'
+    hours = mins // 60
+    return f'{hours}h ago'
+
+
+def format_confidence(score):
+    if score >= 90:
+        label = 'high'
+    elif score >= 70:
+        label = 'medium'
+    else:
+        label = 'low'
+    return f'{score}% ({label})'
+
+
+def format_status(tokens, compactions, rate, version, health, staleness_secs, conf, idle_stats, verbose):
+    lines = []
+    lines.append(f'**claude-ctx-guard {version}**')
+    lines.append(f'Confidence: {format_confidence(conf)} · Signal: {format_staleness(staleness_secs)}')
+
+    # Context dimension
+    if tokens is not None:
+        ctx_line = f'Context: {tokens // 1000}k tokens'
+        if rate:
+            ctx_line += f' (+~{int(rate)}/turn)'
+        lines.append(ctx_line)
+    else:
+        lines.append('Context: no data yet (run a prompt first)')
+
+    # Compaction dimension
+    if compactions is not None:
+        lines.append(f'Compactions: {compactions}')
+
+    # Hook health dimension
+    failing = [(h, info) for h, info in sorted(health.items())
+               if info['errors'] > 0 and info['total'] >= 3]
+    if failing:
+        fail_strs = [f'{h} ({info["errors"]}/{info["total"]})' for h, info in failing]
+        lines.append(f'Hooks: {", ".join(fail_strs)} have errors')
+    else:
+        lines.append('Hooks: all healthy')
+
+    # Idle-compact dimension (verbose only unless there are problems)
+    has_idle_problem = idle_stats['worker_lost'] > 0 or idle_stats['errors'] > 0
+    if verbose or has_idle_problem:
+        if idle_stats['total'] > 0:
+            compact_rate = (idle_stats['compacted'] / idle_stats['total'] * 100) if idle_stats['total'] else 0
+            idle_line = f'Idle-compact: {idle_stats["compacted"]}/{idle_stats["total"]} compacted ({compact_rate:.0f}%)'
+            extras = []
+            if idle_stats['worker_lost']:
+                extras.append(f'{idle_stats["worker_lost"]} lost')
+            if idle_stats['errors']:
+                extras.append(f'{idle_stats["errors"]} errors')
+            if extras:
+                idle_line += f', {", ".join(extras)}'
+            lines.append(idle_line)
+
+    if verbose:
+        # Per-hook breakdown
+        lines.append('')
+        lines.append('**Per-hook (last 200 invocations):**')
+        for hook, info in sorted(health.items()):
+            err_pct = (info['errors'] / info['total'] * 100) if info['total'] else 0
+            lines.append(f'  {hook}: {info["total"]} calls, {info["errors"]} errors ({err_pct:.1f}%)')
+
+    return '\n'.join(lines)
+
+
+def main():
+    try:
+        event = json.load(sys.stdin)
+    except (OSError, ValueError):
+        return
+    prompt = ''
+    if isinstance(event, dict):
+        prompt = str(event.get('prompt', '')).strip()
+    if not prompt.startswith(COMMAND):
+        return
+    verbose = VERBOSE_FLAG in prompt
+    tokens, compactions, rate, ts = read_signals()
+    version = read_version()
+    health = recent_hook_health()
+    staleness_secs = signal_staleness(ts)
+    conf = confidence_score(health, staleness_secs)
+    idle_stats = idle_compact_stats()
+    message = format_status(tokens, compactions, rate, version, health, staleness_secs, conf, idle_stats, verbose)
+    print(json.dumps({'systemMessage': message}))
+
+
+if __name__ == '__main__':
+    main()
