@@ -137,22 +137,29 @@ def compute_timeline(log_entries: list[dict], outcomes: list[dict]) -> dict:
             })
     compact_events.sort(key=lambda x: x["ts"])
 
-    # Hook activity over time (bucketed by hour)
+    # Hook activity over time — bucketed by both hour and minute
     hourly_activity: dict[str, dict[str, int]] = {}
+    minute_activity: dict[str, dict[str, int]] = {}
     for entry in log_entries:
         ts = entry.get("ts")
         hook = entry.get("hook", "unknown")
         if not ts:
             continue
-        hour_key = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d %H:00")
+        dt = datetime.fromtimestamp(ts, tz=timezone.utc)
+        hour_key = dt.strftime("%Y-%m-%d %H:00")
+        minute_key = dt.strftime("%Y-%m-%d %H:%M")
         if hour_key not in hourly_activity:
             hourly_activity[hour_key] = {}
         hourly_activity[hour_key][hook] = hourly_activity[hour_key].get(hook, 0) + 1
+        if minute_key not in minute_activity:
+            minute_activity[minute_key] = {}
+        minute_activity[minute_key][hook] = minute_activity[minute_key].get(hook, 0) + 1
 
     return {
         "token_timeline": token_timeline,
         "compact_events": compact_events,
         "hourly_activity": hourly_activity,
+        "minute_activity": minute_activity,
     }
 
 
@@ -166,8 +173,30 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             self._serve_json(compute_stats(read_jsonl(LOG_FILE), read_jsonl(OUTCOMES_FILE)))
         elif self.path == "/api/timeline":
             self._serve_json(compute_timeline(read_jsonl(LOG_FILE), read_jsonl(OUTCOMES_FILE)))
+        elif self.path == "/api/live":
+            self._serve_sse()
         else:
             super().do_GET()
+
+    def _serve_sse(self):
+        """Stream live updates via Server-Sent Events every 5 seconds."""
+        import time
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Connection", "keep-alive")
+        self.end_headers()
+        try:
+            while True:
+                stats = compute_stats(read_jsonl(LOG_FILE), read_jsonl(OUTCOMES_FILE))
+                timeline = compute_timeline(read_jsonl(LOG_FILE), read_jsonl(OUTCOMES_FILE))
+                payload = json.dumps({"stats": stats, "timeline": timeline})
+                self.wfile.write(f"data: {payload}\n\n".encode())
+                self.wfile.flush()
+                time.sleep(5)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     def _serve_dashboard(self):
         if not DASHBOARD_HTML.exists():
