@@ -889,8 +889,6 @@ Dashboard Server (server.py)
 
 	</div><!-- /panel-tech -->
 
-	</div><!-- /panel-tech -->
-
 	<!-- Settings panel -->
 	<div class="tab-panel" id="panel-settings" role="tabpanel" aria-labelledby="tab-settings">
 
@@ -1184,8 +1182,18 @@ function updateCharts(timeline, stats) {
  ...commonScales,
  y: {
  ...commonScales.y,
- min: Math.min(75000, ...(stats.thresholds?.threshold ? [stats.thresholds.threshold - 5000] : [])),
- max: Math.max(110000, ...(stats.thresholds?.ceiling ? [stats.thresholds.ceiling + 5000] : [])),
+ suggestedMin: (() => {
+ const allTokens = timeline.token_timeline.map(p => p.tokens);
+ const dataMin = allTokens.length ? Math.min(...allTokens) : 75000;
+ const thresholdPad = stats.thresholds?.threshold ? stats.thresholds.threshold - 5000 : Infinity;
+ return Math.min(dataMin - 5000, thresholdPad, 75000);
+ })(),
+ suggestedMax: (() => {
+ const allTokens = timeline.token_timeline.map(p => p.tokens);
+ const dataMax = allTokens.length ? Math.max(...allTokens) : 110000;
+ const ceilingPad = stats.thresholds?.ceiling ? stats.thresholds.ceiling + 5000 : -Infinity;
+ return Math.max(dataMax + 5000, ceilingPad, 110000);
+ })(),
  },
  },
  },
