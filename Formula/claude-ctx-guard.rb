@@ -19,7 +19,7 @@ class ClaudeCtxGuard < Formula
     # Install shared config module
     (libexec/"hooks"/"ctx_guard_config.py").write(File.read("hooks/ctx_guard_config.py"))
     chmod 0644, libexec/"hooks"/"ctx_guard_config.py"
-    %w[ctx_guard_settings.py ctx_guard_trim_check.py ctx_guard_compact_points.py].each do |mod|
+    %w[ctx_guard_settings.py ctx_guard_trim_check.py ctx_guard_compact_points.py ctx_guard_log.py].each do |mod|
       (libexec/"hooks"/mod).write(File.read("hooks/#{mod}"))
       chmod 0644, libexec/"hooks"/mod
     end
@@ -40,6 +40,8 @@ class ClaudeCtxGuard < Formula
     # Install tests
     (libexec/"tests").mkpath
     Dir["tests/*.py"].each { |f| (libexec/"tests"/File.basename(f)).write(File.read(f)) }
+    (libexec/"tests/fixtures").mkpath
+    Dir["tests/fixtures/*.json"].each { |f| (libexec/"tests/fixtures"/File.basename(f)).write(File.read(f)) }
   end
 
   def python3_path

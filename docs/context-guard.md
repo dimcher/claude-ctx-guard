@@ -28,7 +28,7 @@ Certain commands bypass the guard (see `bash_should_skip`) — e.g. commands who
 ## Housekeeping
 
 - `prune_spill()` — old spill files are cleaned so `~/.claude/context-guard/spill` doesn't grow forever.
-- Every decision is appended to `~/.claude/context-guard/log.jsonl` (`log_event`) for the statistics you see in the README.
+- Every decision is appended to `~/.claude/context-guard/log.jsonl` (`log_event`) for the statistics you see in the README. Every hook writes through the shared `ctx_guard_log` module, which cuts the file to its newest lines once it passes 1 MB.
 - `TRANSCRIPT_TAIL` / `TOP_RESULTS` — the hook can read the session transcript tail to describe the biggest context consumers when it blocks or caps something.
 
 ## Config

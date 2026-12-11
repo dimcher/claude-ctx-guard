@@ -25,7 +25,7 @@ The cache-ratio skip is the money-saver: prompt caching means a heavy-but-hot co
 
 ## Outcome records (learning loop)
 
-Every decision appends a record to `~/.claude/context-guard/session-outcomes.jsonl`: tokens, the threshold/ceiling active at decision time, `would_compact`, cwd, session id. After the worker runs, the authoritative `compacted=True/False` label is appended. These records are what [calibrate-thresholds.md](calibrate-thresholds.md) learns from. If the hook or worker dies before the worker writes its outcome, the next idle prompt closes the stale pending record with `compacted=False` and decision `worker-lost` once no worker could still be running (longest idle wait with backoff, plus the confirm window, plus 10 minutes). calibrate-thresholds ignores `worker-lost`. The close is best effort: a worker that was only slow can still write its outcome later, which is harmless. A queue that finds the idle period already claimed writes `already-handled` at once, since no worker will answer.
+Every decision appends a record to `~/.claude/context-guard/session-outcomes.jsonl`: tokens, the threshold/ceiling active at decision time, `would_compact`, cwd, session id. The file is cut to its newest lines once it passes 1 MB, so only recent sessions are kept. After the worker runs, the authoritative `compacted=True/False` label is appended. These records are what [calibrate-thresholds.md](calibrate-thresholds.md) learns from. If the hook or worker dies before the worker writes its outcome, the next idle prompt closes the stale pending record with `compacted=False` and decision `worker-lost` once no worker could still be running (longest idle wait with backoff, plus the confirm window, plus 10 minutes). calibrate-thresholds ignores `worker-lost`. The close is best effort: a worker that was only slow can still write its outcome later, which is harmless. A queue that finds the idle period already claimed writes `already-handled` at once, since no worker will answer.
 
 ## Regret scoring
 
@@ -36,5 +36,6 @@ After a compact fires, the session's post-compact re-accumulation is measured in
 - `queue_compact` → `spawn_worker`: the actual typing happens in a detached worker so the hook returns fast (hook execution budgets are monitored).
 - iTerm2 required for auto-typing; without it the hook logs `no-tty`.
 - The screen check reads the last lines of the tab. The footer's `← N agents` pill counts other sessions on the machine, so it is ignored. The session's own subagents still block, through the `↓ to manage` hint and the `◯ name` rows.
+- When a new screen fools the check, add it to `tests/fixtures/idle-compact-screens.json` (name, the screen as a list of lines, and the verdict: `safe`, `prompt-not-empty`, `dialog` or `background-work`). The Python and Rust tests both read that file, so one sample covers both.
 - The worker remembers which process owned the terminal (Claude Code itself). If that process has quit or moved to another tty by the time the wait ends, nothing is typed and the result is `session-gone`.
 - Concurrency is guarded by locks (`idle-compact.lock`) and one-release-at-a-time state.

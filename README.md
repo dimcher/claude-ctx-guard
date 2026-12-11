@@ -502,6 +502,8 @@ All hooks write to `~/.claude/context-guard/log.jsonl`:
 {"ts": 1796487725.4, "hook": "context-guard", "event": "read", "path": "/large/file.txt", "bytes": 120000}
 ```
 
+Both `log.jsonl` and `session-outcomes.jsonl` stay small on their own. When a file passes 1 MB, the next write cuts it down to its newest lines (about half a MB) first. Old lines are gone for good, so a `grep` over the log only sees recent history. The health dashboard and the calibration read what is left, and the calibration weights old sessions low anyway.
+
 ### Signals Store
 
 ctxwarn writes its latest reading to `~/.claude/context-guard/signals/ctxwarn.json`:
@@ -571,6 +573,18 @@ The prompt counts as empty when the `❯` line has nothing after it, or only the
 ```bash
 cd /path/to/claude-ctx-guard
 python3 -m unittest discover -s tests -v
+```
+
+For a quick local check, run the fast set. It skips the slow modules (`test_rust_parity_*`, `test_rust_crash`, `test_rust_binary_install`) and says which ones it skipped:
+
+```bash
+scripts/run-tests.py
+```
+
+To run every module, one process each and four at a time, use `--all`. It fails if any module fails and prints the output of each failing module. Build the Rust hooks first (`cargo build --release`) so the parity tests run against fresh binaries. CI still runs the full suite.
+
+```bash
+scripts/run-tests.py --all
 ```
 
 The suite runs with a temp `HOME`. `tests/test_budgets.py` covers bash-budget, output-budget, the Bash wrapper modes and the trim self-check, learned compact points, the settings merge (two PostToolUse hooks, unparseable settings left alone), and the transcript-reading fixes in ctxwarn and idle-compact. `tests/test_context_base.py` covers the context-base report on fake transcripts. `tests/test_entry_points.py` starts every hook and report as its own process with a JSON payload on stdin, the way Claude Code does, and fails on any error line in the log.

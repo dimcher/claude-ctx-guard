@@ -1,10 +1,14 @@
 """The helper scripts CI runs: which changes rebuild the macOS binaries, the fuzz issue reporter, the benchmark."""
+import contextlib
+import importlib.util
+import io
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -28,6 +32,13 @@ class Repo:
         self.git("add", "-A")
         self.git("commit", "-qm", path)
         return self.git("rev-parse", "HEAD")
+
+
+def load_run_tests():
+    spec = importlib.util.spec_from_file_location("run_tests", SCRIPTS / "run-tests.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def touches(repo, base, head="HEAD"):
@@ -116,6 +127,63 @@ class TestBenchHooks(unittest.TestCase):
                                 capture_output=True, text=True, check=True, timeout=120)
         for hook in ("context-guard", "bash-budget", "output-budget", "ctxwarn", "context-guard-filter"):
             self.assertRegex(result.stdout, rf"\| {hook} \| [\d.]+ \| [\d.]+ \| - \|")
+
+
+class TestRunTests(unittest.TestCase):
+    MODULES = ["test_budgets", "test_rust_parity_fuzz", "test_rust_crash", "test_rust_binary_install", "test_hooks"]
+
+    def setUp(self):
+        self.runner = load_run_tests()
+
+    def test_the_default_run_skips_the_slow_modules_and_names_them(self):
+        selected, skipped = self.runner.select_modules(self.MODULES, False)
+        self.assertEqual(selected, ["test_budgets", "test_hooks"])
+        self.assertEqual(skipped, ["test_rust_parity_fuzz", "test_rust_crash", "test_rust_binary_install"])
+
+    def test_all_runs_every_module_and_skips_none(self):
+        selected, skipped = self.runner.select_modules(self.MODULES, True)
+        self.assertEqual(selected, self.MODULES)
+        self.assertEqual(skipped, [])
+
+    def test_every_test_module_on_disk_is_found(self):
+        found = self.runner.all_modules()
+        self.assertIn("test_ci_scripts", found)
+        self.assertEqual(found, sorted(found))
+
+    def test_a_failing_module_gives_a_failing_exit_code(self):
+        failing = ("test_x", 1, 0.1, "boom")
+        with unittest.mock.patch.object(self.runner, "all_modules", return_value=["test_x"]), \
+                unittest.mock.patch.object(self.runner, "run_module", return_value=failing), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            code = self.runner.main(["--all"])
+        self.assertEqual(code, 1)
+        self.assertIn("boom", out.getvalue())
+
+    def test_no_modules_found_is_a_failure(self):
+        with unittest.mock.patch.object(self.runner, "all_modules", return_value=[]), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(self.runner.main([]), 1)
+
+    def test_a_module_that_hangs_times_out(self):
+        timeout = subprocess.TimeoutExpired("python", 1)
+        with unittest.mock.patch.object(self.runner.subprocess, "run", side_effect=timeout):
+            code, output = self.runner.run_child(["python"])
+        self.assertEqual(code, self.runner.TIMED_OUT)
+        self.assertIn("timed out", output)
+
+    def test_ctrl_c_stops_the_run(self):
+        with unittest.mock.patch.object(self.runner, "all_modules", return_value=["test_x"]), \
+                unittest.mock.patch.object(self.runner, "run_module", side_effect=KeyboardInterrupt), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(self.runner.main(["--all"]), self.runner.INTERRUPTED)
+
+    def test_a_module_whose_tests_were_all_skipped_says_so(self):
+        output = "Ran 3 tests in 0.1s\n\nOK (skipped=3)\n"
+        self.assertEqual(self.runner.skip_note(output), " (all tests skipped)")
+
+    def test_some_skipped_tests_are_counted(self):
+        output = "Ran 5 tests in 0.1s\n\nOK (skipped=2)\n"
+        self.assertEqual(self.runner.skip_note(output), " (2 skipped)")
 
 
 if __name__ == "__main__":
