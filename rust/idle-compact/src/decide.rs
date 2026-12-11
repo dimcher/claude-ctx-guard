@@ -239,6 +239,7 @@ fn queue_compact(path: &str, session_id: &str, kwargs: &Map<String, Value>) -> R
     };
     if !claim_idle(session_id, mtime, path)? {
         log(json!({"result": "already-handled"}));
+        record_worker_outcome(path, Some(kwargs), false, "already-handled");
         return Ok(());
     }
     spawn_worker(session_id, path, mtime, &tty, kwargs, offset, owner)?;

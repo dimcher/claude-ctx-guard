@@ -436,6 +436,32 @@ class TestLostOutcomes(IdleCompactParity):
         rows = [self.row(7200, session=None), self.row(8 * 24 * 3600)]
         self.assertEqual(self.check_rows(rows), [])
 
+    def test_a_regret_record_does_not_answer_a_pending_one(self):
+        regret = self.row(7100, compacted=True, decision="regret")
+        self.assertEqual(len(self.check_rows([self.row(7200), regret])), 1)
+
+    def test_an_already_handled_decision_leaves_nothing_to_close(self):
+        rows = [self.row(9000), self.row(8900, compacted=False, decision="compact-missed"),
+                self.row(8000), self.row(7900, compacted=False, decision="already-handled"),
+                self.row(7000), self.row(6900, compacted=True, decision="sent")]
+        self.assertEqual(self.check_rows(rows), [])
+
+    def test_interleaved_sessions_are_matched_one_to_one(self):
+        rows = [self.row(9000, "s1"), self.row(8900, "s2"), self.row(8800, "s1"),
+                self.row(8700, "s2", compacted=False, decision="compact-missed"),
+                self.row(8600, "s1", compacted=True, decision="sent"), self.row(8500, "s2")]
+        lost = self.check_rows(rows)
+        self.assertEqual([r["session_id"] for r in lost], ["s1", "s2"])
+
+    def test_an_already_handled_claim_closes_its_own_record(self):
+        def extra(home):
+            state_file(home, "idle-compact.json",
+                       {"s1": {"status": "done", "mtime": float(FIXED_MTIME), "ts": time.time()}})
+        python = self.check(idle_payload, with_transcript([usage(20000), usage(70000, read=10)], extra),
+                            env={**self.ENV, "FAKE_TTY": "ttys099"})
+        decisions = [row.get("decision") for row in python.state["session-outcomes.jsonl"]]
+        self.assertEqual(decisions, [None, "already-handled"])
+
     def test_a_longer_wait_setting_keeps_the_record_open(self):
         self.assertEqual(self.check_rows([self.row(7200)], env={"IDLE_COMPACT_WAIT": "3000"}), [])
 

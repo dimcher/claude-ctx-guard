@@ -42,7 +42,9 @@ fn is_pending_outcome(record: &Record) -> bool {
 }
 
 fn is_worker_outcome(record: &Record) -> bool {
-    matches!(record.get("compacted"), Some(value) if !value.is_null()) && would_compact(record)
+    matches!(record.get("compacted"), Some(value) if !value.is_null())
+        && would_compact(record)
+        && record.get("decision") != Some(&json!("regret"))
 }
 
 /// Indexes of pending records no later worker outcome of the same session has answered, oldest first.
@@ -120,6 +122,12 @@ mod tests {
     fn a_worker_outcome_closes_the_oldest_pending_of_its_session() {
         let records = vec![pending("a"), pending("b"), answered("a"), pending("a")];
         assert_eq!(unclosed_pending_indexes(&records), vec![1, 3]);
+    }
+
+    #[test]
+    fn a_regret_record_answers_nothing() {
+        let regret = record(json!({"session_id": "a", "compacted": true, "would_compact": true, "decision": "regret"}));
+        assert_eq!(unclosed_pending_indexes(&[pending("a"), regret]), vec![0]);
     }
 
     #[test]

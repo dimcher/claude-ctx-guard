@@ -1026,6 +1026,26 @@ class TestIdleCompactLostOutcomes(IdleCompactWorkerCase):
             self.mod.close_lost_outcomes()
         self.assertEqual(len(self.read_jsonl("session-outcomes.jsonl")), 1)
 
+    def test_a_regret_record_does_not_answer_a_pending_one(self):
+        regret = {**self.answer(7100, compacted=True), "decision": "regret"}
+        self.write_outcomes([self.pending(7200), regret])
+        self.assertEqual(len(self.close()), 3)
+
+    def test_already_handled_queue_writes_its_own_outcome(self):
+        with patch.object(self.mod, "find_terminal", return_value=("/dev/ttys9", None)), \
+                patch.object(self.mod, "claim_idle", return_value=False):
+            self.mod.queue_compact({"session_id": "s1", "transcript_path": self.path}, self.kwargs)
+        row = self.last_outcome()
+        self.assertEqual((row["compacted"], row["would_compact"], row["decision"]), (False, True, "already-handled"))
+
+    def test_an_already_handled_decision_leaves_nothing_to_close(self):
+        handled = self.answer(7100)
+        handled["decision"] = "already-handled"
+        rows = [self.pending(9000), self.answer(8900), self.pending(8000), handled,
+                self.pending(7000), self.answer(6900)]
+        self.write_outcomes(rows)
+        self.assertEqual(len(self.close()), len(rows))
+
     def test_run_closes_lost_outcomes_on_an_idle_prompt(self):
         self.write_outcomes([self.pending(7200)])
         self.write_lines([{"type": "ai-title"}])

@@ -931,7 +931,8 @@ def is_pending_outcome(record):
 
 
 def is_worker_outcome(record):
-    return record.get("compacted") is not None and record.get("would_compact") is True
+    return (record.get("compacted") is not None and record.get("would_compact") is True
+            and record.get("decision") != "regret")
 
 
 def unclosed_pending_indexes(records):
@@ -1056,6 +1057,7 @@ def queue_compact(payload, outcome_kwargs=None):
         _record_worker_outcome(path, outcome_kwargs, compacted=False, decision="no-tty")
     elif not claim_idle(session_id, mtime, path):
         log({"result": "already-handled"})
+        _record_worker_outcome(path, outcome_kwargs, compacted=False, decision="already-handled")
     else:
         spawn_worker(session_id, path, mtime, tty, outcome_kwargs, offset, owner)
         log({"result": "queued", "tty": tty})
