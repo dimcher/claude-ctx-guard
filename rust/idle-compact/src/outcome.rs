@@ -21,6 +21,7 @@ pub struct Outcome {
     pub regret: Option<f64>,
     pub cwd: Option<Value>,
     pub session_id: Option<Value>,
+    pub post_tokens: Option<Value>,
 }
 
 fn current_dir_text() -> Value {
@@ -53,6 +54,7 @@ fn record_of(outcome: &Outcome) -> Value {
     insert_optional(&mut record, "decision", outcome.decision.clone().map(Value::String));
     insert_optional(&mut record, "regret", outcome.regret.map(|r| json!(r)));
     insert_optional(&mut record, "session_id", outcome.session_id.clone());
+    insert_optional(&mut record, "post_tokens", outcome.post_tokens.clone());
     Value::Object(record)
 }
 
@@ -80,6 +82,7 @@ pub fn from_kwargs(kwargs: &Map<String, Value>, tokens: Value, compacted: Value,
         regret: None,
         cwd: non_null(kwargs, "cwd"),
         session_id: non_null(kwargs, "session_id"),
+        post_tokens: non_null(kwargs, "post_tokens"),
     }
 }
 
