@@ -88,6 +88,8 @@ def read_jsonl(path: Path) -> list[dict]:
 def compute_stats(log_entries: list[dict], outcomes: list[dict]) -> dict:
     """Compute aggregate statistics from log and outcome records."""
     hook_stats: dict[str, dict] = {}
+    # Collect error messages per hook for diagnostic display
+    hook_errors: dict[str, list[dict]] = {}
     for entry in log_entries:
         hook = entry.get("hook", "unknown")
         result = entry.get("result", "unknown")
@@ -97,6 +99,21 @@ def compute_stats(log_entries: list[dict], outcomes: list[dict]) -> dict:
         hook_stats[hook]["results"][result] = hook_stats[hook]["results"].get(result, 0) + 1
         if result in ("error", "worker-error", "worker-error-after-send"):
             hook_stats[hook]["errors"] += 1
+            error_msg = entry.get("error", "Unknown error")
+            if hook not in hook_errors:
+                hook_errors[hook] = []
+            hook_errors[hook].append({
+                "message": error_msg,
+                "ts": entry.get("ts"),
+            })
+
+    # Attach most recent error message to each hook's stats
+    for hook, errors in hook_errors.items():
+        if errors and hook in hook_stats:
+            # Sort by timestamp descending, take most recent
+            sorted_errors = sorted(errors, key=lambda e: e.get("ts") or 0, reverse=True)
+            hook_stats[hook]["last_error"] = sorted_errors[0]["message"]
+            hook_stats[hook]["last_error_ts"] = sorted_errors[0].get("ts")
 
     total_outcomes = len(outcomes)
     compacted_count = sum(1 for o in outcomes if o.get("compacted"))
@@ -125,6 +142,27 @@ def compute_stats(log_entries: list[dict], outcomes: list[dict]) -> dict:
     idle_confirmed = sum(1 for e in idle_entries if e.get("result") == "compact-confirmed")
     idle_skipped = sum(1 for e in idle_entries if str(e.get("result", "")).startswith("skipped"))
 
+    # Skip reason breakdown for idle-compact
+    skip_reasons: dict[str, int] = {}
+    for e in idle_entries:
+        result = e.get("result", "")
+        if str(result).startswith("skipped") or result in (
+            "activity-during-wait", "screen-not-safe", "no-transcript",
+            "needs-compact", "queued",
+        ):
+            skip_reasons[result] = skip_reasons.get(result, 0) + 1
+
+    # Extract threshold and ceiling from outcomes (use most recent non-zero values)
+    threshold = None
+    ceiling = None
+    for o in reversed(outcomes):
+        if threshold is None and isinstance(o.get("threshold"), (int, float)) and o["threshold"] > 0:
+            threshold = o["threshold"]
+        if ceiling is None and isinstance(o.get("ceiling"), (int, float)) and o["ceiling"] > 0:
+            ceiling = o["ceiling"]
+        if threshold is not None and ceiling is not None:
+            break
+
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "log_entries": len(log_entries),
@@ -148,6 +186,11 @@ def compute_stats(log_entries: list[dict], outcomes: list[dict]) -> dict:
             "confirmed": idle_confirmed,
             "skipped": idle_skipped,
             "confirmation_rate": round(idle_confirmed / idle_sent * 100, 1) if idle_sent else 0,
+            "skip_reasons": skip_reasons,
+        },
+        "thresholds": {
+            "threshold": threshold,
+            "ceiling": ceiling,
         },
     }
 
@@ -155,17 +198,29 @@ def compute_stats(log_entries: list[dict], outcomes: list[dict]) -> dict:
 def compute_timeline(log_entries: list[dict], outcomes: list[dict]) -> dict:
     """Compute time-series data for charts."""
     token_timeline: list[dict] = []
+    # Per-session trajectories: session_id -> list of {ts, tokens}
+    session_trajectories: dict[str, list[dict]] = {}
     for o in outcomes:
         ts = o.get("ts")
         tokens = o.get("tokens", 0)
+        session_id = o.get("session_id", "")
         if isinstance(ts, (int, float)) and isinstance(tokens, (int, float)) and tokens > 0:
-            token_timeline.append({
+            point = {
                 "ts": ts,
                 "tokens": tokens,
                 "compacted": bool(o.get("compacted")),
                 "post_tokens": o.get("post_tokens"),
-            })
+            }
+            token_timeline.append(point)
+            if session_id:
+                short_id = session_id[:8] if len(session_id) > 8 else session_id
+                if short_id not in session_trajectories:
+                    session_trajectories[short_id] = []
+                session_trajectories[short_id].append({"ts": ts, "tokens": tokens})
     token_timeline.sort(key=lambda x: x["ts"])
+    # Sort each session's trajectory by timestamp
+    for sid in session_trajectories:
+        session_trajectories[sid].sort(key=lambda x: x["ts"])
 
     compact_events: list[dict] = []
     for o in outcomes:
@@ -179,6 +234,15 @@ def compute_timeline(log_entries: list[dict], outcomes: list[dict]) -> dict:
                 "saved": o["tokens"] - o["post_tokens"],
             })
     compact_events.sort(key=lambda x: x["ts"])
+
+    # Cache ratio timeline from skipped-cache log entries
+    cache_ratio_timeline: list[dict] = []
+    for entry in log_entries:
+        if entry.get("result") == "skipped-cache" and isinstance(entry.get("cache_ratio"), (int, float)):
+            ts = entry.get("ts")
+            if isinstance(ts, (int, float)):
+                cache_ratio_timeline.append({"ts": ts, "ratio": entry["cache_ratio"]})
+    cache_ratio_timeline.sort(key=lambda x: x["ts"])
 
     hourly_activity: dict[str, dict[str, int]] = {}
     minute_activity: dict[str, dict[str, int]] = {}
@@ -198,6 +262,8 @@ def compute_timeline(log_entries: list[dict], outcomes: list[dict]) -> dict:
     return {
         "token_timeline": token_timeline,
         "compact_events": compact_events,
+        "cache_ratio_timeline": cache_ratio_timeline,
+        "session_trajectories": session_trajectories,
         "hourly_activity": hourly_activity,
         "minute_activity": minute_activity,
     }
