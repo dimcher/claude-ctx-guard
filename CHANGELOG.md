@@ -18,6 +18,7 @@ All notable changes to claude-ctx-guard are documented here.
 ### Fixes
 - context-guard no longer wraps Bash calls made by subagents. A rewritten command can be refused in auto mode (no verdict, the agent is told to retry it), and a subagent in a git worktree then reported that the shell hook rewrote its commands and went off track. The Python hook and the Rust port behave the same.
 - Tests now run the wrapped Bash command in bash and check that `cd`, exported variables and the exit status carry over.
+- idle-compact treats the grey hint on a fresh empty prompt, like `Try "how does <filepath> work?"`, as an empty prompt. Before, the screen check read it as typed text and refused with `prompt-not-empty`. Text typed after it still counts. The Python hook and the Rust port behave the same.
 - The install smoke test finds `perl` (or `timeout`) on your own PATH instead of the clean one, so it no longer throws away every binary on systems without `/usr/bin/perl`. With neither, the binary runs without a time limit.
 - Tests now cover the `sha256sum` fallback used when `shasum` is missing.
 - idle-compact: the `← N agents` pill in Claude Code's footer no longer counts as background work. It counts other sessions on the machine, so it blocked every compact with `background-work` whenever another session was open. Real work next to it, such as `2 shells`, still blocks. The session's own subagents still block too, even with no shell: the `↓ to manage` hint and the `◯ name` rows of the agent list count as background work.
