@@ -3,6 +3,7 @@
 pub mod compact_points;
 pub mod config;
 pub mod crash;
+pub mod logfile;
 pub mod pyjson;
 mod fsutil;
 pub use fsutil::{is_truthy, parse_lenient};
@@ -14,7 +15,7 @@ mod test_support;
 use serde_json::{json, Map, Value};
 use std::env;
 use std::fs;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -55,16 +56,7 @@ fn event_line(hook: &str, kind: &str, detail: Value) -> String {
 
 /// Appends one JSON line to `~/.claude/context-guard/log.jsonl`, the same shape the Python hooks write.
 pub fn log_event(hook: &str, kind: &str, detail: Value) {
-    let dir = state_dir();
-    if fs::create_dir_all(&dir).is_err() {
-        return;
-    }
-    let line = event_line(hook, kind, detail);
-    let _ = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(dir.join("log.jsonl"))
-        .and_then(|mut f| f.write_all(format!("{}\n", line).as_bytes()));
+    let _ = logfile::append_line(&state_dir().join("log.jsonl"), &event_line(hook, kind, detail));
 }
 
 /// The last `size` bytes of a file, decoded lossily like Python's `errors="ignore"`; empty on any error.

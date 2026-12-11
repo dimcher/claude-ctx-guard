@@ -24,6 +24,9 @@ import time
 # Fail-open: if the module is missing or broken, fall back to inline defaults
 # so the hook never crashes and blocks tool use.
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
+import ctx_guard_log
+
 try:
     from ctx_guard_config import resolve as _cfg_resolve
     _HAS_SHARED_MODULE = True
@@ -359,7 +362,6 @@ def record_session_outcome(tokens, compacted, threshold=None,
     worker appends the authoritative record afterwards).
     """
     try:
-        os.makedirs(os.path.dirname(SESSION_OUTCOMES_PATH), exist_ok=True)
         record = {
             "ts": time.time(),
             "tokens": tokens,
@@ -380,8 +382,7 @@ def record_session_outcome(tokens, compacted, threshold=None,
             record["regret"] = regret
         if session_id is not None:
             record["session_id"] = session_id
-        with open(SESSION_OUTCOMES_PATH, "a") as f:
-            f.write(json.dumps(record) + "\n")
+        ctx_guard_log.append_line(SESSION_OUTCOMES_PATH, json.dumps(record))
     except Exception:
         pass
 
@@ -711,9 +712,7 @@ def send_or_shadow(tty, screen):
 
 
 def log(event):
-    os.makedirs(STATE_DIR, exist_ok=True)
-    with open(LOG_PATH, "a") as handle:
-        handle.write(json.dumps({"ts": time.time(), "hook": "idle-compact", **event}) + "\n")
+    ctx_guard_log.append_line(LOG_PATH, json.dumps({"ts": time.time(), "hook": "idle-compact", **event}))
 
 
 def is_activity(entry):
