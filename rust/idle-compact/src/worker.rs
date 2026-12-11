@@ -120,7 +120,7 @@ fn attempt_if_still_there(job: &Job) -> R<(String, Value)> {
 }
 
 /// IDLE_COMPACT_CONFIRM_SECONDS, else CONFIRM_SECONDS.
-fn confirm_seconds() -> f64 {
+pub fn confirm_seconds() -> f64 {
     let parsed = std::env::var("IDLE_COMPACT_CONFIRM_SECONDS").ok().and_then(|raw| py_float(&raw));
     parsed.filter(|seconds| seconds.is_finite() && *seconds >= 0.0).unwrap_or(CONFIRM_SECONDS)
 }

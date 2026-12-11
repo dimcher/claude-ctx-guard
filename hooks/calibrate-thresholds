@@ -21,7 +21,7 @@ CALIBRATED_PATH = os.path.expanduser("~/.claude/context-guard/calibrated_thresho
 LOG_PATH = os.path.expanduser("~/.claude/context-guard/log.jsonl")
 NOT_A_DECISION = frozenset({
     "would-send", "compact-missed", "compact-unconfirmed", "paused-after-misses",
-    "worker-error", "worker-error-after-send",
+    "worker-error", "worker-error-after-send", "worker-lost",
 })
 MIN_SESSIONS_PER_PROJECT = 5
 MIN_REGRET_SAMPLES = 3

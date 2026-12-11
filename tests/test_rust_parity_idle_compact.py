@@ -396,6 +396,63 @@ class TestAutoCalibrate(IdleCompactParity):
         self.check(idle_payload, with_transcript([usage(30000)], extra), env={"IDLE_COMPACT_AUTO_CALIBRATE": ""})
 
 
+class TestLostOutcomes(IdleCompactParity):
+    ENV = {"IDLE_COMPACT_WAIT": "300", "IDLE_COMPACT_CONFIRM_SECONDS": "300"}
+
+    def row(self, age, session="s1", compacted=None, **extra):
+        return {"ts": time.time() - age, "tokens": 90000, "compacted": compacted, "cwd": "/work", "threshold": 60000,
+                "ceiling": 120000, "threshold_source": "default", "would_compact": True, "session_id": session, **extra}
+
+    def check_rows(self, rows, env=None):
+        def extra(home):
+            state_file(home, "session-outcomes.jsonl", "".join(json.dumps(row) + "\n" for row in rows))
+        python = self.check(idle_payload, with_transcript([usage(30000)], extra), env={**self.ENV, **(env or {})})
+        text = python.state["session-outcomes.jsonl"]
+        return [row for row in text if row.get("decision") == "worker-lost"]
+
+    def test_a_pending_record_past_every_wait_is_closed(self):
+        lost = self.check_rows([self.row(7200)])
+        self.assertEqual([(r["compacted"], r["session_id"], r["tokens"]) for r in lost], [(False, "s1", 90000)])
+
+    def test_a_pending_record_inside_the_longest_wait_is_left_alone(self):
+        self.assertEqual(self.check_rows([self.row(600)]), [])
+
+    def test_an_answered_pending_record_is_left_alone(self):
+        self.assertEqual(self.check_rows([self.row(7200), self.row(7100, compacted=True, decision="sent")]), [])
+
+    def test_an_answer_closes_only_one_of_two_pending_records(self):
+        rows = [self.row(9000), self.row(8000), self.row(7900, compacted=False, decision="compact-missed")]
+        self.assertEqual(len(self.check_rows(rows)), 1)
+
+    def test_a_skipped_record_does_not_answer_a_pending_one(self):
+        skipped = self.row(7100, compacted=False, would_compact=False)
+        self.assertEqual(len(self.check_rows([self.row(7200), skipped])), 1)
+
+    def test_several_sessions_are_closed_in_file_order(self):
+        lost = self.check_rows([self.row(9000, "a"), self.row(8000, "b"), self.row(7000, "c")])
+        self.assertEqual([r["session_id"] for r in lost], ["a", "b", "c"])
+
+    def test_pending_records_without_a_session_or_too_old_are_left_alone(self):
+        rows = [self.row(7200, session=None), self.row(8 * 24 * 3600)]
+        self.assertEqual(self.check_rows(rows), [])
+
+    def test_a_longer_wait_setting_keeps_the_record_open(self):
+        self.assertEqual(self.check_rows([self.row(7200)], env={"IDLE_COMPACT_WAIT": "3000"}), [])
+
+    def test_the_cache_wait_counts_toward_the_longest_wait(self):
+        self.assertEqual(self.check_rows([self.row(7200)], env={"IDLE_COMPACT_CACHE_WAIT": "on"}), [])
+
+    def test_garbage_lines_in_the_outcomes_file_are_skipped(self):
+        def extra(home):
+            state_file(home, "session-outcomes.jsonl", "garbage\n" + json.dumps(self.row(7200)) + "\n[1]\n")
+        self.check(idle_payload, with_transcript([usage(30000)], extra), env=self.ENV)
+
+    def test_other_notification_types_close_nothing(self):
+        def extra(home):
+            state_file(home, "session-outcomes.jsonl", json.dumps(self.row(7200)) + "\n")
+        self.check(lambda home: idle_payload(home, notification_type="other"), with_transcript([usage(30000)], extra), env=self.ENV)
+
+
 class TestWorker(IdleCompactParity):
     def test_truncated_transcript_ends_the_wait(self):
         python = self.check_worker([usage(1)], offset="999999")

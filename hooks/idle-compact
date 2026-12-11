@@ -205,11 +205,11 @@ AGENT_VIEW_PILL = re.compile(r"←\s*\d+ agents?\b")
 PROMPT_CHAR = "❯"
 
 
-def read_tail_lines(path):
+def read_tail_lines(path, tail_bytes=TAIL_BYTES):
     with open(path, "rb") as handle:
         handle.seek(0, os.SEEK_END)
         size = handle.tell()
-        handle.seek(max(0, size - TAIL_BYTES))
+        handle.seek(max(0, size - tail_bytes))
         data = handle.read()
     return [raw.decode("utf-8", "ignore") for raw in data.split(b"\n") if raw]
 
@@ -902,6 +902,84 @@ def record_missed(session_id, path, tty, outcome_kwargs):
     _record_worker_outcome(path, outcome_kwargs, compacted=False, decision="compact-missed")
 
 
+LOST_MARGIN_SECONDS = 600
+LOST_LOOKBACK_SECONDS = 7 * 24 * 3600
+LOST_DECISION = "worker-lost"
+
+
+def lost_after_seconds():
+    """Age past which no worker can still be alive: its longest idle wait, its confirm window and a margin."""
+    return longest_wait_seconds() + confirm_seconds() + LOST_MARGIN_SECONDS
+
+
+def read_outcome_records():
+    try:
+        lines = read_tail_lines(SESSION_OUTCOMES_PATH)
+    except OSError:
+        return []
+    records = [parse_entry(line) for line in lines]
+    return [record for record in records if record is not None]
+
+
+def outcome_session(record):
+    session_id = record.get("session_id")
+    return session_id if isinstance(session_id, str) and session_id else None
+
+
+def is_pending_outcome(record):
+    return "compacted" in record and record["compacted"] is None and record.get("would_compact") is True
+
+
+def is_worker_outcome(record):
+    return record.get("compacted") is not None and record.get("would_compact") is True
+
+
+def unclosed_pending_indexes(records):
+    """Indexes of pending records no later worker outcome of the same session has answered, oldest first."""
+    pending = {}
+    for index, record in enumerate(records):
+        session_id = outcome_session(record)
+        if session_id is None:
+            continue
+        if is_pending_outcome(record):
+            pending.setdefault(session_id, []).append(index)
+        elif is_worker_outcome(record) and pending.get(session_id):
+            pending[session_id].pop(0)
+    return sorted(index for indexes in pending.values() for index in indexes)
+
+
+def is_lost_age(record, now):
+    ts = record.get("ts")
+    if isinstance(ts, bool) or not isinstance(ts, (int, float)):
+        return False
+    return LOST_LOOKBACK_SECONDS > now - ts > lost_after_seconds()
+
+
+def lost_outcomes():
+    records = read_outcome_records()
+    now = time.time()
+    return [records[index] for index in unclosed_pending_indexes(records) if is_lost_age(records[index], now)]
+
+
+def close_lost_outcome(record):
+    record_session_outcome(record.get("tokens"), compacted=False, would_compact=True, decision=LOST_DECISION,
+                           threshold=record.get("threshold"), ceiling=record.get("ceiling"),
+                           threshold_source=record.get("threshold_source"), cwd=record.get("cwd"),
+                           session_id=record.get("session_id"))
+
+
+def close_lost_outcomes():
+    """Close pending outcomes whose worker died before writing its own; calibrate-thresholds ignores them."""
+    try:
+        if not lost_outcomes():
+            return
+        with locked():
+            for record in lost_outcomes():
+                close_lost_outcome(record)
+    except Exception:
+        pass
+
+
 WORKER_OUTCOME_WRITTEN = {"done": False}
 WORKER_COMPACT_SENT = {"done": False}
 
@@ -1136,6 +1214,7 @@ def paused_after_misses(outcome_kwargs):
 def run(payload):
     if payload.get("notification_type") != "idle_prompt":
         return
+    close_lost_outcomes()
     path = payload.get("transcript_path")
     tokens = context_tokens(path) if path else 0
     measure_regret(path, payload.get("session_id"))

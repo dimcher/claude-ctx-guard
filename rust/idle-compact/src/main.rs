@@ -11,6 +11,7 @@
 //! three misses in a row pause the hook for 24 hours. Fails open: any error is logged and the exit code stays 0.
 mod decide;
 mod log;
+mod lost;
 mod outcome;
 mod payload;
 mod pyfmt;

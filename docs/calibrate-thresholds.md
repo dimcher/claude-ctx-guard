@@ -20,7 +20,7 @@ For each project (cwd) with at least `MIN_SESSIONS_PER_PROJECT` (5) records:
 
 ## Label integrity rules
 
-- `compacted=True/False` are authoritative **worker-appended** labels; `compacted=None` means the decision-time record is still pending a worker result — pending records enter neither pool.
+- `compacted=True/False` are authoritative **worker-appended** labels; `compacted=None` means the decision-time record is still pending a worker result — pending records enter neither pool. A pending record whose worker died is closed later by idle-compact as `worker-lost`; like `worker-error`, that decision is ignored.
 - The median sorts by **regret value**, not by `(weight, regret)` tuple — sorting by the tuple would order by weight first (the bug fixed in this repo's history).
 
 ## How results take effect
