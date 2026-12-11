@@ -1,0 +1,742 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="Real-time context window management statistics for claude-ctx-guard">
+<meta name="color-scheme" content="dark light">
+<title>ctx-guard Dashboard</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+<style>
+ /* ── Design tokens ─────────────────────────────────────────── */
+ :root {
+ --bg: #0d1117;
+ --surface: #161b22;
+ --surface-hover: #1c2129;
+ --border: #30363d;
+ --text-primary: #e6edf3;
+ --text-secondary: #8b949e;
+ --text-tertiary: #6e7681;
+ --accent: #58a6ff;
+ --accent-subtle: rgba(88,166,255,0.1);
+ --green: #3fb950;
+ --green-subtle: rgba(63,185,80,0.15);
+ --red: #f85149;
+ --red-subtle: rgba(248,81,73,0.15);
+ --orange: #d29922;
+ --orange-subtle: rgba(210,153,34,0.15);
+ --purple: #bc8cff;
+ --radius-sm: 6px;
+ --radius-md: 8px;
+ --radius-lg: 12px;
+ --shadow: 0 1px 3px rgba(0,0,0,0.3), 0 1px 2px rgba(0,0,0,0.2);
+ --font-mono: 'SF Mono', 'Cascadia Code', 'Fira Code', Consolas, monospace;
+ --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+ --transition: 150ms ease;
+ }
+
+ [data-theme="light"] {
+ --bg: #ffffff;
+ --surface: #f6f8fa;
+ --surface-hover: #eaeef2;
+ --border: #d0d7de;
+ --text-primary: #1f2328;
+ --text-secondary: #656d76;
+ --text-tertiary: #8b949e;
+ --accent: #0969da;
+ --accent-subtle: rgba(9,105,218,0.08);
+ --green: #1a7f37;
+ --green-subtle: rgba(26,127,55,0.1);
+ --red: #cf222e;
+ --red-subtle: rgba(207,34,46,0.1);
+ --orange: #9a6700;
+ --orange-subtle: rgba(154,103,0,0.1);
+ --purple: #8250df;
+ --shadow: 0 1px 3px rgba(0,0,0,0.08), 0 1px 2px rgba(0,0,0,0.06);
+ }
+
+ @media (prefers-color-scheme: light) {
+ :root:not([data-theme="dark"]) {
+ --bg: #ffffff;
+ --surface: #f6f8fa;
+ --surface-hover: #eaeef2;
+ --border: #d0d7de;
+ --text-primary: #1f2328;
+ --text-secondary: #656d76;
+ --text-tertiary: #8b949e;
+ --accent: #0969da;
+ --accent-subtle: rgba(9,105,218,0.08);
+ --green: #1a7f37;
+ --green-subtle: rgba(26,127,55,0.1);
+ --red: #cf222e;
+ --red-subtle: rgba(207,34,46,0.1);
+ --orange: #9a6700;
+ --orange-subtle: rgba(154,103,0,0.1);
+ --purple: #8250df;
+ --shadow: 0 1px 3px rgba(0,0,0,0.08), 0 1px 2px rgba(0,0,0,0.06);
+ }
+ }
+
+ /* ── Reset & base ──────────────────────────────────────────── */
+ *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+
+ body {
+ background: var(--bg);
+ color: var(--text-primary);
+ font-family: var(--font-sans);
+ line-height: 1.5;
+ padding: 24px;
+ min-height: 100vh;
+ transition: background var(--transition), color var(--transition);
+ }
+
+ /* ── Layout ────────────────────────────────────────────────── */
+ .container { max-width: 1280px; margin: 0 auto; }
+
+ .header {
+ display: flex;
+ justify-content: space-between;
+ align-items: center;
+ margin-bottom: 28px;
+ flex-wrap: wrap;
+ gap: 12px;
+ }
+
+ .header h1 {
+ font-size: 24px;
+ font-weight: 600;
+ letter-spacing: -0.02em;
+ }
+
+ .header-controls {
+ display: flex;
+ align-items: center;
+ gap: 12px;
+ }
+
+ .subtitle {
+ color: var(--text-secondary);
+ font-size: 14px;
+ margin-top: 2px;
+ }
+
+ /* ── Buttons ───────────────────────────────────────────────── */
+ .btn {
+ display: inline-flex;
+ align-items: center;
+ gap: 6px;
+ padding: 6px 14px;
+ border-radius: var(--radius-sm);
+ border: 1px solid var(--border);
+ background: var(--surface);
+ color: var(--text-primary);
+ font-size: 13px;
+ font-family: inherit;
+ cursor: pointer;
+ transition: all var(--transition);
+ white-space: nowrap;
+ }
+
+ .btn:hover { background: var(--surface-hover); border-color: var(--text-tertiary); }
+ .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+ .btn:active { transform: scale(0.97); }
+
+ .btn-icon { padding: 6px 8px; }
+
+ .theme-toggle { font-size: 16px; line-height: 1; }
+
+ /* ── Status indicator ──────────────────────────────────────── */
+ .status {
+ display: inline-flex;
+ align-items: center;
+ gap: 6px;
+ font-size: 12px;
+ color: var(--text-secondary);
+ font-family: var(--font-mono);
+ }
+
+ .status-dot {
+ width: 6px; height: 6px;
+ border-radius: 50%;
+ background: var(--text-tertiary);
+ transition: background var(--transition);
+ }
+
+ .status-dot.live { background: var(--green); animation: pulse 2s infinite; }
+ .status-dot.error { background: var(--red); }
+
+ @keyframes pulse {
+ 0%, 100% { opacity: 1; }
+ 50% { opacity: 0.4; }
+ }
+
+ /* ── Stats grid ────────────────────────────────────────────── */
+ .stats-grid {
+ display: grid;
+ grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+ gap: 12px;
+ margin-bottom: 24px;
+ }
+
+ .stat-card {
+ background: var(--surface);
+ border: 1px solid var(--border);
+ border-radius: var(--radius-md);
+ padding: 16px 20px;
+ transition: all var(--transition);
+ }
+
+ .stat-card:hover { border-color: var(--text-tertiary); }
+
+ .stat-label {
+ font-size: 11px;
+ font-weight: 600;
+ text-transform: uppercase;
+ letter-spacing: 0.05em;
+ color: var(--text-secondary);
+ margin-bottom: 6px;
+ }
+
+ .stat-value {
+ font-size: 28px;
+ font-weight: 700;
+ font-family: var(--font-mono);
+ letter-spacing: -0.03em;
+ line-height: 1.1;
+ }
+
+ .stat-detail {
+ font-size: 12px;
+ color: var(--text-secondary);
+ margin-top: 4px;
+ font-family: var(--font-mono);
+ }
+
+ /* ── Chart containers ──────────────────────────────────────── */
+ .chart-card {
+ background: var(--surface);
+ border: 1px solid var(--border);
+ border-radius: var(--radius-md);
+ padding: 20px;
+ margin-bottom: 16px;
+ box-shadow: var(--shadow);
+ }
+
+ .chart-card h2 {
+ font-size: 14px;
+ font-weight: 600;
+ margin-bottom: 16px;
+ color: var(--text-primary);
+ }
+
+ .chart-row {
+ display: grid;
+ grid-template-columns: 1fr 1fr;
+ gap: 16px;
+ margin-bottom: 16px;
+ }
+
+ @media (max-width: 900px) { .chart-row { grid-template-columns: 1fr; } }
+
+ canvas { width: 100% !important; max-height: 280px; }
+
+ /* ── Hook health table ──────────────────────────────────────── */
+ .table-wrapper { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+
+ .hook-table {
+ width: 100%;
+ border-collapse: collapse;
+ font-size: 13px;
+ }
+
+ .hook-table th {
+ text-align: left;
+ font-size: 11px;
+ font-weight: 600;
+ text-transform: uppercase;
+ letter-spacing: 0.05em;
+ color: var(--text-secondary);
+ padding: 10px 12px;
+ border-bottom: 1px solid var(--border);
+ white-space: nowrap;
+ }
+
+ .hook-table td {
+ padding: 10px 12px;
+ border-bottom: 1px solid var(--border);
+ font-family: var(--font-mono);
+ font-size: 12px;
+ white-space: nowrap;
+ }
+
+ .hook-table tr:last-child td { border-bottom: none; }
+ .hook-table tbody tr:hover { background: var(--surface-hover); }
+
+ .hook-name {
+ font-family: var(--font-sans);
+ font-weight: 500;
+ color: var(--text-primary);
+ }
+
+ /* ── Badges ────────────────────────────────────────────────── */
+ .badge {
+ display: inline-flex;
+ align-items: center;
+ gap: 4px;
+ padding: 2px 8px;
+ border-radius: 12px;
+ font-size: 11px;
+ font-weight: 600;
+ font-family: var(--font-sans);
+ white-space: nowrap;
+ }
+
+ .badge-green { background: var(--green-subtle); color: var(--green); }
+ .badge-red { background: var(--red-subtle); color: var(--red); }
+ .badge-orange { background: var(--orange-subtle); color: var(--orange); }
+
+ /* ── Loading skeleton ──────────────────────────────────────── */
+ .skeleton {
+ background: linear-gradient(90deg, var(--surface) 25%, var(--surface-hover) 50%, var(--surface) 75%);
+ background-size: 200% 100%;
+ animation: shimmer 1.5s infinite;
+ border-radius: var(--radius-sm);
+ }
+
+ @keyframes shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
+
+ .skeleton-value { height: 32px; width: 80px; margin-bottom: 4px; }
+ .skeleton-detail { height: 14px; width: 120px; }
+ .skeleton-chart { height: 280px; width: 100%; }
+
+ /* ── Error state ───────────────────────────────────────────── */
+ .error-banner {
+ background: var(--red-subtle);
+ border: 1px solid var(--red);
+ border-radius: var(--radius-md);
+ padding: 12px 16px;
+ margin-bottom: 16px;
+ display: none;
+ align-items: center;
+ gap: 8px;
+ font-size: 13px;
+ color: var(--red);
+ }
+
+ .error-banner.visible { display: flex; }
+
+ /* ── Empty state ───────────────────────────────────────────── */
+ .empty-state {
+ text-align: center;
+ padding: 48px 24px;
+ color: var(--text-secondary);
+ }
+
+ .empty-state p { font-size: 14px; margin-top: 8px; }
+
+ /* ── Footer ────────────────────────────────────────────────── */
+ .footer {
+ margin-top: 32px;
+ padding-top: 16px;
+ border-top: 1px solid var(--border);
+ font-size: 12px;
+ color: var(--text-tertiary);
+ display: flex;
+ justify-content: space-between;
+ align-items: center;
+ flex-wrap: wrap;
+ gap: 8px;
+ }
+
+ .footer a { color: var(--accent); text-decoration: none; }
+ .footer a:hover { text-decoration: underline; }
+
+ /* ── Accessibility ─────────────────────────────────────────── */
+ @media (prefers-reduced-motion: reduce) {
+ *, *::before, *::after {
+ animation-duration: 0.01ms !important;
+ transition-duration: 0.01ms !important;
+ }
+ }
+
+ .sr-only {
+ position: absolute; width: 1px; height: 1px;
+ padding: 0; margin: -1px; overflow: hidden;
+ clip: rect(0,0,0,0); white-space: nowrap; border: 0;
+ }
+
+ /* ── Print ─────────────────────────────────────────────────── */
+ @media print {
+ body { background: #fff; color: #000; padding: 0; }
+ .btn, .theme-toggle, .header-controls { display: none; }
+ .chart-card, .stat-card { break-inside: avoid; border: 1px solid #ccc; box-shadow: none; }
+ }
+</style>
+</head>
+<body>
+<div class="container">
+ <!-- Header -->
+ <header class="header" role="banner">
+ <div>
+ <h1>📊 ctx-guard Dashboard</h1>
+ <p class="subtitle">Context window management statistics</p>
+ </div>
+ <div class="header-controls">
+ <span class="status" id="status" role="status" aria-live="polite">
+ <span class="status-dot" id="status-dot"></span>
+ <span id="status-text">Connecting…</span>
+ </span>
+ <button class="btn btn-icon theme-toggle" onclick="toggleTheme()" aria-label="Toggle dark/light theme" title="Toggle theme">
+ <span id="theme-icon">☀️</span>
+ </button>
+ <button class="btn" onclick="loadData()" aria-label="Refresh dashboard data">
+ ↻ Refresh
+ </button>
+ </div>
+ </header>
+
+ <!-- Error banner -->
+ <div class="error-banner" id="error-banner" role="alert">
+ <span>⚠️</span>
+ <span id="error-message">Failed to load data</span>
+ <button class="btn" onclick="loadData()" style="margin-left:auto;padding:4px 10px;font-size:12px;">Retry</button>
+ </div>
+
+ <!-- Stats cards -->
+ <section class="stats-grid" id="stats-grid" aria-label="Key metrics">
+ <div class="stat-card"><div class="stat-label">Log Entries</div><div class="stat-value skeleton skeleton-value" id="stat-log-entries"></div></div>
+ <div class="stat-card"><div class="stat-label">Session Outcomes</div><div class="stat-value skeleton skeleton-value" id="stat-outcomes"></div></div>
+ <div class="stat-card"><div class="stat-label">Avg Context Tokens</div><div class="stat-value skeleton skeleton-value" id="stat-avg-tokens"></div><div class="stat-detail skeleton skeleton-detail" id="stat-max-tokens"></div></div>
+ <div class="stat-card"><div class="stat-label">Compactions</div><div class="stat-value skeleton skeleton-value" id="stat-compactions"></div><div class="stat-detail skeleton skeleton-detail" id="stat-savings"></div></div>
+ <div class="stat-card"><div class="stat-label">Idle-Compact Rate</div><div class="stat-value skeleton skeleton-value" id="stat-idle-rate"></div><div class="stat-detail skeleton skeleton-detail" id="stat-idle-detail"></div></div>
+ <div class="stat-card"><div class="stat-label">Total Savings</div><div class="stat-value skeleton skeleton-value" id="stat-total-savings"></div><div class="stat-detail skeleton skeleton-detail" id="stat-avg-savings"></div></div>
+ </section>
+
+ <!-- Token timeline -->
+ <section class="chart-card" aria-label="Context token timeline">
+ <h2>Context Token Timeline</h2>
+ <canvas id="tokenChart" role="img" aria-label="Line chart showing context token usage over time"></canvas>
+ <div class="empty-state" id="token-empty" style="display:none;">
+ <strong>No token data yet</strong>
+ <p>Token timeline will appear once sessions accumulate context data.</p>
+ </div>
+ </section>
+
+ <!-- Two-column charts -->
+ <div class="chart-row">
+ <section class="chart-card" aria-label="Compaction savings">
+ <h2>Compaction Savings</h2>
+ <canvas id="savingsChart" role="img" aria-label="Bar chart showing tokens saved per compaction"></canvas>
+ <div class="empty-state" id="savings-empty" style="display:none;">
+ <strong>No compactions recorded</strong>
+ <p>Savings chart will appear after idle-compact confirms its first compaction.</p>
+ </div>
+ </section>
+ <section class="chart-card" aria-label="Idle-compact outcomes">
+ <h2>Idle-Compact Outcomes</h2>
+ <canvas id="idleChart" role="img" aria-label="Doughnut chart showing idle-compact outcome distribution"></canvas>
+ </section>
+ </div>
+
+ <!-- Hourly activity -->
+ <section class="chart-card" aria-label="Hook activity over time">
+ <h2>Hook Activity (Hourly)</h2>
+ <canvas id="activityChart" role="img" aria-label="Stacked bar chart showing hook invocations per hour"></canvas>
+ </section>
+
+ <!-- Hook health table -->
+ <section class="chart-card" aria-label="Hook health summary">
+ <h2>Hook Health Summary</h2>
+ <div class="table-wrapper">
+ <table class="hook-table">
+ <thead>
+ <tr>
+ <th scope="col">Hook</th>
+ <th scope="col">Invocations</th>
+ <th scope="col">Errors</th>
+ <th scope="col">Error Rate</th>
+ <th scope="col">Status</th>
+ </tr>
+ </thead>
+ <tbody id="hook-table-body">
+ <tr><td colspan="5" style="text-align:center;color:var(--text-secondary);padding:24px;">Loading…</td></tr>
+ </tbody>
+ </table>
+ </div>
+ </section>
+
+ <!-- Footer -->
+ <footer class="footer">
+ <span>Reading from <code>~/.claude/context-guard/</code></span>
+ <span><a href="https://github.com/dimcher/claude-ctx-guard" target="_blank" rel="noopener noreferrer">claude-ctx-guard</a> · Auto-refreshes every 30s</span>
+ </footer>
+</div>
+
+<script>
+/* ── State ──────────────────────────────────────────────────── */
+let tokenChart, savingsChart, idleChart, activityChart;
+let refreshTimer = null;
+const REFRESH_INTERVAL = 30000;
+
+/* ── Theme ──────────────────────────────────────────────────── */
+function getPreferredTheme() {
+ const stored = localStorage.getItem('ctx-guard-theme');
+ if (stored) return stored;
+ return window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+}
+
+function applyTheme(theme) {
+ document.documentElement.setAttribute('data-theme', theme);
+ document.getElementById('theme-icon').textContent = theme === 'dark' ? '☀️' : '🌙';
+ localStorage.setItem('ctx-guard-theme', theme);
+ // Update chart colors when theme changes
+ if (tokenChart) updateCharts(window.__lastTimeline, window.__lastStats);
+}
+
+function toggleTheme() {
+ const current = document.documentElement.getAttribute('data-theme') || 'dark';
+ applyTheme(current === 'dark' ? 'light' : 'dark');
+}
+
+// Initialize theme
+applyTheme(getPreferredTheme());
+
+/* ── Formatting helpers ─────────────────────────────────────── */
+function formatNumber(n) {
+ if (n == null || isNaN(n)) return '—';
+ if (n >= 1000000) return (n / 1000000).toFixed(1) + 'M';
+ if (n >= 1000) return (n / 1000).toFixed(1) + 'k';
+ return Math.round(n).toLocaleString();
+}
+
+function formatTime(ts) {
+ if (!ts) return '';
+ const d = new Date(ts * 1000);
+ return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) + ' ' +
+ d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+}
+
+function getChartColors() {
+ const style = getComputedStyle(document.documentElement);
+ return {
+ text: style.getPropertyValue('--text-secondary').trim(),
+ grid: style.getPropertyValue('--border').trim(),
+ accent: style.getPropertyValue('--accent').trim(),
+ green: style.getPropertyValue('--green').trim(),
+ red: style.getPropertyValue('--red').trim(),
+ orange: style.getPropertyValue('--orange').trim(),
+ purple: style.getPropertyValue('--purple').trim(),
+ };
+}
+
+/* ── Data fetching ──────────────────────────────────────────── */
+async function loadData() {
+ const statusDot = document.getElementById('status-dot');
+ const statusText = document.getElementById('status-text');
+ const errorBanner = document.getElementById('error-banner');
+
+ statusDot.className = 'status-dot';
+ statusText.textContent = 'Loading…';
+ errorBanner.classList.remove('visible');
+
+ try {
+ const [statsRes, timelineRes] = await Promise.all([
+ fetch('/api/stats', { signal: AbortSignal.timeout(10000) }),
+ fetch('/api/timeline', { signal: AbortSignal.timeout(10000) }),
+ ]);
+
+ if (!statsRes.ok || !timelineRes.ok) throw new Error(`HTTP ${statsRes.status}/${timelineRes.status}`);
+
+ const stats = await statsRes.json();
+ const timeline = await timelineRes.json();
+
+ window.__lastStats = stats;
+ window.__lastTimeline = timeline;
+
+ updateStats(stats);
+ updateCharts(timeline, stats);
+ updateHookTable(stats.hooks);
+
+ statusDot.className = 'status-dot live';
+ statusText.textContent = 'Live · ' + new Date().toLocaleTimeString();
+ errorBanner.classList.remove('visible');
+ } catch (e) {
+ statusDot.className = 'status-dot error';
+ statusText.textContent = 'Error';
+ document.getElementById('error-message').textContent = 'Failed to load data: ' + e.message;
+ errorBanner.classList.add('visible');
+ }
+}
+
+/* ── Stats cards ────────────────────────────────────────────── */
+function updateStats(s) {
+ const set = (id, val) => { const el = document.getElementById(id); el.textContent = val; el.classList.remove('skeleton','skeleton-value','skeleton-detail'); };
+ set('stat-log-entries', formatNumber(s.log_entries));
+ set('stat-outcomes', formatNumber(s.session_outcomes));
+ set('stat-avg-tokens', formatNumber(s.tokens.avg));
+ set('stat-max-tokens', 'Max: ' + formatNumber(s.tokens.max));
+ set('stat-compactions', s.compaction.total_compacted);
+ set('stat-savings', 'Avg: ' + formatNumber(s.compaction.avg_savings));
+
+ const rate = s.idle_compact.confirmation_rate;
+ set('stat-idle-rate', rate + '%');
+ set('stat-idle-detail', s.idle_compact.confirmed + '/' + s.idle_compact.sent + ' confirmed');
+ set('stat-total-savings', formatNumber(s.compaction.total_savings));
+ set('stat-avg-savings', 'Max: ' + formatNumber(s.compaction.max_savings));
+}
+
+/* ── Charts ─────────────────────────────────────────────────── */
+function updateCharts(timeline, stats) {
+ const c = getChartColors();
+ const commonScales = {
+ x: { ticks: { color: c.text, maxTicksLimit: 10, font: { size: 11 } }, grid: { color: c.grid, drawBorder: false } },
+ y: { ticks: { color: c.text, callback: v => formatNumber(v), font: { size: 11 } }, grid: { color: c.grid, drawBorder: false } },
+ };
+ const legendOpts = { labels: { color: c.text, font: { size: 11 }, usePointStyle: true, pointStyleWidth: 8, padding: 16 } };
+
+ // Token timeline
+ const hasTokens = timeline.token_timeline.length > 0;
+ document.getElementById('tokenChart').style.display = hasTokens ? '' : 'none';
+ document.getElementById('token-empty').style.display = hasTokens ? 'none' : '';
+ if (hasTokens) {
+ if (tokenChart) tokenChart.destroy();
+ const labels = timeline.token_timeline.map(p => formatTime(p.ts));
+ const data = timeline.token_timeline.map(p => p.tokens);
+ const compactPoints = timeline.token_timeline.filter(p => p.compacted).map(p => ({ x: formatTime(p.ts), y: p.tokens }));
+ tokenChart = new Chart(document.getElementById('tokenChart'), {
+ type: 'line',
+ data: {
+ labels,
+ datasets: [{
+ label: 'Context Tokens',
+ data,
+ borderColor: c.accent,
+ backgroundColor: c.accent + '18',
+ fill: true, tension: 0.3, pointRadius: 2, pointHoverRadius: 5, borderWidth: 2,
+ }, {
+ label: 'Compaction',
+ data: compactPoints,
+ type: 'scatter',
+ pointBackgroundColor: c.red,
+ pointRadius: 6, pointStyle: 'triangle', pointHoverRadius: 8,
+ }],
+ },
+ options: {
+ responsive: true, maintainAspectRatio: false,
+ interaction: { mode: 'index', intersect: false },
+ plugins: { legend: legendOpts, tooltip: { backgroundColor: 'rgba(0,0,0,0.8)', titleFont: { size: 12 }, bodyFont: { size: 11 }, padding: 10, cornerRadius: 6 } },
+ scales: commonScales,
+ },
+ });
+ }
+
+ // Savings chart
+ const hasSavings = timeline.compact_events.length > 0;
+ document.getElementById('savingsChart').style.display = hasSavings ? '' : 'none';
+ document.getElementById('savings-empty').style.display = hasSavings ? 'none' : '';
+ if (hasSavings) {
+ if (savingsChart) savingsChart.destroy();
+ savingsChart = new Chart(document.getElementById('savingsChart'), {
+ type: 'bar',
+ data: {
+ labels: timeline.compact_events.map(e => formatTime(e.ts)),
+ datasets: [{
+ label: 'Tokens Saved',
+ data: timeline.compact_events.map(e => e.saved),
+ backgroundColor: c.green + '99',
+ borderColor: c.green,
+ borderWidth: 1, borderRadius: 4,
+ }],
+ },
+ options: {
+ responsive: true, maintainAspectRatio: false,
+ plugins: { legend: legendOpts },
+ scales: commonScales,
+ },
+ });
+ }
+
+ // Idle-compact doughnut
+ if (idleChart) idleChart.destroy();
+ const sentUnconfirmed = Math.max(0, stats.idle_compact.sent - stats.idle_compact.confirmed);
+ idleChart = new Chart(document.getElementById('idleChart'), {
+ type: 'doughnut',
+ data: {
+ labels: ['Confirmed', 'Skipped', 'Sent (unconfirmed)'],
+ datasets: [{
+ data: [stats.idle_compact.confirmed, stats.idle_compact.skipped, sentUnconfirmed],
+ backgroundColor: [c.green, c.orange, c.red],
+ borderWidth: 0, hoverOffset: 6,
+ }],
+ },
+ options: {
+ responsive: true, maintainAspectRatio: false,
+ cutout: '65%',
+ plugins: { legend: { ...legendOpts, position: 'bottom' } },
+ },
+ });
+
+ // Hourly activity stacked bar
+ if (activityChart) activityChart.destroy();
+ const hours = Object.keys(timeline.hourly_activity).sort();
+ const hookNames = [...new Set(hours.flatMap(h => Object.keys(timeline.hourly_activity[h])))];
+ const palette = [c.accent, c.green, c.orange, c.red, c.purple, '#79c0ff', '#56d364', '#e3b341'];
+ activityChart = new Chart(document.getElementById('activityChart'), {
+ type: 'bar',
+ data: {
+ labels: hours,
+ datasets: hookNames.map((hook, i) => ({
+ label: hook,
+ data: hours.map(h => timeline.hourly_activity[h][hook] || 0),
+ backgroundColor: palette[i % palette.length] + '88',
+ borderColor: palette[i % palette.length],
+ borderWidth: 1, borderRadius: 2,
+ })),
+ },
+ options: {
+ responsive: true, maintainAspectRatio: false,
+ interaction: { mode: 'index', intersect: false },
+ plugins: { legend: { ...legendOpts, maxHeight: 60 } },
+ scales: {
+ x: { ...commonScales.x, stacked: true },
+ y: { ...commonScales.y, stacked: true },
+ },
+ },
+ });
+}
+
+/* ── Hook table ─────────────────────────────────────────────── */
+function updateHookTable(hooks) {
+ const tbody = document.getElementById('hook-table-body');
+ const sorted = Object.entries(hooks).sort((a, b) => b[1].total - a[1].total);
+ if (sorted.length === 0) {
+ tbody.innerHTML = '<tr><td colspan="5" class="empty-state">No hook data available</td></tr>';
+ return;
+ }
+ tbody.innerHTML = sorted.map(([name, info]) => {
+ const errorRate = info.total > 0 ? (info.errors / info.total * 100) : 0;
+ let badgeClass = 'badge-green', statusText = 'Healthy';
+ if (errorRate > 10) { badgeClass = 'badge-red'; statusText = 'Degraded'; }
+ else if (errorRate > 2) { badgeClass = 'badge-orange'; statusText = 'Warning'; }
+ return `<tr>
+ <td class="hook-name">${name}</td>
+ <td>${formatNumber(info.total)}</td>
+ <td>${info.errors}</td>
+ <td>${errorRate.toFixed(1)}%</td>
+ <td><span class="badge ${badgeClass}">${statusText}</span></td>
+ </tr>`;
+ }).join('');
+}
+
+/* ── Init ───────────────────────────────────────────────────── */
+loadData();
+refreshTimer = setInterval(loadData, REFRESH_INTERVAL);
+
+// Pause auto-refresh when tab is hidden
+document.addEventListener('visibilitychange', () => {
+ if (document.hidden) { clearInterval(refreshTimer); }
+ else { loadData(); refreshTimer = setInterval(loadData, REFRESH_INTERVAL); }
+});
+</script>
+</body>
+</html>
