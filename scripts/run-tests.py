@@ -51,10 +51,18 @@ def run_child(command):
 def run_all_modules(modules, jobs):
     """Prints each module as it finishes, so a long --all run shows progress."""
     pool = ThreadPoolExecutor(max_workers=jobs)
+    futures = [pool.submit(run_module, m) for m in modules]
     try:
-        return [print_row(future.result()) for future in as_completed(pool.submit(run_module, m) for m in modules)]
+        return [print_row(future.result()) for future in as_completed(futures)]
     finally:
-        pool.shutdown(wait=True, cancel_futures=True)
+        cancel_waiting(futures)
+        pool.shutdown(wait=True)
+
+
+def cancel_waiting(futures):
+    """Cancels modules that have not started; shutdown's cancel_futures needs Python 3.9."""
+    for future in futures:
+        future.cancel()
 
 
 def print_row(result):
