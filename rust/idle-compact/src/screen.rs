@@ -221,74 +221,24 @@ mod tests {
         screen_check(screen).0
     }
 
-    #[test]
-    fn empty_prompt_is_safe() {
-        assert_eq!(reason("hello\n❯\n"), None);
+    const SAMPLES: &str = include_str!("../../../tests/fixtures/idle-compact-screens.json");
+
+    fn sample_screen(sample: &Value) -> String {
+        let lines = sample["screen"].as_array().expect("screen is a list of lines");
+        lines.iter().map(|line| line.as_str().expect("line is text")).collect::<Vec<_>>().join("\n")
     }
 
     #[test]
-    fn typed_text_in_prompt_is_unsafe() {
-        assert_eq!(reason("❯ half typed"), Some("prompt-not-empty"));
+    fn every_shared_screen_sample_gets_its_verdict() {
+        let samples: Value = serde_json::from_str(SAMPLES).expect("samples parse");
+        let wrong: Vec<String> = samples.as_array().expect("samples are a list").iter().filter_map(wrong_verdict).collect();
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
-    #[test]
-    fn no_prompt_at_all_is_unsafe() {
-        assert_eq!(reason("nothing here"), Some("prompt-not-empty"));
-    }
-
-    #[test]
-    fn dialog_marker_is_unsafe() {
-        assert_eq!(reason("Do you want to proceed?\n❯"), Some("dialog"));
-    }
-
-    #[test]
-    fn background_work_is_unsafe() {
-        assert_eq!(reason("2 shells\n❯"), Some("background-work"));
-        assert_eq!(reason("esc to interrupt\n❯"), Some("background-work"));
-    }
-
-    #[test]
-    fn agent_view_pill_is_not_background_work() {
-        assert_eq!(reason("❯\n  ⏵⏵ auto mode on · ← 5 agents"), None);
-        assert_eq!(reason("❯\n← 1 agent"), None);
-    }
-
-    #[test]
-    fn own_subagent_without_a_shell_is_background_work() {
-        assert_eq!(reason("❯\n  ⏵⏵ auto mode on (shift+tab to cycle) · ← 5 agents · ↓ to manage\n  ⏺ main\n  ◯ general-purpose  Read dict words file in chunks"), Some("background-work"));
-        assert_eq!(reason("❯\n  ◯ general-purpose  Reading files"), Some("background-work"));
-        assert_eq!(reason("❯\n  ⏵⏵ auto mode on · ← 5 agents · ↓ to manage"), Some("background-work"));
-    }
-
-    #[test]
-    fn real_work_next_to_the_pill_still_counts() {
-        assert_eq!(reason("❯\n2 shells · ← 5 agents"), Some("background-work"));
-        assert_eq!(reason("❯\n← 5 agents · 3 agents"), Some("background-work"));
-    }
-
-    #[test]
-    fn only_the_last_fourteen_lines_count() {
-        let screen = format!("Do you want\n{}❯", "x\n".repeat(14));
-        assert_eq!(reason(&screen), None);
-    }
-
-    #[test]
-    fn fresh_prompt_hint_is_an_empty_prompt() {
-        let screen = "────\n❯ Try \"how does <filepath> work?\" \n────\n  ⏵⏵ auto mode on (shift+tab to cycle) · ← 5 agents";
-        assert_eq!(screen_check(screen).0, None);
-    }
-
-    #[test]
-    fn text_typed_after_a_hint_like_line_is_still_typed() {
-        assert_eq!(screen_check("❯ Try \"this\" and that").0, Some("prompt-not-empty"));
-    }
-
-    #[test]
-    fn hint_edge_cases() {
-        assert_eq!(screen_check("❯ Try \"x\"").0, None);
-        assert_eq!(screen_check("❯ Try \"\"").0, None);
-        assert_eq!(screen_check("❯ Try \"a \"b\" c\"").0, Some("prompt-not-empty"));
-        assert_eq!(screen_check("❯  Try \"x\"").0, Some("prompt-not-empty"));
+    fn wrong_verdict(sample: &Value) -> Option<String> {
+        let verdict = reason(&sample_screen(sample)).unwrap_or("safe");
+        let expected = sample["expected"].as_str().expect("expected is text");
+        (verdict != expected).then(|| format!("{}: got {verdict}, expected {expected}", sample["name"]))
     }
 
     #[test]

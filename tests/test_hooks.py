@@ -25,6 +25,7 @@ from isolated_home import IsolatedHome  # noqa: E402
 
 HOOKS_DIR = Path(__file__).parent.parent / "hooks"
 ISOLATED_HOME = IsolatedHome()
+SCREEN_SAMPLES = json.loads((Path(__file__).parent / "fixtures" / "idle-compact-screens.json").read_text(encoding="utf-8"))
 
 
 def setUpModule():
@@ -695,46 +696,11 @@ class TestIdleCompactScreenReasons(unittest.TestCase):
         with patch.dict(os.environ, {"IDLE_COMPACT": "off"}):
             cls.mod = load_hook("idle-compact")
 
-    def test_empty_prompt_is_safe(self):
-        self.assertIsNone(self.mod.screen_unsafe_reason(["output", "❯"]))
-
-    def test_typed_prompt_is_reported(self):
-        self.assertEqual(self.mod.screen_unsafe_reason(["❯ half typed"]), "prompt-not-empty")
-
-    def test_fresh_prompt_hint_is_an_empty_prompt(self):
-        screen = ["────", '❯ Try "how does <filepath> work?" ', "────", "  ⏵⏵ auto mode on (shift+tab to cycle) · ← 5 agents"]
-        self.assertIsNone(self.mod.screen_unsafe_reason(screen))
-
-    def test_text_typed_after_a_hint_like_line_is_still_typed(self):
-        self.assertEqual(self.mod.screen_unsafe_reason(['❯ Try "this" and that']), "prompt-not-empty")
-
-    def test_hint_edge_cases(self):
-        cases = {'❯ Try "x"': None, '❯ Try ""': None, '❯ Try "a "b" c"': "prompt-not-empty", '❯  Try "x"': "prompt-not-empty"}
-        for line, expected in cases.items():
-            with self.subTest(line=line):
-                self.assertEqual(self.mod.screen_unsafe_reason([line]), expected)
-
-    def test_missing_prompt_is_reported(self):
-        self.assertEqual(self.mod.screen_unsafe_reason(["just output"]), "prompt-not-empty")
-
-    def test_dialog_is_reported(self):
-        self.assertEqual(self.mod.screen_unsafe_reason(["Do you want to proceed?", "❯"]), "dialog")
-
-    def test_background_work_is_reported(self):
-        self.assertEqual(self.mod.screen_unsafe_reason(["2 shells running", "❯"]), "background-work")
-
-    def test_agent_view_pill_is_not_background_work(self):
-        self.assertIsNone(self.mod.screen_unsafe_reason(["❯", "  ⏵⏵ auto mode on · ← 5 agents"]))
-        self.assertIsNone(self.mod.screen_unsafe_reason(["❯", "← 1 agent"]))
-
-    def test_own_subagent_without_a_shell_is_background_work(self):
-        frame = "❯\n  ⏵⏵ auto mode on (shift+tab to cycle) · ← 5 agents · ↓ to manage\n  ⏺ main\n  ◯ general-purpose  Read dict words file in chunks".split("\n")
-        self.assertEqual(self.mod.screen_unsafe_reason(frame), "background-work")
-        self.assertEqual(self.mod.screen_unsafe_reason(["❯", "  ◯ general-purpose  Reading files"]), "background-work")
-        self.assertEqual(self.mod.screen_unsafe_reason(["❯", "  ⏵⏵ auto mode on · ← 5 agents · ↓ to manage"]), "background-work")
-
-    def test_real_work_next_to_the_agent_view_pill_is_reported(self):
-        self.assertEqual(self.mod.screen_unsafe_reason(["❯", "← 5 agents · 3 agents"]), "background-work")
+    def test_every_shared_screen_sample_gets_its_verdict(self):
+        for sample in SCREEN_SAMPLES:
+            with self.subTest(sample["name"]):
+                reason = self.mod.screen_check("\n".join(sample["screen"]))[0]
+                self.assertEqual(reason or "safe", sample["expected"])
 
     def test_last_prompt_line_is_cut_to_80_chars(self):
         line = "❯ " + "x" * 200
