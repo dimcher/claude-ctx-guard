@@ -196,6 +196,9 @@ fn bash_wrapper(command: &str, path: &Path) -> String {
 }
 
 fn guard_bash(payload: &Value, re: &Regex) -> Option<Value> {
+    if !is_main_thread(payload) {
+        return None;
+    }
     let tool_input = payload
         .get("tool_input")
         .and_then(Value::as_object)
