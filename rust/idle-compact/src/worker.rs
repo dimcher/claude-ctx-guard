@@ -61,13 +61,21 @@ fn decision_tokens(path: &str, kwargs: &Map<String, Value>) -> Value {
 }
 
 /// Appends the authoritative outcome; the decision-time token count is kept because the compact may already
-/// have landed in the transcript by now.
+/// have landed in the transcript by now. For confirmed compactions, also captures post-compact tokens.
 pub fn record_worker_outcome(path: &str, kwargs: Option<&Map<String, Value>>, compacted: bool, decision: &str) {
     let Some(kwargs) = kwargs else {
         return;
     };
     let tokens = decision_tokens(path, kwargs);
-    let outcome: Outcome = from_kwargs(kwargs, tokens, json!(compacted), Some(decision));
+    let mut outcome: Outcome = from_kwargs(kwargs, tokens, json!(compacted), Some(decision));
+    // Capture post-compact token count for confirmed compactions
+    if compacted && !path.is_empty() {
+        if let Ok(post) = context_tokens(path) {
+            if post > 0 {
+                outcome.post_tokens = Some(json!(post));
+            }
+        }
+    }
     record_session_outcome(&outcome);
     OUTCOME_WRITTEN.store(true, Ordering::SeqCst);
 }
