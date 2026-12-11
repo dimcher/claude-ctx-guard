@@ -147,8 +147,26 @@ fn wait_for_compact_marker(watch: &mut IdleWatch, seconds: f64) -> R<bool> {
 
 fn record_confirmed(job: &Job) -> R<()> {
     reset_misses()?;
-    log(json!({"result": "compact-confirmed", "tty": job.tty, "session_id": job.session_id}));
-    record_worker_outcome(job.path, job.kwargs, true, "sent");
+    // Capture post-compact tokens for log and outcome parity with Python
+    let post_tokens = context_tokens(job.path).unwrap_or(0);
+    let pre_tokens = job.kwargs.as_ref()
+        .and_then(|kw| kw.get("tokens"))
+        .and_then(|v| v.as_f64())
+        .map(|n| n as u64)
+        .unwrap_or(0);
+    let log_entry = json!({
+        "result": "compact-confirmed",
+        "tty": job.tty,
+        "session_id": job.session_id,
+        "pre_tokens": pre_tokens,
+        "post_tokens": post_tokens
+    });
+    log(log_entry);
+    // Pass post_tokens through kwargs so record_worker_outcome includes it
+    // Always include post_tokens (even when 0) to match Python behavior
+    let mut kwargs_with_post = job.kwargs.cloned().unwrap_or_default();
+    kwargs_with_post.insert("post_tokens".into(), json!(post_tokens));
+    record_worker_outcome(job.path, Some(&kwargs_with_post), true, "sent");
     Ok(())
 }
 
