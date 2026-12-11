@@ -216,6 +216,13 @@ do_uninstall() {
         ok "Removed state directory ($STATE_DIR)"
     fi
 
+    # Remove /ctxGuard skill
+    local skill_dir="$HOME/.claude/skills/ctxGuard"
+    if [ -d "$skill_dir" ]; then
+        rm -rf "$skill_dir"
+        ok "Removed /ctxGuard skill ($skill_dir)"
+    fi
+
     # Remove env var from shell profiles
     for rc in "$HOME/.zshrc" "$HOME/.bashrc" "$HOME/.bash_profile"; do
         if [ -f "$rc" ] && grep -q "SMART_COMPACT" "$rc"; then
@@ -451,10 +458,19 @@ assert 'Notification' in hooks, 'Missing Notification'
 # ─── Summary ─────────────────────────────────────────────────────────
 
 installed_version() {
-    if command -v git >/dev/null 2>&1 && [ -d "$CLONE_DIR/.git" ]; then
-        git -C "$CLONE_DIR" describe --tags --always 2>/dev/null
-    elif [ -f "$CLONE_DIR/VERSION" ]; then
+    # Prefer explicit VERSION file (set by release tooling / Homebrew formula)
+    if [ -f "$CLONE_DIR/VERSION" ]; then
         cat "$CLONE_DIR/VERSION"
+    # Fall back to latest git tag if available
+    elif command -v git >/dev/null 2>&1 && [ -d "$CLONE_DIR/.git" ]; then
+        local tag
+        tag=$(git -C "$CLONE_DIR" describe --tags --abbrev=0 2>/dev/null)
+        if [ -n "$tag" ]; then
+            echo "$tag"
+        else
+            # No tags yet — use short hash but mark it clearly
+            echo "$(git -C "$CLONE_DIR" rev-parse --short HEAD 2>/dev/null)-dev"
+        fi
     else
         echo "unknown"
     fi
