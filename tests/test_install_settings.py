@@ -229,9 +229,21 @@ class TestPythonChoice(unittest.TestCase):
 
 
 def run_hook_command(hooks_dir):
-    settings = merged_with(hooks_dir)
-    command = settings["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"]
-    return subprocess.run(["/bin/sh", "-c", command], input="{}", capture_output=True, text=True)
+    """Builds and runs the command under an empty HOME, so a binary installed on this machine is never run."""
+    with tempfile.TemporaryDirectory() as home:
+        command = command_built_under(home, hooks_dir)
+        return subprocess.run(["/bin/sh", "-c", command], input="{}", capture_output=True, text=True,
+                              env={**os.environ, "HOME": home})
+
+
+def command_built_under(home, hooks_dir):
+    old_home = os.environ["HOME"]
+    os.environ["HOME"] = home
+    try:
+        settings = merged_with(hooks_dir)
+    finally:
+        os.environ["HOME"] = old_home
+    return settings["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"]
 
 
 def merged_with(hooks_dir):
