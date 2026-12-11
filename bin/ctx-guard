@@ -8,6 +8,7 @@ Usage:
     ctx-guard base [--days N] [--json]  What fills context at start/after compacts
     ctx-guard compact                   Trigger manual compaction via iTerm2
     ctx-guard config [show|set|reset|preset|wizard]  View or set config
+    ctx-guard dashboard [--port N]      Start web dashboard (default port 8765)
     ctx-guard help                      Show this help message
 """
 import os
@@ -31,6 +32,7 @@ SUBCOMMANDS = {
     "base":      {"hook": "context-base",         "desc": "What fills context at start and after compacts"},
     "compact":   {"hook": None,                   "desc": "Trigger manual compaction via iTerm2"},
     "config":    {"hook": "claude-ctx-guard-config", "desc": "View or set configuration values"},
+    "dashboard": {"hook": None,                   "desc": "Start web dashboard (default port 8765)"},
     "help":      {"hook": None,                   "desc": "Show this help message"},
 }
 
@@ -68,6 +70,72 @@ def cmd_compact():
         print("Type `/compact` manually to trigger compaction.")
 
 
+def cmd_dashboard(args):
+    """Start the web dashboard server and open it in the default browser."""
+    import webbrowser
+    port = 8765
+    # Parse --port from remaining args
+    i = 0
+    while i < len(args):
+        if args[i] == "--port" and i + 1 < len(args):
+            try:
+                port = int(args[i + 1])
+            except ValueError:
+                print(f"Error: invalid port number '{args[i + 1]}'", file=sys.stderr)
+                sys.exit(1)
+            i += 2
+        else:
+            i += 1
+
+    # Locate dashboard/server.py relative to this script or via Homebrew
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    candidates = [
+        os.path.join(script_dir, "..", "dashboard", "server.py"),  # repo layout
+        os.path.join(script_dir, "dashboard", "server.py"),        # if installed alongside bin
+    ]
+    # Also check Homebrew libexec
+    try:
+        bp = subprocess.check_output(["brew", "--prefix"], text=True).strip()
+        candidates.append(os.path.join(bp, "opt", "claude-ctx-guard", "libexec", "dashboard", "server.py"))
+    except Exception:
+        pass
+    # Manual install
+    candidates.append(os.path.expanduser("~/.claude/scripts/dashboard/server.py"))
+
+    server_script = None
+    for c in candidates:
+        if os.path.isfile(c):
+            server_script = os.path.abspath(c)
+            break
+
+    if not server_script:
+        print("Error: dashboard/server.py not found.", file=sys.stderr)
+        print("Searched: repo dashboard/, Homebrew libexec/dashboard/, ~/.claude/scripts/dashboard/", file=sys.stderr)
+        sys.exit(1)
+
+    url = f"http://localhost:{port}"
+    print(f"📊 Starting ctx-guard dashboard at {url}")
+    print(f"   Server script: {server_script}")
+    print(f"   Press Ctrl+C to stop\n")
+
+    # Open browser after a short delay so the server is ready
+    import threading
+    def open_browser():
+        import time
+        time.sleep(1.5)
+        webbrowser.open(url)
+    threading.Thread(target=open_browser, daemon=True).start()
+
+    open_browser()
+
+    try:
+        result = subprocess.run([sys.executable, server_script, "--port", str(port)])
+        sys.exit(result.returncode)
+    except KeyboardInterrupt:
+        print("\nShutting down dashboard.")
+        sys.exit(0)
+
+
 def cmd_help():
     """Print the subcommand table."""
     print("\nctx-guard — Unified CLI for claude-ctx-guard\n")
@@ -76,7 +144,7 @@ def cmd_help():
     max_cmd = max(len(c) for c in SUBCOMMANDS)
     for cmd, info in SUBCOMMANDS.items():
         print(f"  {cmd:<{max_cmd}}  {info['desc']}")
-    print("\nShort aliases: cg status, cg health, cg calibrate, cg base, cg compact, cg config")
+    print("\nShort aliases: cg status, cg health, cg calibrate, cg base, cg compact, cg config, cg dashboard")
     print("Install: brew install dimcher/tap/claude-ctx-guard")
     print()
 
@@ -97,6 +165,10 @@ def main():
 
     if subcommand == "compact":
         cmd_compact()
+        return
+
+    if subcommand == "dashboard":
+        cmd_dashboard(remaining)
         return
 
     hook_name = SUBCOMMANDS[subcommand]["hook"]
