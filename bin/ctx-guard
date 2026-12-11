@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""Unified CLI for claude-ctx-guard — dispatches to hook scripts.
+
+Usage:
+    ctx-guard status [--verbose]        Context size, version, health
+    ctx-guard health [--json]           Full health dashboard
+    ctx-guard calibrate [--dry-run]     Re-run threshold calibration
+    ctx-guard base [--days N] [--json]  What fills context at start/after compacts
+    ctx-guard compact                   Trigger manual compaction via iTerm2
+    ctx-guard config [show|set|reset|preset|wizard]  View or set config
+    ctx-guard help                      Show this help message
+"""
+import os
+import subprocess
+import sys
+
+HOOKS_SEARCH_PATHS = [
+    # Homebrew install
+    lambda name: os.path.join(
+        subprocess.check_output(["brew", "--prefix"], text=True).strip(),
+        "opt", "claude-ctx-guard", "libexec", "hooks", name
+    ),
+    # Manual/curl install
+    lambda name: os.path.expanduser(f"~/.claude/scripts/hooks/{name}"),
+]
+
+SUBCOMMANDS = {
+    "status":    {"hook": "ctx-status",          "desc": "Context size, version, health"},
+    "health":    {"hook": "health-dashboard",     "desc": "Full health dashboard with timing, anomalies"},
+    "calibrate": {"hook": "calibrate-thresholds", "desc": "Re-run threshold calibration from session history"},
+    "base":      {"hook": "context-base",         "desc": "What fills context at start and after compacts"},
+    "compact":   {"hook": None,                   "desc": "Trigger manual compaction via iTerm2"},
+    "config":    {"hook": "claude-ctx-guard-config", "desc": "View or set configuration values"},
+    "help":      {"hook": None,                   "desc": "Show this help message"},
+}
+
+
+def resolve_hook(name):
+    """Find a hook script by searching known install locations."""
+    # Check PATH first (Homebrew symlinks binaries here)
+    import shutil
+    path_result = shutil.which(name)
+    if path_result:
+        return path_result
+    for resolver in HOOKS_SEARCH_PATHS:
+        try:
+            candidate = resolver(name)
+            if os.path.isfile(candidate) and os.access(candidate, os.X_OK | os.R_OK):
+                return candidate
+        except Exception:
+            continue
+    return None
+
+
+def cmd_compact():
+    """Type /compact into the active iTerm2 session via osascript."""
+    script = 'tell application "iTerm2" to tell current window to tell current session to write text "/compact"'
+    try:
+        subprocess.run(["osascript", "-e", script], capture_output=True, timeout=5)
+        print("⚡ Sent /compact to iTerm2")
+    except FileNotFoundError:
+        print("Error: osascript not found (macOS only)")
+        sys.exit(1)
+    except subprocess.TimeoutExpired:
+        print("Warning: osascript timed out — is iTerm2 running?")
+    except Exception as e:
+        print(f"Error sending /compact: {e}")
+        print("Type `/compact` manually to trigger compaction.")
+
+
+def cmd_help():
+    """Print the subcommand table."""
+    print("\nctx-guard — Unified CLI for claude-ctx-guard\n")
+    print("Usage: ctx-guard <subcommand> [args...]\n")
+    print("Subcommands:")
+    max_cmd = max(len(c) for c in SUBCOMMANDS)
+    for cmd, info in SUBCOMMANDS.items():
+        print(f"  {cmd:<{max_cmd}}  {info['desc']}")
+    print("\nShort aliases: cg status, cg health, cg calibrate, cg base, cg compact, cg config")
+    print("Install: brew install dimcher/tap/claude-ctx-guard")
+    print()
+
+
+def main():
+    args = sys.argv[1:]
+    subcommand = args[0] if args else "status"
+    remaining = args[1:]
+
+    if subcommand not in SUBCOMMANDS:
+        print(f"Unknown subcommand: {subcommand}", file=sys.stderr)
+        print(f"Run 'ctx-guard help' for available commands.", file=sys.stderr)
+        sys.exit(1)
+
+    if subcommand == "help":
+        cmd_help()
+        return
+
+    if subcommand == "compact":
+        cmd_compact()
+        return
+
+    hook_name = SUBCOMMANDS[subcommand]["hook"]
+    hook_path = resolve_hook(hook_name)
+
+    if not hook_path:
+        print(f"Error: hook '{hook_name}' not found.", file=sys.stderr)
+        print("Searched: PATH, $(brew --prefix)/opt/claude-ctx-guard/libexec/hooks/, ~/.claude/scripts/hooks/", file=sys.stderr)
+        print("Install via: brew install dimcher/tap/claude-ctx-guard", file=sys.stderr)
+        sys.exit(1)
+
+    # Determine interpreter: Python hooks need python3, shell scripts run directly
+    if hook_path.endswith(".py") or not os.access(hook_path, os.X_OK):
+        cmd = ["python3", hook_path] + remaining
+    else:
+        cmd = [hook_path] + remaining
+
+    try:
+        result = subprocess.run(cmd)
+        sys.exit(result.returncode)
+    except FileNotFoundError:
+        print(f"Error: could not execute {hook_path}", file=sys.stderr)
+        sys.exit(1)
+    except KeyboardInterrupt:
+        sys.exit(130)
+
+
+if __name__ == "__main__":
+    main()
