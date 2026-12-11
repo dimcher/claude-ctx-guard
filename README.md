@@ -491,6 +491,44 @@ The system is designed to **never harm active sessions**:
 - **Absolute ceiling safety net**: Even with high cache ratios, compaction triggers at the ceiling to prevent unbounded growth.
 - **Cooldown prevents thrashing**: Post-compact wait scaling prevents rapid re-compaction cycles.
 
+## User Commands
+
+Type these in any Claude Code prompt to interact with claude-ctx-guard directly.
+
+### `/ctx-status` — Quick health check
+
+Shows context size, version, compaction count, signal staleness, confidence score, and hook health in one line:
+
+```
+/ctx-status
+→ claude-ctx-guard v0.606.9 · Confidence: 95% (high) · Signal: 12s ago
+  Context: 42k tokens (+~500/turn) · Compactions: 1 · Hooks: all healthy
+```
+
+Add `--verbose` for per-hook error breakdown and idle-compact decision stats:
+
+```
+/ctx-status --verbose
+```
+
+Confidence is a 0–100 score derived from recent hook error rates and signal freshness. Stale signals (>5 min) or hooks with >5% error rate reduce it.
+
+### `/ctxGuard` — Unified command dispatcher *(planned)*
+
+A single entry point for all interactive operations. Automatic hooks (context-guard, bash-budget, output-budget, idle-compact, ctxwarn) stay on their native events and are not affected.
+
+| Subcommand | Description |
+|-----------|-------------|
+| `/ctxGuard status` | Same as `/ctx-status` (default when no subcommand given) |
+| `/ctxGuard health` | Full health dashboard with timing, anomalies, send outcomes |
+| `/ctxGuard calibrate` | Re-run threshold calibration |
+| `/ctxGuard base` | Show what fills the context at start and after compacts |
+| `/ctxGuard compact` | Trigger manual compaction without waiting for idle |
+| `/ctxGuard config` | View or set configuration values |
+| `/ctxGuard help` | List all subcommands with descriptions |
+
+Short alias: `/cg status`, `/cg health`, etc.
+
 ## Observability
 
 ### Log File
@@ -610,6 +648,7 @@ hooks/
 ├── context-guard         # PreToolUse output capping
 ├── context-guard-filter  # Streaming Bash output filter
 ├── ctxwarn               # User-facing context warnings
+├── ctx-status            # /ctx-status command: context size, version, health
 ├── bash-budget           # PostToolUse Bash output capping
 ├── output-budget         # PostToolUse MCP result capping
 └── context-base          # Report: what fills the context at start and after a compact
