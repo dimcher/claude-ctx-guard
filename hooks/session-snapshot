@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""Records a session outcome snapshot when a Claude Code session stops.
+
+Wired to the Stop hook event. Reads the current token count from the
+transcript and appends a record to session-outcomes.jsonl so the dashboard
+can plot token usage for every session, not just those where idle-compact
+fired.
+
+Fails open: any error is silently ignored so session teardown is never
+blocked. Never prints to stdout (no hook response needed for Stop).
+"""
+import json
+import os
+import sys
+import time
+
+STATE_DIR = os.path.expanduser("~/.claude/context-guard")
+SESSION_OUTCOMES_PATH = os.path.join(STATE_DIR, "session-outcomes.jsonl")
+LOG_PATH = os.path.join(STATE_DIR, "log.jsonl")
+
+# Reuse the log module if available; fall back to direct append
+try:
+    sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+    import ctx_guard_log
+    def append_outcome(line):
+        ctx_guard_log.append_line(SESSION_OUTCOMES_PATH, line)
+    def append_log(line):
+        ctx_guard_log.append_line(LOG_PATH, line)
+except ImportError:
+    def _direct_append(path, line):
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "ab") as f:
+                f.write(line.encode("utf-8", "replace") + b"\n")
+        except OSError:
+            pass
+    def append_outcome(line):
+        _direct_append(SESSION_OUTCOMES_PATH, line)
+    def append_log(line):
+        _direct_append(LOG_PATH, line)
+
+
+def read_tail_lines(path, max_bytes=65536):
+    """Read the last chunk of a file and yield complete lines."""
+    try:
+        size = os.path.getsize(path)
+        start = max(0, size - max_bytes)
+        with open(path, "rb") as f:
+            f.seek(start)
+            data = f.read()
+        if start > 0:
+            nl = data.find(b"\n")
+            if nl >= 0:
+                data = data[nl + 1:]
+        for raw in data.split(b"\n"):
+            if raw.strip():
+                yield raw.decode("utf-8", "replace")
+    except OSError:
+        return
+
+
+def context_tokens(path):
+    """Extract the latest token total from the transcript tail."""
+    for line in reversed(list(read_tail_lines(path))):
+        try:
+            entry = json.loads(line)
+        except (json.JSONDecodeError, ValueError):
+            continue
+        # Skip compact markers
+        if isinstance(entry, dict) and entry.get("type") == "compact":
+            return 0
+        # Look for usage data in various payload shapes
+        usage = None
+        if isinstance(entry, dict):
+            usage = entry.get("usage") or (entry.get("message", {}).get("usage") if isinstance(entry.get("message"), dict) else None)
+            if not usage:
+                # Check nested costUsd / tokenCount patterns
+                usage = entry.get("costUSD")  # Not tokens, skip
+        if isinstance(usage, dict):
+            total = (
+                usage.get("input_tokens", 0)
+                + usage.get("cache_creation_input_tokens", 0)
+                + usage.get("cache_read_input_tokens", 0)
+            )
+            output = usage.get("output_tokens", 0)
+            combined = total + output
+            if combined > 0:
+                return combined
+    return 0
+
+
+def main():
+    try:
+        payload = json.load(sys.stdin)
+    except Exception:
+        return
+
+    transcript_path = payload.get("transcript_path")
+    session_id = payload.get("session_id", "")
+
+    if not transcript_path or not os.path.isfile(transcript_path):
+        append_log(json.dumps({
+            "ts": time.time(),
+            "hook": "session-snapshot",
+            "result": "no-transcript",
+            "session_id": session_id,
+        }))
+        return
+
+    tokens = context_tokens(transcript_path)
+
+    record = {
+        "ts": time.time(),
+        "tokens": tokens,
+        "compacted": False,
+        "cwd": payload.get("cwd", os.getcwd()),
+        "session_id": session_id,
+        "source": "stop-hook",
+    }
+
+    append_outcome(json.dumps(record))
+    append_log(json.dumps({
+        "ts": time.time(),
+        "hook": "session-snapshot",
+        "result": "recorded",
+        "tokens": tokens,
+        "session_id": session_id,
+    }))
+
+
+if __name__ == "__main__":
+    main()
