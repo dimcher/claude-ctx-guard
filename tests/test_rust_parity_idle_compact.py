@@ -421,6 +421,10 @@ class TestWorker(IdleCompactParity):
         python = self.check_worker([{"type": "ai-title"}], env={"FAKE_SCREEN": "❯ half typed"})
         self.assertEqual(self.results(python), ["screen-not-safe"])
 
+    def test_fresh_prompt_hint_lets_the_compact_through(self):
+        python = self.check_worker([{"type": "ai-title"}], env={"FAKE_SCREEN": '❯ Try "how does <filepath> work?" \n  ⏵⏵ auto mode on · ← 5 agents'})
+        self.assertEqual(self.results(python), ["sent", "compact-missed"])
+
     def test_dialog_on_screen_is_not_safe(self):
         self.check_worker([{"type": "ai-title"}], env={"FAKE_SCREEN": "Do you want to proceed?\n❯"})
 
