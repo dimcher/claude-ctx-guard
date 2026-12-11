@@ -25,7 +25,7 @@ The cache-ratio skip is the money-saver: prompt caching means a heavy-but-hot co
 
 ## Outcome records (learning loop)
 
-Every decision appends a record to `~/.claude/context-guard/session-outcomes.jsonl`: tokens, the threshold/ceiling active at decision time, `would_compact`, cwd, session id. After the worker runs, the authoritative `compacted=True/False` label is appended. These records are what [calibrate-thresholds.md](calibrate-thresholds.md) learns from.
+Every decision appends a record to `~/.claude/context-guard/session-outcomes.jsonl`: tokens, the threshold/ceiling active at decision time, `would_compact`, cwd, session id. After the worker runs, the authoritative `compacted=True/False` label is appended. These records are what [calibrate-thresholds.md](calibrate-thresholds.md) learns from. If the hook or worker dies before the worker writes its outcome, the next idle prompt closes the stale pending record with `compacted=False` and decision `worker-lost` once no worker could still be running (longest idle wait with backoff, plus the confirm window, plus 10 minutes). calibrate-thresholds ignores `worker-lost`. The close is best effort: a worker that was only slow can still write its outcome later, which is harmless. A queue that finds the idle period already claimed writes `already-handled` at once, since no worker will answer.
 
 ## Regret scoring
 

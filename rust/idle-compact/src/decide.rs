@@ -1,5 +1,6 @@
 //! The idle_prompt decision: compact or not, plus the regret score and the daily auto-calibration.
 use crate::log::log;
+use crate::lost::close_lost_outcomes;
 use crate::outcome::{from_kwargs, outcomes_path, record_session_outcome, Outcome};
 use crate::pyfmt::{io_text, round_to, truthy, type_name, R};
 use crate::settings::{self, effective_ceiling};
@@ -238,6 +239,7 @@ fn queue_compact(path: &str, session_id: &str, kwargs: &Map<String, Value>) -> R
     };
     if !claim_idle(session_id, mtime, path)? {
         log(json!({"result": "already-handled"}));
+        record_worker_outcome(path, Some(kwargs), false, "already-handled");
         return Ok(());
     }
     spawn_worker(session_id, path, mtime, &tty, kwargs, offset, owner)?;
@@ -304,6 +306,7 @@ pub fn run(payload: &Payload) -> R<()> {
     if payload.get("notification_type").and_then(Value::as_str) != Some("idle_prompt") {
         return Ok(());
     }
+    close_lost_outcomes();
     let path = text_field(payload, "transcript_path")?;
     let tokens = match &path {
         Some(path) => context_tokens(path)?,

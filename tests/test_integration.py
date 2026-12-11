@@ -635,7 +635,7 @@ class TestCalibrationIgnoresNonDecisions(unittest.TestCase):
             self.assertEqual(self.threshold_for(base + noise), self.threshold_for(base), decision)
 
     def test_unconfirmed_and_after_send_outcomes_are_not_decisions(self):
-        for decision in ("compact-unconfirmed", "worker-error-after-send", "worker-error"):
+        for decision in ("compact-unconfirmed", "worker-error-after-send", "worker-error", "worker-lost"):
             self.assertIn(decision, self.mod.NOT_A_DECISION)
 
     def test_a_sent_but_unconfirmed_compact_does_not_move_the_threshold(self):
@@ -647,6 +647,11 @@ class TestCalibrationIgnoresNonDecisions(unittest.TestCase):
         base = [self.record(100000) for _ in range(5)]
         errors = [self.record(300000, "worker-error") for _ in range(20)]
         self.assertEqual(self.threshold_for(base + errors), self.threshold_for(base))
+
+    def test_lost_workers_do_not_push_the_threshold_up(self):
+        base = [self.record(100000) for _ in range(5)]
+        lost = [self.record(300000, "worker-lost") for _ in range(20)]
+        self.assertEqual(self.threshold_for(base + lost), self.threshold_for(base))
 
     def test_screen_not_safe_still_counts(self):
         base = [self.record(100000) for _ in range(5)]
