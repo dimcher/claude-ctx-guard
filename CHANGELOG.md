@@ -16,6 +16,7 @@ All notable changes to claude-ctx-guard are documented here.
 - ctxwarn's cache-drop and slow-response warnings. They read a signal file that only the smart score wrote, so they could not fire. The growth, size and compaction warnings stay. `CTXWARN_SMART_THRESHOLD` is gone.
 
 ### Fixes
+- Tests: the idle-compact screen check is tested against one shared file of screen samples (`tests/fixtures/idle-compact-screens.json`) that both the Python and the Rust tests read.
 - context-guard no longer wraps Bash calls made by subagents. A rewritten command can be refused in auto mode (no verdict, the agent is told to retry it), and a subagent in a git worktree then reported that the shell hook rewrote its commands and went off track. The Python hook and the Rust port behave the same.
 - Tests now run the wrapped Bash command in bash and check that `cd`, exported variables and the exit status carry over.
 - idle-compact treats the grey hint on a fresh empty prompt, like `Try "how does <filepath> work?"`, as an empty prompt. Before, the screen check read it as typed text and refused with `prompt-not-empty`. Text typed after it still counts. The Python hook and the Rust port behave the same.
