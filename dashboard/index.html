@@ -695,9 +695,57 @@ function updateCharts(timeline, stats) {
  options: {
  responsive: true, maintainAspectRatio: false,
  interaction: { mode: 'index', intersect: false },
- plugins: { legend: legendOpts, tooltip: { backgroundColor: 'rgba(0,0,0,0.8)', titleFont: { size: 12 }, bodyFont: { size: 11 }, padding: 10, cornerRadius: 6 } },
- scales: commonScales,
+ plugins: {
+ legend: legendOpts,
+ tooltip: { backgroundColor: 'rgba(0,0,0,0.8)', titleFont: { size: 12 }, bodyFont: { size: 11 }, padding: 10, cornerRadius: 6 },
  },
+ scales: {
+ ...commonScales,
+ y: {
+ ...commonScales.y,
+ min: Math.min(75000, ...(stats.thresholds?.threshold ? [stats.thresholds.threshold - 5000] : [])),
+ max: Math.max(110000, ...(stats.thresholds?.ceiling ? [stats.thresholds.ceiling + 5000] : [])),
+ },
+ },
+ },
+ plugins: [{
+ id: 'thresholdLines',
+ afterDraw(chart) {
+ const thresholds = window.__lastStats?.thresholds;
+ if (!thresholds) return;
+ const ctx = chart.ctx;
+ const yScale = chart.scales.y;
+ const xScale = chart.scales.x;
+ ctx.save();
+ if (thresholds.threshold) {
+ const y = yScale.getPixelForValue(thresholds.threshold);
+ ctx.beginPath();
+ ctx.setLineDash([6, 4]);
+ ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue('--orange').trim();
+ ctx.lineWidth = 1.5;
+ ctx.moveTo(xScale.left, y);
+ ctx.lineTo(xScale.right, y);
+ ctx.stroke();
+ ctx.fillStyle = ctx.strokeStyle;
+ ctx.font = '11px ' + getComputedStyle(document.documentElement).getPropertyValue('--font-mono').trim();
+ ctx.fillText('Threshold ' + formatNumber(thresholds.threshold), xScale.left + 4, y - 4);
+ }
+ if (thresholds.ceiling) {
+ const y = yScale.getPixelForValue(thresholds.ceiling);
+ ctx.beginPath();
+ ctx.setLineDash([6, 4]);
+ ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue('--red').trim();
+ ctx.lineWidth = 1.5;
+ ctx.moveTo(xScale.left, y);
+ ctx.lineTo(xScale.right, y);
+ ctx.stroke();
+ ctx.fillStyle = ctx.strokeStyle;
+ ctx.font = '11px ' + getComputedStyle(document.documentElement).getPropertyValue('--font-mono').trim();
+ ctx.fillText('Ceiling ' + formatNumber(thresholds.ceiling), xScale.left + 4, y - 4);
+ }
+ ctx.restore();
+ },
+ }],
  });
  }
 
@@ -727,16 +775,29 @@ function updateCharts(timeline, stats) {
  });
  }
 
- // Idle-compact doughnut
+ // Idle-compact outcomes — detailed skip reason breakdown
  if (idleChart) idleChart.destroy();
+ const skipReasons = stats.idle_compact.skip_reasons || {};
  const sentUnconfirmed = Math.max(0, stats.idle_compact.sent - stats.idle_compact.confirmed);
+ const reasonLabels = Object.keys(skipReasons);
+ let idleLabels, idleData, idleColors;
+ if (reasonLabels.length > 0) {
+ idleLabels = ['Confirmed', ...reasonLabels, 'Sent (unconfirmed)'];
+ idleData = [stats.idle_compact.confirmed, ...reasonLabels.map(r => skipReasons[r]), sentUnconfirmed];
+ const reasonPalette = [c.orange, c.purple, '#79c0ff', '#56d364', '#e3b341', '#f778ba', '#a5d6ff'];
+ idleColors = [c.green, ...reasonPalette.slice(0, reasonLabels.length), c.red];
+ } else {
+ idleLabels = ['Confirmed', 'Skipped', 'Sent (unconfirmed)'];
+ idleData = [stats.idle_compact.confirmed, stats.idle_compact.skipped, sentUnconfirmed];
+ idleColors = [c.green, c.orange, c.red];
+ }
  idleChart = new Chart(document.getElementById('idleChart'), {
  type: 'doughnut',
  data: {
- labels: ['Confirmed', 'Skipped', 'Sent (unconfirmed)'],
+ labels: idleLabels,
  datasets: [{
- data: [stats.idle_compact.confirmed, stats.idle_compact.skipped, sentUnconfirmed],
- backgroundColor: [c.green, c.orange, c.red],
+ data: idleData,
+ backgroundColor: idleColors,
  borderWidth: 0, hoverOffset: 6,
  }],
  },
@@ -792,10 +853,16 @@ function updateHookTable(hooks) {
  let badgeClass = 'badge-green', statusText = 'Healthy';
  if (errorRate > 10) { badgeClass = 'badge-red'; statusText = 'Degraded'; }
  else if (errorRate > 2) { badgeClass = 'badge-orange'; statusText = 'Warning'; }
+ const errorTooltip = info.last_error
+ ? ` title="${info.last_error.replace(/"/g, '&quot;')}" style="cursor:help;border-bottom:1px dotted var(--text-tertiary);"`
+ : '';
+ const errorCell = info.errors > 0 && info.last_error
+ ? `<td${errorTooltip}>${info.errors}</td>`
+ : `<td>${info.errors}</td>`;
  return `<tr>
  <td class="hook-name">${name}</td>
  <td>${formatNumber(info.total)}</td>
- <td>${info.errors}</td>
+ ${errorCell}
  <td>${errorRate.toFixed(1)}%</td>
  <td><span class="badge ${badgeClass}">${statusText}</span></td>
  </tr>`;
