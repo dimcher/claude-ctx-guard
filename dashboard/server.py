@@ -302,7 +302,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
     """HTTP handler with security headers, path validation, and SSE support."""
 
     # Whitelist of allowed API paths — reject everything else
-    ALLOWED_PATHS = frozenset({"/", "/index.html", "/api/stats", "/api/timeline", "/api/live"})
+    ALLOWED_PATHS = frozenset({"/", "/index.html", "/api/stats", "/api/timeline", "/api/live", "/api/config"})
 
     def do_GET(self):  # noqa: N802
         # Strip query string for routing
@@ -318,8 +318,17 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._serve_json(compute_stats(read_jsonl(LOG_FILE), read_jsonl(OUTCOMES_FILE)))
         elif path == "/api/timeline":
             self._serve_json(compute_timeline(read_jsonl(LOG_FILE), read_jsonl(OUTCOMES_FILE)))
+        elif path == "/api/config":
+            self._serve_config_get()
         elif path == "/api/live":
             self._serve_sse()
+
+    def do_POST(self):  # noqa: N802
+        path = self.path.split("?")[0]
+        if path == "/api/config":
+            self._serve_config_post()
+        else:
+            self._send_error(405, "Method not allowed")
 
     def _add_security_headers(self):
         for key, value in SECURITY_HEADERS.items():
@@ -392,6 +401,102 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 _shutdown_event.wait(timeout=SSE_INTERVAL)
         except (BrokenPipeError, ConnectionResetError, OSError):
             pass
+
+    def _serve_config_get(self):
+        """Return current config values with source labels, defaults, validation bounds, and presets."""
+        # Import here to avoid circular deps; config module lives in hooks/
+        import importlib.util
+        config_path = Path(__file__).resolve().parent.parent / "hooks" / "ctx_guard_config.py"
+        spec = importlib.util.spec_from_file_location("ctx_guard_config", config_path)
+        cfg_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cfg_mod)
+
+        resolved = cfg_mod.resolve_all()
+        result = {}
+        for key, (value, source) in resolved.items():
+            result[key] = {
+                "value": value,
+                "source": source,
+                "default": cfg_mod.DEFAULTS.get(key),
+                "min": cfg_mod.VALIDATION.get(key, {}).get("min"),
+                "max": cfg_mod.VALIDATION.get(key, {}).get("max"),
+            }
+        response = {
+            "config": result,
+            "presets": cfg_mod.PRESETS,
+            "config_path": str(cfg_mod.CONFIG_PATH),
+        }
+        self._serve_json(response)
+
+    def _serve_config_post(self):
+        """Update config.json with validated values from POST body."""
+        content_length = int(self.headers.get("Content-Length", 0))
+        if content_length == 0:
+            self._send_error(400, "Empty request body")
+            return
+        try:
+            body = self.rfile.read(content_length)
+            data = json.loads(body.decode())
+        except (json.JSONDecodeError, UnicodeDecodeError) as e:
+            self._send_error(400, f"Invalid JSON: {e}")
+            return
+
+        if not isinstance(data, dict):
+            self._send_error(400, "Request body must be a JSON object")
+            return
+
+        import importlib.util
+        config_path = Path(__file__).resolve().parent.parent / "hooks" / "ctx_guard_config.py"
+        spec = importlib.util.spec_from_file_location("ctx_guard_config", config_path)
+        cfg_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cfg_mod)
+
+        # Validate each key
+        updates = {}
+        errors = []
+        for key, value in data.items():
+            cast_val, err = cfg_mod.validate(key, value)
+            if err:
+                errors.append(err)
+            else:
+                updates[key] = cast_val
+
+        if errors:
+            self._send_error(400, "; ".join(errors))
+            return
+
+        # Cross-validate
+        warnings = cfg_mod.cross_validate(updates)
+
+        # Merge with existing config and save
+        existing = cfg_mod.load_config()
+        merged = dict(existing)
+        merged.update(updates)
+        try:
+            cfg_mod.save_config(merged)
+        except OSError as e:
+            self._send_error(500, f"Failed to save config: {e}")
+            return
+
+        # Return updated state
+        resolved = cfg_mod.resolve_all()
+        result = {}
+        for key, (value, source) in resolved.items():
+            result[key] = {
+                "value": value,
+                "source": source,
+                "default": cfg_mod.DEFAULTS.get(key),
+                "min": cfg_mod.VALIDATION.get(key, {}).get("min"),
+                "max": cfg_mod.VALIDATION.get(key, {}).get("max"),
+            }
+        response = {
+            "status": "ok",
+            "warnings": warnings,
+            "config": result,
+            "presets": cfg_mod.PRESETS,
+            "config_path": str(cfg_mod.CONFIG_PATH),
+        }
+        self._serve_json(response)
 
     def do_HEAD(self):  # noqa: N802
         """Handle HEAD requests by delegating to GET logic (headers only)."""

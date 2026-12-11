@@ -477,12 +477,153 @@
  .tech-metric-label { color: var(--text-secondary); }
  .tech-metric-value { font-family: var(--font-mono); font-weight: 600; color: var(--text-primary); }
 
+ /* ── Settings form ──────────────────────────────────────────── */
+ .settings-grid {
+ display: grid;
+ grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+ gap: 16px;
+ margin-bottom: 24px;
+ }
+
+ .setting-card {
+ background: var(--surface);
+ border: 1px solid var(--border);
+ border-radius: var(--radius-md);
+ padding: 20px;
+ box-shadow: var(--shadow);
+ }
+
+ .setting-card label {
+ display: block;
+ font-size: 13px;
+ font-weight: 600;
+ color: var(--text-primary);
+ margin-bottom: 4px;
+ }
+
+ .setting-card .setting-desc {
+ font-size: 12px;
+ color: var(--text-tertiary);
+ margin-bottom: 12px;
+ line-height: 1.5;
+ }
+
+ .setting-card input[type="number"] {
+ width: 100%;
+ padding: 8px 12px;
+ font-family: var(--font-mono);
+ font-size: 14px;
+ color: var(--text-primary);
+ background: var(--bg);
+ border: 1px solid var(--border);
+ border-radius: var(--radius-sm);
+ outline: none;
+ transition: border-color var(--transition);
+ box-sizing: border-box;
+ }
+
+ .setting-card input[type="number"]:focus {
+ border-color: var(--accent);
+ }
+
+ .setting-card input[type="number"].invalid {
+ border-color: var(--red);
+ }
+
+ .setting-meta {
+ display: flex;
+ justify-content: space-between;
+ align-items: center;
+ margin-top: 8px;
+ font-size: 11px;
+ color: var(--text-tertiary);
+ font-family: var(--font-mono);
+ }
+
+ .setting-source {
+ padding: 2px 6px;
+ border-radius: 4px;
+ background: var(--surface-hover);
+ font-size: 10px;
+ text-transform: uppercase;
+ letter-spacing: 0.5px;
+ }
+
+ .setting-source.env { color: var(--purple); }
+ .setting-source.config { color: var(--green); }
+ .setting-source.calibrated { color: var(--orange); }
+ .setting-source.default { color: var(--text-tertiary); }
+
+ .settings-actions {
+ display: flex;
+ gap: 12px;
+ align-items: center;
+ flex-wrap: wrap;
+ margin-bottom: 16px;
+ }
+
+ .settings-actions .btn { padding: 8px 20px; font-size: 13px; }
+
+ .preset-btn {
+ padding: 6px 14px;
+ font-size: 12px;
+ font-family: inherit;
+ font-weight: 500;
+ color: var(--text-secondary);
+ background: var(--surface);
+ border: 1px solid var(--border);
+ border-radius: var(--radius-sm);
+ cursor: pointer;
+ transition: all var(--transition);
+ }
+
+ .preset-btn:hover { background: var(--surface-hover); color: var(--text-primary); border-color: var(--accent); }
+ .preset-btn.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+
+ .settings-feedback {
+ padding: 12px 16px;
+ border-radius: var(--radius-sm);
+ font-size: 13px;
+ margin-bottom: 16px;
+ display: none;
+ }
+
+ .settings-feedback.success {
+ display: block;
+ background: rgba(63, 185, 80, 0.15);
+ color: var(--green);
+ border: 1px solid rgba(63, 185, 80, 0.3);
+ }
+
+ .settings-feedback.error {
+ display: block;
+ background: rgba(248, 81, 73, 0.15);
+ color: var(--red);
+ border: 1px solid rgba(248, 81, 73, 0.3);
+ }
+
+ .settings-feedback.warning {
+ display: block;
+ background: rgba(210, 153, 34, 0.15);
+ color: var(--orange);
+ border: 1px solid rgba(210, 153, 34, 0.3);
+ }
+
+ .config-path-note {
+ font-size: 11px;
+ color: var(--text-tertiary);
+ font-family: var(--font-mono);
+ margin-top: 16px;
+ padding-top: 12px;
+ border-top: 1px solid var(--border);
+ }
+
  /* ── Print ─────────────────────────────────────────────────── */
  @media print {
  body { background: #fff; color: #000; padding: 0; }
  .btn, .theme-toggle, .header-controls, .tab-bar { display: none; }
  .tab-panel { display: block !important; page-break-inside: avoid; }
- .chart-card, .stat-card, .tech-section { break-inside: avoid; border: 1px solid #ccc; box-shadow: none; }
+ .chart-card, .stat-card, .tech-section, .setting-card { break-inside: avoid; border: 1px solid #ccc; box-shadow: none; }
  }
 </style>
 </head>
@@ -519,6 +660,7 @@
 	<nav class="tab-bar" role="tablist" aria-label="Dashboard views">
 		<button class="tab-btn active" role="tab" aria-selected="true" aria-controls="panel-dashboard" id="tab-dashboard" onclick="switchTab('dashboard')">📊 Dashboard</button>
 		<button class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-tech" id="tab-tech" onclick="switchTab('tech')">🔧 Technical Details</button>
+		<button class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-settings" id="tab-settings" onclick="switchTab('settings')">⚙️ Settings</button>
 	</nav>
 
 	<!-- Dashboard panel -->
@@ -746,6 +888,29 @@ Dashboard Server (server.py)
 		</div>
 
 	</div><!-- /panel-tech -->
+
+	</div><!-- /panel-tech -->
+
+	<!-- Settings panel -->
+	<div class="tab-panel" id="panel-settings" role="tabpanel" aria-labelledby="tab-settings">
+
+		<div class="settings-feedback" id="settings-feedback"></div>
+
+		<div class="settings-actions">
+			<button class="btn" onclick="saveSettings()" id="save-settings-btn">💾 Save Changes</button>
+			<span style="font-size:12px;color:var(--text-tertiary);margin-left:8px;">Presets:</span>
+			<button class="preset-btn" onclick="applyPreset('conservative')">Conservative</button>
+			<button class="preset-btn" onclick="applyPreset('balanced')">Balanced</button>
+			<button class="preset-btn" onclick="applyPreset('aggressive')">Aggressive</button>
+		</div>
+
+		<div class="settings-grid" id="settings-grid">
+			<div class="setting-card"><p style="color:var(--text-tertiary)">Loading configuration…</p></div>
+		</div>
+
+		<div class="config-path-note" id="config-path-note"></div>
+
+	</div><!-- /panel-settings -->
 
  <!-- Footer -->
  <footer class="footer">
@@ -1157,9 +1322,155 @@ function switchTab(tabName) {
 	});
 }
 
+/* ── Settings tab logic ─────────────────────────────────────── */
+let _settingsData = null;
+
+const SETTING_LABELS = {
+	'idle_compact_tokens': 'Compaction Threshold',
+	'idle_compact_ceiling': 'Context Ceiling',
+	'idle_compact_cache_ratio': 'Cache Skip Ratio',
+	'idle_compact_wait': 'Idle Wait (seconds)',
+};
+
+const SETTING_DESCS = {
+	'idle_compact_tokens': 'Token count at which idle-compact triggers compaction evaluation.',
+	'idle_compact_ceiling': 'Hard upper limit for context tokens before forced compaction.',
+	'idle_compact_cache_ratio': 'Skip compaction when cache ratio exceeds this value (0.0–1.0).',
+	'idle_compact_wait': 'Seconds of user inactivity before idle-compact fires.',
+};
+
+async function loadSettings() {
+	try {
+		const resp = await fetch('/api/config');
+		if (!resp.ok) throw new Error('Failed to load config');
+		_settingsData = await resp.json();
+		renderSettings(_settingsData);
+	} catch (e) {
+		document.getElementById('settings-grid').innerHTML =
+			'<div class="setting-card"><p style="color:var(--red)">Failed to load configuration: ' + e.message + '</p></div>';
+	}
+}
+
+function renderSettings(data) {
+	const grid = document.getElementById('settings-grid');
+	const config = data.config || {};
+	let html = '';
+	for (const [key, info] of Object.entries(config)) {
+		const label = SETTING_LABELS[key] || key;
+		const desc = SETTING_DESCS[key] || '';
+		const step = key === 'idle_compact_cache_ratio' ? '0.01' : '1';
+		const sourceClass = info.source === 'env' ? 'env' : info.source === 'config.json' ? 'config' : info.source === 'calibrated' ? 'calibrated' : 'default';
+		html += '<div class="setting-card">' +
+			'<label for="setting-' + key + '">' + label + '</label>' +
+			'<div class="setting-desc">' + desc + '</div>' +
+			'<input type="number" id="setting-' + key + '" ' +
+				'value="' + info.value + '" ' +
+				'step="' + step + '" ' +
+				(info.min != null ? 'min="' + info.min + '" ' : '') +
+				(info.max != null ? 'max="' + info.max + '" ' : '') +
+				'oninput="validateSetting(this, ' + (info.min || 0) + ', ' + (info.max || 999999) + ')" />' +
+			'<div class="setting-meta">' +
+				'<span>Default: ' + (info.default != null ? info.default : '—') + '</span>' +
+				'<span class="setting-source ' + sourceClass + '">' + info.source + '</span>' +
+			'</div>' +
+		'</div>';
+	}
+	grid.innerHTML = html;
+	document.getElementById('config-path-note').textContent = 'Config file: ' + (data.config_path || '~/.claude/context-guard/config.json');
+	showFeedback('', '');
+}
+
+function validateSetting(input, min, max) {
+	const val = parseFloat(input.value);
+	if (isNaN(val) || val < min || val > max) {
+		input.classList.add('invalid');
+	} else {
+		input.classList.remove('invalid');
+	}
+}
+
+function applyPreset(name) {
+	if (!_settingsData || !_settingsData.presets || !_settingsData.presets[name]) return;
+	const preset = _settingsData.presets[name];
+	for (const [key, value] of Object.entries(preset)) {
+		const input = document.getElementById('setting-' + key);
+		if (input) {
+			input.value = value;
+			input.classList.remove('invalid');
+		}
+	}
+	// Highlight active preset button
+	document.querySelectorAll('.preset-btn').forEach(btn => btn.classList.remove('active'));
+	event.target.classList.add('active');
+	showFeedback('Preset "' + name + '" applied. Click Save to persist.', 'warning');
+}
+
+async function saveSettings() {
+	const btn = document.getElementById('save-settings-btn');
+	btn.disabled = true;
+	btn.textContent = 'Saving…';
+
+	const updates = {};
+	let hasInvalid = false;
+	for (const key of Object.keys(SETTING_LABELS)) {
+		const input = document.getElementById('setting-' + key);
+		if (!input) continue;
+		if (input.classList.contains('invalid')) {
+			hasInvalid = true;
+			continue;
+		}
+		updates[key] = parseFloat(input.value);
+	}
+
+	if (hasInvalid) {
+		showFeedback('Fix invalid values (highlighted in red) before saving.', 'error');
+		btn.disabled = false;
+		btn.textContent = '💾 Save Changes';
+		return;
+	}
+
+	try {
+		const resp = await fetch('/api/config', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify(updates),
+		});
+		const result = await resp.json();
+		if (!resp.ok) {
+			showFeedback(result.message || 'Save failed', 'error');
+		} else {
+			_settingsData = result;
+			renderSettings(result);
+			const warnings = result.warnings || [];
+			if (warnings.length > 0) {
+				showFeedback('Saved with warnings: ' + warnings.join('; '), 'warning');
+			} else {
+				showFeedback('Configuration saved successfully.', 'success');
+			}
+		}
+	} catch (e) {
+		showFeedback('Save failed: ' + e.message, 'error');
+	} finally {
+		btn.disabled = false;
+		btn.textContent = '💾 Save Changes';
+	}
+}
+
+function showFeedback(msg, type) {
+	const el = document.getElementById('settings-feedback');
+	el.className = 'settings-feedback ' + type;
+	el.textContent = msg;
+	el.style.display = msg ? 'block' : 'none';
+}
+
 /* ── Init ───────────────────────────────────────────────────── */
 // Try SSE first for instant live updates; fall back to polling if unavailable
 connectSSE();
+
+// Load settings when the Settings tab is first opened
+document.getElementById('tab-settings').addEventListener('click', () => {
+	if (!_settingsData) loadSettings();
+});
 
 // Pause/resume SSE when tab visibility changes
 document.addEventListener('visibilitychange', () => {
