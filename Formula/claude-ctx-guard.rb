@@ -142,6 +142,10 @@ class ClaudeCtxGuard < Formula
         python3 #{opt_libexec}/hooks/ctx_guard_settings.py --remove ~/.claude/settings.json
       Hooks set up by this version skip quietly when their script is gone. Hooks set up by
       older versions block every prompt and Read once the files are deleted.
+
+      The /ctxGuard skill symlink at ~/.claude/skills/ctxGuard/SKILL.md becomes a broken
+      link after uninstall. Remove it manually:
+        rm -rf ~/.claude/skills/ctxGuard
     EOS
   end
 
