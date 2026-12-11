@@ -61,6 +61,7 @@ preflight() {
 INTERACTIVE=false
 VERIFY_ONLY=false
 UNINSTALL=false
+WITH_SKILL=false
 
 parse_args() {
     for arg in "$@"; do
@@ -68,6 +69,7 @@ parse_args() {
             --interactive)     INTERACTIVE=true ;;
             --non-interactive) INTERACTIVE=false ;;
             --with-mlx|--smart-observe) warn "$arg was removed (smart score and MLX are gone), ignoring it" ;;
+            --with-skill)      WITH_SKILL=true ;;
             --verify)          VERIFY_ONLY=true ;;
             --uninstall)       UNINSTALL=true ;;
             *)                 warn "Unknown argument: $arg" ;;
@@ -321,6 +323,27 @@ remove_compiled_hooks() {
 
 # ─── Create state directories ────────────────────────────────────────
 
+install_skill() {
+    local skill_src="$CLONE_DIR/skills/ctxGuard/SKILL.md"
+    local skill_dir="$HOME/.claude/skills/ctxGuard"
+    local skill_target="$skill_dir/SKILL.md"
+
+    if [ ! -f "$skill_src" ]; then
+        warn "Skill file not found at $skill_src — skipping /ctxGuard skill installation"
+        return
+    fi
+
+    info "Installing /ctxGuard skill..."
+    mkdir -p "$skill_dir"
+
+    if [ -L "$skill_target" ] || [ -f "$skill_target" ]; then
+        rm -f "$skill_target"
+    fi
+
+    cp "$skill_src" "$skill_target"
+    ok "/ctxGuard skill installed at $skill_dir"
+}
+
 create_dirs() {
     info "Creating state directories..."
     mkdir -p "$STATE_DIR/spill" "$SIGNALS_DIR" "$HOOKS_DIR/.ctxwarn-state"
@@ -493,6 +516,9 @@ main() {
     remove_old_mlx
     install_hooks
     install_rust_filter
+    if $WITH_SKILL || $INTERACTIVE; then
+        install_skill
+    fi
     create_dirs
     merge_settings
     verify_install
