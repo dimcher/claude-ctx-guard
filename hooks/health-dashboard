@@ -45,6 +45,12 @@ NON_WORKER_RESULTS = frozenset((
 TOP_BUSY_MATCHES = 3
 
 
+def in_window(record, cutoff):
+    """True for a dict whose ts is a real number at or after the cutoff. A bool, a string or null never is."""
+    ts = record.get("ts") if isinstance(record, dict) else None
+    return isinstance(ts, (int, float)) and not isinstance(ts, bool) and ts >= cutoff
+
+
 def load_log_entries(days):
     """Load log entries from the last N days."""
     cutoff = time.time() - (days * 86400)
@@ -57,7 +63,7 @@ def load_log_entries(days):
                     continue
                 try:
                     entry = json.loads(line)
-                    if isinstance(entry, dict) and entry.get("ts", 0) >= cutoff:
+                    if in_window(entry, cutoff):
                         entries.append(entry)
                 except ValueError:
                     continue
@@ -348,24 +354,41 @@ def load_outcomes_in_window(days):
                     record = json.loads(line)
                 except ValueError:
                     continue
-                if isinstance(record, dict) and record.get("ts", 0) >= cutoff:
+                if in_window(record, cutoff):
                     records.append(record)
     except OSError:
         pass
     return records
 
 
-def count_send_results(entries):
-    """Worker results by name, with every result that is not a decision-time line and not named counted as other."""
-    counts = {name: 0 for name in SEND_RESULTS}
-    counts["other"] = 0
+def is_worker_result(entry):
+    """paused-after-misses is also logged at decision time, per idle prompt, without a tty; only the worker's line has one."""
+    return entry["result"] != "paused-after-misses" or "tty" in entry
+
+
+def other_result_counts(entries):
+    """Results that are neither named nor decision-time lines, by text."""
+    texts = defaultdict(int)
     for entry in idle_compact_entries(entries):
-        result = entry["result"]
-        if result in counts:
-            counts[result] += 1
-        elif result not in NON_WORKER_RESULTS:
-            counts["other"] += 1
+        if entry["result"] not in SEND_RESULTS and entry["result"] not in NON_WORKER_RESULTS:
+            texts[entry["result"]] += 1
+    return texts
+
+
+def count_send_results(entries):
+    """Worker results by name; the rest of the unnamed worker results are counted as other."""
+    counts = {name: 0 for name in SEND_RESULTS}
+    for entry in idle_compact_entries(entries):
+        if entry["result"] in counts and is_worker_result(entry):
+            counts[entry["result"]] += 1
+    counts["other"] = sum(other_result_counts(entries).values())
     return counts
+
+
+def top_other_results(entries):
+    """The most common result strings in the other bucket, so unknown outputs show."""
+    ranked = sorted(other_result_counts(entries).items(), key=lambda item: (-item[1], item[0]))
+    return [{"text": text, "count": count} for text, count in ranked[:TOP_BUSY_MATCHES]]
 
 
 def count_worker_errors(outcomes):
@@ -406,10 +429,10 @@ def seconds_from_sent_to_confirmed(entries):
     return seconds
 
 
-def confirm_summary(sent, confirmed, seconds):
-    """Confirm rate is confirmed over sent; the times are null when no confirmed compact has a matching sent line."""
+def confirm_summary(sent, seconds):
+    """Confirm rate is the confirms that pair with a sent line in the window, over the sends. Times are null when none pair."""
     return {
-        "confirm_rate": round(confirmed / sent, 3) if sent else None,
+        "confirm_rate": round(len(seconds) / sent, 3) if sent else None,
         "median_seconds_to_confirm": round(statistics.median(seconds), 1) if seconds else None,
         "max_seconds_to_confirm": round(max(seconds), 1) if seconds else None,
     }
@@ -433,7 +456,8 @@ def compute_idle_compact_sends(entries, outcomes):
         "worker_errors": count_worker_errors(outcomes),
         "refusal_reasons": reasons,
         "top_busy_matches": top_busy_matches(entries),
-        **confirm_summary(counts["sent"], counts["compact-confirmed"], seconds_from_sent_to_confirmed(entries)),
+        "top_other_results": top_other_results(entries),
+        **confirm_summary(counts["sent"], seconds_from_sent_to_confirmed(entries)),
         "note": zero_send_note(counts["sent"], refusals, reasons),
     }
 
@@ -498,6 +522,8 @@ def print_idle_compact_sends(sends):
         print(f"  Refused ({reason}): {count}")
     for match in sends["top_busy_matches"]:
         print(f"    busy match: {match['text']} x{match['count']}")
+    for other in sends["top_other_results"]:
+        print(f"    other result: {other['text']} x{other['count']}")
     rate = sends["confirm_rate"]
     print(f"  Confirm rate: {'n/a (nothing sent)' if rate is None else f'{rate:.0%}'}")
     print(f"  Sent to confirmed: median {format_seconds(sends['median_seconds_to_confirm'])}, max {format_seconds(sends['max_seconds_to_confirm'])}")

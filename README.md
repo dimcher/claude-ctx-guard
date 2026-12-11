@@ -514,7 +514,7 @@ ctxwarn writes its latest reading to `~/.claude/context-guard/signals/ctxwarn.js
 
 `health-dashboard` (or `--json`) reads the log and session outcomes and prints hook timing, decision counts and anomalies. One anomaly, `hook_failing`, fires when 3 or more of a hook's last 10 log lines are errors. That catches a hook that logs its decision and then crashes on every run, which otherwise looks normal.
 
-An Idle-Compact Sends section shows whether compacts really happen: how many idle-compact workers ended as sent, compact-confirmed, compact-missed, screen-not-safe (by failed check, with the top busy matches) and so on, the confirm rate (confirmed / sent), and the median and longest time from sent to confirmed. If nothing was sent but the screen check refused, it prints one plain line with the biggest reason. It uses the same `--days` window.
+An Idle-Compact Sends section shows whether compacts really happen: how many idle-compact workers ended as sent, compact-confirmed, compact-missed, screen-not-safe (by failed check, with the top busy matches) and so on, the confirm rate (confirms that pair with a sent line in the window, over the sends), and the median and longest time from sent to confirmed. If nothing was sent but the screen check refused, it prints one plain line with the biggest reason. Anything unnamed is counted as `other`, with its top result texts listed. `paused-after-misses` counts only the worker's line, not the same line logged for each idle prompt. It uses the same `--days` window.
 
 It also shows each hook's error rate, and a Compiled Hooks section: whether each hook runs as Rust or Python (and why Python: no binary, or `CTX_GUARD_COMPILED=off`), and the content key of the installed binaries.
 

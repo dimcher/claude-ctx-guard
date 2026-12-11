@@ -418,6 +418,70 @@ class TestDashboardIdleCompactSends(unittest.TestCase):
         self.write_log([self.row("sent", ago=10 * 86400, session_id="a")])
         self.assertEqual(self.sends(days=7)["results"]["sent"], 0)
 
+    def test_bad_ts_and_non_dict_lines_are_skipped_in_both_files(self):
+        Path(self.mod.LOG_PATH).write_text("\n".join([
+            json.dumps({"ts": "x", "hook": "idle-compact", "result": "sent"}),
+            json.dumps({"ts": None, "hook": "idle-compact", "result": "sent"}),
+            json.dumps({"ts": True, "hook": "idle-compact", "result": "sent"}),
+            json.dumps([1, 2]), "not json", "", json.dumps(self.row("sent", session_id="a")),
+        ]) + "\n")
+        Path(self.mod.OUTCOMES_PATH).write_text("\n".join([
+            json.dumps({"ts": None, "decision": "worker-error"}),
+            json.dumps({"ts": "x", "decision": "worker-error"}),
+            json.dumps("text"), "", "{broken",
+            json.dumps({"ts": self.now, "decision": "worker-error"}),
+        ]) + "\n")
+        sends = self.sends()
+        self.assertEqual(sends["results"]["sent"], 1)
+        self.assertEqual(sends["worker_errors"]["worker-error"], 1)
+
+    def test_a_sent_without_confirm_then_a_later_sent_and_confirm_pairs_the_later_one(self):
+        self.write_log([
+            self.row("sent", ago=500, session_id="a"),
+            self.row("sent", ago=100, session_id="a"),
+            self.row("compact-confirmed", ago=60, session_id="a"),
+        ])
+        sends = self.sends()
+        self.assertEqual(sends["confirm_rate"], 0.5)
+        self.assertEqual(sends["max_seconds_to_confirm"], 40.0)
+
+    def test_a_confirm_whose_sent_is_outside_the_window_is_not_counted(self):
+        self.write_log([
+            self.row("sent", ago=10 * 86400, session_id="a"),
+            self.row("compact-confirmed", ago=60, session_id="a"),
+            self.row("sent", ago=100, session_id="b"),
+        ])
+        sends = self.sends()
+        self.assertEqual(sends["results"]["sent"], 1)
+        self.assertEqual(sends["confirm_rate"], 0.0)
+        self.assertIsNone(sends["max_seconds_to_confirm"])
+
+    def test_paused_after_misses_counts_only_the_worker_line(self):
+        self.write_log([
+            self.row("paused-after-misses", until=1),
+            self.row("paused-after-misses", until=1),
+            self.row("paused-after-misses", tty="/dev/ttys001", session_id="a", until=1),
+        ])
+        self.assertEqual(self.sends()["results"]["paused-after-misses"], 1)
+
+    def test_unknown_results_are_listed_by_text_most_common_first(self):
+        self.write_log([self.row("osascript-weird")] * 3 + [self.row("odd")] + [self.row("a")] + [self.row("b")])
+        sends = self.sends()
+        self.assertEqual(sends["results"]["other"], 6)
+        self.assertEqual(sends["top_other_results"], [
+            {"text": "osascript-weird", "count": 3}, {"text": "a", "count": 1}, {"text": "b", "count": 1},
+        ])
+
+    def test_json_output_has_the_documented_shape(self):
+        self.write_log([self.row("sent", session_id="a")])
+        sends = json.loads(json.dumps(self.mod.generate_report(7)))["idle_compact_sends"]
+        self.assertEqual(set(sends), {
+            "results", "worker_errors", "refusal_reasons", "top_busy_matches", "top_other_results",
+            "confirm_rate", "median_seconds_to_confirm", "max_seconds_to_confirm", "note",
+        })
+        self.assertEqual(set(sends["worker_errors"]), {"worker-error", "worker-error-after-send"})
+        self.assertIn("other", sends["results"])
+
     def test_text_report_prints_the_section(self):
         self.write_log([self.row("screen-not-safe", failed_check="background-work", busy_match="1 shell")])
         output = io.StringIO()
