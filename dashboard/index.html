@@ -1106,32 +1106,72 @@ function updateCharts(timeline, stats) {
  };
  const legendOpts = { labels: { color: c.text, font: { size: 11 }, usePointStyle: true, pointStyleWidth: 8, padding: 16 } };
 
- // Token timeline
- const hasTokens = timeline.token_timeline.length > 0;
- document.getElementById('tokenChart').style.display = hasTokens ? '' : 'none';
- document.getElementById('token-empty').style.display = hasTokens ? 'none' : '';
- if (hasTokens) {
- if (tokenChart) tokenChart.destroy();
- const labels = timeline.token_timeline.map(p => formatTime(p.ts));
- const data = timeline.token_timeline.map(p => p.tokens);
- const compactPoints = timeline.token_timeline.filter(p => p.compacted).map(p => ({ x: formatTime(p.ts), y: p.tokens }));
- tokenChart = new Chart(document.getElementById('tokenChart'), {
- type: 'line',
- data: {
- labels,
- datasets: [{
- label: 'Context Tokens',
- data,
- borderColor: c.accent,
- backgroundColor: c.accent + '18',
- fill: true, tension: 0.3, pointRadius: 2, pointHoverRadius: 5, borderWidth: 2,
- }, {
- label: 'Compaction',
- data: compactPoints,
- type: 'scatter',
- pointBackgroundColor: c.red,
- pointRadius: 6, pointStyle: 'triangle', pointHoverRadius: 8,
- }],
+	// Token timeline — per-session trajectories
+	const hasTokens = timeline.token_timeline.length > 0;
+	document.getElementById("tokenChart").style.display = hasTokens ? "" : "none";
+	document.getElementById("token-empty").style.display = hasTokens ? "none" : "";
+	if (hasTokens) {
+		if (tokenChart) tokenChart.destroy();
+		const allTsSet = new Set();
+		timeline.token_timeline.forEach(p => allTsSet.add(p.ts));
+		const allTsSorted = [...allTsSet].sort((a, b) => a - b);
+		const labels = allTsSorted.map(ts => formatTime(ts));
+		const tsToIndex = {};
+		allTsSorted.forEach((ts, i) => { tsToIndex[ts] = i; });
+		const sessionColors = [
+			c.accent, "#f97583", "#56d364", "#e3b341", "#79c0ff",
+			"#f778ba", "#a5d6ff", "#ffab70", "#d2a8ff", "#7ee787",
+			"#ffa198", "#ffd700", "#8957e5", "#3fb950", "#db61a2"
+		];
+		const trajectories = timeline.session_trajectories || {};
+		const sessionIds = Object.keys(trajectories).sort();
+		const datasets = sessionIds.map((sid, idx) => {
+			const points = trajectories[sid];
+			const dataArr = new Array(allTsSorted.length).fill(null);
+			points.forEach(p => {
+				const idx2 = tsToIndex[p.ts];
+				if (idx2 !== undefined) dataArr[idx2] = p.tokens;
+			});
+			const color = sessionColors[idx % sessionColors.length];
+			return {
+				label: sid,
+				data: dataArr,
+				borderColor: color,
+				backgroundColor: color + "18",
+				fill: false,
+				tension: 0.3,
+				pointRadius: 2,
+				pointHoverRadius: 5,
+				borderWidth: 2,
+				spanGaps: true,
+			};
+		});
+		if (datasets.length === 0) {
+			const aggData = timeline.token_timeline.map(p => p.tokens);
+			datasets.push({
+				label: "Context Tokens",
+				data: aggData,
+				borderColor: c.accent,
+				backgroundColor: c.accent + "18",
+				fill: true, tension: 0.3, pointRadius: 2, pointHoverRadius: 5, borderWidth: 2,
+			});
+		}
+		const compactPoints = timeline.token_timeline.filter(p => p.compacted).map(p => ({ x: formatTime(p.ts), y: p.tokens }));
+		if (compactPoints.length > 0) {
+			datasets.push({
+				label: "Compaction",
+				data: compactPoints,
+				type: "scatter",
+				pointBackgroundColor: c.red,
+				pointRadius: 6, pointStyle: "triangle", pointHoverRadius: 8,
+			});
+		}
+		tokenChart = new Chart(document.getElementById("tokenChart"), {
+			type: "line",
+			data: {
+				labels,
+				datasets,
+			},
  },
  options: {
  responsive: true, maintainAspectRatio: false,
