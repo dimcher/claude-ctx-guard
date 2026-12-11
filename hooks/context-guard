@@ -18,6 +18,8 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
+import ctx_guard_log
+
 BASH_BUDGET = 8000
 READ_BUDGET = 60000
 READ_LINES = 500
@@ -36,9 +38,7 @@ WAIT_TICKS = 100
 
 
 def log_event(kind, detail):
-    os.makedirs(STATE_DIR, exist_ok=True)
-    with open(LOG_PATH, "a") as handle:
-        handle.write(json.dumps({"ts": time.time(), "hook": "context-guard", "event": kind, **detail}) + "\n")
+    ctx_guard_log.append_line(LOG_PATH, json.dumps({"ts": time.time(), "hook": "context-guard", "event": kind, **detail}))
 
 
 def pre_tool_output(updated_input=None, note=None):

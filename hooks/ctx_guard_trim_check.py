@@ -13,6 +13,8 @@ import re
 import tempfile
 import time
 
+import ctx_guard_log
+
 STATE_DIR = os.path.expanduser("~/.claude/context-guard")
 STATE_PATH = os.path.join(STATE_DIR, "trim-check.json")
 LOG_PATH = os.path.join(STATE_DIR, "log.jsonl")
@@ -26,9 +28,7 @@ VERSION_PATTERN = re.compile(r'"version"\s*:\s*"(\d+(?:\.\d+)*)"')
 
 
 def log_event(event, detail):
-    os.makedirs(STATE_DIR, exist_ok=True)
-    with open(LOG_PATH, "a") as handle:
-        handle.write(json.dumps({"ts": time.time(), "hook": "trim-check", "event": event, **detail}) + "\n")
+    ctx_guard_log.append_line(LOG_PATH, json.dumps({"ts": time.time(), "hook": "trim-check", "event": event, **detail}))
 
 
 def read_tail(path, size):

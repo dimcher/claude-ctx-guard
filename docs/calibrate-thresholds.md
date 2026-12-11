@@ -1,6 +1,6 @@
 # calibrate-thresholds — the self-tuning brain
 
-**Role:** batch learner. It reads the accumulated `session-outcomes.jsonl` written by idle-compact and computes **per-project optimal thresholds**, written to `calibrated_thresholds.json`, which slots into the config resolution chain as a per-project tier.
+**Role:** batch learner. It reads the accumulated (kept to at most about 1 MB of the newest lines) `session-outcomes.jsonl` written by idle-compact and computes **per-project optimal thresholds**, written to `calibrated_thresholds.json`, which slots into the config resolution chain as a per-project tier.
 
 ## When it runs
 
