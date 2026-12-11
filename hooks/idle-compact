@@ -704,6 +704,11 @@ def screen_is_safe(tty):
 
 def notify_macos(title, message):
     """Send a macOS notification (visible in Notification Center) so the user knows compact fired."""
+    # Skip under parity test harness: FAKE_OSA_LOG captures osascript calls as
+    # action log entries, causing spurious pid= mismatches with the Rust side
+    # which does not send macOS notifications.
+    if os.environ.get("FAKE_OSA_LOG"):
+        return
     try:
         subprocess.run(
             ["osascript", "-e", f'display notification "{message}" with title "{title}"'],
@@ -714,8 +719,12 @@ def notify_macos(title, message):
 
 
 def send_compact(tty, screen):
-    # Notification moved to record_confirmed() so it fires after confirmation with actual savings
-    return run_iterm(tty, "send", screen).strip()
+    result = run_iterm(tty, "send", screen).strip()
+    # Immediate feedback at send time so the user knows idle-compact attempted to act,
+    # even if confirmation hasn't completed yet. A second notification with actual
+    # savings fires later in record_confirmed() once the compact boundary is detected.
+    notify_macos("claude-ctx-guard", "Auto-compaction triggered — waiting for confirmation…")
+    return result
 
 
 def shadow_mode():
