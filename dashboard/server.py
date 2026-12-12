@@ -26,7 +26,7 @@ import sys
 import threading
 import time
 from datetime import datetime, timezone
-from http.server import HTTPServer, BaseHTTPRequestHandler
+from http.server import HTTPServer, BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 # ── Configuration ────────────────────────────────────────────────────────────
@@ -390,7 +390,7 @@ SECURITY_HEADERS = {
 }
 
 
-class QuietHTTPServer(HTTPServer):
+class QuietHTTPServer(ThreadingHTTPServer):
     """HTTPServer that suppresses ConnectionResetError tracebacks from SSE reconnects."""
 
     allow_reuse_address = True
