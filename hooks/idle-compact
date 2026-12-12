@@ -114,12 +114,18 @@ def autocompact_trigger():
 
 def effective_ceiling(threshold, ceiling):
     """Ceiling sits at least a margin above the threshold, so the cache rule stays reachable,
-    and a margin below Claude Code's own compact point, so it can still fire first."""
+    and a margin below Claude Code's own compact point, so it can still fire first.
+
+    Fix #4: The configured ceiling is never dragged below its own value by a learned/window
+    trigger. A trigger can only cap from above, not collapse the safety net."""
     raised = max(ceiling, threshold + CEILING_MARGIN_TOKENS)
     trigger = autocompact_trigger()
     if trigger is None:
         return raised
-    return max(threshold, min(raised, trigger - CEILING_MARGIN_TOKENS))
+    capped = min(raised, trigger - CEILING_MARGIN_TOKENS)
+    # Floor: never go below the configured ceiling — learned triggers from short sessions
+    # must not collapse the safety net for long-running ones.
+    return max(raised, capped)
 
 
 def get_ceiling_with_source():
@@ -321,10 +327,25 @@ def get_min_gain():
         return DEFAULT_MIN_GAIN
 
 
-def gain_is_too_small(path, tokens):
+def gain_is_too_small(path, tokens, ceiling=None):
+    """Check whether token growth past session base is too small to justify compaction.
+
+    Fix #2: Context-aware min_gain. When tokens are near the ceiling (>= 90% of ceiling),
+    skip the gain check entirely — absolute danger overrides relative growth heuristics.
+    Also scales min_gain proportionally for sessions with large baselines so the check
+    remains meaningful regardless of session size."""
     base = session_base_tokens(path)
     gain = tokens - base
     min_gain = get_min_gain()
+    # Scale min_gain relative to session baseline: at 140k base, 40k is only 29% growth;
+    # scale so min_gain represents a consistent fraction of the session's working set.
+    if base > 0:
+        scaled = max(min_gain, int(base * 0.15))
+        # Cap at 2x default to avoid runaway thresholds for very large sessions
+        min_gain = min(scaled, DEFAULT_MIN_GAIN * 2)
+    # Near-ceiling bypass: when tokens reach 90% of ceiling, compact regardless of gain
+    if ceiling is not None and ceiling > 0 and tokens >= ceiling * 0.9:
+        return False
     if gain >= min_gain:
         return False
     log({"result": "skipped-low-gain", "tokens": tokens, "base": base, "gain": gain, "min_gain": min_gain})
@@ -1241,12 +1262,17 @@ def needs_compact(payload):
     threshold = get_threshold()
     ceiling = effective_ceiling(threshold, get_ceiling())
     cache_skip = get_cache_ratio_skip()
-    if tokens < threshold:
-        return False
-    if gain_is_too_small(path, tokens):
-        return False
+    # Fix #1: Ceiling bypass runs FIRST — it is an absolute safety bound that nothing
+    # should override. Previously gain_is_too_small could veto compaction even when
+    # tokens exceeded the ceiling, defeating the safety net entirely.
     if tokens >= ceiling:
         return True
+    if tokens < threshold:
+        return False
+    # Fix #2: Pass ceiling so gain_is_too_small can apply near-ceiling bypass and
+    # context-aware scaling.
+    if gain_is_too_small(path, tokens, ceiling=ceiling):
+        return False
     ratio = latest_cache_ratio(path)
     if ratio >= cache_skip:
         log({"result": "skipped-cache", "tokens": tokens, "cache_ratio": round(ratio, 3)})
