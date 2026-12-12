@@ -679,6 +679,7 @@
 
 
  <!-- Stats cards -->
+	<div id="date-range-indicator" style="display:none;margin-bottom:12px;font-family:var(--font-mono);font-size:12px;color:var(--text-secondary);"><span id="date-range-text"></span></div>
  <section class="stats-grid" id="stats-grid" aria-label="Key metrics">
  <div class="stat-card"><div class="stat-label">Log Entries</div><div class="stat-value skeleton skeleton-value" id="stat-log-entries"></div></div>
  <div class="stat-card"><div class="stat-label">Session Outcomes</div><div class="stat-value skeleton skeleton-value" id="stat-outcomes"></div></div>
@@ -1166,19 +1167,14 @@ function updateCharts(timeline, stats) {
 	document.getElementById("token-empty").style.display = hasTokens ? "none" : "";
 	if (hasTokens) {
 		if (tokenChart) tokenChart.destroy();
-		// Build timestamp set from session trajectories (actual data), not token_timeline
-		// which may contain stale entries from before active sessions began
+		// Build timestamp set from both token_timeline and session trajectories
+		// to ensure all historical and per-session data points are visible
 		const allTsSet = new Set();
+		timeline.token_timeline.forEach(p => allTsSet.add(p.ts));
 		const trajectories = timeline.session_trajectories || {};
-		const hasTrajectories = Object.keys(trajectories).length > 0;
-		if (hasTrajectories) {
-			Object.values(trajectories).forEach(points => {
-				points.forEach(p => allTsSet.add(p.ts));
-			});
-		} else {
-			// Fallback: use token_timeline if no per-session data available
-			timeline.token_timeline.forEach(p => allTsSet.add(p.ts));
-		}
+		Object.values(trajectories).forEach(points => {
+			points.forEach(p => allTsSet.add(p.ts));
+		});
 		const allTsSorted = [...allTsSet].sort((a, b) => a - b);
 		const labels = allTsSorted.map(ts => formatTime(ts));
 		const tsToIndex = {};
@@ -1188,9 +1184,23 @@ function updateCharts(timeline, stats) {
 			"#f778ba", "#a5d6ff", "#ffab70", "#d2a8ff", "#7ee787",
 			"#ffa198", "#ffd700", "#8957e5", "#3fb950", "#db61a2"
 		];
+		// Always include aggregated token_timeline as the primary dataset
+		const aggData = new Array(allTsSorted.length).fill(null);
+		timeline.token_timeline.forEach(p => {
+			const idx2 = tsToIndex[p.ts];
+			if (idx2 !== undefined) aggData[idx2] = p.tokens;
+		});
+		const datasets = [{
+			label: "Context Tokens",
+			data: aggData,
+			borderColor: c.accent,
+			backgroundColor: c.accent + "18",
+			fill: true, tension: 0.3, pointRadius: 2, pointHoverRadius: 5, borderWidth: 2,
+		}];
+		// Overlay per-session trajectories on top
 		const sessionLabels = timeline.session_labels || {};
 		const sessionIds = Object.keys(trajectories).sort();
-		const datasets = sessionIds.map((sid, idx) => {
+		sessionIds.forEach((sid, idx) => {
 			const points = trajectories[sid];
 			const dataArr = new Array(allTsSorted.length).fill(null);
 			points.forEach(p => {
@@ -1198,7 +1208,7 @@ function updateCharts(timeline, stats) {
 				if (idx2 !== undefined) dataArr[idx2] = p.tokens;
 			});
 			const color = sessionColors[idx % sessionColors.length];
-			return {
+			datasets.push({
 				label: sessionLabels[sid] || sid,
 				data: dataArr,
 				borderColor: color,
@@ -1209,18 +1219,8 @@ function updateCharts(timeline, stats) {
 				pointHoverRadius: 5,
 				borderWidth: 2,
 				spanGaps: true,
-			};
-		});
-		if (datasets.length === 0) {
-			const aggData = timeline.token_timeline.map(p => p.tokens);
-			datasets.push({
-				label: "Context Tokens",
-				data: aggData,
-				borderColor: c.accent,
-				backgroundColor: c.accent + "18",
-				fill: true, tension: 0.3, pointRadius: 2, pointHoverRadius: 5, borderWidth: 2,
 			});
-		}
+		});
 		const compactPoints = timeline.token_timeline.filter(p => p.compacted).map(p => ({ x: formatTime(p.ts), y: p.tokens }));
 		if (compactPoints.length > 0) {
 			datasets.push({
