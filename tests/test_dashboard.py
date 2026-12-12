@@ -331,13 +331,14 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("hourly_activity", data)
 
     def test_stats_api_has_cors_header(self):
+        """CORS header is set only for localhost origins (not wildcard *)."""
         conn = HTTPConnection("127.0.0.1", self.port, timeout=5)
-        conn.request("GET", "/api/stats")
+        conn.request("GET", "/api/stats", headers={"Origin": "http://localhost:8765"})
         resp = conn.getresponse()
         cors = resp.getheader("Access-Control-Allow-Origin")
         resp.read()
         conn.close()
-        self.assertEqual(cors, "*")
+        self.assertEqual(cors, "http://localhost:8765")
 
     def test_unknown_path_returns_404_or_default(self):
         status, _, _ = self._get("/nonexistent/path")
