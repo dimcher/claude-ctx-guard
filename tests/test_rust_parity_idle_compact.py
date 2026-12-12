@@ -188,6 +188,23 @@ class TestDecisionBranches(IdleCompactParity):
     def test_above_threshold_without_gain_is_skipped_for_low_gain(self):
         self.check_results(idle_payload, with_transcript([usage(70000)]), ["skipped-low-gain", "skipped"])
 
+    def test_large_baseline_scales_min_gain(self):
+        """Fix #2 parity: large baseline scales min_gain proportionally."""
+        # base=140k, tokens=160k, gain=20k. Scaled min_gain = max(40k, 140k*0.15=21k) = 40k.
+        # gain(20k) < min_gain(40k) -> skipped-low-gain
+        # Ceiling must be above 160k so the ceiling bypass does not fire first.
+        entries = [usage(140000), usage(160000)]
+        self.check_results(idle_payload, with_transcript(entries), ['skipped-low-gain', 'skipped'],
+                           env={"IDLE_COMPACT_CEILING": "200000"})
+
+    def test_near_ceiling_bypass_overrides_gain_check(self):
+        """Fix #2 parity: tokens >= 90% of ceiling bypass gain check."""
+        # ceiling=120k, tokens=110k (91.7% of ceiling). Even with low gain,
+        # near-ceiling bypass should allow compaction.
+        entries = [usage(100000), usage(110000)]
+        self.check_results(idle_payload, with_transcript(entries), ['needs-compact', 'no-tty'])
+
+
     def test_high_cache_ratio_is_skipped(self):
         entries = [usage(20000), usage(70000, read=65000)]
         self.check_results(idle_payload, with_transcript(entries), ["skipped-cache", "skipped"])
