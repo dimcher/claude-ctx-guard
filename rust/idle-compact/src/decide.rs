@@ -37,10 +37,27 @@ fn session_id_of(payload: &Payload) -> Option<String> {
     payload.get("session_id").and_then(Value::as_str).map(str::to_string)
 }
 
-fn gain_is_too_small(path: &str, tokens: i64) -> R<bool> {
+/// Fix #2 parity: Context-aware min_gain with baseline scaling and near-ceiling bypass.
+/// Scales min_gain proportionally for sessions with large baselines so the check remains
+/// meaningful regardless of session size. When tokens are near the ceiling (>= 90%),
+/// skip the gain check entirely — absolute danger overrides relative growth heuristics.
+fn gain_is_too_small(path: &str, tokens: i64, ceiling: Option<i64>) -> R<bool> {
     let base = session_base_tokens(path)?;
     let gain = tokens - base;
-    let min_gain = settings::min_gain();
+    let mut min_gain = settings::min_gain();
+    // Scale min_gain relative to session baseline: at 140k base, 40k is only 29% growth;
+    // scale so min_gain represents a consistent fraction of the session's working set.
+    if base > 0 {
+        let scaled = std::cmp::max(min_gain, (base as f64 * 0.15) as i64);
+        // Cap at 2x default to avoid runaway thresholds for very large sessions
+        min_gain = std::cmp::min(scaled, settings::DEFAULT_MIN_GAIN * 2);
+    }
+    // Near-ceiling bypass: when tokens reach 90% of ceiling, compact regardless of gain
+    if let Some(c) = ceiling {
+        if c > 0 && tokens >= (c as f64 * 0.9) as i64 {
+            return Ok(false);
+        }
+    }
     if gain >= min_gain {
         return Ok(false);
     }
@@ -64,7 +81,7 @@ fn needs_compact(path: Option<&str>, tokens: i64) -> R<bool> {
     if tokens < threshold {
         return Ok(false);
     }
-    if gain_is_too_small(path, tokens)? {
+    if gain_is_too_small(path, tokens, Some(ceiling))? {
         return Ok(false);
     }
     let ratio = latest_cache_ratio(path)?;

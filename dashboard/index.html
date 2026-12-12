@@ -933,9 +933,9 @@ Dashboard Server (server.py)
 		<div class="settings-actions">
 			<button class="btn" onclick="saveSettings()" id="save-settings-btn">💾 Save Changes</button>
 			<span style="font-size:12px;color:var(--text-tertiary);margin-left:8px;">Presets:</span>
-			<button class="preset-btn" onclick="applyPreset('conservative')">Conservative</button>
-			<button class="preset-btn" onclick="applyPreset('balanced')">Balanced</button>
-			<button class="preset-btn" onclick="applyPreset('aggressive')">Aggressive</button>
+			<button class="preset-btn" onclick=\"applyPreset('conservative', event)\">Conservative</button>
+			<button class="preset-btn" onclick=\"applyPreset('balanced', event)\">Balanced</button>
+			<button class="preset-btn" onclick=\"applyPreset('aggressive', event)\">Aggressive</button>
 		</div>
 
 		<div class="settings-grid" id="settings-grid">
@@ -1502,7 +1502,7 @@ function validateSetting(input, min, max) {
 	}
 }
 
-function applyPreset(name) {
+function applyPreset(name, evt) {
 	if (!_settingsData || !_settingsData.presets || !_settingsData.presets[name]) return;
 	const preset = _settingsData.presets[name];
 	for (const [key, value] of Object.entries(preset)) {
@@ -1514,7 +1514,7 @@ function applyPreset(name) {
 	}
 	// Highlight active preset button
 	document.querySelectorAll('.preset-btn').forEach(btn => btn.classList.remove('active'));
-	event.target.classList.add('active');
+	evt.target.classList.add('active');
 	showFeedback('Preset "' + name + '" applied. Click Save to persist.', 'warning');
 }
 

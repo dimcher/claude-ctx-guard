@@ -50,6 +50,66 @@ def load_hook(name):
     return mod
 
 
+class TestGainIsTooSmallScaling(unittest.TestCase):
+    """Unit tests for Fix #2: context-aware min_gain scaling."""
+
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp()
+        self.transcript = os.path.join(self.tmpdir, 'transcript.jsonl')
+        with patch.dict(os.environ, {'IDLE_COMPACT': 'off'}):
+            self.mod = load_hook('idle-compact')
+
+    def tearDown(self):
+        import shutil as _shutil
+        _shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    def _write_usage_entries(self, token_values):
+        lines = []
+        for tokens in token_values:
+            entry = {
+                'type': 'assistant',
+                'message': {'usage': {'input_tokens': tokens}},
+                'timestamp': '2025-01-01T00:00:00Z'
+            }
+            lines.append(json.dumps(entry))
+        with open(self.transcript, 'w') as f:
+            f.write('\n'.join(lines) + '\n')
+
+    def test_large_baseline_scales_min_gain_up(self):
+        """base=300k -> scaled min_gain = max(40k, 45k) = 45k."""
+        self._write_usage_entries([300000, 340000])
+        # gain=40k < scaled_min_gain=45k -> should skip
+        result = self.mod.gain_is_too_small(self.transcript, 340000, ceiling=500000)
+        self.assertTrue(result)
+
+    def test_large_baseline_gain_above_scaled_threshold(self):
+        """base=300k, tokens=360k -> gain=60k >= scaled 45k -> proceed."""
+        self._write_usage_entries([300000, 360000])
+        result = self.mod.gain_is_too_small(self.transcript, 360000, ceiling=500000)
+        self.assertFalse(result)
+
+    def test_very_large_baseline_caps_at_2x_default(self):
+        """base=500k -> scaled would be 75k but capped at 80k (2x 40k)."""
+        self._write_usage_entries([500000, 570000])
+        # gain=70k < capped_min_gain=80k -> should skip
+        result = self.mod.gain_is_too_small(self.transcript, 570000, ceiling=800000)
+        self.assertTrue(result)
+
+    def test_near_ceiling_bypass_overrides_low_gain(self):
+        """tokens >= 90% of ceiling bypasses gain check entirely."""
+        self._write_usage_entries([100000, 110000])
+        # gain=10k < default min_gain=40k, but 110k >= 90% of 120k ceiling
+        result = self.mod.gain_is_too_small(self.transcript, 110000, ceiling=120000)
+        self.assertFalse(result)
+
+    def test_no_ceiling_parameter_works(self):
+        """ceiling=None disables near-ceiling bypass."""
+        self._write_usage_entries([100000, 110000])
+        # gain=10k < min_gain=40k, no ceiling bypass
+        result = self.mod.gain_is_too_small(self.transcript, 110000, ceiling=None)
+        self.assertTrue(result)
+
+
 class TestIdleCompactCacheRatio(unittest.TestCase):
     """Test cache hit ratio calculation and adaptive threshold logic."""
 
