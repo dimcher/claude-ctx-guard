@@ -27,6 +27,7 @@ fn main() {
             cmd_trigger_compact,
             cmd_open_browser,
             tray::cmd_health_check_display,
+            tray::cmd_set_monitor_interactive,
         ])
         .run(tauri::generate_context!())
         .expect("error while running CtxGuard desktop");
