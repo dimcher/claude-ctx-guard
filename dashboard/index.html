@@ -1180,9 +1180,9 @@ function updateCharts(timeline, stats) {
 		const tsToIndex = {};
 		allTsSorted.forEach((ts, i) => { tsToIndex[ts] = i; });
 		const sessionColors = [
-			c.accent, "#f97583", "#56d364", "#e3b341", "#79c0ff",
-			"#f778ba", "#a5d6ff", "#ffab70", "#d2a8ff", "#7ee787",
-			"#ffa198", "#ffd700", "#8957e5", "#3fb950", "#db61a2"
+			"#f97583", "#56d364", "#e3b341", "#d2a8ff", "#ffab70",
+			"#f778ba", "#79c0ff", "#ffa198", "#8957e5", "#7ee787",
+			"#ffd700", "#3fb950", "#db61a2", "#a5d6ff", "#f0883e"
 		];
 		// Always include aggregated token_timeline as the primary dataset
 		const aggData = new Array(allTsSorted.length).fill(null);
