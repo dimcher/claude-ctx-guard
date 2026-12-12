@@ -1,4 +1,5 @@
 """The Rust ctxwarn must match the Python hook on exit code, stdout and every state file it writes."""
+
 import hashlib
 import json
 import shutil
@@ -9,7 +10,15 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from rust_parity import HOOKS_DIR, ParityCase, binary_path, normalize_value, run_side, skip_without, snapshot_state
+from rust_parity import (
+    HOOKS_DIR,
+    ParityCase,
+    binary_path,
+    normalize_value,
+    run_side,
+    skip_without,
+    snapshot_state,
+)
 
 SCRIPT = HOOKS_DIR / "ctxwarn"
 STATE_REL = Path(".claude") / "scripts" / "hooks" / ".ctxwarn-state"
@@ -17,7 +26,11 @@ NO_COOLDOWN = {"CTXWARN_COOLDOWN": "0"}
 
 
 def usage_line(tokens, cache_read=0, cache_creation=0):
-    usage = {"input_tokens": tokens, "cache_read_input_tokens": cache_read, "cache_creation_input_tokens": cache_creation}
+    usage = {
+        "input_tokens": tokens,
+        "cache_read_input_tokens": cache_read,
+        "cache_creation_input_tokens": cache_creation,
+    }
     return json.dumps({"message": {"usage": usage}}) + "\n"
 
 
@@ -26,7 +39,9 @@ def compact_boundary_line():
 
 
 def summary_line():
-    return json.dumps({"isCompactSummary": True, "type": "user", "message": {"content": "x"}}) + "\n"
+    return (
+        json.dumps({"isCompactSummary": True, "type": "user", "message": {"content": "x"}}) + "\n"
+    )
 
 
 def continued_line():
@@ -36,7 +51,10 @@ def continued_line():
 
 def mask_cooldowns(value):
     if isinstance(value, dict):
-        return {k: ("<T>" if k == "warning_cooldowns" and isinstance(v, dict) else mask_cooldowns(v)) for k, v in value.items()}
+        return {
+            k: ("<T>" if k == "warning_cooldowns" and isinstance(v, dict) else mask_cooldowns(v))
+            for k, v in value.items()
+        }
     return value
 
 
@@ -53,7 +71,11 @@ def cooldown_categories(home):
     directory = home / STATE_REL
     if not directory.is_dir():
         return {}
-    return {p.name: sorted(json.loads(p.read_text()).get("warning_cooldowns", {})) for p in directory.iterdir() if p.is_file()}
+    return {
+        p.name: sorted(json.loads(p.read_text()).get("warning_cooldowns", {}))
+        for p in directory.iterdir()
+        if p.is_file()
+    }
 
 
 class Workspace:
@@ -84,7 +106,11 @@ class Workspace:
             handle.write(text)
 
     def payload(self, **extra):
-        return {"transcript_path": str(self.transcript), "hook_event_name": "UserPromptSubmit", **extra}
+        return {
+            "transcript_path": str(self.transcript),
+            "hook_event_name": "UserPromptSubmit",
+            **extra,
+        }
 
 
 def write_config(home, config):
@@ -125,11 +151,11 @@ class TestCtxwarnParity(ParityCase):
 
     def compare_steps(self, results, homes):
         for python, rust in zip(*results):
-            self.assertEqual(rust.returncode, python.returncode, rust.stderr[-500:])
-            self.assertEqual(rust.stdout, python.stdout)
-        self.assertEqual(snapshot_state(homes[1]), snapshot_state(homes[0]))
-        self.assertEqual(snapshot_scan_state(homes[1]), snapshot_scan_state(homes[0]))
-        self.assertEqual(cooldown_categories(homes[1]), cooldown_categories(homes[0]))
+            assert rust.returncode == python.returncode, rust.stderr[-500:]
+            assert rust.stdout == python.stdout
+        assert snapshot_state(homes[1]) == snapshot_state(homes[0])
+        assert snapshot_scan_state(homes[1]) == snapshot_scan_state(homes[0])
+        assert cooldown_categories(homes[1]) == cooldown_categories(homes[0])
 
     def check(self, payload, env=None, setup=None):
         return self.run_steps([(payload, None)], env, setup)[0]
@@ -140,32 +166,32 @@ class TestCtxwarnParity(ParityCase):
     def test_below_threshold_is_silent(self):
         ws = Workspace(self)
         ws.write(usage_line(1000))
-        self.assertIsNone(self.check(ws.payload()).stdout)
+        assert self.check(ws.payload()).stdout is None
 
     def test_just_above_threshold_warns(self):
         ws = Workspace(self)
         ws.write(usage_line(60001))
-        self.assertIn("Context is 60K tokens", self.message_of(self.check(ws.payload())))
+        assert "Context is 60K tokens" in self.message_of(self.check(ws.payload()))
 
     def test_exactly_at_threshold_is_silent(self):
         ws = Workspace(self)
         ws.write(usage_line(60000))
-        self.assertIsNone(self.check(ws.payload()).stdout)
+        assert self.check(ws.payload()).stdout is None
 
     def test_cache_tokens_count_towards_size(self):
         ws = Workspace(self)
         ws.write(usage_line(100, cache_read=50000, cache_creation=20000))
-        self.assertIn("Context is 70K", self.message_of(self.check(ws.payload())))
+        assert "Context is 70K" in self.message_of(self.check(ws.payload()))
 
     def test_last_usage_line_wins(self):
         ws = Workspace(self)
         ws.write(usage_line(90000) + usage_line(5000))
-        self.assertIsNone(self.check(ws.payload()).stdout)
+        assert self.check(ws.payload()).stdout is None
 
     def test_env_threshold_override(self):
         ws = Workspace(self)
         ws.write(usage_line(5000))
-        self.assertIsNotNone(self.check(ws.payload(), env={"IDLE_COMPACT_TOKENS": "4000"}).stdout)
+        assert self.check(ws.payload(), env={"IDLE_COMPACT_TOKENS": "4000"}).stdout is not None
 
     def test_ctxwarn_tokens_env_is_a_fallback_only(self):
         ws = Workspace(self)
@@ -175,36 +201,42 @@ class TestCtxwarnParity(ParityCase):
     def test_config_json_threshold(self):
         ws = Workspace(self)
         ws.write(usage_line(30000))
-        side = self.check(ws.payload(), setup=lambda home: write_config(home, {"idle_compact_tokens": 20000}))
-        self.assertIn("Context is 30K", self.message_of(side))
+        side = self.check(
+            ws.payload(), setup=lambda home: write_config(home, {"idle_compact_tokens": 20000})
+        )
+        assert "Context is 30K" in self.message_of(side)
 
     def test_config_json_higher_threshold_silences(self):
         ws = Workspace(self)
         ws.write(usage_line(70000))
-        side = self.check(ws.payload(), setup=lambda home: write_config(home, {"idle_compact_tokens": 100000}))
-        self.assertIsNone(side.stdout)
+        side = self.check(
+            ws.payload(), setup=lambda home: write_config(home, {"idle_compact_tokens": 100000})
+        )
+        assert side.stdout is None
 
     def test_second_run_is_held_back_by_cooldown(self):
         ws = Workspace(self)
         ws.write(usage_line(90000))
         first, second = self.run_steps([(ws.payload(), None), (ws.payload(), None)])
-        self.assertIsNotNone(first.stdout)
-        self.assertIsNone(second.stdout)
+        assert first.stdout is not None
+        assert second.stdout is None
 
     def test_zero_cooldown_repeats_the_warning(self):
         ws = Workspace(self)
         ws.write(usage_line(90000))
-        first, second = self.run_steps([(ws.payload(), None), (ws.payload(), None)], env=NO_COOLDOWN)
-        self.assertEqual(first.stdout, second.stdout)
-        self.assertIsNotNone(second.stdout)
+        first, second = self.run_steps(
+            [(ws.payload(), None), (ws.payload(), None)], env=NO_COOLDOWN
+        )
+        assert first.stdout == second.stdout
+        assert second.stdout is not None
 
     def test_new_lines_between_runs_are_scanned_incrementally(self):
         ws = Workspace(self)
         ws.write(usage_line(1000))
         steps = [(ws.payload(), None), (ws.payload(), lambda: ws.append(usage_line(90000)))]
         first, second = self.run_steps(steps)
-        self.assertIsNone(first.stdout)
-        self.assertIsNotNone(second.stdout)
+        assert first.stdout is None
+        assert second.stdout is not None
 
     def test_growth_warning_after_three_fast_samples(self):
         ws = Workspace(self)
@@ -213,7 +245,7 @@ class TestCtxwarnParity(ParityCase):
         for tokens in (20000, 30000, 40000):
             steps.append((ws.payload(), lambda t=tokens: ws.append(usage_line(t))))
         results = self.run_steps(steps, env=NO_COOLDOWN)
-        self.assertIn("Growth rate is", self.message_of(results[-1]))
+        assert "Growth rate is" in self.message_of(results[-1])
 
     def test_growth_message_uses_ceiling_env(self):
         ws = Workspace(self)
@@ -222,7 +254,7 @@ class TestCtxwarnParity(ParityCase):
         for tokens in (15000, 20000, 25000):
             steps.append((ws.payload(), lambda t=tokens: ws.append(usage_line(t))))
         results = self.run_steps(steps, env={**NO_COOLDOWN, "IDLE_COMPACT_CEILING": "50000"})
-        self.assertIn("50K ceiling", self.message_of(results[-1]))
+        assert "50K ceiling" in self.message_of(results[-1])
 
     def test_growth_with_fractional_rate_rounds_like_python(self):
         ws = Workspace(self)
@@ -239,27 +271,27 @@ class TestCtxwarnParity(ParityCase):
         for tokens in (20000, 30000, 40000):
             steps.append((ws.payload(), lambda t=tokens: ws.append(usage_line(t))))
         results = self.run_steps(steps, env={**NO_COOLDOWN, "IDLE_COMPACT_CEILING": "abc"})
-        self.assertIsNone(results[-1].stdout)
+        assert results[-1].stdout is None
 
     def test_two_compaction_boundaries_warn(self):
         ws = Workspace(self)
         ws.write(compact_boundary_line() + compact_boundary_line())
-        self.assertIn("compacted 2 times", self.message_of(self.check(ws.payload())))
+        assert "compacted 2 times" in self.message_of(self.check(ws.payload()))
 
     def test_one_compaction_is_silent(self):
         ws = Workspace(self)
         ws.write(compact_boundary_line())
-        self.assertIsNone(self.check(ws.payload()).stdout)
+        assert self.check(ws.payload()).stdout is None
 
     def test_compact_summary_and_continued_messages_count(self):
         ws = Workspace(self)
         ws.write(summary_line() + continued_line() + continued_line())
-        self.assertIn("compacted 3 times", self.message_of(self.check(ws.payload())))
+        assert "compacted 3 times" in self.message_of(self.check(ws.payload()))
 
     def test_compaction_resets_size_to_zero(self):
         ws = Workspace(self)
         ws.write(usage_line(90000) + compact_boundary_line())
-        self.assertIsNone(self.check(ws.payload()).stdout)
+        assert self.check(ws.payload()).stdout is None
 
     def test_compaction_warning_repeats_in_adaptive_mode_after_cooldown(self):
         ws = Workspace(self)
@@ -269,61 +301,68 @@ class TestCtxwarnParity(ParityCase):
     def test_compaction_limit_env(self):
         ws = Workspace(self)
         ws.write(compact_boundary_line())
-        self.assertIsNotNone(self.check(ws.payload(), env={"CTXWARN_COMPACTIONS": "1"}).stdout)
+        assert self.check(ws.payload(), env={"CTXWARN_COMPACTIONS": "1"}).stdout is not None
 
     def test_legacy_mode_size_message_uses_lowercase_k(self):
         ws = Workspace(self)
         ws.write(usage_line(90000))
         side = self.check(ws.payload(), env={"SMART_WARNINGS": "off"})
-        self.assertIn("Context is 90k tokens", self.message_of(side))
+        assert "Context is 90k tokens" in self.message_of(side)
 
     def test_legacy_mode_has_no_cooldown(self):
         ws = Workspace(self)
         ws.write(usage_line(90000))
-        first, second = self.run_steps([(ws.payload(), None), (ws.payload(), None)], env={"SMART_WARNINGS": "off"})
-        self.assertEqual(first.stdout, second.stdout)
-        self.assertIsNotNone(second.stdout)
+        first, second = self.run_steps(
+            [(ws.payload(), None), (ws.payload(), None)], env={"SMART_WARNINGS": "off"}
+        )
+        assert first.stdout == second.stdout
+        assert second.stdout is not None
 
     def test_legacy_mode_warns_about_compactions_once(self):
         ws = Workspace(self)
         ws.write(compact_boundary_line() * 2)
-        first, second = self.run_steps([(ws.payload(), None), (ws.payload(), None)], env={"SMART_WARNINGS": "off"})
-        self.assertIsNotNone(first.stdout)
-        self.assertIsNone(second.stdout)
+        first, second = self.run_steps(
+            [(ws.payload(), None), (ws.payload(), None)], env={"SMART_WARNINGS": "off"}
+        )
+        assert first.stdout is not None
+        assert second.stdout is None
 
     def test_legacy_mode_warns_again_when_compactions_grow(self):
         ws = Workspace(self)
         ws.write(compact_boundary_line() * 2)
         steps = [(ws.payload(), None), (ws.payload(), lambda: ws.append(compact_boundary_line()))]
         first, second = self.run_steps(steps, env={"SMART_WARNINGS": "off"})
-        self.assertIn("compacted 3 times", self.message_of(second))
+        assert "compacted 3 times" in self.message_of(second)
 
     def test_size_and_compaction_warnings_join_with_a_space(self):
         ws = Workspace(self)
         ws.write(usage_line(90000) + compact_boundary_line() * 2 + usage_line(95000))
         message = self.message_of(self.check(ws.payload()))
-        self.assertIn("Consider /compact, or /clear if this is a new task. This session has compacted", message)
+        assert (
+            "Consider /compact, or /clear if this is a new task. This session has compacted"
+            in message
+        )
 
     def test_missing_transcript_is_silent(self):
         ws = Workspace(self)
-        self.assertIsNone(self.check(ws.payload()).stdout)
+        assert self.check(ws.payload()).stdout is None
 
     def test_empty_transcript_is_silent(self):
         ws = Workspace(self)
         ws.write("")
-        self.assertIsNone(self.check(ws.payload()).stdout)
+        assert self.check(ws.payload()).stdout is None
 
     def test_empty_transcript_path(self):
-        self.assertIsNone(self.check({"transcript_path": ""}).stdout)
+        assert self.check({"transcript_path": ""}).stdout is None
 
     def test_payload_without_transcript_path(self):
-        self.assertIsNone(self.check({"hook_event_name": "UserPromptSubmit"}).stdout)
+        assert self.check({"hook_event_name": "UserPromptSubmit"}).stdout is None
 
     def test_transcript_path_that_is_not_a_string_is_treated_as_empty_by_rust(self):
         homes = self.homes()
         side = run_side(self.commands()[1], homes[1], {"transcript_path": 5}, None, ())
-        self.assertEqual(side.returncode, 0)
-        self.assertIsNone(side.stdout)
+        assert side.returncode == 0
+        assert side.stdout is None
 
     def test_transcript_path_is_a_directory(self):
         ws = Workspace(self)
@@ -331,22 +370,22 @@ class TestCtxwarnParity(ParityCase):
 
     def test_bad_json_on_stdin(self):
         side = self.check("{not json")
-        self.assertEqual(side.returncode, 0)
-        self.assertIsNone(side.stdout)
+        assert side.returncode == 0
+        assert side.stdout is None
 
     def test_empty_stdin(self):
-        self.assertIsNone(self.check(None).stdout)
+        assert self.check(None).stdout is None
 
     def test_non_object_event_does_not_crash_the_rust_side(self):
         homes = self.homes()
         side = run_side(self.commands()[1], homes[1], [1, 2], None, ())
-        self.assertEqual(side.returncode, 0)
-        self.assertIsNone(side.stdout)
+        assert side.returncode == 0
+        assert side.stdout is None
 
     def test_line_still_being_written_is_not_counted(self):
         ws = Workspace(self)
         ws.write(usage_line(1000) + usage_line(90000).rstrip("\n"))
-        self.assertIsNone(self.check(ws.payload()).stdout)
+        assert self.check(ws.payload()).stdout is None
 
     def test_partial_line_is_read_once_it_is_finished(self):
         ws = Workspace(self)
@@ -354,60 +393,78 @@ class TestCtxwarnParity(ParityCase):
         ws.write(partial[:20])
         steps = [(ws.payload(), None), (ws.payload(), lambda: ws.write(partial))]
         first, second = self.run_steps(steps)
-        self.assertIsNone(first.stdout)
-        self.assertIsNotNone(second.stdout)
+        assert first.stdout is None
+        assert second.stdout is not None
 
     def test_truncated_transcript_resets_state(self):
         ws = Workspace(self)
         ws.write(usage_line(90000) * 10)
         steps = [(ws.payload(), None), (ws.payload(), lambda: ws.write(usage_line(100)))]
         first, second = self.run_steps(steps, env=NO_COOLDOWN)
-        self.assertIsNotNone(first.stdout)
-        self.assertIsNone(second.stdout)
+        assert first.stdout is not None
+        assert second.stdout is None
 
     def test_garbage_lines_are_skipped(self):
         ws = Workspace(self)
-        ws.write("not json \"usage\"\n[1,2]\n{\"message\": {}}\n" + usage_line(90000))
-        self.assertIsNotNone(self.check(ws.payload()).stdout)
+        ws.write('not json "usage"\n[1,2]\n{"message": {}}\n' + usage_line(90000))
+        assert self.check(ws.payload()).stdout is not None
 
     def test_usage_in_non_object_message_is_skipped(self):
         ws = Workspace(self)
         ws.write(json.dumps({"message": {"usage": {}}}) + "\n" + usage_line(70000))
-        self.assertIsNotNone(self.check(ws.payload()).stdout)
+        assert self.check(ws.payload()).stdout is not None
 
     def test_invalid_utf8_bytes_are_ignored(self):
         ws = Workspace(self)
         line = usage_line(90000).encode().replace(b"message", b"mess\xffage\xfe")
         ws.write(b"\xff\xfe junk\n" + line.replace(b"mess\xffage\xfe", b"message"), binary=True)
-        self.assertIsNotNone(self.check(ws.payload()).stdout)
+        assert self.check(ws.payload()).stdout is not None
 
     def test_non_ascii_text_in_lines(self):
         ws = Workspace(self)
-        ws.write(json.dumps({"type": "user", "message": {"content": "héllo wörld ☃"}}) + "\n" + usage_line(70000))
-        self.assertIsNotNone(self.check(ws.payload()).stdout)
+        ws.write(
+            json.dumps({"type": "user", "message": {"content": "héllo wörld ☃"}})
+            + "\n"
+            + usage_line(70000)
+        )
+        assert self.check(ws.payload()).stdout is not None
 
     def test_usage_line_with_a_lone_surrogate_is_still_counted(self):
         ws = Workspace(self)
-        line = json.dumps({"message": {"content": "cut emoji \ud83d", "usage": {"input_tokens": 70000}}})
+        line = json.dumps(
+            {"message": {"content": "cut emoji \ud83d", "usage": {"input_tokens": 70000}}}
+        )
         ws.write(line + "\n")
-        self.assertIn("Context is 70K tokens", self.message_of(self.check(ws.payload())))
+        assert "Context is 70K tokens" in self.message_of(self.check(ws.payload()))
 
     def test_zero_time_budget_stops_before_scanning(self):
         ws = Workspace(self)
         ws.write(usage_line(90000))
-        self.assertIsNone(self.check(ws.payload(), env={"HOOK_TIME_BUDGET_MS": "0"}).stdout)
+        assert self.check(ws.payload(), env={"HOOK_TIME_BUDGET_MS": "0"}).stdout is None
 
     def test_odd_usage_lines_count_as_no_usage_on_both_sides(self):
         odd_lines = [
-            '[1]', '"text"', '7', 'null', '{"message": "x"}', '{"message": null}', '{"message": [1]}',
-            '{"message": {"usage": "x"}}', '{"message": {"usage": [1, 2]}}', '{"message": {"usage": null}}',
-            '{"message": {"usage": {"input_tokens": null}}}', '{"message": {"usage": {"input_tokens": "90000"}}}',
-            '{"message": {"usage": {"input_tokens": true}}}', '{"message": {"usage": {"input_tokens": 90000.9}}}',
-            '{"message": {"usage": {"input_tokens": -5}}}', '{"message": {"usage": {"input_tokens": NaN}}}',
-            '{"message": {"usage": {"input_tokens": Infinity}}}', '{"message": {"usage": {"input_tokens": 1e400}}}',
+            "[1]",
+            '"text"',
+            "7",
+            "null",
+            '{"message": "x"}',
+            '{"message": null}',
+            '{"message": [1]}',
+            '{"message": {"usage": "x"}}',
+            '{"message": {"usage": [1, 2]}}',
+            '{"message": {"usage": null}}',
+            '{"message": {"usage": {"input_tokens": null}}}',
+            '{"message": {"usage": {"input_tokens": "90000"}}}',
+            '{"message": {"usage": {"input_tokens": true}}}',
+            '{"message": {"usage": {"input_tokens": 90000.9}}}',
+            '{"message": {"usage": {"input_tokens": -5}}}',
+            '{"message": {"usage": {"input_tokens": NaN}}}',
+            '{"message": {"usage": {"input_tokens": Infinity}}}',
+            '{"message": {"usage": {"input_tokens": 1e400}}}',
             '{"message": {"usage": {"input_tokens": 99999999999999999999, "cache_read_input_tokens": 9223372036854775807}}}',
             '{"message": {"usage": {"input_tokens": {"a": 1}, "cache_read_input_tokens": 80000}}}',
-            '{"message": {"usage": {"input_tokens": 1' + "0" * 400 + '}}}',
+            '{"message": {"usage": {"input_tokens": 1' + "0" * 400 + "}}}",
         ]
         for odd in odd_lines:
             with self.subTest(line=odd):
@@ -431,8 +488,8 @@ class TestCtxwarnParity(ParityCase):
             directory.mkdir(parents=True)
             (directory / name).write_text("{broken")
         results = [run_side(c, h, ws.payload(), None, ()) for c, h in zip(self.commands(), homes)]
-        self.assertEqual(results[1].stdout, results[0].stdout)
-        self.assertEqual(snapshot_scan_state(homes[1]), snapshot_scan_state(homes[0]))
+        assert results[1].stdout == results[0].stdout
+        assert snapshot_scan_state(homes[1]) == snapshot_scan_state(homes[0])
 
     def test_state_dir_env_override_moves_the_scan_state_in_rust(self):
         ws = Workspace(self)
@@ -440,10 +497,12 @@ class TestCtxwarnParity(ParityCase):
         override = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, override, True)
         home = self.homes()[1]
-        side = run_side(self.commands()[1], home, ws.payload(), {"CTXWARN_STATE_DIR": str(override)}, ())
-        self.assertIsNotNone(side.stdout)
-        self.assertEqual(len(list(override.iterdir())), 1)
-        self.assertEqual(snapshot_scan_state(home), {})
+        side = run_side(
+            self.commands()[1], home, ws.payload(), {"CTXWARN_STATE_DIR": str(override)}, ()
+        )
+        assert side.stdout is not None
+        assert len(list(override.iterdir())) == 1
+        assert snapshot_scan_state(home) == {}
 
 
 if __name__ == "__main__":

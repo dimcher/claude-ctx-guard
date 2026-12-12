@@ -5,6 +5,7 @@
 //!   and spills to a file (skip background/empty/exec commands).
 //! - PreToolUse Read: cap large text reads to READ_LINES; shrink big images first.
 //! - SessionStart (source compact): name the biggest tool results before the compact.
+//!
 //! Reads hook JSON on stdin, writes hook JSON on stdout. Fails open on any error.
 use ctx_guard_common::crash::guard;
 use ctx_guard_common::{is_truthy, parse_lenient};
@@ -111,11 +112,7 @@ fn prune_spill() {
 fn spill_path() -> PathBuf {
     let _ = fs::create_dir_all(spill_dir());
     prune_spill();
-    spill_dir().join(format!(
-        "bash-{}-{}.txt",
-        now_millis(),
-        std::process::id()
-    ))
+    spill_dir().join(format!("bash-{}-{}.txt", now_millis(), std::process::id()))
 }
 
 fn shell_quote(s: &str) -> String {
@@ -133,7 +130,8 @@ fn shell_quote(s: &str) -> String {
 }
 
 fn exec_word_re() -> Regex {
-    Regex::new(r"(?m)(^|[;&|(`{]|\b(?:then|do|else)\s)\s*(?:\w+=\S*\s+)*exec(\s|$)").expect("static regex")
+    Regex::new(r"(?m)(^|[;&|(`{]|\b(?:then|do|else)\s)\s*(?:\w+=\S*\s+)*exec(\s|$)")
+        .expect("static regex")
 }
 
 fn bash_should_skip(tool_input: &Map<String, Value>, re: &Regex) -> bool {
@@ -141,9 +139,7 @@ fn bash_should_skip(tool_input: &Map<String, Value>, re: &Regex) -> bool {
         .get("command")
         .and_then(Value::as_str)
         .unwrap_or("");
-    let background = tool_input
-        .get("run_in_background")
-        .is_some_and(is_truthy);
+    let background = tool_input.get("run_in_background").is_some_and(is_truthy);
     if background {
         return true;
     }
@@ -167,10 +163,20 @@ fn bash_wrapper(command: &str, path: &Path) -> String {
         ticks = WAIT_TICKS
     );
     let stream = if filter_bin().is_file() {
-        format!("{} {} {}", shell_quote(&filter_bin().to_string_lossy()), spill, marker)
+        format!(
+            "{} {} {}",
+            shell_quote(&filter_bin().to_string_lossy()),
+            spill,
+            marker
+        )
     } else {
         // Python fallback filter stays available.
-        format!("{} {} {}", shell_quote(&filter_hook().to_string_lossy()), spill, marker)
+        format!(
+            "{} {} {}",
+            shell_quote(&filter_hook().to_string_lossy()),
+            spill,
+            marker
+        )
     };
     format!(
         "__cg_f={spill}\nexec 8>&1 9>&2\n{wait}\ntrap __cg_wait EXIT\ntrap '__cg_wait; exit 143' TERM HUP INT\n{{\n{command}\n}} > >({stream}) 2>&1\n__cg_wait"
@@ -233,17 +239,25 @@ fn guard_image(tool_input: &Map<String, Value>, path: &str, size: u64) -> Option
 }
 
 fn has_paging(tool_input: &Map<String, Value>) -> bool {
-    ["limit", "offset", "pages"].iter().any(|key| tool_input.get(*key).is_some_and(is_truthy))
+    ["limit", "offset", "pages"]
+        .iter()
+        .any(|key| tool_input.get(*key).is_some_and(is_truthy))
 }
 
-fn guard_text_read(payload: &Value, tool_input: &Map<String, Value>, path: &str, size: u64) -> Option<Value> {
+fn guard_text_read(
+    payload: &Value,
+    tool_input: &Map<String, Value>,
+    path: &str,
+    size: u64,
+) -> Option<Value> {
     if !is_main_thread(payload) || size <= READ_BUDGET {
         return None;
     }
     if has_paging(tool_input) {
         return None;
     }
-    if path.to_ascii_lowercase().ends_with(".pdf") || path.to_ascii_lowercase().ends_with(".ipynb") {
+    if path.to_ascii_lowercase().ends_with(".pdf") || path.to_ascii_lowercase().ends_with(".ipynb")
+    {
         return None;
     }
     log_event("read", json!({ "path": path, "bytes": size }));
@@ -261,7 +275,10 @@ fn guard_read(payload: &Value) -> Option<Value> {
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
-    let path = tool_input.get("file_path").and_then(Value::as_str).unwrap_or("");
+    let path = tool_input
+        .get("file_path")
+        .and_then(Value::as_str)
+        .unwrap_or("");
     let size = file_size(path);
     let lower = path.to_ascii_lowercase();
     if IMAGE_EXTS.iter().any(|e| lower.ends_with(e)) {
@@ -297,16 +314,19 @@ fn content_size(content: &Value) -> usize {
     }
 }
 
-fn tool_uses_and_results(lines: &[String]) -> (std::collections::HashMap<String, Value>, Vec<(String, usize)>) {
+fn tool_uses_and_results(
+    lines: &[String],
+) -> (
+    std::collections::HashMap<String, Value>,
+    Vec<(String, usize)>,
+) {
     let mut uses = std::collections::HashMap::new();
     let mut results: Vec<(String, usize)> = Vec::new();
     for line in lines {
         let Ok(parsed) = serde_json::from_str::<Value>(line) else {
             continue;
         };
-        let Some(Value::Array(blocks)) = parsed
-            .get("message")
-            .and_then(|m| m.get("content"))
+        let Some(Value::Array(blocks)) = parsed.get("message").and_then(|m| m.get("content"))
         else {
             continue;
         };
@@ -323,10 +343,7 @@ fn tool_uses_and_results(lines: &[String]) -> (std::collections::HashMap<String,
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .to_string();
-                    let size = block
-                        .get("content")
-                        .map(content_size)
-                        .unwrap_or(0);
+                    let size = block.get("content").map(content_size).unwrap_or(0);
                     results.push((id, size));
                 }
                 _ => {}

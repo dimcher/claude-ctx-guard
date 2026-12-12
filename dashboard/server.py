@@ -18,6 +18,7 @@ Security:
     - Input validation on port argument
     - Graceful shutdown on SIGTERM/SIGINT with active SSE connection cleanup
 """
+
 import argparse
 import json
 import os
@@ -26,7 +27,7 @@ import sys
 import threading
 import time
 from datetime import datetime, timezone
-from http.server import HTTPServer, BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 # ── Configuration ────────────────────────────────────────────────────────────
@@ -46,6 +47,7 @@ _shutdown_event = threading.Event()
 
 
 # ── Data layer ───────────────────────────────────────────────────────────────
+
 
 def read_jsonl(path: Path) -> list[dict]:
     """Read a JSONL file safely, skipping malformed lines.
@@ -102,10 +104,12 @@ def compute_stats(log_entries: list[dict], outcomes: list[dict]) -> dict:
             error_msg = entry.get("error", "Unknown error")
             if hook not in hook_errors:
                 hook_errors[hook] = []
-            hook_errors[hook].append({
-                "message": error_msg,
-                "ts": entry.get("ts"),
-            })
+            hook_errors[hook].append(
+                {
+                    "message": error_msg,
+                    "ts": entry.get("ts"),
+                }
+            )
 
     # Attach most recent error message to each hook's stats
     for hook, errors in hook_errors.items():
@@ -138,7 +142,12 @@ def compute_stats(log_entries: list[dict], outcomes: list[dict]) -> dict:
         sid = o.get("session_id", "")
         ts = o.get("ts")
         tokens = o.get("tokens", 0)
-        if not sid or not isinstance(ts, (int, float)) or not isinstance(tokens, (int, float)) or tokens <= 0:
+        if (
+            not sid
+            or not isinstance(ts, (int, float))
+            or not isinstance(tokens, (int, float))
+            or tokens <= 0
+        ):
             continue
         short_id = sid[:8] if len(sid) > 8 else sid
         if short_id not in session_points:
@@ -154,17 +163,19 @@ def compute_stats(log_entries: list[dict], outcomes: list[dict]) -> dict:
             drop = prev_tokens - curr_tokens
             gap = curr_ts - prev_ts
             if drop >= IMPLICIT_COMPACT_MIN_DROP and gap <= IMPLICIT_COMPACT_MAX_GAP:
-                implicit_compactions.append({
-                    "ts": curr_ts,
-                    "session_id": sid,
-                    "before": prev_tokens,
-                    "after": curr_tokens,
-                    "saved": drop,
-                    "gap_seconds": round(gap),
-                })
+                implicit_compactions.append(
+                    {
+                        "ts": curr_ts,
+                        "session_id": sid,
+                        "before": prev_tokens,
+                        "after": curr_tokens,
+                        "saved": drop,
+                        "gap_seconds": round(gap),
+                    }
+                )
     implicit_compactions.sort(key=lambda x: x["ts"])
 
-# Deduplicate: remove implicit compactions that overlap with explicit ones
+    # Deduplicate: remove implicit compactions that overlap with explicit ones
     # (outcomes that already have compacted=True and post_tokens set).
     explicit_ts_by_session: dict[str, set[float]] = {}
     for o in outcomes:
@@ -197,7 +208,8 @@ def compute_stats(log_entries: list[dict], outcomes: list[dict]) -> dict:
     max_savings = max(savings_list) if savings_list else 0
 
     token_values = [
-        o["tokens"] for o in outcomes
+        o["tokens"]
+        for o in outcomes
         if isinstance(o.get("tokens"), (int, float)) and o["tokens"] > 0
     ]
     avg_tokens = sum(token_values) / len(token_values) if token_values else 0
@@ -213,8 +225,11 @@ def compute_stats(log_entries: list[dict], outcomes: list[dict]) -> dict:
     for e in idle_entries:
         result = e.get("result", "")
         if str(result).startswith("skipped") or result in (
-            "activity-during-wait", "screen-not-safe", "no-transcript",
-            "needs-compact", "queued",
+            "activity-during-wait",
+            "screen-not-safe",
+            "no-transcript",
+            "needs-compact",
+            "queued",
         ):
             skip_reasons[result] = skip_reasons.get(result, 0) + 1
 
@@ -222,7 +237,11 @@ def compute_stats(log_entries: list[dict], outcomes: list[dict]) -> dict:
     threshold = None
     ceiling = None
     for o in reversed(outcomes):
-        if threshold is None and isinstance(o.get("threshold"), (int, float)) and o["threshold"] > 0:
+        if (
+            threshold is None
+            and isinstance(o.get("threshold"), (int, float))
+            and o["threshold"] > 0
+        ):
             threshold = o["threshold"]
         if ceiling is None and isinstance(o.get("ceiling"), (int, float)) and o["ceiling"] > 0:
             ceiling = o["ceiling"]
@@ -269,7 +288,6 @@ def _session_label(cwd: str) -> str:
     """Derive a human-readable session label from the working directory path."""
     if not cwd:
         return ""
-    import os
     return os.path.basename(cwd.rstrip("/")) or ""
 
 
@@ -319,21 +337,27 @@ def compute_timeline(log_entries: list[dict], outcomes: list[dict]) -> dict:
 
     compact_events: list[dict] = []
     for o in outcomes:
-        if (o.get("compacted")
-                and isinstance(o.get("tokens"), (int, float))
-                and isinstance(o.get("post_tokens"), (int, float))):
-            compact_events.append({
-                "ts": o.get("ts"),
-                "pre": o["tokens"],
-                "post": o["post_tokens"],
-                "saved": o["tokens"] - o["post_tokens"],
-            })
+        if (
+            o.get("compacted")
+            and isinstance(o.get("tokens"), (int, float))
+            and isinstance(o.get("post_tokens"), (int, float))
+        ):
+            compact_events.append(
+                {
+                    "ts": o.get("ts"),
+                    "pre": o["tokens"],
+                    "post": o["post_tokens"],
+                    "saved": o["tokens"] - o["post_tokens"],
+                }
+            )
     compact_events.sort(key=lambda x: x["ts"])
 
     # Cache ratio timeline from skipped-cache log entries
     cache_ratio_timeline: list[dict] = []
     for entry in log_entries:
-        if entry.get("result") == "skipped-cache" and isinstance(entry.get("cache_ratio"), (int, float)):
+        if entry.get("result") == "skipped-cache" and isinstance(
+            entry.get("cache_ratio"), (int, float)
+        ):
             ts = entry.get("ts")
             if isinstance(ts, (int, float)):
                 cache_ratio_timeline.append({"ts": ts, "ratio": entry["cache_ratio"]})
@@ -397,6 +421,7 @@ class QuietHTTPServer(ThreadingHTTPServer):
 
     def handle_error(self, request, client_address):
         import sys
+
         exc_type = sys.exc_info()[0]
         if exc_type in (ConnectionResetError, BrokenPipeError):
             return  # Normal SSE client disconnect; suppress traceback
@@ -407,9 +432,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
     """HTTP handler with security headers, path validation, and SSE support."""
 
     # Whitelist of allowed API paths — reject everything else
-    ALLOWED_PATHS = frozenset({"/", "/index.html", "/api/stats", "/api/timeline", "/api/live", "/api/config"})
+    ALLOWED_PATHS = frozenset(
+        {"/", "/index.html", "/api/stats", "/api/timeline", "/api/live", "/api/config"}
+    )
 
-    def do_GET(self):  # noqa: N802
+    def do_GET(self):
         # Strip query string for routing
         path = self.path.split("?")[0]
 
@@ -428,7 +455,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         elif path == "/api/live":
             self._serve_sse()
 
-    def do_POST(self):  # noqa: N802
+    def do_POST(self):
         path = self.path.split("?")[0]
         if path == "/api/config":
             self._serve_config_post()
@@ -517,6 +544,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         """Return current config values with source labels, defaults, validation bounds, and presets."""
         # Import here to avoid circular deps; config module lives in hooks/
         import importlib.util
+
         config_path = Path(__file__).resolve().parent.parent / "hooks" / "ctx_guard_config.py"
         try:
             spec = importlib.util.spec_from_file_location("ctx_guard_config", config_path)
@@ -561,6 +589,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
 
         import importlib.util
+
         config_path = Path(__file__).resolve().parent.parent / "hooks" / "ctx_guard_config.py"
         try:
             spec = importlib.util.spec_from_file_location("ctx_guard_config", config_path)
@@ -617,7 +646,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         }
         self._serve_json(response)
 
-    def do_HEAD(self):  # noqa: N802
+    def do_HEAD(self):
         """Handle HEAD requests by delegating to GET logic (headers only)."""
         self.do_GET()
 
@@ -626,10 +655,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
         try:
             sys.stderr.write(f"[{datetime.now().strftime('%H:%M:%S')}] {format % args}\n")
         except (IndexError, TypeError):
-            sys.stderr.write(f"[{datetime.now().strftime('%H:%M:%S')}] {' '.join(str(a) for a in args)}\n")
+            sys.stderr.write(
+                f"[{datetime.now().strftime('%H:%M:%S')}] {' '.join(str(a) for a in args)}\n"
+            )
 
 
 # ── Server lifecycle ─────────────────────────────────────────────────────────
+
 
 def validate_port(value) -> int:
     """Validate and convert port to int within acceptable range.
@@ -654,7 +686,9 @@ def main():
         epilog="Example: python3 server.py --port 9000",
     )
     parser.add_argument(
-        "--port", type=validate_port, default=DEFAULT_PORT,
+        "--port",
+        type=validate_port,
+        default=DEFAULT_PORT,
         help=f"Port to serve on (default: {DEFAULT_PORT})",
     )
     args = parser.parse_args()
@@ -676,7 +710,7 @@ def main():
     print(f"📊 ctx-guard dashboard running at {url}")
     print(f"   Reading from: {STATE_DIR}")
     print(f"   SSE interval: {SSE_INTERVAL}s | Bind: 127.0.0.1:{args.port}")
-    print(f"   Press Ctrl+C to stop")
+    print("   Press Ctrl+C to stop")
 
     try:
         server.serve_forever()

@@ -7,7 +7,9 @@ pub type Dict<'a> = &'a Value;
 
 pub fn read_stdin_value() -> Result<Value, String> {
     let mut bytes = Vec::new();
-    std::io::stdin().read_to_end(&mut bytes).map_err(|error| error.to_string())?;
+    std::io::stdin()
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
     let text = decode_utf8(&bytes)?;
     pyjson::parse(&text).map_err(|error| match error {
         ParseError::Syntax(message) | ParseError::Depth(message) => message,
@@ -28,13 +30,19 @@ fn utf8_error_text(bytes: &[u8], error: &std::str::Utf8Error) -> String {
         Some(_) if (0x80..0xC2).contains(&bytes[at]) || bytes[at] > 0xF4 => "invalid start byte",
         Some(_) => "invalid continuation byte",
     };
-    format!("'utf-8' codec can't decode byte 0x{:02x} in position {}: {}", bytes[at], at, reason)
+    format!(
+        "'utf-8' codec can't decode byte 0x{:02x} in position {}: {}",
+        bytes[at], at, reason
+    )
 }
 
 pub fn require_dict(payload: &Value) -> Result<Dict<'_>, String> {
     match payload {
         Value::Dict(_) => Ok(payload),
-        other => Err(format!("'{}' object has no attribute 'get'", other.python_type())),
+        other => Err(format!(
+            "'{}' object has no attribute 'get'",
+            other.python_type()
+        )),
     }
 }
 
@@ -42,13 +50,16 @@ pub fn require_dict(payload: &Value) -> Result<Dict<'_>, String> {
 pub fn tool_name(payload: Dict) -> Result<String, String> {
     match payload.get("tool_name") {
         Some(Value::Str(name)) => Ok(name.clone()),
-        Some(other) if other.truthy() => Err(format!("'{}' object has no attribute 'startswith'", other.python_type())),
+        Some(other) if other.truthy() => Err(format!(
+            "'{}' object has no attribute 'startswith'",
+            other.python_type()
+        )),
         _ => Ok(String::new()),
     }
 }
 
 pub fn is_subagent(payload: Dict) -> bool {
-    payload.get("agent_id").map_or(false, Value::truthy)
+    payload.get("agent_id").is_some_and(Value::truthy)
 }
 
 fn is_text_block(block: &Value) -> bool {

@@ -20,9 +20,11 @@ pub(crate) fn read_json_object(path: &Path) -> Option<Map<String, Value>> {
 /// rejects (lone surrogate escapes, `NaN`), so a valid state file is never read as empty and
 /// then overwritten. Lone surrogates become U+FFFD; `NaN` and `Infinity` become null.
 pub fn parse_lenient(text: &str) -> Option<Value> {
-    serde_json::from_str(text)
-        .ok()
-        .or_else(|| crate::pyjson::parse(text).ok().map(|value| to_serde(&value)))
+    serde_json::from_str(text).ok().or_else(|| {
+        crate::pyjson::parse(text)
+            .ok()
+            .map(|value| to_serde(&value))
+    })
 }
 
 fn to_serde(value: &crate::pyjson::Value) -> Value {
@@ -31,10 +33,17 @@ fn to_serde(value: &crate::pyjson::Value) -> Value {
         Py::Null => Value::Null,
         Py::Bool(flag) => Value::Bool(*flag),
         Py::Int(digits) => int_to_serde(digits),
-        Py::Float(number) => serde_json::Number::from_f64(*number).map_or(Value::Null, Value::Number),
+        Py::Float(number) => {
+            serde_json::Number::from_f64(*number).map_or(Value::Null, Value::Number)
+        }
         Py::Str(text) => Value::String(text.clone()),
         Py::List(items) => Value::Array(items.iter().map(to_serde).collect()),
-        Py::Dict(pairs) => Value::Object(pairs.iter().map(|(k, v)| (k.clone(), to_serde(v))).collect()),
+        Py::Dict(pairs) => Value::Object(
+            pairs
+                .iter()
+                .map(|(k, v)| (k.clone(), to_serde(v)))
+                .collect(),
+        ),
     }
 }
 
@@ -54,7 +63,13 @@ fn int_to_serde(digits: &str) -> Value {
 
 fn temp_path(dir: &Path, prefix: &str) -> PathBuf {
     let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    dir.join(format!("{}{}-{}-{}", prefix, std::process::id(), crate::now_millis(), n))
+    dir.join(format!(
+        "{}{}-{}-{}",
+        prefix,
+        std::process::id(),
+        crate::now_millis(),
+        n
+    ))
 }
 
 fn write_new_file(path: &Path, text: &str) -> io::Result<()> {
@@ -67,10 +82,16 @@ fn write_new_file(path: &Path, text: &str) -> io::Result<()> {
 }
 
 /// Writes to a temp file in `dir`, then renames over `target`, so readers never see a partial file.
-pub(crate) fn write_json_atomic(dir: &Path, prefix: &str, target: &Path, value: &Value) -> io::Result<()> {
+pub(crate) fn write_json_atomic(
+    dir: &Path,
+    prefix: &str,
+    target: &Path,
+    value: &Value,
+) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     let temp = temp_path(dir, prefix);
-    let result = write_new_file(&temp, &crate::pyjson::py_dumps(value)).and_then(|_| fs::rename(&temp, target));
+    let result = write_new_file(&temp, &crate::pyjson::py_dumps(value))
+        .and_then(|_| fs::rename(&temp, target));
     if result.is_err() {
         let _ = fs::remove_file(&temp);
     }
@@ -82,7 +103,7 @@ pub fn is_truthy(value: &Value) -> bool {
     match value {
         Value::Null => false,
         Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().map_or(true, |f| f != 0.0),
+        Value::Number(n) => n.as_f64() != Some(0.0),
         Value::String(s) => !s.is_empty(),
         Value::Array(a) => !a.is_empty(),
         Value::Object(o) => !o.is_empty(),
@@ -117,6 +138,9 @@ mod tests {
 
     #[test]
     fn plain_json_still_takes_the_serde_path() {
-        assert_eq!(parse_lenient(r#"[1, "x", null]"#).unwrap(), serde_json::json!([1, "x", null]));
+        assert_eq!(
+            parse_lenient(r#"[1, "x", null]"#).unwrap(),
+            serde_json::json!([1, "x", null])
+        );
     }
 }
