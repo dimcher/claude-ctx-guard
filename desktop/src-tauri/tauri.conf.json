@@ -1,5 +1,5 @@
 {
-  "$schema": "https://raw.githubusercontent.com/tauri-apps/tauri/dev/crates/tauri-config-schema/schema.json",
+  "$schema": "https://raw.githubusercontent.com/tauri-apps/tauri/v2.0.0/crates/tauri-config-schema/schema.json",
   "productName": "CtxGuard",
   "version": "0.1.0",
   "identifier": "com.dimcher.ctx-guard",
@@ -10,24 +10,20 @@
     "beforeBuildCommand": ""
   },
   "app": {
-    "withGlobalTauri": true,
+    "withGlobalTauri": false,
     "windows": [
       {
+        "label": "main",
         "title": "CtxGuard Dashboard",
         "width": 960,
         "height": 700,
         "resizable": true,
         "fullscreen": false,
-        "url": "http://localhost:8765"
+        "url": "index.html"
       }
     ],
     "security": {
       "csp": null
-    },
-    "trayIcon": {
-      "iconPath": "icons/icon.png",
-      "iconAsTemplate": true,
-      "id": "ctx-guard-tray"
     }
   },
   "plugins": {
