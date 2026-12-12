@@ -125,7 +125,7 @@ def effective_ceiling(threshold, ceiling):
     capped = min(raised, trigger - CEILING_MARGIN_TOKENS)
     # Floor: never go below the configured ceiling — learned triggers from short sessions
     # must not collapse the safety net for long-running ones.
-result = max(raised, capped)
+    result = max(raised, capped)
     if capped < raised and os.environ.get("IDLE_COMPACT_DEBUG"):
         log({"result": "ceiling-floor-applied", "trigger": trigger,
              "capped_would_be": capped, "floor_value": result,

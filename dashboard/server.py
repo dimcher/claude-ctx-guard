@@ -516,7 +516,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         # Import here to avoid circular deps; config module lives in hooks/
         import importlib.util
         config_path = Path(__file__).resolve().parent.parent / "hooks" / "ctx_guard_config.py"
-try:
+        try:
             spec = importlib.util.spec_from_file_location("ctx_guard_config", config_path)
             cfg_mod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(cfg_mod)
@@ -560,7 +560,7 @@ try:
 
         import importlib.util
         config_path = Path(__file__).resolve().parent.parent / "hooks" / "ctx_guard_config.py"
-try:
+        try:
             spec = importlib.util.spec_from_file_location("ctx_guard_config", config_path)
             cfg_mod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(cfg_mod)
