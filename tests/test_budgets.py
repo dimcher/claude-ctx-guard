@@ -520,12 +520,20 @@ class TestIdleCompactTriggerAndCache(unittest.TestCase):
         self.assertEqual(self.mod.effective_ceiling(60000, 120000), 120000)
 
     def test_ceiling_stays_below_claude_codes_own_compact_point(self):
+        # Fix #4: effective_ceiling now has a floor at the configured ceiling,
+        # so a low window trigger cannot collapse the safety net. When the
+        # configured ceiling (340000) exceeds the window-capped value (198000),
+        # the configured ceiling wins.
         with patch.dict(os.environ, {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "250000"}):
-            self.assertEqual(self.mod.effective_ceiling(190000, 340000), 250000 - 32000 - 20000)
+            self.assertEqual(self.mod.effective_ceiling(190000, 340000), 340000)
 
     def test_clamped_ceiling_never_drops_below_the_threshold(self):
+        # Fix #4: effective_ceiling floors at raised = max(ceiling, threshold + margin).
+        # With threshold=110000, ceiling=120000, margin=20000: raised=130000.
+        # A low window trigger (150000 - 32000 - 20000 = 98000) cannot drag
+        # the ceiling below raised. Previously this returned 110000.
         with patch.dict(os.environ, {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "150000"}):
-            self.assertEqual(self.mod.effective_ceiling(110000, 120000), 110000)
+            self.assertEqual(self.mod.effective_ceiling(110000, 120000), 130000)
 
     def test_tail_lines_split_on_newline_only(self):
         entry = json.loads(usage_line(80000))
@@ -541,7 +549,10 @@ class TestIdleCompactTriggerAndCache(unittest.TestCase):
         try:
             with patch.dict(os.environ, {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "250000"}):
                 self.assertEqual(self.mod.autocompact_trigger_with_source(), (205000, "learned"))
-                self.assertEqual(self.mod.effective_ceiling(150000, 340000), 185000)
+                # Fix #4: The configured ceiling (340000) is never dragged below its
+                # own value by a learned trigger. Previously this returned 185000
+                # (205000 - 20000); now the configured ceiling wins as a floor.
+                self.assertEqual(self.mod.effective_ceiling(150000, 340000), 340000)
             with patch.dict(os.environ, {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "300000"}):
                 self.assertEqual(self.mod.autocompact_trigger_with_source(), (268000, "window"))
         finally:
