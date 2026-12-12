@@ -81,7 +81,7 @@ fn needs_compact(path: Option<&str>, tokens: i64) -> R<bool> {
     if tokens < threshold {
         return Ok(false);
     }
-    if gain_is_too_small(path, tokens, Some(ceiling))? {
+if gain_is_too_small(path, tokens, Some(ceiling))? {
         return Ok(false);
     }
     let ratio = latest_cache_ratio(path)?;

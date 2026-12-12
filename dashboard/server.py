@@ -164,7 +164,7 @@ def compute_stats(log_entries: list[dict], outcomes: list[dict]) -> dict:
                 })
     implicit_compactions.sort(key=lambda x: x["ts"])
 
-    # Deduplicate: remove implicit compactions that overlap with explicit ones
+# Deduplicate: remove implicit compactions that overlap with explicit ones
     # (outcomes that already have compacted=True and post_tokens set).
     explicit_ts_by_session: dict[str, set[float]] = {}
     for o in outcomes:
@@ -516,7 +516,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         # Import here to avoid circular deps; config module lives in hooks/
         import importlib.util
         config_path = Path(__file__).resolve().parent.parent / "hooks" / "ctx_guard_config.py"
-        try:
+try:
             spec = importlib.util.spec_from_file_location("ctx_guard_config", config_path)
             cfg_mod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(cfg_mod)
@@ -560,7 +560,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
         import importlib.util
         config_path = Path(__file__).resolve().parent.parent / "hooks" / "ctx_guard_config.py"
-        try:
+try:
             spec = importlib.util.spec_from_file_location("ctx_guard_config", config_path)
             cfg_mod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(cfg_mod)
