@@ -312,7 +312,7 @@ function updateCharts(timeline: TimelineData, stats: StatsData): void {
         // Clamp y to the chart's visible ceiling so markers don't float above the data
         const ceiling = stats.thresholds?.ceiling;
         const clampedY = ceiling ? Math.min(ev.tokens, ceiling) : ev.tokens;
-        compactPoints.push({ x: labels[bestIdx], y: clampedY });
+        compactPoints.push({ x: bestIdx, y: clampedY });
       }
       if (compactPoints.length > 0) {
         datasets.push({
@@ -342,7 +342,7 @@ function updateCharts(timeline: TimelineData, stats: StatsData): void {
           y: {
             ...commonScales.y,
             suggestedMin: (() => {
-              const allTokens = timeline.token_timeline.map((p: TimelinePoint) => p.tokens);
+              const allTokens = timeline.token_timeline.filter((p: TimelinePoint) => !p.compacted).map((p: TimelinePoint) => p.tokens);
               if (!allTokens.length) return 0;
               const dataMin = Math.min(...allTokens);
               const threshold = stats.thresholds?.threshold;
@@ -353,7 +353,7 @@ function updateCharts(timeline: TimelineData, stats: StatsData): void {
               return Math.max(0, anchorMin);
             })(),
             suggestedMax: (() => {
-              const allTokens = timeline.token_timeline.map((p: TimelinePoint) => p.tokens);
+              const allTokens = timeline.token_timeline.filter((p: TimelinePoint) => !p.compacted).map((p: TimelinePoint) => p.tokens);
               if (!allTokens.length) return 100000;
               const dataMax = Math.max(...allTokens);
               const ceiling = stats.thresholds?.ceiling;
