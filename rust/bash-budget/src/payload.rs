@@ -7,7 +7,9 @@ pub const STREAMS: [&str; 2] = ["stdout", "stderr"];
 
 pub fn read_stdin_value() -> Result<Value, String> {
     let mut bytes = Vec::new();
-    std::io::stdin().read_to_end(&mut bytes).map_err(|error| error.to_string())?;
+    std::io::stdin()
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
     let text = decode_utf8(&bytes)?;
     pyjson::parse(&universal_newlines(&text)).map_err(|error| match error {
         ParseError::Syntax(message) | ParseError::Depth(message) => message,
@@ -28,7 +30,10 @@ fn utf8_error_text(bytes: &[u8], error: &std::str::Utf8Error) -> String {
         Some(_) if (0x80..0xC2).contains(&bytes[at]) || bytes[at] > 0xF4 => "invalid start byte",
         Some(_) => "invalid continuation byte",
     };
-    format!("'utf-8' codec can't decode byte 0x{:02x} in position {}: {}", bytes[at], at, reason)
+    format!(
+        "'utf-8' codec can't decode byte 0x{:02x} in position {}: {}",
+        bytes[at], at, reason
+    )
 }
 
 fn universal_newlines(text: &str) -> String {
@@ -38,7 +43,10 @@ fn universal_newlines(text: &str) -> String {
 pub fn require_dict(payload: &Value) -> Result<&Value, String> {
     match payload {
         Value::Dict(_) => Ok(payload),
-        other => Err(format!("'{}' object has no attribute 'get'", other.python_type())),
+        other => Err(format!(
+            "'{}' object has no attribute 'get'",
+            other.python_type()
+        )),
     }
 }
 
@@ -47,7 +55,9 @@ pub fn is_bash_call(payload: &Value) -> bool {
 }
 
 pub fn bash_response(payload: &Value) -> Option<&Value> {
-    payload.get("tool_response").filter(|response| matches!(response, Value::Dict(_)))
+    payload
+        .get("tool_response")
+        .filter(|response| matches!(response, Value::Dict(_)))
 }
 
 pub fn stream_text<'a>(response: &'a Value, name: &str) -> &'a str {
@@ -62,7 +72,10 @@ pub fn char_count(text: &str) -> usize {
 }
 
 pub fn total_size(response: &Value) -> usize {
-    STREAMS.iter().map(|name| char_count(stream_text(response, name))).sum()
+    STREAMS
+        .iter()
+        .map(|name| char_count(stream_text(response, name)))
+        .sum()
 }
 
 pub fn transcript_path(payload: &Value) -> Option<&str> {

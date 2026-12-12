@@ -4,6 +4,7 @@ Needs binaries built with the test-only feature that panics when CTX_GUARD_FORCE
   cargo build --locked --features ctx-guard-common/crash-test --target-dir <dir>
 and CTX_GUARD_CRASH_BIN_DIR=<dir>/debug. Without it the tests are skipped.
 """
+
 import json
 import os
 import shutil
@@ -27,7 +28,9 @@ def fresh_home(test):
 
 def run(binary, home, args=(), stream=b"{}"):
     env = {"PATH": os.environ["PATH"], "HOME": str(home), "CTX_GUARD_FORCE_PANIC": binary.name}
-    return subprocess.run([str(binary), *args], input=stream, env=env, capture_output=True, timeout=60)
+    return subprocess.run(
+        [str(binary), *args], input=stream, env=env, capture_output=True, timeout=60
+    )
 
 
 def crash_lines(home):
@@ -43,21 +46,21 @@ class TestForcedPanic(unittest.TestCase):
             with self.subTest(hook=hook):
                 home = fresh_home(self)
                 result = run(CRASH_BIN_DIR / hook, home)
-                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"", b""))
+                assert (result.returncode, result.stdout, result.stderr) == (0, b"", b"")
                 [line] = crash_lines(home)
-                self.assertEqual((line["hook"], line["result"]), (hook, "error"))
-                self.assertIn("forced panic", line["error"])
+                assert (line["hook"], line["result"]) == (hook, "error")
+                assert "forced panic" in line["error"]
 
     def test_the_filter_keeps_all_output_in_the_spill_file_and_writes_its_marker(self):
         home = fresh_home(self)
         spill, marker = home / "spill.txt", home / "spill.txt.done"
         stream = b"line\n" * 5000
         result = run(CRASH_BIN_DIR / FILTER, home, [str(spill), str(marker)], stream)
-        self.assertEqual(result.returncode, 0)
-        self.assertIn(str(spill).encode(), result.stdout)
-        self.assertEqual(spill.read_bytes(), stream)
-        self.assertTrue(marker.exists())
-        self.assertEqual(len(crash_lines(home)), 1)
+        assert result.returncode == 0
+        assert str(spill).encode() in result.stdout
+        assert spill.read_bytes() == stream
+        assert marker.exists()
+        assert len(crash_lines(home)) == 1
 
 
 @unittest.skipUnless((RELEASE_BIN_DIR / "bash-budget").exists(), "needs cargo build --release")
@@ -67,7 +70,7 @@ class TestReleaseBuildIgnoresTheSwitch(unittest.TestCase):
             with self.subTest(hook=hook):
                 home = fresh_home(self)
                 result = run(RELEASE_BIN_DIR / hook, home)
-                self.assertEqual((result.returncode, crash_lines(home)), (0, []))
+                assert (result.returncode, crash_lines(home)) == (0, [])
 
 
 if __name__ == "__main__":

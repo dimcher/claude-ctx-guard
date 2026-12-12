@@ -1,4 +1,5 @@
 """Tests for the ctx-guard dashboard server and API endpoints."""
+
 import json
 import os
 import sys
@@ -8,7 +9,6 @@ import time
 import unittest
 from http.client import HTTPConnection
 from pathlib import Path
-from unittest.mock import patch
 
 # Add dashboard directory to path so we can import server module
 DASHBOARD_DIR = Path(__file__).resolve().parent.parent / "dashboard"
@@ -26,9 +26,9 @@ class TestReadJsonl(unittest.TestCase):
             f.flush()
             result = server.read_jsonl(Path(f.name))
         os.unlink(f.name)
-        self.assertEqual(len(result), 2)
-        self.assertEqual(result[0], {"a": 1})
-        self.assertEqual(result[1], {"b": 2})
+        assert len(result) == 2
+        assert result[0] == {"a": 1}
+        assert result[1] == {"b": 2}
 
     def test_skips_malformed_lines(self):
         with tempfile.NamedTemporaryFile(mode="w", suffix=".jsonl", delete=False) as f:
@@ -36,9 +36,9 @@ class TestReadJsonl(unittest.TestCase):
             f.flush()
             result = server.read_jsonl(Path(f.name))
         os.unlink(f.name)
-        self.assertEqual(len(result), 2)
-        self.assertEqual(result[0]["valid"], True)
-        self.assertEqual(result[1]["also_valid"], 42)
+        assert len(result) == 2
+        assert result[0]["valid"]
+        assert result[1]["also_valid"] == 42
 
     def test_skips_empty_lines(self):
         with tempfile.NamedTemporaryFile(mode="w", suffix=".jsonl", delete=False) as f:
@@ -46,11 +46,11 @@ class TestReadJsonl(unittest.TestCase):
             f.flush()
             result = server.read_jsonl(Path(f.name))
         os.unlink(f.name)
-        self.assertEqual(len(result), 2)
+        assert len(result) == 2
 
     def test_returns_empty_for_missing_file(self):
         result = server.read_jsonl(Path("/nonexistent/path/file.jsonl"))
-        self.assertEqual(result, [])
+        assert result == []
 
     def test_returns_empty_for_empty_file(self):
         with tempfile.NamedTemporaryFile(mode="w", suffix=".jsonl", delete=False) as f:
@@ -58,7 +58,7 @@ class TestReadJsonl(unittest.TestCase):
             f.flush()
             result = server.read_jsonl(Path(f.name))
         os.unlink(f.name)
-        self.assertEqual(result, [])
+        assert result == []
 
 
 class TestComputeStats(unittest.TestCase):
@@ -66,12 +66,12 @@ class TestComputeStats(unittest.TestCase):
 
     def test_empty_inputs(self):
         stats = server.compute_stats([], [])
-        self.assertEqual(stats["log_entries"], 0)
-        self.assertEqual(stats["session_outcomes"], 0)
-        self.assertEqual(stats["tokens"]["avg"], 0)
-        self.assertEqual(stats["compaction"]["total_compacted"], 0)
-        self.assertEqual(stats["idle_compact"]["total_invocations"], 0)
-        self.assertIn("generated_at", stats)
+        assert stats["log_entries"] == 0
+        assert stats["session_outcomes"] == 0
+        assert stats["tokens"]["avg"] == 0
+        assert stats["compaction"]["total_compacted"] == 0
+        assert stats["idle_compact"]["total_invocations"] == 0
+        assert "generated_at" in stats
 
     def test_hook_stats_counting(self):
         log_entries = [
@@ -82,10 +82,10 @@ class TestComputeStats(unittest.TestCase):
             {"hook": "bash-budget", "result": "ok"},
         ]
         stats = server.compute_stats(log_entries, [])
-        self.assertEqual(stats["hooks"]["idle-compact"]["total"], 3)
-        self.assertEqual(stats["hooks"]["idle-compact"]["errors"], 1)
-        self.assertEqual(stats["hooks"]["bash-budget"]["total"], 2)
-        self.assertEqual(stats["hooks"]["bash-budget"]["errors"], 0)
+        assert stats["hooks"]["idle-compact"]["total"] == 3
+        assert stats["hooks"]["idle-compact"]["errors"] == 1
+        assert stats["hooks"]["bash-budget"]["total"] == 2
+        assert stats["hooks"]["bash-budget"]["errors"] == 0
 
     def test_token_statistics(self):
         outcomes = [
@@ -95,9 +95,9 @@ class TestComputeStats(unittest.TestCase):
             {"tokens": 0},  # should be excluded from avg/max
         ]
         stats = server.compute_stats([], outcomes)
-        self.assertEqual(stats["tokens"]["avg"], 76667)  # (50k+80k+100k)/3 rounded
-        self.assertEqual(stats["tokens"]["max"], 100000)
-        self.assertEqual(stats["tokens"]["data_points"], 3)
+        assert stats["tokens"]["avg"] == 76667  # (50k+80k+100k)/3 rounded
+        assert stats["tokens"]["max"] == 100000
+        assert stats["tokens"]["data_points"] == 3
 
     def test_compaction_savings(self):
         outcomes = [
@@ -106,11 +106,11 @@ class TestComputeStats(unittest.TestCase):
             {"tokens": 50000, "compacted": False},  # no post_tokens
         ]
         stats = server.compute_stats([], outcomes)
-        self.assertEqual(stats["compaction"]["total_compacted"], 2)
-        self.assertEqual(stats["compaction"]["total_savings"], 110000)  # 60k + 50k
-        self.assertEqual(stats["compaction"]["avg_savings"], 55000)
-        self.assertEqual(stats["compaction"]["max_savings"], 60000)
-        self.assertEqual(stats["compaction"]["savings_data_points"], 2)
+        assert stats["compaction"]["total_compacted"] == 2
+        assert stats["compaction"]["total_savings"] == 110000  # 60k + 50k
+        assert stats["compaction"]["avg_savings"] == 55000
+        assert stats["compaction"]["max_savings"] == 60000
+        assert stats["compaction"]["savings_data_points"] == 2
 
     def test_idle_compact_stats(self):
         log_entries = [
@@ -122,18 +122,18 @@ class TestComputeStats(unittest.TestCase):
             {"hook": "bash-budget", "result": "ok"},  # not idle-compact
         ]
         stats = server.compute_stats(log_entries, [])
-        self.assertEqual(stats["idle_compact"]["total_invocations"], 5)
-        self.assertEqual(stats["idle_compact"]["sent"], 2)
-        self.assertEqual(stats["idle_compact"]["confirmed"], 1)
-        self.assertEqual(stats["idle_compact"]["skipped"], 2)
-        self.assertEqual(stats["idle_compact"]["confirmation_rate"], 50.0)
+        assert stats["idle_compact"]["total_invocations"] == 5
+        assert stats["idle_compact"]["sent"] == 2
+        assert stats["idle_compact"]["confirmed"] == 1
+        assert stats["idle_compact"]["skipped"] == 2
+        assert stats["idle_compact"]["confirmation_rate"] == 50.0
 
     def test_confirmation_rate_zero_when_no_sends(self):
         log_entries = [
             {"hook": "idle-compact", "result": "skipped"},
         ]
         stats = server.compute_stats(log_entries, [])
-        self.assertEqual(stats["idle_compact"]["confirmation_rate"], 0)
+        assert stats["idle_compact"]["confirmation_rate"] == 0
 
     def test_error_types_counted(self):
         log_entries = [
@@ -143,7 +143,7 @@ class TestComputeStats(unittest.TestCase):
             {"hook": "idle-compact", "result": "sent"},
         ]
         stats = server.compute_stats(log_entries, [])
-        self.assertEqual(stats["hooks"]["idle-compact"]["errors"], 3)
+        assert stats["hooks"]["idle-compact"]["errors"] == 3
 
 
 class TestComputeTimeline(unittest.TestCase):
@@ -151,9 +151,9 @@ class TestComputeTimeline(unittest.TestCase):
 
     def test_empty_inputs(self):
         timeline = server.compute_timeline([], [])
-        self.assertEqual(timeline["token_timeline"], [])
-        self.assertEqual(timeline["compact_events"], [])
-        self.assertEqual(timeline["hourly_activity"], {})
+        assert timeline["token_timeline"] == []
+        assert timeline["compact_events"] == []
+        assert timeline["hourly_activity"] == {}
 
     def test_token_timeline_sorted_by_timestamp(self):
         outcomes = [
@@ -162,10 +162,10 @@ class TestComputeTimeline(unittest.TestCase):
             {"ts": 1700000200, "tokens": 60000, "compacted": True, "post_tokens": 30000},
         ]
         timeline = server.compute_timeline([], outcomes)
-        self.assertEqual(len(timeline["token_timeline"]), 3)
-        self.assertEqual(timeline["token_timeline"][0]["ts"], 1700000100)
-        self.assertEqual(timeline["token_timeline"][1]["ts"], 1700000200)
-        self.assertEqual(timeline["token_timeline"][2]["ts"], 1700000300)
+        assert len(timeline["token_timeline"]) == 3
+        assert timeline["token_timeline"][0]["ts"] == 1700000100
+        assert timeline["token_timeline"][1]["ts"] == 1700000200
+        assert timeline["token_timeline"][2]["ts"] == 1700000300
 
     def test_token_timeline_excludes_zero_tokens(self):
         outcomes = [
@@ -173,8 +173,8 @@ class TestComputeTimeline(unittest.TestCase):
             {"ts": 1700000200, "tokens": 50000},
         ]
         timeline = server.compute_timeline([], outcomes)
-        self.assertEqual(len(timeline["token_timeline"]), 1)
-        self.assertEqual(timeline["token_timeline"][0]["tokens"], 50000)
+        assert len(timeline["token_timeline"]) == 1
+        assert timeline["token_timeline"][0]["tokens"] == 50000
 
     def test_compact_events_only_for_confirmed(self):
         outcomes = [
@@ -183,22 +183,22 @@ class TestComputeTimeline(unittest.TestCase):
             {"ts": 1700000300, "tokens": 90000, "compacted": True},  # missing post_tokens
         ]
         timeline = server.compute_timeline([], outcomes)
-        self.assertEqual(len(timeline["compact_events"]), 1)
-        self.assertEqual(timeline["compact_events"][0]["pre"], 100000)
-        self.assertEqual(timeline["compact_events"][0]["post"], 40000)
-        self.assertEqual(timeline["compact_events"][0]["saved"], 60000)
+        assert len(timeline["compact_events"]) == 1
+        assert timeline["compact_events"][0]["pre"] == 100000
+        assert timeline["compact_events"][0]["post"] == 40000
+        assert timeline["compact_events"][0]["saved"] == 60000
 
     def test_hourly_activity_bucketing(self):
         log_entries = [
             {"ts": 1700000100, "hook": "idle-compact"},  # same hour
             {"ts": 1700000200, "hook": "idle-compact"},  # same hour
-            {"ts": 1700003700, "hook": "bash-budget"},   # next hour
+            {"ts": 1700003700, "hook": "bash-budget"},  # next hour
         ]
         timeline = server.compute_timeline(log_entries, [])
         hours = sorted(timeline["hourly_activity"].keys())
-        self.assertEqual(len(hours), 2)
+        assert len(hours) == 2
         first_hour = hours[0]
-        self.assertEqual(timeline["hourly_activity"][first_hour]["idle-compact"], 2)
+        assert timeline["hourly_activity"][first_hour]["idle-compact"] == 2
 
     def test_entries_without_timestamp_skipped(self):
         log_entries = [
@@ -207,11 +207,12 @@ class TestComputeTimeline(unittest.TestCase):
         ]
         timeline = server.compute_timeline(log_entries, [])
         total = sum(sum(v.values()) for v in timeline["hourly_activity"].values())
-        self.assertEqual(total, 1)
+        assert total == 1
 
     def test_session_trajectories_multi_session(self):
         """Per-session trajectories are separated by session_id."""
         import time
+
         now = time.time()
         outcomes = [
             {"ts": now - 200, "tokens": 50000, "session_id": "aaa111bbb222"},
@@ -221,21 +222,22 @@ class TestComputeTimeline(unittest.TestCase):
         ]
         timeline = server.compute_timeline([], outcomes)
         traj = timeline["session_trajectories"]
-        self.assertEqual(len(traj), 2)
+        assert len(traj) == 2
         # Keys are truncated to 8 chars
-        self.assertIn("aaa111bb", traj)
-        self.assertIn("ccc333dd", traj)
+        assert "aaa111bb" in traj
+        assert "ccc333dd" in traj
         # Each session's points are sorted by timestamp
-        self.assertEqual(len(traj["aaa111bb"]), 2)
-        self.assertEqual(traj["aaa111bb"][0]["tokens"], 50000)
-        self.assertEqual(traj["aaa111bb"][1]["tokens"], 60000)
-        self.assertEqual(len(traj["ccc333dd"]), 2)
-        self.assertEqual(traj["ccc333dd"][0]["tokens"], 80000)
-        self.assertEqual(traj["ccc333dd"][1]["tokens"], 90000)
+        assert len(traj["aaa111bb"]) == 2
+        assert traj["aaa111bb"][0]["tokens"] == 50000
+        assert traj["aaa111bb"][1]["tokens"] == 60000
+        assert len(traj["ccc333dd"]) == 2
+        assert traj["ccc333dd"][0]["tokens"] == 80000
+        assert traj["ccc333dd"][1]["tokens"] == 90000
 
     def test_session_trajectories_excludes_empty_session_id(self):
         """Outcomes without session_id appear in token_timeline but not trajectories."""
         import time
+
         now = time.time()
         outcomes = [
             {"ts": now - 200, "tokens": 50000},  # no session_id
@@ -243,14 +245,15 @@ class TestComputeTimeline(unittest.TestCase):
         ]
         timeline = server.compute_timeline([], outcomes)
         # Both appear in aggregate timeline
-        self.assertEqual(len(timeline["token_timeline"]), 2)
+        assert len(timeline["token_timeline"]) == 2
         # Only one session in trajectories
-        self.assertEqual(len(timeline["session_trajectories"]), 1)
-        self.assertIn("abc123de", timeline["session_trajectories"])
+        assert len(timeline["session_trajectories"]) == 1
+        assert "abc123de" in timeline["session_trajectories"]
 
     def test_session_trajectories_short_id_truncation(self):
         """Session IDs longer than 8 chars are truncated; short IDs kept as-is."""
         import time
+
         now = time.time()
         outcomes = [
             {"ts": now - 200, "tokens": 50000, "session_id": "ab"},
@@ -258,8 +261,8 @@ class TestComputeTimeline(unittest.TestCase):
         ]
         timeline = server.compute_timeline([], outcomes)
         traj = timeline["session_trajectories"]
-        self.assertIn("ab", traj)  # short ID kept as-is
-        self.assertIn("abcdefgh", traj)  # long ID truncated to 8
+        assert "ab" in traj  # short ID kept as-is
+        assert "abcdefgh" in traj  # long ID truncated to 8
 
     def test_cache_ratio_timeline(self):
         """Cache ratio timeline is populated from skipped-cache log entries."""
@@ -270,11 +273,11 @@ class TestComputeTimeline(unittest.TestCase):
         ]
         timeline = server.compute_timeline(log_entries, [])
         crt = timeline["cache_ratio_timeline"]
-        self.assertEqual(len(crt), 2)
-        self.assertEqual(crt[0]["ratio"], 0.92)
-        self.assertEqual(crt[1]["ratio"], 0.88)
+        assert len(crt) == 2
+        assert crt[0]["ratio"] == 0.92
+        assert crt[1]["ratio"] == 0.88
         # Sorted by timestamp
-        self.assertLessEqual(crt[0]["ts"], crt[1]["ts"])
+        assert crt[0]["ts"] <= crt[1]["ts"]
 
 
 class TestDashboardServer(unittest.TestCase):
@@ -303,32 +306,32 @@ class TestDashboardServer(unittest.TestCase):
 
     def test_dashboard_html_served(self):
         status, content_type, body = self._get("/")
-        self.assertEqual(status, 200)
-        self.assertIn("text/html", content_type)
-        self.assertIn(b"ctx-guard Dashboard", body)
-        self.assertIn(b"chart.js", body.lower())
+        assert status == 200
+        assert "text/html" in content_type
+        assert b"ctx-guard Dashboard" in body
+        assert b"chart.js" in body.lower()
 
     def test_stats_api_returns_json(self):
         status, content_type, body = self._get("/api/stats")
-        self.assertEqual(status, 200)
-        self.assertIn("application/json", content_type)
+        assert status == 200
+        assert "application/json" in content_type
         data = json.loads(body)
-        self.assertIn("log_entries", data)
-        self.assertIn("session_outcomes", data)
-        self.assertIn("hooks", data)
-        self.assertIn("tokens", data)
-        self.assertIn("compaction", data)
-        self.assertIn("idle_compact", data)
-        self.assertIn("generated_at", data)
+        assert "log_entries" in data
+        assert "session_outcomes" in data
+        assert "hooks" in data
+        assert "tokens" in data
+        assert "compaction" in data
+        assert "idle_compact" in data
+        assert "generated_at" in data
 
     def test_timeline_api_returns_json(self):
         status, content_type, body = self._get("/api/timeline")
-        self.assertEqual(status, 200)
-        self.assertIn("application/json", content_type)
+        assert status == 200
+        assert "application/json" in content_type
         data = json.loads(body)
-        self.assertIn("token_timeline", data)
-        self.assertIn("compact_events", data)
-        self.assertIn("hourly_activity", data)
+        assert "token_timeline" in data
+        assert "compact_events" in data
+        assert "hourly_activity" in data
 
     def test_stats_api_has_cors_header(self):
         """CORS header is set only for localhost origins (not wildcard *)."""
@@ -338,18 +341,18 @@ class TestDashboardServer(unittest.TestCase):
         cors = resp.getheader("Access-Control-Allow-Origin")
         resp.read()
         conn.close()
-        self.assertEqual(cors, "http://localhost:8765")
+        assert cors == "http://localhost:8765"
 
     def test_unknown_path_returns_404_or_default(self):
         status, _, _ = self._get("/nonexistent/path")
         # SimpleHTTPRequestHandler returns 404 for unknown paths
-        self.assertIn(status, [404, 200])  # 200 if directory listing enabled
+        assert status in [404, 200]  # 200 if directory listing enabled
 
     def test_index_html_alias(self):
         status_root, _, body_root = self._get("/")
         status_index, _, body_index = self._get("/index.html")
-        self.assertEqual(status_root, status_index)
-        self.assertEqual(body_root, body_index)
+        assert status_root == status_index
+        assert body_root == body_index
 
 
 class TestDashboardHTMLStructure(unittest.TestCase):
@@ -364,51 +367,48 @@ class TestDashboardHTMLStructure(unittest.TestCase):
             cls.html_content = ""
 
     def test_html_file_exists(self):
-        self.assertTrue(
-            (DASHBOARD_DIR / "index.html").exists(),
-            "dashboard/index.html must exist",
-        )
+        assert (DASHBOARD_DIR / "index.html").exists(), "dashboard/index.html must exist"
 
     def test_has_doctype(self):
-        self.assertIn("<!DOCTYPE html>", self.html_content)
+        assert "<!DOCTYPE html>" in self.html_content
 
     def test_has_charset(self):
-        self.assertIn('charset="UTF-8"', self.html_content)
+        assert 'charset="UTF-8"' in self.html_content
 
     def test_has_viewport_meta(self):
-        self.assertIn("viewport", self.html_content)
+        assert "viewport" in self.html_content
 
     def test_has_chart_js_dependency(self):
-        self.assertIn("chart.js", self.html_content.lower())
+        assert "chart.js" in self.html_content.lower()
 
     def test_has_theme_support(self):
-        self.assertIn("data-theme", self.html_content)
-        self.assertIn("toggleTheme", self.html_content)
+        assert "data-theme" in self.html_content
+        assert "toggleTheme" in self.html_content
 
     def test_has_accessibility_attributes(self):
-        self.assertIn('role="status"', self.html_content)
-        self.assertIn("aria-live", self.html_content)
-        self.assertIn("aria-label", self.html_content)
+        assert 'role="status"' in self.html_content
+        assert "aria-live" in self.html_content
+        assert "aria-label" in self.html_content
 
     def test_has_responsive_design(self):
-        self.assertIn("@media", self.html_content)
+        assert "@media" in self.html_content
 
     def test_has_auto_refresh_logic(self):
-        self.assertIn("setInterval", self.html_content)
-        self.assertIn("visibilitychange", self.html_content)
+        assert "setInterval" in self.html_content
+        assert "visibilitychange" in self.html_content
 
     def test_has_error_handling(self):
-        self.assertIn("error-banner", self.html_content)
-        self.assertIn("catch", self.html_content)
+        assert "error-banner" in self.html_content
+        assert "catch" in self.html_content
 
     def test_has_loading_skeletons(self):
-        self.assertIn("skeleton", self.html_content)
+        assert "skeleton" in self.html_content
 
     def test_has_print_stylesheet(self):
-        self.assertIn("@media print", self.html_content)
+        assert "@media print" in self.html_content
 
     def test_has_reduced_motion_support(self):
-        self.assertIn("prefers-reduced-motion", self.html_content)
+        assert "prefers-reduced-motion" in self.html_content
 
 
 if __name__ == "__main__":

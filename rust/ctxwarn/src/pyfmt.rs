@@ -46,7 +46,10 @@ mod tests {
 
     #[test]
     fn separators_have_spaces() {
-        assert_eq!(dumps(&json!({"a": [1, 2], "b": "x"})), r#"{"a": [1, 2], "b": "x"}"#);
+        assert_eq!(
+            dumps(&json!({"a": [1, 2], "b": "x"})),
+            r#"{"a": [1, 2], "b": "x"}"#
+        );
     }
 
     #[test]

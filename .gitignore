@@ -1,3 +1,7 @@
 target/
 __pycache__/
 *.pyc
+
+# Dashboard build artifacts
+dashboard/dist/
+dashboard/node_modules/

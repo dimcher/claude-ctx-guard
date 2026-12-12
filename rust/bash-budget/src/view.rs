@@ -73,6 +73,12 @@ pub fn capped_view(text: &str, name: &str, path: &str) -> String {
     }
     let (head_end, tail_start) = (head_cut(&chars), tail_cut(&chars));
     let hits = error_lines(&collect(&chars[head_end..tail_start]));
-    let note = cut_note(name, chars.len(), head_end, chars.len() - tail_start, path) + &hits_note(&hits);
-    format!("{}{}\n{}", collect(&chars[..head_end]), note, collect(&chars[tail_start..]))
+    let note =
+        cut_note(name, chars.len(), head_end, chars.len() - tail_start, path) + &hits_note(&hits);
+    format!(
+        "{}{}\n{}",
+        collect(&chars[..head_end]),
+        note,
+        collect(&chars[tail_start..])
+    )
 }

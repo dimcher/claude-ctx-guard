@@ -72,7 +72,10 @@ pub fn py_int(text: &str) -> Option<i64> {
         return None;
     }
     let clean: String = digits.chars().filter(|c| *c != '_').collect();
-    clean.parse::<i64>().ok().map(|n| if negative { -n } else { n })
+    clean
+        .parse::<i64>()
+        .ok()
+        .map(|n| if negative { -n } else { n })
 }
 
 pub fn py_float(text: &str) -> Option<f64> {
@@ -133,7 +136,18 @@ pub fn round_to(value: f64, digits: usize) -> f64 {
 }
 
 fn is_line_break(c: char) -> bool {
-    matches!(c, '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{1c}' | '\u{1d}' | '\u{1e}' | '\u{85}' | '\u{2028}' | '\u{2029}')
+    matches!(
+        c,
+        '\n' | '\r'
+            | '\u{b}'
+            | '\u{c}'
+            | '\u{1c}'
+            | '\u{1d}'
+            | '\u{1e}'
+            | '\u{85}'
+            | '\u{2028}'
+            | '\u{2029}'
+    )
 }
 
 /// Python `str.splitlines()`: the same line breaks, no trailing empty piece.
@@ -216,7 +230,10 @@ mod tests {
     #[test]
     fn io_text_formats_errno_with_path() {
         let error = io::Error::from_raw_os_error(2);
-        assert_eq!(io_text(&error, "/x"), "[Errno 2] No such file or directory: '/x'");
+        assert_eq!(
+            io_text(&error, "/x"),
+            "[Errno 2] No such file or directory: '/x'"
+        );
     }
 
     #[test]

@@ -15,7 +15,8 @@ fn log_line(fields: Value) -> String {
 }
 
 pub fn log(fields: Value) {
-    let _ = ctx_guard_common::logfile::append_line(&state_dir().join("log.jsonl"), &log_line(fields));
+    let _ =
+        ctx_guard_common::logfile::append_line(&state_dir().join("log.jsonl"), &log_line(fields));
 }
 
 pub fn merged(base: Value, extra: Map<String, Value>) -> Value {

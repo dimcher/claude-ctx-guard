@@ -12,6 +12,7 @@ members = [
 
 [workspace.package]
 edition = "2021"
+rust-version = "1.75.0"
 
 [profile.release]
 opt-level = 3

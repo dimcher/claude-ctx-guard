@@ -8,13 +8,13 @@ mod payload;
 mod spill;
 mod view;
 
-use ctx_guard_common::crash::guard;
 use config::Mode;
-use ctx_guard_common::trim_check::record_trim;
+use ctx_guard_common::crash::guard;
 use ctx_guard_common::log_event;
-use payload::{char_count, stream_text, STREAMS};
 use ctx_guard_common::pyjson;
 use ctx_guard_common::pyjson::Value;
+use ctx_guard_common::trim_check::record_trim;
+use payload::{char_count, stream_text, STREAMS};
 use serde_json::{json, Map};
 
 const HOOK: &str = "bash-budget";
@@ -92,12 +92,17 @@ fn has_long_stream(response: &Value) -> bool {
 
 fn decide(value: &Value, limit: i128, log_only: bool) -> Result<Option<String>, String> {
     let payload = payload::require_dict(value)?;
-    let Some(response) = payload::bash_response(payload).filter(|_| payload::is_bash_call(payload)) else {
+    let Some(response) = payload::bash_response(payload).filter(|_| payload::is_bash_call(payload))
+    else {
         return Ok(None);
     };
     let size = payload::total_size(response);
     if log_only {
-        log_event(HOOK, "bash_shape", json!({ "bytes": size, "shape": response_shape(response) }));
+        log_event(
+            HOOK,
+            "bash_shape",
+            json!({ "bytes": size, "shape": response_shape(response) }),
+        );
         return Ok(None);
     }
     if size <= BUDGET {
@@ -125,7 +130,12 @@ fn trimmed_response(response: &Value, path: &str) -> Value {
     let Value::Dict(pairs) = response else {
         return response.clone();
     };
-    Value::Dict(pairs.iter().map(|pair| trimmed_pair(response, pair, path)).collect())
+    Value::Dict(
+        pairs
+            .iter()
+            .map(|pair| trimmed_pair(response, pair, path))
+            .collect(),
+    )
 }
 
 fn trimmed_pair(response: &Value, (key, value): &(String, Value), path: &str) -> (String, Value) {
@@ -138,7 +148,10 @@ fn trimmed_pair(response: &Value, (key, value): &(String, Value), path: &str) ->
 
 /// The first stream wins a tie, like Python's `max` over ("stdout", "stderr").
 fn largest_stream(response: &Value) -> &'static str {
-    let (stdout, stderr) = (stream_text(response, "stdout"), stream_text(response, "stderr"));
+    let (stdout, stderr) = (
+        stream_text(response, "stdout"),
+        stream_text(response, "stderr"),
+    );
     if char_count(stderr) > char_count(stdout) {
         "stderr"
     } else {
@@ -151,7 +164,12 @@ fn note_trim(transcript: Option<&str>, path: &str, response: &Value, updated: &V
         return;
     };
     let name = largest_stream(response);
-    record_trim(transcript, path, stream_text(response, name), stream_text(updated, name));
+    record_trim(
+        transcript,
+        path,
+        stream_text(response, name),
+        stream_text(updated, name),
+    );
 }
 
 fn post_tool_output(updated: &Value) -> String {

@@ -64,7 +64,10 @@ const DEEP_NESTING_HINT: usize = 500;
 const DEEP_PARSE_STACK: usize = 256 * 1024 * 1024;
 
 fn may_nest_deeply(text: &str) -> bool {
-    text.bytes().filter(|byte| matches!(byte, b'[' | b'{')).count() > DEEP_NESTING_HINT
+    text.bytes()
+        .filter(|byte| matches!(byte, b'[' | b'{'))
+        .count()
+        > DEEP_NESTING_HINT
 }
 
 /// Nesting up to MAX_DEPTH needs more stack than the 8 MB main thread safely has, so input with
@@ -77,16 +80,26 @@ pub fn parse(text: &str) -> Result<Value, ParseError> {
         std::thread::Builder::new()
             .stack_size(DEEP_PARSE_STACK)
             .spawn_scoped(scope, || parse_here(text))
-            .map_or_else(|_| parse_here(text), |worker| worker.join().unwrap_or_else(|_| parse_here(text)))
+            .map_or_else(
+                |_| parse_here(text),
+                |worker| worker.join().unwrap_or_else(|_| parse_here(text)),
+            )
     })
 }
 
 fn parse_here(text: &str) -> Result<Value, ParseError> {
     let chars: Vec<char> = text.chars().collect();
     if chars.first() == Some(&'\u{feff}') {
-        return Err(syntax(&chars, "Unexpected UTF-8 BOM (decode using utf-8-sig)", 0));
+        return Err(syntax(
+            &chars,
+            "Unexpected UTF-8 BOM (decode using utf-8-sig)",
+            0,
+        ));
     }
-    let mut parser = Parser { chars: &chars, depth: 0 };
+    let mut parser = Parser {
+        chars: &chars,
+        depth: 0,
+    };
     parser.document()
 }
 
@@ -104,7 +117,11 @@ pub fn from_serde(value: &serde_json::Value) -> Value {
         serde_json::Value::Number(number) => number_from_serde(number),
         serde_json::Value::String(text) => Value::Str(text.clone()),
         serde_json::Value::Array(items) => Value::List(items.iter().map(from_serde).collect()),
-        serde_json::Value::Object(map) => Value::Dict(map.iter().map(|(k, v)| (k.clone(), from_serde(v))).collect()),
+        serde_json::Value::Object(map) => Value::Dict(
+            map.iter()
+                .map(|(k, v)| (k.clone(), from_serde(v)))
+                .collect(),
+        ),
     }
 }
 
@@ -139,7 +156,10 @@ fn syntax(chars: &[char], message: &str, pos: usize) -> ParseError {
         Some(newline) => pos - newline,
         None => pos + 1,
     };
-    ParseError::Syntax(format!("{}: line {} column {} (char {})", message, line, column, pos))
+    ParseError::Syntax(format!(
+        "{}: line {} column {} (char {})",
+        message, line, column, pos
+    ))
 }
 
 fn is_space(c: char) -> bool {
@@ -156,7 +176,7 @@ impl<'a> Parser<'a> {
     }
 
     fn skip_space(&self, mut pos: usize) -> usize {
-        while self.at(pos).map_or(false, is_space) {
+        while self.at(pos).is_some_and(is_space) {
             pos += 1;
         }
         pos
@@ -181,7 +201,9 @@ impl<'a> Parser<'a> {
             return Err(Fail::Stop(pos));
         };
         match c {
-            '"' => self.string(pos + 1).map(|(text, end)| (Value::Str(text), end)),
+            '"' => self
+                .string(pos + 1)
+                .map(|(text, end)| (Value::Str(text), end)),
             '{' => self.nested("object", pos + 1, Parser::object),
             '[' => self.nested("array", pos + 1, Parser::array),
             'n' if self.literal(pos, "null") => Ok((Value::Null, pos + 4)),
@@ -195,12 +217,22 @@ impl<'a> Parser<'a> {
     }
 
     fn literal(&self, pos: usize, word: &str) -> bool {
-        word.chars().enumerate().all(|(offset, c)| self.at(pos + offset) == Some(c))
+        word.chars()
+            .enumerate()
+            .all(|(offset, c)| self.at(pos + offset) == Some(c))
     }
 
-    fn nested(&mut self, kind: &str, pos: usize, parse: fn(&mut Parser<'a>, usize) -> Scan) -> Scan {
+    fn nested(
+        &mut self,
+        kind: &str,
+        pos: usize,
+        parse: fn(&mut Parser<'a>, usize) -> Scan,
+    ) -> Scan {
         if self.depth >= MAX_DEPTH {
-            let message = format!("maximum recursion depth exceeded while decoding a JSON {} from a unicode string", kind);
+            let message = format!(
+                "maximum recursion depth exceeded while decoding a JSON {} from a unicode string",
+                kind
+            );
             return Err(Fail::Error(ParseError::Depth(message)));
         }
         self.depth += 1;
@@ -210,7 +242,7 @@ impl<'a> Parser<'a> {
     }
 
     fn digits_from(&self, mut pos: usize) -> usize {
-        while self.at(pos).map_or(false, |c| c.is_ascii_digit()) {
+        while self.at(pos).is_some_and(|c| c.is_ascii_digit()) {
             pos += 1;
         }
         pos
@@ -227,7 +259,7 @@ impl<'a> Parser<'a> {
             _ => return Err(Fail::Stop(start)),
         }
         let mut is_float = false;
-        if self.at(pos) == Some('.') && self.at(pos + 1).map_or(false, |c| c.is_ascii_digit()) {
+        if self.at(pos) == Some('.') && self.at(pos + 1).is_some_and(|c| c.is_ascii_digit()) {
             pos = self.digits_from(pos + 1);
             is_float = true;
         }
@@ -248,14 +280,21 @@ impl<'a> Parser<'a> {
             digits_at += 1;
         }
         let end = self.digits_from(digits_at);
-        if end > digits_at { Some(end) } else { None }
+        if end > digits_at {
+            Some(end)
+        } else {
+            None
+        }
     }
 
     /// Python 3.13 reports a comma right before the closing bracket at the comma itself.
     fn after_comma(&self, comma: usize, close: char, kind: &str) -> Result<usize, Fail> {
         let next = self.skip_space(comma + 1);
         if self.at(next) == Some(close) {
-            return Err(self.fail(&format!("Illegal trailing comma before end of {kind}"), comma));
+            return Err(self.fail(
+                &format!("Illegal trailing comma before end of {kind}"),
+                comma,
+            ));
         }
         Ok(next)
     }
@@ -351,7 +390,9 @@ impl<'a> Parser<'a> {
     fn hex4(&self, from: usize, error_at: usize) -> Result<u32, Fail> {
         let mut value = 0u32;
         for pos in from..from + 4 {
-            let digit = self.chars[pos].to_digit(16).filter(|_| self.chars[pos].is_ascii());
+            let digit = self.chars[pos]
+                .to_digit(16)
+                .filter(|_| self.chars[pos].is_ascii());
             match digit {
                 Some(d) => value = (value << 4) | d,
                 None => return Err(self.fail("Invalid \\uXXXX escape", error_at)),
@@ -367,7 +408,11 @@ impl<'a> Parser<'a> {
         }
         let mut code = self.hex4(next, end - 5)?;
         let is_high = (0xD800..=0xDBFF).contains(&code);
-        if is_high && end + 6 < self.chars.len() && self.chars[end] == '\\' && self.chars[end + 1] == 'u' {
+        if is_high
+            && end + 6 < self.chars.len()
+            && self.chars[end] == '\\'
+            && self.chars[end + 1] == 'u'
+        {
             end += 6;
             let low = self.hex4(end - 4, end - 5)?;
             if (0xDC00..=0xDFFF).contains(&low) {
@@ -483,7 +528,12 @@ fn float_repr(number: f64) -> String {
         return "NaN".to_string();
     }
     if number.is_infinite() {
-        return if number > 0.0 { "Infinity" } else { "-Infinity" }.to_string();
+        return if number > 0.0 {
+            "Infinity"
+        } else {
+            "-Infinity"
+        }
+        .to_string();
     }
     let scientific = format!("{:e}", number.abs());
     let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
@@ -498,7 +548,11 @@ fn repr_digits(digits: &str, exponent: i32) -> String {
         return fixed_notation(digits, exponent);
     }
     let rest = &digits[1..];
-    let fraction = if rest.is_empty() { String::new() } else { format!(".{}", rest) };
+    let fraction = if rest.is_empty() {
+        String::new()
+    } else {
+        format!(".{}", rest)
+    };
     let sign = if exponent < 0 { '-' } else { '+' };
     format!("{}{}e{}{:02}", &digits[..1], fraction, sign, exponent.abs())
 }
@@ -532,18 +586,30 @@ mod tests {
 
     #[test]
     fn a_full_escape_at_the_end_of_input_is_an_unterminated_string_like_python_3_13_17() {
-        assert_eq!(syntax_error(&escape("00e9")), "Unterminated string starting at: line 1 column 1 (char 0)");
+        assert_eq!(
+            syntax_error(&escape("00e9")),
+            "Unterminated string starting at: line 1 column 1 (char 0)"
+        );
     }
 
     #[test]
     fn a_short_escape_at_the_end_of_input_is_an_invalid_escape() {
-        assert_eq!(syntax_error(&escape("00e")), "Invalid \\uXXXX escape: line 1 column 3 (char 2)");
+        assert_eq!(
+            syntax_error(&escape("00e")),
+            "Invalid \\uXXXX escape: line 1 column 3 (char 2)"
+        );
     }
 
     #[test]
     fn a_trailing_comma_is_reported_at_the_comma_like_python_3_13() {
-        assert_eq!(syntax_error("[1,]"), "Illegal trailing comma before end of array: line 1 column 3 (char 2)");
-        assert_eq!(syntax_error("{\"a\":1, }"), "Illegal trailing comma before end of object: line 1 column 7 (char 6)");
+        assert_eq!(
+            syntax_error("[1,]"),
+            "Illegal trailing comma before end of array: line 1 column 3 (char 2)"
+        );
+        assert_eq!(
+            syntax_error("{\"a\":1, }"),
+            "Illegal trailing comma before end of object: line 1 column 7 (char 6)"
+        );
     }
 
     #[test]
@@ -553,13 +619,21 @@ mod tests {
             assert!(parse(&deep(9998)).is_ok());
             assert!(matches!(parse(&deep(9999)), Err(ParseError::Depth(_))));
         };
-        std::thread::Builder::new().stack_size(super::DEEP_PARSE_STACK).spawn(check).unwrap().join().unwrap();
+        std::thread::Builder::new()
+            .stack_size(super::DEEP_PARSE_STACK)
+            .spawn(check)
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]
     fn writes_the_same_bytes_as_python_json_dumps() {
         let value = json!({"ts": 1765300000.123456, "hook": "x", "n": 3, "s": "é", "l": [1, {}]});
-        let expected = format!(r#"{{"ts": 1765300000.123456, "hook": "x", "n": 3, "s": "{}e9", "l": [1, {{}}]}}"#, r"\u00");
+        let expected = format!(
+            r#"{{"ts": 1765300000.123456, "hook": "x", "n": 3, "s": "{}e9", "l": [1, {{}}]}}"#,
+            r"\u00"
+        );
         assert_eq!(py_dumps(&value), expected);
     }
 
@@ -568,6 +642,9 @@ mod tests {
         let mut map = serde_json::Map::new();
         map.insert("zeta".into(), json!(1));
         map.insert("alpha".into(), json!(2));
-        assert_eq!(py_dumps(&serde_json::Value::Object(map)), r#"{"zeta": 1, "alpha": 2}"#);
+        assert_eq!(
+            py_dumps(&serde_json::Value::Object(map)),
+            r#"{"zeta": 1, "alpha": 2}"#
+        );
     }
 }

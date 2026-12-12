@@ -32,7 +32,10 @@ const WORKER_FLAG: &str = "--worker";
 const WORKER_ARGS_END: usize = 8;
 
 fn cli_args() -> Vec<String> {
-    env::args_os().skip(1).map(|arg| arg.to_string_lossy().into_owned()).collect()
+    env::args_os()
+        .skip(1)
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect()
 }
 
 fn dispatch(args: &[String]) -> R<()> {

@@ -5,6 +5,7 @@ preTokens is where Claude Code's own trigger fired. Samples are kept per CLAUDE_
 value, because changing the window moves the trigger. learned_trigger() returns a low percentile of
 the recent samples: compacts sometimes fire late, so the low end is the one idle-compact must stay under.
 """
+
 import json
 import os
 import tempfile
@@ -61,7 +62,11 @@ def last_auto_compact(transcript):
             continue
         meta = entry.get("compactMetadata") or {}
         tokens = meta.get("preTokens")
-        if meta.get("trigger") == "auto" and isinstance(tokens, int) and tokens >= MIN_PLAUSIBLE_TOKENS:
+        if (
+            meta.get("trigger") == "auto"
+            and isinstance(tokens, int)
+            and tokens >= MIN_PLAUSIBLE_TOKENS
+        ):
             found = (entry.get("uuid") or str(tokens), tokens)
     return found
 
@@ -78,7 +83,9 @@ def record(transcript):
     samples = points.get(window_key(), [])
     if any(sample.get("id") == uuid for sample in samples):
         return None
-    points[window_key()] = (samples + [{"id": uuid, "tokens": tokens, "ts": time.time()}])[-KEEP_SAMPLES:]
+    points[window_key()] = (samples + [{"id": uuid, "tokens": tokens, "ts": time.time()}])[
+        -KEEP_SAMPLES:
+    ]
     save_points(points)
     return tokens
 
@@ -91,5 +98,9 @@ def low_percentile(values):
 def learned_trigger():
     """Low percentile of the recorded compact points for the current window, or None with too few samples."""
     samples = load_points().get(window_key(), [])
-    tokens = [sample["tokens"] for sample in samples if isinstance(sample, dict) and isinstance(sample.get("tokens"), int)]
+    tokens = [
+        sample["tokens"]
+        for sample in samples
+        if isinstance(sample, dict) and isinstance(sample.get("tokens"), int)
+    ]
     return low_percentile(tokens) if len(tokens) >= MIN_SAMPLES else None

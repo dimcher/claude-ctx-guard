@@ -1,12 +1,13 @@
 """Find and unpack the prebuilt compiled hooks of a release. Used by scripts/rust-binaries.sh.
 
-  prebuilt.py find <releases.json> <repo> <asset-name>
-      Prints the download URL of the asset, or exits 1 when no release has it.
-  prebuilt.py extract <archive> <dest> <binary>...
-      Unpacks only regular files named after a binary, checks each against the archive's
-      SHA256SUMS, and prints the names that passed. Exits 1 on a link, a path, an unknown
-      entry, a missing sum or a sum that does not match.
+prebuilt.py find <releases.json> <repo> <asset-name>
+    Prints the download URL of the asset, or exits 1 when no release has it.
+prebuilt.py extract <archive> <dest> <binary>...
+    Unpacks only regular files named after a binary, checks each against the archive's
+    SHA256SUMS, and prints the names that passed. Exits 1 on a link, a path, an unknown
+    entry, a missing sum or a sum that does not match.
 """
+
 import hashlib
 import json
 import sys

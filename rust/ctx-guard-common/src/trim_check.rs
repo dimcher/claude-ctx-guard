@@ -33,7 +33,9 @@ fn version_pattern() -> Option<&'static Regex> {
 }
 
 pub fn parse_version(text: &str) -> Option<Vec<u64>> {
-    text.split('.').map(|part| part.parse::<u64>().ok()).collect()
+    text.split('.')
+        .map(|part| part.parse::<u64>().ok())
+        .collect()
 }
 
 fn transcript_version(transcript: &str) -> Option<String> {
@@ -62,7 +64,12 @@ fn load_state() -> State {
 }
 
 fn save_state(state: &State) {
-    let _ = write_json_atomic(&state_dir(), ".trim-check.", &state_path(), &Value::Object(state.clone()));
+    let _ = write_json_atomic(
+        &state_dir(),
+        ".trim-check.",
+        &state_path(),
+        &Value::Object(state.clone()),
+    );
 }
 
 fn take_pending(state: &mut State) -> Vec<Value> {
@@ -104,7 +111,13 @@ fn basename(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or("")
 }
 
-fn new_entry(transcript: &str, spill_path: &str, hidden: &str, shown: &str, version: &str) -> Value {
+fn new_entry(
+    transcript: &str,
+    spill_path: &str,
+    hidden: &str,
+    shown: &str,
+    version: &str,
+) -> Value {
     json!({
         "transcript": transcript,
         "spill": basename(spill_path),
@@ -130,7 +143,10 @@ pub fn record_trim(transcript: &str, spill_path: &str, hidden: &str, shown: &str
     }
     let mut state = load_state();
     let mut pending = take_pending(&mut state);
-    push_pending(&mut pending, new_entry(transcript, spill_path, hidden, shown, &version));
+    push_pending(
+        &mut pending,
+        new_entry(transcript, spill_path, hidden, shown, &version),
+    );
     state.insert("pending".into(), Value::Array(pending));
     save_state(&state);
 }
@@ -187,7 +203,10 @@ fn encoded_probe(probe: &str) -> String {
 
 fn verdict_for(entry: &Value) -> Option<bool> {
     let spill = entry.get("spill")?.as_str()?;
-    let transcript = entry.get("transcript").and_then(Value::as_str).unwrap_or("");
+    let transcript = entry
+        .get("transcript")
+        .and_then(Value::as_str)
+        .unwrap_or("");
     let probe = entry
         .get("probe")
         .and_then(Value::as_str)
@@ -219,9 +238,19 @@ fn previous_verdict(verdicts: &Map<String, Value>, version: &str) -> Option<bool
 
 fn store_verdict(verdicts: &mut Map<String, Value>, version: &str, honored: bool) {
     let previous = previous_verdict(verdicts, version);
-    verdicts.insert(version.into(), json!({ "honored": honored, "ts": now_secs() }));
+    verdicts.insert(
+        version.into(),
+        json!({ "honored": honored, "ts": now_secs() }),
+    );
     if previous != Some(honored) {
-        log_version(if honored { "trim_honored" } else { "trim_not_honored" }, version);
+        log_version(
+            if honored {
+                "trim_honored"
+            } else {
+                "trim_not_honored"
+            },
+            version,
+        );
     }
 }
 
@@ -295,7 +324,10 @@ mod tests {
     }
 
     fn hidden_text() -> String {
-        (0..300).map(|i| char::from(b'a' + (i * 7 % 26) as u8)).collect::<String>() + &"é".repeat(40)
+        (0..300)
+            .map(|i| char::from(b'a' + (i * 7 % 26) as u8))
+            .collect::<String>()
+            + &"é".repeat(40)
     }
 
     fn write_transcript(dir: &Path, version: &str, result_content: Option<&str>) -> String {
@@ -312,7 +344,12 @@ mod tests {
 
     fn record_for(transcript: &str) -> String {
         let hidden = hidden_text();
-        record_trim(transcript, "/tmp/spill-123.txt", &hidden, "short shown text");
+        record_trim(
+            transcript,
+            "/tmp/spill-123.txt",
+            &hidden,
+            "short shown text",
+        );
         probe_from(&hidden, "short shown text").unwrap()
     }
 
@@ -333,7 +370,8 @@ mod tests {
         with_home(|dir| {
             let first = write_transcript(dir, "2.1.400", None);
             let probe = record_for(&first);
-            let seen = write_transcript(dir, "2.1.400", Some(&format!("full output {} end", probe)));
+            let seen =
+                write_transcript(dir, "2.1.400", Some(&format!("full output {} end", probe)));
             assert!(wrapper_needed(&seen));
             assert!(wrapper_needed(&first));
         });

@@ -5,13 +5,21 @@ Usage: ctx_guard_settings.py <settings.json> <hooks-dir> <python>
 Entries that already point at our hooks are replaced, so running it again changes nothing.
 A settings.json that exists but does not parse is never overwritten: the script exits with status 2.
 """
+
 import json
 import os
 import shlex
 import sys
 import tempfile
 
-OUR_SCRIPTS = ("context-guard", "ctxwarn", "idle-compact", "bash-budget", "output-budget", "ctx-status")
+OUR_SCRIPTS = (
+    "context-guard",
+    "ctxwarn",
+    "idle-compact",
+    "bash-budget",
+    "output-budget",
+    "ctx-status",
+)
 FAST_START_SCRIPTS = ("context-guard", "ctxwarn", "bash-budget", "output-budget", "ctx-status")
 """Hooks that run on every prompt or tool call. They import only the standard library, so they
 start with -S (no site module), which saves about 10 ms per call."""
@@ -69,7 +77,9 @@ def hook_command(python, hooks_dir, script):
     compiled = ""
     if binary:
         bin_path = shlex.quote(os.path.expanduser(f"~/.claude/scripts/bin/{binary}"))
-        compiled = f"[ \"${{CTX_GUARD_COMPILED:-}}\" != off ] && [ -x {bin_path} ] && exec {bin_path}; "
+        compiled = (
+            f'[ "${{CTX_GUARD_COMPILED:-}}" != off ] && [ -x {bin_path} ] && exec {bin_path}; '
+        )
     hook = shlex.quote(f"{hooks_dir}/{script}")
     return f"[ -f {hook} ] || exit 0; {compiled}exec {python_call(python, hook, script)}"
 
@@ -93,7 +103,11 @@ def build_entry(spec, hooks_dir, python, settings=None):
     matcher = spec_matcher(spec, settings or {})
     if matcher:
         entry["matcher"] = matcher
-    command = {"type": "command", "command": hook_command(python, hooks_dir, script), "timeout": timeout}
+    command = {
+        "type": "command",
+        "command": hook_command(python, hooks_dir, script),
+        "timeout": timeout,
+    }
     entry["hooks"] = [command]
     return entry
 
@@ -147,7 +161,9 @@ def merge_event(hooks, event, specs, hooks_dir, python, settings):
     existing = hooks.get(event, [])
     if not isinstance(existing, list):
         return
-    hooks[event] = without_our_hooks(existing) + [build_entry(spec, hooks_dir, python, settings) for spec in specs]
+    hooks[event] = without_our_hooks(existing) + [
+        build_entry(spec, hooks_dir, python, settings) for spec in specs
+    ]
 
 
 def merge_hooks(settings, hooks_dir, python):
@@ -210,7 +226,10 @@ def main(argv):
     try:
         run(argv)
     except UnreadableSettings as error:
-        print(f"ctx_guard_settings: not touching settings.json, it does not parse ({error})", file=sys.stderr)
+        print(
+            f"ctx_guard_settings: not touching settings.json, it does not parse ({error})",
+            file=sys.stderr,
+        )
         sys.exit(2)
 
 
