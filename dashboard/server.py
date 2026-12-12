@@ -198,15 +198,26 @@ def compute_stats(log_entries: list[dict], outcomes: list[dict]) -> dict:
 LIVE_SESSION_MAX_AGE_SECONDS = 1800  # 30 minutes
 
 
+def _session_label(cwd: str) -> str:
+    """Derive a human-readable session label from the working directory path."""
+    if not cwd:
+        return ""
+    import os
+    return os.path.basename(cwd.rstrip("/")) or ""
+
+
 def compute_timeline(log_entries: list[dict], outcomes: list[dict]) -> dict:
     """Compute time-series data for charts."""
     token_timeline: list[dict] = []
     # Per-session trajectories: session_id -> list of {ts, tokens}
     session_trajectories: dict[str, list[dict]] = {}
+    # Track the most recent cwd per session for human-readable labels
+    session_cwds: dict[str, tuple[float, str]] = {}  # short_id -> (latest_ts, cwd)
     for o in outcomes:
         ts = o.get("ts")
         tokens = o.get("tokens", 0)
         session_id = o.get("session_id", "")
+        cwd = o.get("cwd", "")
         if isinstance(ts, (int, float)) and isinstance(tokens, (int, float)) and tokens > 0:
             point = {
                 "ts": ts,
@@ -220,6 +231,9 @@ def compute_timeline(log_entries: list[dict], outcomes: list[dict]) -> dict:
                 if short_id not in session_trajectories:
                     session_trajectories[short_id] = []
                 session_trajectories[short_id].append({"ts": ts, "tokens": tokens})
+                # Track latest cwd for label derivation
+                if cwd and (short_id not in session_cwds or ts > session_cwds[short_id][0]):
+                    session_cwds[short_id] = (ts, cwd)
     token_timeline.sort(key=lambda x: x["ts"])
     # Sort each session's trajectory by timestamp
     for sid in session_trajectories:
@@ -273,11 +287,19 @@ def compute_timeline(log_entries: list[dict], outcomes: list[dict]) -> dict:
         minute_activity.setdefault(minute_key, {})
         minute_activity[minute_key][hook] = minute_activity[minute_key].get(hook, 0) + 1
 
+    # Build human-readable session labels from cwd paths
+    session_labels: dict[str, str] = {}
+    for sid, (_, cwd) in session_cwds.items():
+        if sid in session_trajectories:  # only label live sessions
+            label = _session_label(cwd)
+            session_labels[sid] = label if label else sid
+
     return {
         "token_timeline": token_timeline,
         "compact_events": compact_events,
         "cache_ratio_timeline": cache_ratio_timeline,
         "session_trajectories": session_trajectories,
+        "session_labels": session_labels,
         "hourly_activity": hourly_activity,
         "minute_activity": minute_activity,
     }

@@ -1122,6 +1122,7 @@ function updateCharts(timeline, stats) {
 			"#ffa198", "#ffd700", "#8957e5", "#3fb950", "#db61a2"
 		];
 		const trajectories = timeline.session_trajectories || {};
+		const sessionLabels = timeline.session_labels || {};
 		const sessionIds = Object.keys(trajectories).sort();
 		const datasets = sessionIds.map((sid, idx) => {
 			const points = trajectories[sid];
@@ -1132,7 +1133,7 @@ function updateCharts(timeline, stats) {
 			});
 			const color = sessionColors[idx % sessionColors.length];
 			return {
-				label: sid,
+				label: sessionLabels[sid] || sid,
 				data: dataArr,
 				borderColor: color,
 				backgroundColor: color + "18",
@@ -1170,8 +1171,7 @@ function updateCharts(timeline, stats) {
 				labels,
 				datasets,
 			},
- },
- options: {
+			options: {
  responsive: true, maintainAspectRatio: false,
  interaction: { mode: 'index', intersect: false },
  plugins: {
