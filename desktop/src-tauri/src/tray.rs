@@ -51,8 +51,14 @@ fn toggle_monitor(app: &AppHandle<Wry>) {
                 }
             }
             let _ = window.show();
-            let _ = window.set_focus();
+            // Do NOT call set_focus() here — on macOS, focusing a transparent
+            // always-on-top window steals input from the entire screen region
+            // it covers, making browser tabs and tray icons unclickable.
+            // The monitor is a passive overlay; it should never take focus.
             let _ = window.set_always_on_top(true);
+            // Let clicks pass through transparent areas of the overlay so
+            // underlying windows (browser tabs, menu bar icons) remain clickable.
+            let _ = window.set_ignore_cursor_events(true);
         }
     }
 }
@@ -134,5 +140,18 @@ async fn run_health_check(app: AppHandle) {
 #[tauri::command]
 pub async fn cmd_health_check_display(app: AppHandle) -> Result<(), String> {
     run_health_check(app).await;
+    Ok(())
+}
+
+/// Tauri command: toggle cursor event passthrough on the monitor window.
+/// Called from the frontend when hovering over interactive elements (buttons, links)
+/// so those elements remain clickable while transparent areas stay click-through.
+#[tauri::command]
+pub async fn cmd_set_monitor_interactive(app: AppHandle, interactive: bool) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window("monitor") {
+        // When interactive=true, disable ignore_cursor_events so clicks register.
+        // When interactive=false, re-enable ignore_cursor_events for click-through.
+        let _ = window.set_ignore_cursor_events(!interactive);
+    }
     Ok(())
 }
