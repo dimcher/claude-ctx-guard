@@ -67,8 +67,12 @@ fn parse_python_int(text: &str) -> Option<i128> {
 pub fn harness_limit() -> Result<i128, String> {
     match env_text("BASH_MAX_OUTPUT_LENGTH").filter(|value| !value.is_empty()) {
         None => Ok(DEFAULT_HARNESS_LIMIT),
-        Some(value) => parse_python_int(&value)
-            .ok_or_else(|| format!("ValueError: invalid literal for int() with base 10: '{}'", value)),
+        Some(value) => parse_python_int(&value).ok_or_else(|| {
+            format!(
+                "ValueError: invalid literal for int() with base 10: '{}'",
+                value
+            )
+        }),
     }
 }
 

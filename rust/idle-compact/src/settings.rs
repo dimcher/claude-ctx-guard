@@ -23,11 +23,15 @@ pub fn threshold_with_source() -> (i64, Source) {
 }
 
 pub fn ceiling() -> i64 {
-    resolved("idle_compact_ceiling", ConfigValue::Int(120000)).0.as_i64()
+    resolved("idle_compact_ceiling", ConfigValue::Int(120000))
+        .0
+        .as_i64()
 }
 
 pub fn cache_ratio_skip() -> f64 {
-    resolved("idle_compact_cache_ratio", ConfigValue::Float(0.85)).0.as_f64()
+    resolved("idle_compact_cache_ratio", ConfigValue::Float(0.85))
+        .0
+        .as_f64()
 }
 
 pub fn wait_with_source() -> (i64, Source) {
@@ -40,7 +44,10 @@ pub fn wait_seconds() -> i64 {
 }
 
 pub fn min_gain() -> i64 {
-    env::var("IDLE_COMPACT_MIN_GAIN").ok().and_then(|raw| py_int(&raw)).unwrap_or(DEFAULT_MIN_GAIN)
+    env::var("IDLE_COMPACT_MIN_GAIN")
+        .ok()
+        .and_then(|raw| py_int(&raw))
+        .unwrap_or(DEFAULT_MIN_GAIN)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -59,16 +66,21 @@ fn parse_cache_wait_mode(raw: &str) -> CacheWaitMode {
 }
 
 pub fn cache_wait_mode() -> CacheWaitMode {
-    env::var("IDLE_COMPACT_CACHE_WAIT").map_or(CacheWaitMode::Log, |raw| parse_cache_wait_mode(&raw))
+    env::var("IDLE_COMPACT_CACHE_WAIT")
+        .map_or(CacheWaitMode::Log, |raw| parse_cache_wait_mode(&raw))
 }
 
 fn window_compact_point() -> Option<i64> {
-    let window = env::var("CLAUDE_CODE_AUTO_COMPACT_WINDOW").ok().and_then(|raw| py_int(&raw))?;
+    let window = env::var("CLAUDE_CODE_AUTO_COMPACT_WINDOW")
+        .ok()
+        .and_then(|raw| py_int(&raw))?;
     (window > 2 * AUTOCOMPACT_BUFFER_TOKENS).then_some(window - AUTOCOMPACT_BUFFER_TOKENS)
 }
 
 fn autocompact_trigger() -> Option<i64> {
-    learned_trigger().filter(|point| *point != 0).or_else(window_compact_point)
+    learned_trigger()
+        .filter(|point| *point != 0)
+        .or_else(window_compact_point)
 }
 
 /// The ceiling sits at least a margin above the threshold and a margin below Claude Code's own compact point.
@@ -107,19 +119,29 @@ pub fn session_wait_seconds(path: Option<&str>) -> R<(i64, bool)> {
 
 pub fn log_cache_wait_candidate(path: Option<&str>, wait: i64) -> R<()> {
     if cache_wait_mode() == CacheWaitMode::Log && cache_wait_applies(path)? {
-        log(json!({"result": "cache-wait-candidate", "wait": wait, "would_wait": LONG_CACHE_WAIT_SECONDS}));
+        log(
+            json!({"result": "cache-wait-candidate", "wait": wait, "would_wait": LONG_CACHE_WAIT_SECONDS}),
+        );
     }
     Ok(())
 }
 
 pub fn longest_wait_seconds() -> i64 {
-    let longest = if cache_wait_mode() == CacheWaitMode::On { LONG_CACHE_WAIT_SECONDS } else { 0 };
+    let longest = if cache_wait_mode() == CacheWaitMode::On {
+        LONG_CACHE_WAIT_SECONDS
+    } else {
+        0
+    };
     wait_seconds().max(longest) * (1 + MAX_WAIT_MULTIPLIER)
 }
 
 pub fn claim_wait_seconds(path: &str) -> R<i64> {
     let (seconds, follows_cache) = session_wait_seconds(Some(path))?;
-    Ok(if follows_cache { seconds } else { seconds * (1 + MAX_WAIT_MULTIPLIER) })
+    Ok(if follows_cache {
+        seconds
+    } else {
+        seconds * (1 + MAX_WAIT_MULTIPLIER)
+    })
 }
 
 #[cfg(test)]

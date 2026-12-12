@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Run the test modules one process each: fast set by default, every module with --all."""
+
 import argparse
 import re
 import subprocess
@@ -41,8 +42,9 @@ def run_module(module):
 
 def run_child(command):
     try:
-        result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True,
-                                timeout=MODULE_TIMEOUT_SECONDS)
+        result = subprocess.run(
+            command, cwd=ROOT, capture_output=True, text=True, timeout=MODULE_TIMEOUT_SECONDS
+        )
     except subprocess.TimeoutExpired:
         return TIMED_OUT, f"timed out after {MODULE_TIMEOUT_SECONDS}s"
     return result.returncode, result.stdout + result.stderr
@@ -67,7 +69,9 @@ def cancel_waiting(futures):
 
 def print_row(result):
     module, code, seconds, output = result
-    print(f"{'ok  ' if code == 0 else 'FAIL'} {module} {seconds:.1f}s{skip_note(output)}", flush=True)
+    print(
+        f"{'ok  ' if code == 0 else 'FAIL'} {module} {seconds:.1f}s{skip_note(output)}", flush=True
+    )
     return result
 
 

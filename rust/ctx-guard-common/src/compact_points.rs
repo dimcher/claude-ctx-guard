@@ -34,15 +34,26 @@ pub fn load_points() -> Map<String, Value> {
 }
 
 pub fn save_points(points: &Map<String, Value>) -> bool {
-    write_json_atomic(&state_dir(), ".compact-points.", &points_path(), &Value::Object(points.clone())).is_ok()
+    write_json_atomic(
+        &state_dir(),
+        ".compact-points.",
+        &points_path(),
+        &Value::Object(points.clone()),
+    )
+    .is_ok()
 }
 
 fn boundary_tokens(entry: &Map<String, Value>) -> Option<i64> {
-    let meta = entry.get("compactMetadata").filter(|m| is_truthy(m))?.as_object()?;
+    let meta = entry
+        .get("compactMetadata")
+        .filter(|m| is_truthy(m))?
+        .as_object()?;
     if meta.get("trigger").and_then(Value::as_str) != Some("auto") {
         return None;
     }
-    meta.get("preTokens")?.as_i64().filter(|t| *t >= MIN_PLAUSIBLE_TOKENS)
+    meta.get("preTokens")?
+        .as_i64()
+        .filter(|t| *t >= MIN_PLAUSIBLE_TOKENS)
 }
 
 fn boundary_id(entry: &Map<String, Value>, tokens: i64) -> Value {
@@ -67,7 +78,7 @@ fn last_auto_compact(transcript: &str) -> Option<(Value, i64)> {
     read_tail(Path::new(transcript), TRANSCRIPT_TAIL_BYTES)
         .split('\n')
         .filter_map(parse_boundary)
-        .last()
+        .next_back()
 }
 
 fn samples_for(points: &Map<String, Value>, key: &str) -> Vec<Value> {
@@ -188,7 +199,10 @@ mod tests {
             record(&write_boundary(dir, "w", "auto", 90000));
             env::remove_var("CLAUDE_CODE_AUTO_COMPACT_WINDOW");
             let points = load_points();
-            assert_eq!(points["default"].as_array().map(Vec::len), Some(KEEP_SAMPLES));
+            assert_eq!(
+                points["default"].as_array().map(Vec::len),
+                Some(KEEP_SAMPLES)
+            );
             assert_eq!(points["500000"].as_array().map(Vec::len), Some(1));
         });
     }
@@ -198,7 +212,10 @@ mod tests {
         with_home(|dir| {
             crate::test_support::write_state_file("compact-points.json", "[1]");
             assert_eq!(learned_trigger(), None);
-            assert_eq!(record(&write_boundary(dir, "a", "auto", 150000)), Some(150000));
+            assert_eq!(
+                record(&write_boundary(dir, "a", "auto", 150000)),
+                Some(150000)
+            );
         });
     }
 

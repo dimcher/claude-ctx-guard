@@ -5,7 +5,12 @@ use std::process::Command;
 type ProcessInfo = (Option<i64>, Option<String>);
 
 fn parse_pid(token: &str) -> R<i64> {
-    token.parse::<i64>().map_err(|_| format!("invalid literal for int() with base 10: {}", repr_str(token)))
+    token.parse::<i64>().map_err(|_| {
+        format!(
+            "invalid literal for int() with base 10: {}",
+            repr_str(token)
+        )
+    })
 }
 
 fn parse_process_info(output: &str) -> R<ProcessInfo> {
@@ -47,7 +52,11 @@ pub fn session_left_terminal(tty: &str, owner: Option<i64>) -> R<bool> {
         return Ok(false);
     };
     let (_, owner_tty) = process_info(owner)?;
-    Ok(owner_tty.filter(|t| !t.is_empty()).map(|t| format!("/dev/{}", t)).as_deref() != Some(tty))
+    Ok(owner_tty
+        .filter(|t| !t.is_empty())
+        .map(|t| format!("/dev/{}", t))
+        .as_deref()
+        != Some(tty))
 }
 
 #[cfg(test)]
@@ -56,7 +65,10 @@ mod tests {
 
     #[test]
     fn process_info_reads_parent_and_tty() {
-        assert_eq!(parse_process_info("  123 ttys004\n").unwrap(), (Some(123), Some("ttys004".to_string())));
+        assert_eq!(
+            parse_process_info("  123 ttys004\n").unwrap(),
+            (Some(123), Some("ttys004".to_string()))
+        );
     }
 
     #[test]
@@ -66,7 +78,10 @@ mod tests {
 
     #[test]
     fn non_numeric_parent_is_an_error() {
-        assert_eq!(parse_process_info("x ??").unwrap_err(), "invalid literal for int() with base 10: 'x'");
+        assert_eq!(
+            parse_process_info("x ??").unwrap_err(),
+            "invalid literal for int() with base 10: 'x'"
+        );
     }
 
     #[test]

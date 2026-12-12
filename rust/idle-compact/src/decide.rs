@@ -4,7 +4,9 @@ use crate::lost::close_lost_outcomes;
 use crate::outcome::{from_kwargs, outcomes_path, record_session_outcome, Outcome};
 use crate::pyfmt::{io_text, round_to, truthy, type_name, R};
 use crate::settings::{self, effective_ceiling};
-use crate::state::{active_pause, claim_idle, fresh_entries, idle_entry, load_state, locked, save_state};
+use crate::state::{
+    active_pause, claim_idle, fresh_entries, idle_entry, load_state, locked, save_state,
+};
 use crate::transcript::{
     context_tokens, count_post_boundary_turns, latest_cache_ratio, session_base_tokens,
 };
@@ -14,8 +16,8 @@ use ctx_guard_common::config::Source;
 use ctx_guard_common::{home, now_secs, parse_lenient, state_dir};
 use serde_json::{json, Map, Value};
 use std::fs;
-use std::process::{Command, Stdio};
 use std::os::unix::process::CommandExt;
+use std::process::{Command, Stdio};
 
 const REGRET_MIN_TURNS: i64 = 5;
 const CALIBRATE_MIN_RECORDS: usize = 5;
@@ -29,12 +31,18 @@ fn text_field(payload: &Payload, key: &str) -> R<Option<String>> {
         Some(Value::String(text)) if text.is_empty() => Ok(None),
         Some(Value::String(text)) => Ok(Some(text.clone())),
         Some(other) if !truthy(other) => Ok(None),
-        Some(other) => Err(format!("expected str, bytes or os.PathLike object, not {}", type_name(other))),
+        Some(other) => Err(format!(
+            "expected str, bytes or os.PathLike object, not {}",
+            type_name(other)
+        )),
     }
 }
 
 fn session_id_of(payload: &Payload) -> Option<String> {
-    payload.get("session_id").and_then(Value::as_str).map(str::to_string)
+    payload
+        .get("session_id")
+        .and_then(Value::as_str)
+        .map(str::to_string)
 }
 
 /// Fix #2 parity: Context-aware min_gain with baseline scaling and near-ceiling bypass.
@@ -61,7 +69,9 @@ fn gain_is_too_small(path: &str, tokens: i64, ceiling: Option<i64>) -> R<bool> {
     if gain >= min_gain {
         return Ok(false);
     }
-    log(json!({"result": "skipped-low-gain", "tokens": tokens, "base": base, "gain": gain, "min_gain": min_gain}));
+    log(
+        json!({"result": "skipped-low-gain", "tokens": tokens, "base": base, "gain": gain, "min_gain": min_gain}),
+    );
     Ok(true)
 }
 
@@ -81,12 +91,14 @@ fn needs_compact(path: Option<&str>, tokens: i64) -> R<bool> {
     if tokens < threshold {
         return Ok(false);
     }
-if gain_is_too_small(path, tokens, Some(ceiling))? {
+    if gain_is_too_small(path, tokens, Some(ceiling))? {
         return Ok(false);
     }
     let ratio = latest_cache_ratio(path)?;
     if ratio >= settings::cache_ratio_skip() {
-        log(json!({"result": "skipped-cache", "tokens": tokens, "cache_ratio": round_to(ratio, 3)}));
+        log(
+            json!({"result": "skipped-cache", "tokens": tokens, "cache_ratio": round_to(ratio, 3)}),
+        );
         return Ok(false);
     }
     Ok(true)
@@ -108,7 +120,10 @@ fn pre_compact_tokens(session_id: &str) -> Option<Value> {
 }
 
 fn is_sent_for(record: &Payload, session_id: &str) -> bool {
-    let positive = record.get("tokens").and_then(Value::as_f64).is_some_and(|tokens| tokens > 0.0);
+    let positive = record
+        .get("tokens")
+        .and_then(Value::as_f64)
+        .is_some_and(|tokens| tokens > 0.0);
     record.get("decision").and_then(Value::as_str) == Some("sent")
         && positive
         && record.get("session_id").and_then(Value::as_str) == Some(session_id)
@@ -117,7 +132,7 @@ fn is_sent_for(record: &Payload, session_id: &str) -> bool {
 fn regret_score(current: i64, pre_tokens: f64, turns: i64) -> f64 {
     let window = turns.max(REGRET_MIN_TURNS);
     let raw = (current as f64 / pre_tokens) * (REGRET_MIN_TURNS as f64 / window as f64);
-    raw.max(0.0).min(1.0)
+    raw.clamp(0.0, 1.0)
 }
 
 fn store_regret_turns(session_id: &str, turns: i64) -> R<()> {
@@ -125,7 +140,10 @@ fn store_regret_turns(session_id: &str, turns: i64) -> R<()> {
         let mut state = fresh_entries(load_state());
         let mut entry = match state.get(session_id) {
             Some(Value::Object(existing)) if !existing.is_empty() => existing.clone(),
-            _ => idle_entry("done", 0.0, None).as_object().cloned().unwrap_or_default(),
+            _ => idle_entry("done", 0.0, None)
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
         };
         entry.insert("regret_turns".into(), json!(turns));
         state.insert(session_id.to_string(), Value::Object(entry));
@@ -135,7 +153,11 @@ fn store_regret_turns(session_id: &str, turns: i64) -> R<()> {
 
 fn already_measured(session_id: &str, turns: i64) -> bool {
     let state = fresh_entries(load_state());
-    let measured = state.get(session_id).and_then(|e| e.get("regret_turns")).and_then(Value::as_i64).unwrap_or(0);
+    let measured = state
+        .get(session_id)
+        .and_then(|e| e.get("regret_turns"))
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
     turns <= measured
 }
 
@@ -160,7 +182,9 @@ fn score_regret(path: &str, session_id: &str) -> R<()> {
         ..Outcome::default()
     });
     store_regret_turns(session_id, turns)?;
-    log(json!({"event": "regret", "regret": regret, "pre_tokens": pre_tokens_json(pre_tokens), "post_tokens": current}));
+    log(
+        json!({"event": "regret", "regret": regret, "pre_tokens": pre_tokens_json(pre_tokens), "post_tokens": current}),
+    );
     Ok(())
 }
 
@@ -194,9 +218,15 @@ fn calibrated_at() -> f64 {
 fn records_since(cal_at: f64) -> Option<usize> {
     let text = fs::read_to_string(outcomes_path()).ok()?;
     let mut recent = 0;
-    for line in text.lines().filter(|line| !crate::pyfmt::strip(line).is_empty()) {
+    for line in text
+        .lines()
+        .filter(|line| !crate::pyfmt::strip(line).is_empty())
+    {
         let record = parse_lenient(line)?;
-        let ts = record.as_object()?.get("ts").map_or(Some(0.0), Value::as_f64)?;
+        let ts = record
+            .as_object()?
+            .get("ts")
+            .map_or(Some(0.0), Value::as_f64)?;
         if ts > cal_at {
             recent += 1;
         }
@@ -205,7 +235,8 @@ fn records_since(cal_at: f64) -> Option<usize> {
 }
 
 fn auto_calibrate_off() -> bool {
-    std::env::var("IDLE_COMPACT_AUTO_CALIBRATE").is_ok_and(|v| crate::pyfmt::strip(&v).to_lowercase() == "off")
+    std::env::var("IDLE_COMPACT_AUTO_CALIBRATE")
+        .is_ok_and(|v| crate::pyfmt::strip(&v).to_lowercase() == "off")
 }
 
 /// The interpreter install.sh or update.sh chose, recorded in the state dir. With no record, calibrate is
@@ -220,7 +251,11 @@ fn chosen_python() -> Option<std::path::PathBuf> {
 fn spawn_calibrate() -> std::io::Result<()> {
     let python = chosen_python().ok_or(std::io::ErrorKind::NotFound)?;
     let mut command = Command::new(python);
-    command.arg(calibrate_script()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    command
+        .arg(calibrate_script())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     unsafe {
         command.pre_exec(|| {
             libc::setsid();
@@ -275,13 +310,25 @@ fn source_text(source: Source) -> &'static str {
     source.as_str()
 }
 
-fn outcome_kwargs(payload: &Payload, tokens: i64, threshold: i64, ceiling: i64, source: Source) -> Map<String, Value> {
+fn outcome_kwargs(
+    payload: &Payload,
+    tokens: i64,
+    threshold: i64,
+    ceiling: i64,
+    source: Source,
+) -> Map<String, Value> {
     let mut kwargs = Map::new();
     kwargs.insert("threshold".into(), json!(threshold));
     kwargs.insert("ceiling".into(), json!(ceiling));
     kwargs.insert("threshold_source".into(), json!(source_text(source)));
-    kwargs.insert("cwd".into(), payload.get("cwd").cloned().unwrap_or(Value::Null));
-    kwargs.insert("session_id".into(), payload.get("session_id").cloned().unwrap_or(Value::Null));
+    kwargs.insert(
+        "cwd".into(),
+        payload.get("cwd").cloned().unwrap_or(Value::Null),
+    );
+    kwargs.insert(
+        "session_id".into(),
+        payload.get("session_id").cloned().unwrap_or(Value::Null),
+    );
     kwargs.insert("tokens".into(), json!(tokens));
     kwargs
 }
@@ -290,7 +337,12 @@ fn queue_for_payload(payload: &Payload, path: &str, kwargs: &Map<String, Value>)
     let session_id = match payload.get("session_id") {
         None => String::new(),
         Some(Value::String(text)) => text.clone(),
-        Some(other) => return Err(format!("expected str, bytes or os.PathLike object, not {}", type_name(other))),
+        Some(other) => {
+            return Err(format!(
+                "expected str, bytes or os.PathLike object, not {}",
+                type_name(other)
+            ))
+        }
     };
     queue_compact(path, &session_id, kwargs)
 }
@@ -300,13 +352,23 @@ fn paused_after_misses(kwargs: &Map<String, Value>, tokens: i64) -> R<bool> {
         return Ok(false);
     };
     log(json!({"result": "paused-after-misses", "until": until}));
-    let mut outcome = from_kwargs(kwargs, json!(tokens), json!(false), Some("paused-after-misses"));
+    let mut outcome = from_kwargs(
+        kwargs,
+        json!(tokens),
+        json!(false),
+        Some("paused-after-misses"),
+    );
     outcome.would_compact = Some(false);
     record_session_outcome(&outcome);
     Ok(true)
 }
 
-fn handle_needed(payload: &Payload, path: Option<&str>, tokens: i64, kwargs: &Map<String, Value>) -> R<()> {
+fn handle_needed(
+    payload: &Payload,
+    path: Option<&str>,
+    tokens: i64,
+    kwargs: &Map<String, Value>,
+) -> R<()> {
     log(json!({"result": "needs-compact", "tokens": tokens}));
     if paused_after_misses(kwargs, tokens)? {
         return Ok(());
@@ -369,12 +431,18 @@ mod tests {
 
     #[test]
     fn text_field_treats_empty_as_missing_and_rejects_numbers() {
-        let payload = json!({"a": "", "b": 5, "c": "x", "d": 0}).as_object().cloned().unwrap_or_default();
+        let payload = json!({"a": "", "b": 5, "c": "x", "d": 0})
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
         assert_eq!(text_field(&payload, "a").unwrap(), None);
         assert_eq!(text_field(&payload, "z").unwrap(), None);
         assert_eq!(text_field(&payload, "d").unwrap(), None);
         assert_eq!(text_field(&payload, "c").unwrap(), Some("x".to_string()));
-        assert_eq!(text_field(&payload, "b").unwrap_err(), "expected str, bytes or os.PathLike object, not int");
+        assert_eq!(
+            text_field(&payload, "b").unwrap_err(),
+            "expected str, bytes or os.PathLike object, not int"
+        );
     }
 
     #[test]

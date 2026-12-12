@@ -22,7 +22,13 @@ const HOOK: &str = "ctxwarn";
 
 fn transcript_path(event: &Value) -> Option<String> {
     let object = event.as_object()?;
-    Some(object.get("transcript_path").and_then(Value::as_str).unwrap_or("").to_string())
+    Some(
+        object
+            .get("transcript_path")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+    )
 }
 
 fn collect_warnings(settings: &Settings, transcript: &str) -> Option<Vec<String>> {
@@ -34,7 +40,12 @@ fn collect_warnings(settings: &Settings, transcript: &str) -> Option<Vec<String>
     let state_path = state_file(&settings.state_dir, transcript);
     let state = load_state(&state_path);
     signals::write_signals(&settings.signals_dir(), scan.size, scan.compactions, &state);
-    let ctx = Context { settings, state_path: &state_path, size: scan.size, compactions: scan.compactions };
+    let ctx = Context {
+        settings,
+        state_path: &state_path,
+        size: scan.size,
+        compactions: scan.compactions,
+    };
     let found = if settings.smart_warnings {
         warn::adaptive_warnings(&ctx, &state)
     } else {
@@ -45,7 +56,10 @@ fn collect_warnings(settings: &Settings, transcript: &str) -> Option<Vec<String>
 
 fn print_warnings(found: &[String]) {
     if !found.is_empty() {
-        println!("{}", pyfmt::dumps(&json!({"systemMessage": found.join(" ")})));
+        println!(
+            "{}",
+            pyfmt::dumps(&json!({"systemMessage": found.join(" ")}))
+        );
     }
 }
 
