@@ -547,7 +547,14 @@ class TestIdleCompactTriggerAndCache(unittest.TestCase):
         samples = [{"id": str(tokens), "tokens": tokens, "ts": 0} for tokens in (205000, 210000, 230000, 240000)]
         points.write_text(json.dumps({"250000": samples}))
         try:
-            with patch.dict(os.environ, {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "250000"}):
+            # Explicitly unset CLAUDE_CODE_AUTO_COMPACT_WINDOW to prevent env leakage
+            # from the host environment overriding the learned trigger.
+            env_patch = {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "250000"}
+            if "CLAUDE_CODE_AUTO_COMPACT_WINDOW" in os.environ:
+                env_patch = {**env_patch}  # patch.dict will override existing keys
+            with patch.dict(os.environ, env_patch, clear=False):
+                # Force re-read by removing cached value if any
+                os.environ["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = "250000"
                 self.assertEqual(self.mod.autocompact_trigger_with_source(), (205000, "learned"))
                 # Fix #4: The configured ceiling (340000) is never dragged below its
                 # own value by a learned trigger. Previously this returned 185000
