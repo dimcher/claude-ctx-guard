@@ -7,6 +7,7 @@ from the hidden middle (only in the full text). The next Bash call reads the tra
 writes a verdict per Claude Code version. context-guard turns its PreToolUse wrapper back on for a
 version marked not honored, and keeps it on for versions older than VERIFIED_FROM.
 """
+
 import json
 import os
 import re
@@ -28,7 +29,9 @@ VERSION_PATTERN = re.compile(r'"version"\s*:\s*"(\d+(?:\.\d+)*)"')
 
 
 def log_event(event, detail):
-    ctx_guard_log.append_line(LOG_PATH, json.dumps({"ts": time.time(), "hook": "trim-check", "event": event, **detail}))
+    ctx_guard_log.append_line(
+        LOG_PATH, json.dumps({"ts": time.time(), "hook": "trim-check", "event": event, **detail})
+    )
 
 
 def read_tail(path, size):
@@ -81,7 +84,7 @@ def probe_from(hidden, shown):
         return None
     for fraction in (0.5, 0.3, 0.7, 0.15, 0.85):
         start = int((len(hidden) - PROBE_CHARS) * fraction)
-        probe = hidden[start:start + PROBE_CHARS]
+        probe = hidden[start : start + PROBE_CHARS]
         if probe.strip() and probe not in shown:
             return probe
     return None
@@ -93,8 +96,13 @@ def record_trim(transcript, spill_path, hidden, shown):
     if not transcript or not version:
         return
     state = load_state()
-    entry = {"transcript": transcript, "spill": os.path.basename(spill_path), "probe": probe_from(hidden, shown),
-             "version": version, "ts": time.time()}
+    entry = {
+        "transcript": transcript,
+        "spill": os.path.basename(spill_path),
+        "probe": probe_from(hidden, shown),
+        "version": version,
+        "ts": time.time(),
+    }
     state["pending"] = (state["pending"] + [entry])[-PENDING_MAX:]
     save_state(state)
 

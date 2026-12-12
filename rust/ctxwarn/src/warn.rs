@@ -60,7 +60,10 @@ fn cooldowns_of(state: &State) -> Map<String, Value> {
 }
 
 fn is_cooled_down(cooldowns: &Map<String, Value>, category: &str, window: f64) -> bool {
-    let last = cooldowns.get(category).and_then(Value::as_f64).unwrap_or(0.0);
+    let last = cooldowns
+        .get(category)
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
     now_secs() - last < window
 }
 
@@ -68,10 +71,17 @@ fn start_cooldown(cooldowns: &mut Map<String, Value>, category: &str) {
     cooldowns.insert(category.into(), json!(now_secs()));
 }
 
-fn growth_warning(ctx: &Context, state: &State, cooldowns: &mut Map<String, Value>) -> Result<Option<String>, ()> {
+fn growth_warning(
+    ctx: &Context,
+    state: &State,
+    cooldowns: &mut Map<String, Value>,
+) -> Result<Option<String>, ()> {
     let (rate, samples) = growth(state);
     let window = ctx.settings.cooldown_seconds;
-    if rate <= GROWTH_RATE_MIN || samples < GROWTH_SAMPLES_MIN || is_cooled_down(cooldowns, "growth", window) {
+    if rate <= GROWTH_RATE_MIN
+        || samples < GROWTH_SAMPLES_MIN
+        || is_cooled_down(cooldowns, "growth", window)
+    {
         return Ok(None);
     }
     let ceiling = growth_ceiling().ok_or(())?;
@@ -88,8 +98,12 @@ fn size_warning(ctx: &Context, cooldowns: &mut Map<String, Value>) -> Option<Str
     Some(size_message(ctx.size, 'K'))
 }
 
-fn compaction_warning(ctx: &Context, cooldowns: &mut Map<String, Value>) -> Result<Option<String>, ()> {
-    let due = ctx.compactions >= ctx.settings.compaction_limit && !already_warned(ctx.state_path, ctx.compactions);
+fn compaction_warning(
+    ctx: &Context,
+    cooldowns: &mut Map<String, Value>,
+) -> Result<Option<String>, ()> {
+    let due = ctx.compactions >= ctx.settings.compaction_limit
+        && !already_warned(ctx.state_path, ctx.compactions);
     if !due || is_cooled_down(cooldowns, "compaction", ctx.settings.cooldown_seconds) {
         return Ok(None);
     }
@@ -117,7 +131,9 @@ pub fn legacy_warnings(ctx: &Context) -> Result<Vec<String>, ()> {
     if ctx.size as f64 > ctx.settings.threshold {
         found.push(size_message(ctx.size, 'k'));
     }
-    if ctx.compactions >= ctx.settings.compaction_limit && !already_warned(ctx.state_path, ctx.compactions) {
+    if ctx.compactions >= ctx.settings.compaction_limit
+        && !already_warned(ctx.state_path, ctx.compactions)
+    {
         found.push(compaction_message(ctx.compactions));
         remember_warning(ctx.state_path, ctx.compactions)?;
     }
