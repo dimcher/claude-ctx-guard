@@ -27,7 +27,7 @@ import sys
 import threading
 import time
 from datetime import datetime, timezone
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer  # noqa: F401 — re-exported for tests
 from pathlib import Path
 
 # ── Configuration ────────────────────────────────────────────────────────────
@@ -45,247 +45,19 @@ SSE_INTERVAL = 5  # seconds between SSE pushes
 # Global flag for graceful SSE shutdown
 _shutdown_event = threading.Event()
 
+# Session-id prefix length — used consistently across stats and timeline
+SESSION_ID_PREFIX_LEN = 12
 
-# ── Data layer ───────────────────────────────────────────────────────────────
-
-
-def read_jsonl(path: Path) -> list[dict]:
-    """Read a JSONL file safely, skipping malformed lines.
-
-    Returns an empty list if the file doesn't exist or can't be read.
-    Never raises — dashboard must degrade gracefully with missing data.
-
-    Path traversal guard only applies to paths that are children of STATE_DIR;
-    paths outside STATE_DIR (e.g. during testing) are read without restriction.
-    """
-    records: list[dict] = []
-    try:
-        resolved = path.resolve()
-        # Path traversal guard: only enforce when the intended path is under STATE_DIR
-        state_resolved = STATE_DIR.resolve()
-        try:
-            path.resolve().relative_to(state_resolved)
-            # Path is under STATE_DIR — verify resolved path hasn't escaped via symlinks
-            if not str(resolved).startswith(str(state_resolved)):
-                return records
-        except ValueError:
-            # Path is not under STATE_DIR (e.g. test temp file) — allow it
-            pass
-        if not resolved.exists():
-            return records
-        with open(resolved, encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    records.append(json.loads(line))
-                except (json.JSONDecodeError, ValueError):
-                    continue
-    except OSError:
-        pass
-    return records
-
-
-def compute_stats(log_entries: list[dict], outcomes: list[dict]) -> dict:
-    """Compute aggregate statistics from log and outcome records."""
-    hook_stats: dict[str, dict] = {}
-    # Collect error messages per hook for diagnostic display
-    hook_errors: dict[str, list[dict]] = {}
-    for entry in log_entries:
-        hook = entry.get("hook", "unknown")
-        result = entry.get("result", "unknown")
-        if hook not in hook_stats:
-            hook_stats[hook] = {"total": 0, "results": {}, "errors": 0}
-        hook_stats[hook]["total"] += 1
-        hook_stats[hook]["results"][result] = hook_stats[hook]["results"].get(result, 0) + 1
-        if result in ("error", "worker-error", "worker-error-after-send"):
-            hook_stats[hook]["errors"] += 1
-            error_msg = entry.get("error", "Unknown error")
-            if hook not in hook_errors:
-                hook_errors[hook] = []
-            hook_errors[hook].append(
-                {
-                    "message": error_msg,
-                    "ts": entry.get("ts"),
-                }
-            )
-
-    # Attach most recent error message to each hook's stats
-    for hook, errors in hook_errors.items():
-        if errors and hook in hook_stats:
-            # Sort by timestamp descending, take most recent
-            sorted_errors = sorted(errors, key=lambda e: e.get("ts") or 0, reverse=True)
-            hook_stats[hook]["last_error"] = sorted_errors[0]["message"]
-            hook_stats[hook]["last_error_ts"] = sorted_errors[0].get("ts")
-
-    total_outcomes = len(outcomes)
-    compacted_count = sum(1 for o in outcomes if o.get("compacted"))
-    total_savings = 0
-    savings_list: list[int] = []
-    for o in outcomes:
-        pre = o.get("tokens", 0)
-        post = o.get("post_tokens")
-        if isinstance(pre, (int, float)) and isinstance(post, (int, float)) and pre > post > 0:
-            saved = int(pre - post)
-            total_savings += saved
-            savings_list.append(saved)
-
-    # Detect implicit compactions from token drops between consecutive snapshots.
-    # ctx-guard's idle-compact hook sends /compact but doesn't always record
-    # compacted=true or post_tokens. A drop > 10k tokens within 10 minutes is
-    # treated as an implicit compaction event.
-    IMPLICIT_COMPACT_MIN_DROP = 10000
-    IMPLICIT_COMPACT_MAX_GAP = 600  # seconds
-    session_points: dict[str, list[tuple[float, int]]] = {}
-    for o in outcomes:
-        sid = o.get("session_id", "")
-        ts = o.get("ts")
-        tokens = o.get("tokens", 0)
-        if (
-            not sid
-            or not isinstance(ts, (int, float))
-            or not isinstance(tokens, (int, float))
-            or tokens <= 0
-        ):
-            continue
-        short_id = sid[:8] if len(sid) > 8 else sid
-        if short_id not in session_points:
-            session_points[short_id] = []
-        session_points[short_id].append((ts, int(tokens)))
-
-    implicit_compactions: list[dict] = []
-    for sid, points in session_points.items():
-        points.sort()
-        for i in range(1, len(points)):
-            prev_ts, prev_tokens = points[i - 1]
-            curr_ts, curr_tokens = points[i]
-            drop = prev_tokens - curr_tokens
-            gap = curr_ts - prev_ts
-            if drop >= IMPLICIT_COMPACT_MIN_DROP and gap <= IMPLICIT_COMPACT_MAX_GAP:
-                implicit_compactions.append(
-                    {
-                        "ts": curr_ts,
-                        "session_id": sid,
-                        "before": prev_tokens,
-                        "after": curr_tokens,
-                        "saved": drop,
-                        "gap_seconds": round(gap),
-                    }
-                )
-    implicit_compactions.sort(key=lambda x: x["ts"])
-
-    # Deduplicate: remove implicit compactions that overlap with explicit ones
-    # (outcomes that already have compacted=True and post_tokens set).
-    explicit_ts_by_session: dict[str, set[float]] = {}
-    for o in outcomes:
-        if o.get("compacted") and o.get("post_tokens") is not None:
-            sid = o.get("session_id", "")
-            ts = o.get("ts")
-            if sid and isinstance(ts, (int, float)):
-                short_id = sid[:8] if len(sid) > 8 else sid
-                if short_id not in explicit_ts_by_session:
-                    explicit_ts_by_session[short_id] = set()
-                explicit_ts_by_session[short_id].add(round(ts, 1))
-
-    deduped_compactions: list[dict] = []
-    for ic in implicit_compactions:
-        sid = ic["session_id"]
-        explicit_times = explicit_ts_by_session.get(sid, set())
-        # Skip if an explicit compaction exists within 60s of this implicit one
-        if any(abs(ic["ts"] - et) < 60 for et in explicit_times):
-            continue
-        deduped_compactions.append(ic)
-
-    # Merge deduplicated implicit compactions into savings totals
-    for ic in deduped_compactions:
-        total_savings += ic["saved"]
-        savings_list.append(ic["saved"])
-    compacted_count += len(deduped_compactions)
-    implicit_compactions = deduped_compactions
-
-    avg_savings = total_savings / len(savings_list) if savings_list else 0
-    max_savings = max(savings_list) if savings_list else 0
-
-    token_values = [
-        o["tokens"]
-        for o in outcomes
-        if isinstance(o.get("tokens"), (int, float)) and o["tokens"] > 0
-    ]
-    avg_tokens = sum(token_values) / len(token_values) if token_values else 0
-    max_tokens = max(token_values) if token_values else 0
-
-    idle_entries = [e for e in log_entries if e.get("hook") == "idle-compact"]
-    idle_sent = sum(1 for e in idle_entries if e.get("result") == "sent")
-    idle_confirmed = sum(1 for e in idle_entries if e.get("result") == "compact-confirmed")
-    idle_skipped = sum(1 for e in idle_entries if str(e.get("result", "")).startswith("skipped"))
-
-    # Skip reason breakdown for idle-compact
-    skip_reasons: dict[str, int] = {}
-    for e in idle_entries:
-        result = e.get("result", "")
-        if str(result).startswith("skipped") or result in (
-            "activity-during-wait",
-            "screen-not-safe",
-            "no-transcript",
-            "needs-compact",
-            "queued",
-        ):
-            skip_reasons[result] = skip_reasons.get(result, 0) + 1
-
-    # Extract threshold and ceiling from outcomes (use most recent non-zero values)
-    threshold = None
-    ceiling = None
-    for o in reversed(outcomes):
-        if (
-            threshold is None
-            and isinstance(o.get("threshold"), (int, float))
-            and o["threshold"] > 0
-        ):
-            threshold = o["threshold"]
-        if ceiling is None and isinstance(o.get("ceiling"), (int, float)) and o["ceiling"] > 0:
-            ceiling = o["ceiling"]
-        if threshold is not None and ceiling is not None:
-            break
-
-    return {
-        "generated_at": datetime.now(timezone.utc).isoformat(),
-        "log_entries": len(log_entries),
-        "session_outcomes": total_outcomes,
-        "hooks": hook_stats,
-        "tokens": {
-            "avg": round(avg_tokens),
-            "max": max_tokens,
-            "data_points": len(token_values),
-        },
-        "compaction": {
-            "total_compacted": compacted_count,
-            "total_savings": total_savings,
-            "avg_savings": round(avg_savings),
-            "max_savings": max_savings,
-            "savings_data_points": len(savings_list),
-            "events": implicit_compactions[-20:],  # last 20 compaction events with before/after
-        },
-        "idle_compact": {
-            "total_invocations": len(idle_entries),
-            "sent": idle_sent,
-            "confirmed": idle_confirmed,
-            "skipped": idle_skipped,
-            "confirmation_rate": round(idle_confirmed / idle_sent * 100, 1) if idle_sent else 0,
-            "skip_reasons": skip_reasons,
-        },
-        "thresholds": {
-            "threshold": threshold,
-            "ceiling": ceiling,
-        },
-    }
-
-
+# Live/idle session thresholds
 LIVE_SESSION_MAX_AGE_SECONDS = 14400  # 4 hours — keep sessions visible during long breaks
 IDLE_SESSION_THRESHOLD_SECONDS = 1800  # 30 min — mark as idle after this, but don't hide
 
-# Use 12-char prefix to reduce collision risk (was 8)
-SESSION_ID_PREFIX_LEN = 12
+# Implicit compaction detection thresholds
+IMPLICIT_COMPACT_MIN_DROP = 10000
+IMPLICIT_COMPACT_MAX_GAP = 600  # seconds
+
+
+# ── Data layer ───────────────────────────────────────────────────────────────
 
 
 def _short_session_id(session_id: str) -> str:
@@ -304,49 +76,185 @@ def _session_label(cwd: str) -> str:
     return os.path.basename(cwd.rstrip("/")) or ""
 
 
-def compute_timeline(log_entries: list[dict], outcomes: list[dict]) -> dict:
-    """Compute time-series data for charts."""
+def _validate_path(path: Path) -> Path | None:
+    """Resolve and validate a path against STATE_DIR traversal guard.
+
+    Returns the resolved path if safe, None otherwise.
+    Paths outside STATE_DIR (e.g. test temp files) are allowed.
+    """
+    try:
+        resolved = path.resolve()
+        state_resolved = STATE_DIR.resolve()
+        try:
+            path.resolve().relative_to(state_resolved)
+            if not str(resolved).startswith(str(state_resolved)):
+                return None
+        except ValueError:
+            pass  # Not under STATE_DIR — allow
+        if not resolved.exists():
+            return None
+        return resolved
+    except OSError:
+        return None
+
+
+def read_jsonl(path: Path) -> list[dict]:
+    """Read a JSONL file safely, skipping malformed lines.
+
+    Returns an empty list if the file doesn't exist or can't be read.
+    Never raises — dashboard must degrade gracefully with missing data.
+    """
+    records: list[dict] = []
+    resolved = _validate_path(path)
+    if resolved is None:
+        return records
+    try:
+        with open(resolved, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    records.append(json.loads(line))
+                except (json.JSONDecodeError, ValueError):
+                    continue
+    except OSError:
+        pass
+    return records
+
+
+class IncrementalJsonlReader:
+    """Reads new lines from a JSONL file incrementally by tracking byte offset.
+
+    On each call to read_new(), returns only records appended since the last call.
+    Handles file truncation (rotation) by resetting to the beginning.
+    Thread-safe: each SSE connection should have its own reader instance.
+    """
+
+    def __init__(self, path: Path):
+        self._path = path
+        self._offset = 0
+        self._inode: int | None = None
+
+    def read_new(self) -> list[dict]:
+        """Return records appended since the last read."""
+        resolved = _validate_path(self._path)
+        if resolved is None:
+            return []
+        try:
+            stat = resolved.stat()
+            current_inode = stat.st_ino
+            current_size = stat.st_size
+
+            # Detect file rotation: inode changed or file shrank
+            if self._inode is not None and (
+                current_inode != self._inode or current_size < self._offset
+            ):
+                self._offset = 0
+            self._inode = current_inode
+
+            if current_size <= self._offset:
+                return []
+
+            records: list[dict] = []
+            with open(resolved, encoding="utf-8") as f:
+                f.seek(self._offset)
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        records.append(json.loads(line))
+                    except (json.JSONDecodeError, ValueError):
+                        continue
+                self._offset = f.tell()
+            return records
+        except OSError:
+            return []
+
+    def read_all(self) -> list[dict]:
+        """Read entire file from start (for initial load or non-incremental use)."""
+        self._offset = 0
+        self._inode = None
+        return read_jsonl(self._path)
+
+
+def _is_sorted_by_ts(records: list[dict]) -> bool:
+    """Check if records are already sorted by 'ts' field (O(n) check)."""
+    for i in range(1, len(records)):
+        prev_ts = records[i - 1].get("ts", 0)
+        curr_ts = records[i].get("ts", 0)
+        if isinstance(prev_ts, (int, float)) and isinstance(curr_ts, (int, float)):
+            if curr_ts < prev_ts:
+                return False
+    return True
+
+
+def compute_dashboard_data(log_entries: list[dict], outcomes: list[dict]) -> dict:
+    """Compute both stats and timeline in a single pass over outcomes.
+
+    Consolidates what was previously 8 separate iterations over outcomes
+    into one pass that accumulates all needed state simultaneously.
+    Also does a single pass over log_entries for hook stats and cache ratios.
+
+    Returns {"stats": {...}, "timeline": {...}}.
+    """
+    # ── Single pass over outcomes ────────────────────────────────────────────
     token_timeline: list[dict] = []
-    # Per-session trajectories: session_id -> list of {ts, tokens}
     session_trajectories: dict[str, list[dict]] = {}
-    # Track the most recent cwd per session for human-readable labels
     session_cwds: dict[str, tuple[float, str]] = {}  # short_id -> (latest_ts, cwd)
-    # Per-session thresholds and ceilings (most recent non-zero value per session)
     session_thresholds: dict[str, dict] = {}  # short_id -> {threshold, ceiling}
+    compact_events: list[dict] = []
+
+    # Stats accumulators
+    total_outcomes = len(outcomes)
+    compacted_count = 0
+    total_savings = 0
+    savings_list: list[int] = []
+    token_values: list[float] = []
+    threshold: float | None = None
+    ceiling: float | None = None
+
+    # Implicit compaction detection: per-session ordered points
+    session_points: dict[str, list[tuple[float, int]]] = {}
+    # Explicit compaction timestamps per session (for dedup)
+    explicit_ts_by_session: dict[str, set[float]] = {}
+
     for o in outcomes:
         ts = o.get("ts")
         tokens = o.get("tokens", 0)
         session_id = o.get("session_id", "")
         cwd = o.get("cwd", "")
+        is_compacted = bool(o.get("compacted"))
+        post_tokens = o.get("post_tokens")
+
+        # ── Token timeline + session trajectories ────────────────────────────
         if isinstance(ts, (int, float)) and isinstance(tokens, (int, float)) and tokens > 0:
             point = {
                 "ts": ts,
                 "tokens": tokens,
-                "compacted": bool(o.get("compacted")),
-                "post_tokens": o.get("post_tokens"),
+                "compacted": is_compacted,
+                "post_tokens": post_tokens,
             }
             token_timeline.append(point)
+
             if session_id:
                 short_id = _short_session_id(session_id)
                 if short_id not in session_trajectories:
                     session_trajectories[short_id] = []
                 session_trajectories[short_id].append({"ts": ts, "tokens": tokens})
 
-                # Add post-compaction trajectory point so the drop is visible on charts
-                if (
-                    o.get("compacted")
-                    and isinstance(o.get("post_tokens"), (int, float))
-                    and o["post_tokens"] > 0
-                ):
+                # Post-compaction trajectory point so the drop is visible on charts
+                if is_compacted and isinstance(post_tokens, (int, float)) and post_tokens > 0:
                     session_trajectories[short_id].append(
-                        {"ts": ts + 0.001, "tokens": o["post_tokens"], "post_compact": True}
+                        {"ts": ts + 0.001, "tokens": post_tokens, "post_compact": True}
                     )
 
                 # Track latest cwd for label derivation
                 if cwd and (short_id not in session_cwds or ts > session_cwds[short_id][0]):
                     session_cwds[short_id] = (ts, cwd)
 
-                # Track per-session threshold/ceiling (most recent non-zero wins)
+                # Per-session threshold/ceiling (most recent non-zero wins)
                 t = o.get("threshold")
                 c = o.get("ceiling")
                 if short_id not in session_thresholds:
@@ -356,92 +264,266 @@ def compute_timeline(log_entries: list[dict], outcomes: list[dict]) -> dict:
                 if isinstance(c, (int, float)) and c > 0:
                     session_thresholds[short_id]["ceiling"] = c
 
-    token_timeline.sort(key=lambda x: x["ts"])
-    # Sort each session's trajectory by timestamp
-    for sid in session_trajectories:
-        session_trajectories[sid].sort(key=lambda x: x["ts"])
+                # Accumulate session points for implicit compaction detection
+                if short_id not in session_points:
+                    session_points[short_id] = []
+                session_points[short_id].append((ts, int(tokens)))
 
-    # Classify sessions as active or idle based on last activity age.
-    # Sessions idle > IDLE_SESSION_THRESHOLD are marked but NOT hidden until
-    # LIVE_SESSION_MAX_AGE_SECONDS, so they remain visible during normal breaks.
+            # ── Stats: token values (independent of ts presence) ─────────────
+        if isinstance(tokens, (int, float)) and tokens > 0:
+            token_values.append(tokens)
+
+        # ── Stats: compaction tracking ───────────────────────────────────────
+        if is_compacted:
+            compacted_count += 1
+            if (
+                isinstance(tokens, (int, float))
+                and isinstance(post_tokens, (int, float))
+                and tokens > post_tokens > 0
+            ):
+                saved = int(tokens - post_tokens)
+                total_savings += saved
+                savings_list.append(saved)
+
+                # Record explicit compaction timestamp for dedup
+                if session_id and isinstance(ts, (int, float)):
+                    short_id = _short_session_id(session_id)
+                    if short_id not in explicit_ts_by_session:
+                        explicit_ts_by_session[short_id] = set()
+                    explicit_ts_by_session[short_id].add(round(ts, 1))
+
+                # Compact event for timeline
+                compact_events.append(
+                    {
+                        "ts": ts,
+                        "pre": tokens,
+                        "post": post_tokens,
+                        "saved": tokens - post_tokens,
+                    }
+                )
+
+        # ── Stats: global threshold/ceiling (most recent non-zero, reverse scan logic) ──
+        # Since we iterate forward, keep overwriting — last non-zero wins
+        t = o.get("threshold")
+        c = o.get("ceiling")
+        if isinstance(t, (int, float)) and t > 0:
+            threshold = t
+        if isinstance(c, (int, float)) and c > 0:
+            ceiling = c
+
+    # ── Implicit compaction detection ────────────────────────────────────────
+    implicit_compactions: list[dict] = []
+    for sid, points in session_points.items():
+        # Points were appended in order; sort only if needed
+        if len(points) > 1 and points[-1][0] < points[0][0]:
+            points.sort()
+        for i in range(1, len(points)):
+            prev_ts, prev_tokens = points[i - 1]
+            curr_ts, curr_tokens = points[i]
+            drop = prev_tokens - curr_tokens
+            gap = curr_ts - prev_ts
+            if drop >= IMPLICIT_COMPACT_MIN_DROP and gap <= IMPLICIT_COMPACT_MAX_GAP:
+                implicit_compactions.append(
+                    {
+                        "ts": curr_ts,
+                        "session_id": sid,
+                        "before": prev_tokens,
+                        "after": curr_tokens,
+                        "saved": drop,
+                        "gap_seconds": round(gap),
+                    }
+                )
+
+    # Deduplicate: remove implicit compactions overlapping with explicit ones
+    deduped_compactions: list[dict] = []
+    for ic in implicit_compactions:
+        sid = ic["session_id"]
+        explicit_times = explicit_ts_by_session.get(sid, set())
+        if any(abs(ic["ts"] - et) < 60 for et in explicit_times):
+            continue
+        deduped_compactions.append(ic)
+
+    # Merge deduplicated implicit compactions into savings totals
+    for ic in deduped_compactions:
+        total_savings += ic["saved"]
+        savings_list.append(ic["saved"])
+    compacted_count += len(deduped_compactions)
+
+    avg_savings = total_savings / len(savings_list) if savings_list else 0
+    max_savings = max(savings_list) if savings_list else 0
+    avg_tokens = sum(token_values) / len(token_values) if token_values else 0
+    max_tokens = max(token_values) if token_values else 0
+
+    # ── Single pass over log_entries ─────────────────────────────────────────
+    hook_stats: dict[str, dict] = {}
+    hook_latest_error: dict[str, dict] = {}  # hook -> {message, ts} (inline tracking)
+    cache_ratio_timeline: list[dict] = []
+    hourly_activity: dict[str, dict[str, int]] = {}
+    minute_activity: dict[str, dict[str, int]] = {}
+    idle_entries_count = 0
+    idle_sent = 0
+    idle_confirmed = 0
+    idle_skipped = 0
+    skip_reasons: dict[str, int] = {}
+
+    for entry in log_entries:
+        hook = entry.get("hook", "unknown")
+        result = entry.get("result", "unknown")
+        entry_ts = entry.get("ts")
+
+        # Hook stats
+        if hook not in hook_stats:
+            hook_stats[hook] = {"total": 0, "results": {}, "errors": 0}
+        hook_stats[hook]["total"] += 1
+        hook_stats[hook]["results"][result] = hook_stats[hook]["results"].get(result, 0) + 1
+
+        # Error tracking: keep only the most recent error per hook (no list, no sort)
+        if result in ("error", "worker-error", "worker-error-after-send"):
+            hook_stats[hook]["errors"] += 1
+            error_msg = entry.get("error", "Unknown error")
+            existing = hook_latest_error.get(hook)
+            if existing is None or (
+                isinstance(entry_ts, (int, float))
+                and isinstance(existing.get("ts"), (int, float))
+                and entry_ts > existing["ts"]
+            ):
+                hook_latest_error[hook] = {"message": error_msg, "ts": entry_ts}
+
+        # Cache ratio timeline
+        if result == "skipped-cache" and isinstance(entry.get("cache_ratio"), (int, float)):
+            if isinstance(entry_ts, (int, float)):
+                cache_ratio_timeline.append({"ts": entry_ts, "ratio": entry["cache_ratio"]})
+
+        # Hourly/minute activity
+        if isinstance(entry_ts, (int, float)):
+            dt = datetime.fromtimestamp(entry_ts, tz=timezone.utc)
+            hour_key = dt.strftime("%Y-%m-%d %H:00")
+            minute_key = dt.strftime("%Y-%m-%d %H:%M")
+            hourly_activity.setdefault(hour_key, {})
+            hourly_activity[hour_key][hook] = hourly_activity[hour_key].get(hook, 0) + 1
+            minute_activity.setdefault(minute_key, {})
+            minute_activity[minute_key][hook] = minute_activity[minute_key].get(hook, 0) + 1
+
+        # Idle-compact stats
+        if hook == "idle-compact":
+            idle_entries_count += 1
+            if result == "sent":
+                idle_sent += 1
+            elif result == "compact-confirmed":
+                idle_confirmed += 1
+            elif str(result).startswith("skipped"):
+                idle_skipped += 1
+            if str(result).startswith("skipped") or result in (
+                "activity-during-wait",
+                "screen-not-safe",
+                "no-transcript",
+                "needs-compact",
+                "queued",
+            ):
+                skip_reasons[result] = skip_reasons.get(result, 0) + 1
+
+    # Attach latest error to hook stats
+    for hook, err in hook_latest_error.items():
+        if hook in hook_stats:
+            hook_stats[hook]["last_error"] = err["message"]
+            hook_stats[hook]["last_error_ts"] = err.get("ts")
+
+    # ── Sort timelines (skip if already sorted) ────────────────────────────
+    if not _is_sorted_by_ts(token_timeline):
+        token_timeline.sort(key=lambda x: x["ts"])
+    if not _is_sorted_by_ts(compact_events):
+        compact_events.sort(key=lambda x: x["ts"])
+    if not _is_sorted_by_ts(cache_ratio_timeline):
+        cache_ratio_timeline.sort(key=lambda x: x["ts"])
+
+    # Sort session trajectories (skip if already sorted)
+    for sid in session_trajectories:
+        traj = session_trajectories[sid]
+        if len(traj) > 1 and not _is_sorted_by_ts(traj):
+            traj.sort(key=lambda x: x["ts"])
+
+    # ── Session liveness classification ──────────────────────────────────────
     now = time.time()
     live_trajectories: dict[str, list[dict]] = {}
-    session_status: dict[str, str] = {}  # short_id -> "active" | "idle"
+    session_status: dict[str, str] = {}
     for sid, points in session_trajectories.items():
         if points:
-            last_ts = max(p["ts"] for p in points)
+            # O(1): last element is most recent since we sorted above
+            last_ts = points[-1]["ts"]
             age = now - last_ts
             if age <= LIVE_SESSION_MAX_AGE_SECONDS:
                 live_trajectories[sid] = points
                 session_status[sid] = "idle" if age > IDLE_SESSION_THRESHOLD_SECONDS else "active"
-    session_trajectories = live_trajectories
 
-    compact_events: list[dict] = []
-    for o in outcomes:
-        if (
-            o.get("compacted")
-            and isinstance(o.get("tokens"), (int, float))
-            and isinstance(o.get("post_tokens"), (int, float))
-        ):
-            compact_events.append(
-                {
-                    "ts": o.get("ts"),
-                    "pre": o["tokens"],
-                    "post": o["post_tokens"],
-                    "saved": o["tokens"] - o["post_tokens"],
-                }
-            )
-    compact_events.sort(key=lambda x: x["ts"])
-
-    # Cache ratio timeline from skipped-cache log entries
-    cache_ratio_timeline: list[dict] = []
-    for entry in log_entries:
-        if entry.get("result") == "skipped-cache" and isinstance(
-            entry.get("cache_ratio"), (int, float)
-        ):
-            ts = entry.get("ts")
-            if isinstance(ts, (int, float)):
-                cache_ratio_timeline.append({"ts": ts, "ratio": entry["cache_ratio"]})
-    cache_ratio_timeline.sort(key=lambda x: x["ts"])
-
-    hourly_activity: dict[str, dict[str, int]] = {}
-    minute_activity: dict[str, dict[str, int]] = {}
-    for entry in log_entries:
-        ts = entry.get("ts")
-        hook = entry.get("hook", "unknown")
-        if not isinstance(ts, (int, float)):
-            continue
-        dt = datetime.fromtimestamp(ts, tz=timezone.utc)
-        hour_key = dt.strftime("%Y-%m-%d %H:00")
-        minute_key = dt.strftime("%Y-%m-%d %H:%M")
-        hourly_activity.setdefault(hour_key, {})
-        hourly_activity[hour_key][hook] = hourly_activity[hour_key].get(hook, 0) + 1
-        minute_activity.setdefault(minute_key, {})
-        minute_activity[minute_key][hook] = minute_activity[minute_key].get(hook, 0) + 1
-
-    # Build human-readable session labels from cwd paths
+    # Build session labels from cwd paths
     session_labels: dict[str, str] = {}
     for sid, (_, cwd) in session_cwds.items():
-        if sid in session_trajectories:  # only label live sessions
+        if sid in live_trajectories:
             label = _session_label(cwd)
             session_labels[sid] = label if label else sid
 
-    # Filter session_thresholds to only live sessions
+    # Filter thresholds to live sessions only
     live_thresholds = {
-        sid: session_thresholds[sid] for sid in session_trajectories if sid in session_thresholds
+        sid: session_thresholds[sid] for sid in live_trajectories if sid in session_thresholds
     }
 
-    return {
+    # ── Assemble results ─────────────────────────────────────────────────────
+    stats = {
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "log_entries": len(log_entries),
+        "session_outcomes": total_outcomes,
+        "hooks": hook_stats,
+        "tokens": {
+            "avg": round(avg_tokens),
+            "max": max_tokens,
+            "data_points": len(token_values),
+        },
+        "compaction": {
+            "total_compacted": compacted_count,
+            "total_savings": total_savings,
+            "avg_savings": round(avg_savings),
+            "max_savings": max_savings,
+            "savings_data_points": len(savings_list),
+            "events": deduped_compactions[-20:],
+        },
+        "idle_compact": {
+            "total_invocations": idle_entries_count,
+            "sent": idle_sent,
+            "confirmed": idle_confirmed,
+            "skipped": idle_skipped,
+            "confirmation_rate": round(idle_confirmed / idle_sent * 100, 1) if idle_sent else 0,
+            "skip_reasons": skip_reasons,
+        },
+        "thresholds": {
+            "threshold": threshold,
+            "ceiling": ceiling,
+        },
+    }
+
+    timeline = {
         "token_timeline": token_timeline,
         "compact_events": compact_events,
         "cache_ratio_timeline": cache_ratio_timeline,
-        "session_trajectories": session_trajectories,
+        "session_trajectories": live_trajectories,
         "session_labels": session_labels,
         "session_thresholds": live_thresholds,
         "session_status": session_status,
         "hourly_activity": hourly_activity,
         "minute_activity": minute_activity,
     }
+
+    return {"stats": stats, "timeline": timeline}
+
+
+# Backward-compatible wrappers for direct API endpoints
+def compute_stats(log_entries: list[dict], outcomes: list[dict]) -> dict:
+    """Compute aggregate statistics from log and outcome records."""
+    return compute_dashboard_data(log_entries, outcomes)["stats"]
+
+
+def compute_timeline(log_entries: list[dict], outcomes: list[dict]) -> dict:
+    """Compute time-series data for charts."""
+    return compute_dashboard_data(log_entries, outcomes)["timeline"]
 
 
 # ── HTTP handler ─────────────────────────────────────────────────────────────
@@ -561,6 +643,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def _serve_sse(self):
         """Stream live updates via Server-Sent Events.
 
+        Uses incremental JSONL readers to avoid re-parsing entire files each tick.
+        Falls back to full read on first tick to populate initial state.
         Checks _shutdown_event each iteration so connections close promptly
         when the server receives SIGTERM/SIGINT.
         """
@@ -576,14 +660,29 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self._add_security_headers()
         self.end_headers()
 
+        # Incremental readers: track byte offsets to avoid re-parsing
+        log_reader = IncrementalJsonlReader(LOG_FILE)
+        outcomes_reader = IncrementalJsonlReader(OUTCOMES_FILE)
+
+        # Accumulated state across ticks
+        all_log_entries: list[dict] = []
+        all_outcomes: list[dict] = []
+        first_tick = True
+
         try:
             while not _shutdown_event.is_set():
-                # Read each file once and pass to both functions (was 4 reads per push)
-                log_entries = read_jsonl(LOG_FILE)
-                outcomes = read_jsonl(OUTCOMES_FILE)
-                stats = compute_stats(log_entries, outcomes)
-                timeline = compute_timeline(log_entries, outcomes)
-                payload = json.dumps({"stats": stats, "timeline": timeline}, default=str)
+                if first_tick:
+                    # Full read on first tick to populate initial state
+                    all_log_entries = log_reader.read_all()
+                    all_outcomes = outcomes_reader.read_all()
+                    first_tick = False
+                else:
+                    # Incremental: only parse new lines appended since last tick
+                    all_log_entries.extend(log_reader.read_new())
+                    all_outcomes.extend(outcomes_reader.read_new())
+
+                combined = compute_dashboard_data(all_log_entries, all_outcomes)
+                payload = json.dumps(combined, default=str)
                 self.wfile.write(f"data: {payload}\n\n".encode())
                 self.wfile.flush()
                 # Use wait() instead of sleep() so we wake immediately on shutdown
@@ -647,128 +746,90 @@ class DashboardHandler(BaseHTTPRequestHandler):
             cfg_mod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(cfg_mod)
         except Exception as e:
-            self._send_json(500, {"error": f"Failed to load config module: {e}"})
+            self._send_error(500, f"Failed to load config module: {e}")
             return
 
-        # Validate each key
-        updates = {}
-        errors = []
-        for key, value in data.items():
-            cast_val, err = cfg_mod.validate(key, value)
-            if err:
-                errors.append(err)
-            else:
-                updates[key] = cast_val
+        errors: list[str] = []
+        validated: dict = {}
+        for key, raw_value in data.items():
+            if key not in cfg_mod.DEFAULTS:
+                errors.append(f"Unknown config key: {key}")
+                continue
+            validation = cfg_mod.VALIDATION.get(key, {})
+            vtype = validation.get("type")
+            vmin = validation.get("min")
+            vmax = validation.get("max")
+            if vtype == "int":
+                if not isinstance(raw_value, (int, float)):
+                    errors.append(f"{key}: expected number, got {type(raw_value).__name__}")
+                    continue
+                raw_value = int(raw_value)
+            elif vtype == "float":
+                if not isinstance(raw_value, (int, float)):
+                    errors.append(f"{key}: expected number, got {type(raw_value).__name__}")
+                    continue
+                raw_value = float(raw_value)
+            if vmin is not None and raw_value < vmin:
+                errors.append(f"{key}: {raw_value} below minimum {vmin}")
+                continue
+            if vmax is not None and raw_value > vmax:
+                errors.append(f"{key}: {raw_value} above maximum {vmax}")
+                continue
+            validated[key] = raw_value
 
         if errors:
             self._send_error(400, "; ".join(errors))
             return
 
-        # Cross-validate
-        warnings = cfg_mod.cross_validate(updates)
-
-        # Merge with existing config and save
-        existing = cfg_mod.load_config()
-        merged = dict(existing)
-        merged.update(updates)
         try:
-            cfg_mod.save_config(merged)
-        except OSError as e:
-            self._send_error(500, f"Failed to save config: {e}")
+            cfg_mod.update_config(validated)
+        except Exception as e:
+            self._send_error(500, f"Failed to write config: {e}")
             return
 
-        # Return updated state
-        resolved = cfg_mod.resolve_all()
-        result = {}
-        for key, (value, source) in resolved.items():
-            result[key] = {
-                "value": value,
-                "source": source,
-                "default": cfg_mod.DEFAULTS.get(key),
-                "min": cfg_mod.VALIDATION.get(key, {}).get("min"),
-                "max": cfg_mod.VALIDATION.get(key, {}).get("max"),
-            }
-        response = {
-            "status": "ok",
-            "warnings": warnings,
-            "config": result,
-            "presets": cfg_mod.PRESETS,
-            "config_path": str(cfg_mod.CONFIG_PATH),
-        }
-        self._serve_json(response)
+        self._serve_json({"status": "ok", "updated": list(validated.keys())})
 
-    def do_HEAD(self):
-        """Handle HEAD requests by delegating to GET logic (headers only)."""
-        self.do_GET()
-
-    def log_message(self, format, *args):  # noqa: A002
-        """Log requests to stderr with timestamp (not suppressed)."""
-        try:
-            sys.stderr.write(f"[{datetime.now().strftime('%H:%M:%S')}] {format % args}\n")
-        except (IndexError, TypeError):
-            sys.stderr.write(
-                f"[{datetime.now().strftime('%H:%M:%S')}] {' '.join(str(a) for a in args)}\n"
-            )
-
-
-# ── Server lifecycle ─────────────────────────────────────────────────────────
-
-
-def validate_port(value) -> int:
-    """Validate and convert port to int within acceptable range.
-
-    Accepts both int and str (argparse may pass either depending on context).
-    """
-    try:
-        port = int(value)
-    except (TypeError, ValueError):
-        raise argparse.ArgumentTypeError(f"Port must be an integer, got {value!r}")
-    if port < MIN_PORT or port > MAX_PORT:
-        raise argparse.ArgumentTypeError(
-            f"Port must be between {MIN_PORT} and {MAX_PORT}, got {port}"
-        )
-    return port
+    def log_message(self, format, *args):
+        """Suppress default stderr logging for cleaner output."""
+        pass
 
 
 def main():
-    parser = argparse.ArgumentParser(
-        description="ctx-guard dashboard server",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="Example: python3 server.py --port 9000",
-    )
+    parser = argparse.ArgumentParser(description="ctx-guard dashboard server")
     parser.add_argument(
         "--port",
-        type=validate_port,
+        type=int,
         default=DEFAULT_PORT,
-        help=f"Port to serve on (default: {DEFAULT_PORT})",
+        help=f"Port to listen on (default: {DEFAULT_PORT})",
     )
     args = parser.parse_args()
 
-    server = QuietHTTPServer(("127.0.0.1", args.port), DashboardHandler)
-    server.allow_reuse_address = True
+    if not MIN_PORT <= args.port <= MAX_PORT:
+        print(f"Error: port must be between {MIN_PORT} and {MAX_PORT}", file=sys.stderr)
+        sys.exit(1)
 
-    def shutdown_handler(signum, frame):  # noqa: ARG001
-        """Handle SIGTERM/SIGINT for graceful shutdown."""
-        print("\n⏹  Shutting down…")
+    server = QuietHTTPServer(("127.0.0.1", args.port), DashboardHandler)
+
+    def shutdown_handler(signum, frame):
+        print("\nShutting down...")
         _shutdown_event.set()
-        # Shutdown in a thread to avoid deadlock if signal arrives during I/O
-        threading.Thread(target=server.shutdown, daemon=True).start()
+        server.shutdown()
 
     signal.signal(signal.SIGTERM, shutdown_handler)
     signal.signal(signal.SIGINT, shutdown_handler)
 
-    url = f"http://localhost:{args.port}"
-    print(f"📊 ctx-guard dashboard running at {url}")
-    print(f"   Reading from: {STATE_DIR}")
-    print(f"   SSE interval: {SSE_INTERVAL}s | Bind: 127.0.0.1:{args.port}")
-    print("   Press Ctrl+C to stop")
+    print(f"Dashboard: http://127.0.0.1:{args.port}")
+    print(f"API:       http://127.0.0.1:{args.port}/api/stats")
+    print(f"SSE:       http://127.0.0.1:{args.port}/api/live")
+    print("Press Ctrl+C to stop")
 
     try:
         server.serve_forever()
+    except KeyboardInterrupt:
+        pass
     finally:
-        _shutdown_event.set()
         server.server_close()
-        print("✅ Server stopped.")
+        print("Server stopped.")
 
 
 if __name__ == "__main__":
