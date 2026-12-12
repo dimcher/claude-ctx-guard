@@ -1368,6 +1368,9 @@ function switchTab(tabName) {
 	document.querySelectorAll('.tab-panel').forEach(panel => {
 		panel.classList.toggle('active', panel.id === 'panel-' + tabName);
 	});
+	// Load settings data on first visit — coupled to tab visibility so it fires
+	// reliably regardless of whether earlier JS initialization succeeded.
+	if (tabName === 'settings' && !_settingsData) loadSettings();
 }
 
 /* ── Settings tab logic ─────────────────────────────────────── */
@@ -1514,11 +1517,6 @@ function showFeedback(msg, type) {
 /* ── Init ───────────────────────────────────────────────────── */
 // Try SSE first for instant live updates; fall back to polling if unavailable
 connectSSE();
-
-// Load settings when the Settings tab is first opened
-document.getElementById('tab-settings').addEventListener('click', () => {
-	if (!_settingsData) loadSettings();
-});
 
 // Pause/resume SSE when tab visibility changes
 document.addEventListener('visibilitychange', () => {
