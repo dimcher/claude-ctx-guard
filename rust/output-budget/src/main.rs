@@ -8,8 +8,8 @@ mod payload;
 mod spill;
 mod text;
 
-use ctx_guard_common::crash::guard;
 use config::Mode;
+use ctx_guard_common::crash::guard;
 use ctx_guard_common::log_event;
 use ctx_guard_common::pyjson;
 use ctx_guard_common::pyjson::{ParseError, Value};
@@ -69,11 +69,19 @@ fn decide(value: &Value, mode: Mode) -> Result<Option<String>, String> {
         return Ok(None);
     }
     if let Some(reason) = skip_reason(payload, &tool_name) {
-        log_event(HOOK, "mcp_skip", json!({ "tool": tool_name, "bytes": size, "reason": reason }));
+        log_event(
+            HOOK,
+            "mcp_skip",
+            json!({ "tool": tool_name, "bytes": size, "reason": reason }),
+        );
         return Ok(None);
     }
     if mode == Mode::Log {
-        log_event(HOOK, "mcp_would_trim", json!({ "tool": tool_name, "bytes": size }));
+        log_event(
+            HOOK,
+            "mcp_would_trim",
+            json!({ "tool": tool_name, "bytes": size }),
+        );
         return Ok(None);
     }
     trim(&tool_name, &text, size).map(Some)
@@ -83,7 +91,10 @@ fn skip_reason(payload: &Value, tool_name: &str) -> Option<&'static str> {
     if payload::is_subagent(payload) {
         return Some("subagent");
     }
-    if config::exempt_prefixes().iter().any(|prefix| tool_name.starts_with(prefix.as_str())) {
+    if config::exempt_prefixes()
+        .iter()
+        .any(|prefix| tool_name.starts_with(prefix.as_str()))
+    {
         return Some("exempt");
     }
     None
@@ -94,14 +105,28 @@ fn trim(tool_name: &str, result: &str, size: u64) -> Result<String, String> {
     let tail_bytes = config::tail_bytes();
     let path = spill::write(tool_name, result)?;
     let bytes_shown = head_bytes.saturating_add(tail_bytes);
-    log_event(HOOK, "mcp_trim", json!({ "tool": tool_name, "bytes": size, "bytes_shown": bytes_shown }));
+    log_event(
+        HOOK,
+        "mcp_trim",
+        json!({ "tool": tool_name, "bytes": size, "bytes_shown": bytes_shown }),
+    );
     let short = short_version(result, size, &path, head_bytes, tail_bytes)?;
     Ok(post_tool_output(&short))
 }
 
-fn short_version(result: &str, size: u64, path: &str, head_bytes: u64, tail_bytes: u64) -> Result<String, String> {
+fn short_version(
+    result: &str,
+    size: u64,
+    path: &str,
+    head_bytes: u64,
+    tail_bytes: u64,
+) -> Result<String, String> {
     let head = text::head_of(result, head_bytes);
-    let tail = if tail_bytes > 0 { text::tail_of(result, tail_bytes) } else { String::new() };
+    let tail = if tail_bytes > 0 {
+        text::tail_of(result, tail_bytes)
+    } else {
+        String::new()
+    };
     let note = text::cut_note(size, &head, &tail, path, looks_like_json(result)?);
     Ok(format!("{}{}{}", head, note, tail))
 }

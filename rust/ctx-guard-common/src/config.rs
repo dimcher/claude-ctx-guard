@@ -102,7 +102,9 @@ pub fn load_calibrated() -> Map<String, Value> {
 }
 
 pub fn cwd_key() -> Option<String> {
-    env::current_dir().ok().map(|p| p.to_string_lossy().into_owned())
+    env::current_dir()
+        .ok()
+        .map(|p| p.to_string_lossy().into_owned())
 }
 
 fn underscores_valid(text: &str) -> bool {
@@ -130,7 +132,7 @@ fn parse_float_text(text: &str) -> Option<f64> {
 }
 
 fn float_to_int(f: f64) -> Option<i64> {
-    (f.is_finite() && f.abs() < 9.2e18).then(|| f as i64)
+    (f.is_finite() && f.abs() < 9.2e18).then_some(f as i64)
 }
 
 fn cast_text(ty: ValueType, text: &str) -> Option<ConfigValue> {
@@ -221,8 +223,14 @@ mod tests {
     #[test]
     fn default_when_nothing_set() {
         with_home(|_| {
-            assert_eq!(resolve("idle_compact_tokens"), Some((ConfigValue::Int(60000), Source::Default)));
-            assert_eq!(resolve("idle_compact_cache_ratio"), Some((ConfigValue::Float(0.85), Source::Default)));
+            assert_eq!(
+                resolve("idle_compact_tokens"),
+                Some((ConfigValue::Int(60000), Source::Default))
+            );
+            assert_eq!(
+                resolve("idle_compact_cache_ratio"),
+                Some((ConfigValue::Float(0.85), Source::Default))
+            );
         });
     }
 
@@ -237,7 +245,10 @@ mod tests {
             write_state_file("config.json", r#"{"idle_compact_tokens": 70000}"#);
             write_state_file("calibrated_thresholds.json", &calibrated_json(50000));
             env::set_var("IDLE_COMPACT_TOKENS", " 90_000 ");
-            assert_eq!(resolve("idle_compact_tokens"), Some((ConfigValue::Int(90000), Source::Env)));
+            assert_eq!(
+                resolve("idle_compact_tokens"),
+                Some((ConfigValue::Int(90000), Source::Env))
+            );
         });
     }
 
@@ -246,7 +257,10 @@ mod tests {
         with_home(|_| {
             write_state_file("config.json", r#"{"idle_compact_tokens": "70000"}"#);
             write_state_file("calibrated_thresholds.json", &calibrated_json(50000));
-            assert_eq!(resolve("idle_compact_tokens"), Some((ConfigValue::Int(70000), Source::ConfigJson)));
+            assert_eq!(
+                resolve("idle_compact_tokens"),
+                Some((ConfigValue::Int(70000), Source::ConfigJson))
+            );
         });
     }
 
@@ -254,11 +268,20 @@ mod tests {
     fn calibrated_beats_default_and_is_clamped() {
         with_home(|_| {
             write_state_file("calibrated_thresholds.json", &calibrated_json(50000));
-            assert_eq!(resolve("idle_compact_tokens"), Some((ConfigValue::Int(50000), Source::Calibrated)));
+            assert_eq!(
+                resolve("idle_compact_tokens"),
+                Some((ConfigValue::Int(50000), Source::Calibrated))
+            );
             write_state_file("calibrated_thresholds.json", &calibrated_json(5));
-            assert_eq!(resolve("idle_compact_tokens"), Some((ConfigValue::Int(10000), Source::Calibrated)));
+            assert_eq!(
+                resolve("idle_compact_tokens"),
+                Some((ConfigValue::Int(10000), Source::Calibrated))
+            );
             write_state_file("calibrated_thresholds.json", &calibrated_json(900000));
-            assert_eq!(resolve("idle_compact_tokens"), Some((ConfigValue::Int(200000), Source::Calibrated)));
+            assert_eq!(
+                resolve("idle_compact_tokens"),
+                Some((ConfigValue::Int(200000), Source::Calibrated))
+            );
         });
     }
 
@@ -267,7 +290,10 @@ mod tests {
         with_home(|_| {
             write_state_file("config.json", r#"{"idle_compact_wait": 99}"#);
             env::set_var("IDLE_COMPACT_WAIT", "soon");
-            assert_eq!(resolve("idle_compact_wait"), Some((ConfigValue::Int(99), Source::ConfigJson)));
+            assert_eq!(
+                resolve("idle_compact_wait"),
+                Some((ConfigValue::Int(99), Source::ConfigJson))
+            );
         });
     }
 
@@ -275,12 +301,27 @@ mod tests {
     fn bad_config_json_and_wrong_types_fall_back() {
         with_home(|_| {
             write_state_file("config.json", "{not json");
-            assert_eq!(resolve("idle_compact_wait").map(|r| r.1), Some(Source::Default));
-            write_state_file("config.json", r#"{"idle_compact_wait": [1], "idle_compact_tokens": null}"#);
-            assert_eq!(resolve("idle_compact_wait").map(|r| r.1), Some(Source::Default));
-            assert_eq!(resolve("idle_compact_tokens").map(|r| r.1), Some(Source::Default));
+            assert_eq!(
+                resolve("idle_compact_wait").map(|r| r.1),
+                Some(Source::Default)
+            );
+            write_state_file(
+                "config.json",
+                r#"{"idle_compact_wait": [1], "idle_compact_tokens": null}"#,
+            );
+            assert_eq!(
+                resolve("idle_compact_wait").map(|r| r.1),
+                Some(Source::Default)
+            );
+            assert_eq!(
+                resolve("idle_compact_tokens").map(|r| r.1),
+                Some(Source::Default)
+            );
             write_state_file("config.json", "[1,2]");
-            assert_eq!(resolve("idle_compact_wait").map(|r| r.1), Some(Source::Default));
+            assert_eq!(
+                resolve("idle_compact_wait").map(|r| r.1),
+                Some(Source::Default)
+            );
         });
     }
 
@@ -288,7 +329,10 @@ mod tests {
     fn config_float_truncates_for_int_keys() {
         with_home(|_| {
             write_state_file("config.json", r#"{"idle_compact_tokens": 65000.9}"#);
-            assert_eq!(resolve("idle_compact_tokens"), Some((ConfigValue::Int(65000), Source::ConfigJson)));
+            assert_eq!(
+                resolve("idle_compact_tokens"),
+                Some((ConfigValue::Int(65000), Source::ConfigJson))
+            );
         });
     }
 

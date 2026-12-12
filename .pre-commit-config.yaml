@@ -1,0 +1,57 @@
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+      - id: check-added-large-files
+        args: ['--maxkb=500']
+      - id: check-merge-conflict
+      - id: no-commit-to-branch
+        args: ['--branch', 'main']
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.9.6
+    hooks:
+      - id: ruff
+        args: [--fix, --exit-non-zero-on-fix]
+      - id: ruff-format
+
+  - repo: https://github.com/pre-commit/mirrors-mypy
+    rev: v1.14.1
+    hooks:
+      - id: mypy
+        additional_dependencies: []
+        pass_filenames: false
+        args: ['--config-file=pyproject.toml', 'hooks/', 'scripts/', 'dashboard/server.py']
+
+  - repo: local
+    hooks:
+      - id: rust-fmt
+        name: rustfmt
+        language: system
+        entry: cargo fmt --all -- --check
+        types: [rust]
+        pass_filenames: false
+
+      - id: rust-clippy
+        name: clippy
+        language: system
+        entry: cargo clippy --workspace --all-targets -- -D warnings
+        types: [rust]
+        pass_filenames: false
+
+      - id: dashboard-typecheck
+        name: dashboard tsc
+        language: system
+        entry: bash -c 'cd dashboard && npx tsc --noEmit'
+        files: ^dashboard/src/
+        pass_filenames: false
+
+      - id: dashboard-lint
+        name: dashboard eslint
+        language: system
+        entry: bash -c 'cd dashboard && npx eslint src/'
+        files: ^dashboard/src/
+        pass_filenames: false

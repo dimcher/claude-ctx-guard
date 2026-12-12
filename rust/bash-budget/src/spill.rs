@@ -19,7 +19,9 @@ fn os_error_text(error: &io::Error, path: &Path) -> String {
         return error.to_string();
     };
     let full = error.to_string();
-    let message = full.strip_suffix(&format!(" (os error {})", code)).unwrap_or(&full);
+    let message = full
+        .strip_suffix(&format!(" (os error {})", code))
+        .unwrap_or(&full);
     format!("[Errno {}] {}: '{}'", code, message, path.display())
 }
 
@@ -28,7 +30,7 @@ fn is_expired(path: &Path, cutoff: f64) -> bool {
     let seconds = modified
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|age| age.as_secs_f64());
-    seconds.map_or(false, |at| at < cutoff)
+    seconds.is_some_and(|at| at < cutoff)
 }
 
 fn prune(dir: &Path) -> Result<(), String> {

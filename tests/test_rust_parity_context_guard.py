@@ -1,4 +1,5 @@
 """The Rust context-guard must match the Python hook on exit code, stdout and every state file."""
+
 import json
 import re
 import sys
@@ -28,7 +29,11 @@ def big_read(**tool_input):
     def build(home):
         path = home / "big.txt"
         path.write_text("".join(f"{index} some text here\n" for index in range(6000)))
-        return {"hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": {"file_path": str(path), **tool_input}}
+        return {
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Read",
+            "tool_input": {"file_path": str(path), **tool_input},
+        }
 
     return build
 
@@ -47,38 +52,51 @@ class TestContextGuardParity(ParityCase):
                 self.check(payload)
 
     def test_a_plain_command_is_wrapped(self):
-        self.assertIsNotNone(self.check(bash()).stdout)
+        assert self.check(bash()).stdout is not None
 
     def test_run_in_background_uses_python_truthiness(self):
-        self.check_each([bash(run_in_background=value) for value in (True, False, 0, 1, "", "yes", [], [0], {}, {"x": 1}, None)])
+        self.check_each(
+            [
+                bash(run_in_background=value)
+                for value in (True, False, 0, 1, "", "yes", [], [0], {}, {"x": 1}, None)
+            ]
+        )
 
     def test_agent_id_uses_python_truthiness(self):
-        self.check_each([{**bash(), "agent_id": value} for value in ("", "agent-1", 0, False, None, [], {"x": 1})])
+        self.check_each(
+            [
+                {**bash(), "agent_id": value}
+                for value in ("", "agent-1", 0, False, None, [], {"x": 1})
+            ]
+        )
 
     def test_a_subagent_bash_call_is_not_wrapped(self):
         python, rust = run_pair("context-guard", "context-guard", {**bash(), "agent_id": "agent-1"})
         self.assert_parity(python, rust)
         for result in (python, rust):
-            self.assertNotIn("updatedInput", json.dumps(result.stdout))
+            assert "updatedInput" not in json.dumps(result.stdout)
 
     def test_a_main_thread_bash_call_is_wrapped(self):
-        self.assertIn("updatedInput", json.dumps(self.check(bash()).stdout))
+        assert "updatedInput" in json.dumps(self.check(bash()).stdout)
 
     def test_a_missing_event_name_still_guards_the_tool(self):
-        self.assertIsNotNone(self.check(bash(event=None)).stdout)
+        assert self.check(bash(event=None)).stdout is not None
 
     def test_a_lone_surrogate_in_the_command_reads_as_a_replacement_character(self):
-        self.assertIn("�", json.dumps(self.check(bash("ls \ud800")).stdout, ensure_ascii=False))
+        assert "�" in json.dumps(self.check(bash("ls �")).stdout, ensure_ascii=False)
 
     def test_a_big_read_is_capped(self):
-        self.assertIsNotNone(self.check(big_read()).stdout)
+        assert self.check(big_read()).stdout is not None
 
     def test_paging_fields_use_python_truthiness(self):
-        cases = [big_read(**{key: value}) for key in ("limit", "offset", "pages") for value in (0, None, "", 5, "1-2")]
+        cases = [
+            big_read(**{key: value})
+            for key in ("limit", "offset", "pages")
+            for value in (0, None, "", 5, "1-2")
+        ]
         for payload in cases:
             with self.subTest():
                 self.check(payload)
-
 
 
 @skip_without("context-guard")
@@ -87,9 +105,13 @@ class TestContextGuardKnownDifferences(unittest.TestCase):
 
     def test_a_nan_agent_id_counts_as_unset_in_rust_but_set_in_python(self):
         payload = big_read()
-        python, rust = run_pair("context-guard", "context-guard", lambda home: json.dumps({**payload(home), "agent_id": float("nan")}))
-        self.assertIsNone(python.stdout)
-        self.assertIsNotNone(rust.stdout)
+        python, rust = run_pair(
+            "context-guard",
+            "context-guard",
+            lambda home: json.dumps({**payload(home), "agent_id": float("nan")}),
+        )
+        assert python.stdout is None
+        assert rust.stdout is not None
 
 
 if __name__ == "__main__":
