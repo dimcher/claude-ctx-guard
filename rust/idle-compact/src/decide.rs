@@ -54,11 +54,18 @@ fn needs_compact(path: Option<&str>, tokens: i64) -> R<bool> {
     };
     let (threshold, _) = settings::threshold_with_source();
     let ceiling = effective_ceiling(threshold, settings::ceiling());
-    if tokens < threshold || gain_is_too_small(path, tokens)? {
-        return Ok(false);
-    }
+    // Fix #1 parity: Ceiling bypass runs FIRST as an absolute safety bound,
+    // then threshold, then gain check, then cache ratio. This matches the
+    // Python ordering so that gain_is_too_small cannot veto compaction when
+    // tokens exceed the ceiling, and cache checks run after gain checks.
     if tokens >= ceiling {
         return Ok(true);
+    }
+    if tokens < threshold {
+        return Ok(false);
+    }
+    if gain_is_too_small(path, tokens)? {
+        return Ok(false);
     }
     let ratio = latest_cache_ratio(path)?;
     if ratio >= settings::cache_ratio_skip() {
