@@ -113,7 +113,18 @@ def cmd_dashboard(args):
         print("Searched: repo dashboard/, Homebrew libexec/dashboard/, ~/.claude/scripts/dashboard/", file=sys.stderr)
         sys.exit(1)
 
+    # Check if a dashboard is already running on this port (safe connect-probe)
     url = f"http://localhost:{port}"
+    try:
+        import urllib.request
+        req = urllib.request.Request(url, method="GET")
+        with urllib.request.urlopen(req, timeout=2) as resp:
+            if resp.status == 200:
+                print(f"✅ Dashboard already running at {url}")
+                webbrowser.open(url)
+                sys.exit(0)
+    except Exception:
+        pass  # Port free or not our server — proceed to start
     print(f"📊 Starting ctx-guard dashboard at {url}")
     print(f"   Server script: {server_script}")
     print(f"   Press Ctrl+C to stop\n")
