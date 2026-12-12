@@ -114,12 +114,18 @@ def autocompact_trigger():
 
 def effective_ceiling(threshold, ceiling):
     """Ceiling sits at least a margin above the threshold, so the cache rule stays reachable,
-    and a margin below Claude Code's own compact point, so it can still fire first."""
+    and a margin below Claude Code's own compact point, so it can still fire first.
+
+    Fix #4: The configured ceiling is never dragged below its own value by a learned/window
+    trigger. A trigger can only cap from above, not collapse the safety net."""
     raised = max(ceiling, threshold + CEILING_MARGIN_TOKENS)
     trigger = autocompact_trigger()
     if trigger is None:
         return raised
-    return max(threshold, min(raised, trigger - CEILING_MARGIN_TOKENS))
+    capped = min(raised, trigger - CEILING_MARGIN_TOKENS)
+    # Floor: never go below the configured ceiling — learned triggers from short sessions
+    # must not collapse the safety net for long-running ones.
+    return max(raised, capped)
 
 
 def get_ceiling_with_source():
@@ -321,10 +327,25 @@ def get_min_gain():
         return DEFAULT_MIN_GAIN
 
 
-def gain_is_too_small(path, tokens):
+def gain_is_too_small(path, tokens, ceiling=None):
+    """Check whether token growth past session base is too small to justify compaction.
+
+    Fix #2: Context-aware min_gain. When tokens are near the ceiling (>= 90% of ceiling),
+    skip the gain check entirely — absolute danger overrides relative growth heuristics.
+    Also scales min_gain proportionally for sessions with large baselines so the check
+    remains meaningful regardless of session size."""
     base = session_base_tokens(path)
     gain = tokens - base
     min_gain = get_min_gain()
+    # Scale min_gain relative to session baseline: at 140k base, 40k is only 29% growth;
+    # scale so min_gain represents a consistent fraction of the session's working set.
+    if base > 0:
+        scaled = max(min_gain, int(base * 0.15))
+        # Cap at 2x default to avoid runaway thresholds for very large sessions
+        min_gain = min(scaled, DEFAULT_MIN_GAIN * 2)
+    # Near-ceiling bypass: when tokens reach 90% of ceiling, compact regardless of gain
+    if ceiling is not None and ceiling > 0 and tokens >= ceiling * 0.9:
+        return False
     if gain >= min_gain:
         return False
     log({"result": "skipped-low-gain", "tokens": tokens, "base": base, "gain": gain, "min_gain": min_gain})
@@ -861,13 +882,75 @@ def attempt_if_still_there(tty, owner):
     return attempt_compact(tty)
 
 
+URGENCY_SHORT_WAIT_SECONDS = 30
+ESCALATION_THRESHOLD = 3
+
+
+def is_urgency_breach(outcome_kwargs):
+    """True when tokens have reached or exceeded the effective ceiling — compact urgently."""
+    if not outcome_kwargs:
+        return False
+    tokens = outcome_kwargs.get("tokens", 0)
+    ceiling = outcome_kwargs.get("ceiling", 0)
+    return ceiling > 0 and tokens >= ceiling
+
+
+def escalation_count(state, session_id):
+    """Number of consecutive blocked-eligible periods for this session."""
+    entry = state.get(session_id)
+    if not isinstance(entry, dict):
+        return 0
+    return entry.get("escalation", 0)
+
+
+def record_escalation(session_id, increment=True):
+    """Bump or reset the escalation counter for a session."""
+    with locked():
+        state = fresh_entries(load_state())
+        entry = state.get(session_id)
+        if not isinstance(entry, dict):
+            entry = {"status": "pending", "mtime": 0, "ts": time.time()}
+        count = entry.get("escalation", 0)
+        entry["escalation"] = max(0, count + (1 if increment else -count))
+        state[session_id] = entry
+        save_state(state)
+    return entry["escalation"]
+
+
 def compact_when_idle(session_id, path, mtime, tty, outcome_kwargs=None, offset=None, owner=None):
+    urgent = is_urgency_breach(outcome_kwargs)
+    escalated = False
+    if not urgent:
+        with locked():
+            escalated = escalation_count(load_state(), session_id) >= ESCALATION_THRESHOLD
     watch = IdleWatch(path, start_offset(path, offset), mtime)
-    if not wait_for_idle(watch, mtime):
-        log({"result": "activity-during-wait", "tty": tty, **safe_watch_details(watch)})
-        _record_worker_outcome(path, outcome_kwargs, compacted=False,
-                               decision="activity-during-wait")
-        return
+    # Fix #3: Urgency bypass — when tokens >= ceiling, use a short safety delay instead
+    # of the full 300s idle wait. Also applies after ESCALATION_THRESHOLD consecutive
+    # blocked-eligible periods (fix #5).
+    if urgent or escalated:
+        mode = "urgency" if urgent else "escalated"
+        log({"result": f"{mode}-bypass", "tty": tty, "session_id": session_id,
+             "tokens": (outcome_kwargs or {}).get("tokens"),
+             "ceiling": (outcome_kwargs or {}).get("ceiling"),
+             "escalation": escalation_count(load_state(), session_id)})
+        time.sleep(URGENCY_SHORT_WAIT_SECONDS)
+        if not watch.check() and not urgent:
+            # Escalated but not urgent: still respect activity for non-ceiling cases
+            log({"result": "activity-during-wait", "tty": tty, **safe_watch_details(watch)})
+            record_escalation(session_id, increment=True)
+            _record_worker_outcome(path, outcome_kwargs, compacted=False,
+                                   decision="activity-during-wait")
+            return
+    else:
+        if not wait_for_idle(watch, mtime):
+            log({"result": "activity-during-wait", "tty": tty, **safe_watch_details(watch)})
+            record_escalation(session_id, increment=True)
+            _record_worker_outcome(path, outcome_kwargs, compacted=False,
+                                   decision="activity-during-wait")
+            return
+    # Reset escalation on successful idle wait or urgency bypass
+    if not urgent:
+        record_escalation(session_id, increment=False)
     result, details = attempt_if_still_there(tty, owner)
     WORKER_COMPACT_SENT["done"] = result == "sent"
     finish_idle(session_id, mtime, SHADOW_STATUS if result == "would-send" else "done")
@@ -1241,12 +1324,17 @@ def needs_compact(payload):
     threshold = get_threshold()
     ceiling = effective_ceiling(threshold, get_ceiling())
     cache_skip = get_cache_ratio_skip()
-    if tokens < threshold:
-        return False
-    if gain_is_too_small(path, tokens):
-        return False
+    # Fix #1: Ceiling bypass runs FIRST — it is an absolute safety bound that nothing
+    # should override. Previously gain_is_too_small could veto compaction even when
+    # tokens exceeded the ceiling, defeating the safety net entirely.
     if tokens >= ceiling:
         return True
+    if tokens < threshold:
+        return False
+    # Fix #2: Pass ceiling so gain_is_too_small can apply near-ceiling bypass and
+    # context-aware scaling.
+    if gain_is_too_small(path, tokens, ceiling=ceiling):
+        return False
     ratio = latest_cache_ratio(path)
     if ratio >= cache_skip:
         log({"result": "skipped-cache", "tokens": tokens, "cache_ratio": round(ratio, 3)})
