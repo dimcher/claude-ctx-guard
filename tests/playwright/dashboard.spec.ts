@@ -223,4 +223,214 @@ test.describe('ctx-guard Dashboard', () => {
     expect(config).toHaveProperty('config');
     expect(config).toHaveProperty('presets');
   });
+
+  // ── PR #81: Dynamic header stats ──────────────────────────────
+  test('header date range and total savings spans are populated dynamically', async ({ page }) => {
+    const headerRange = page.locator('#header-date-range');
+    const headerSavings = page.locator('#header-total-savings');
+
+    // Wait for SSE/poll to populate the spans (they start empty)
+    await expect(headerSavings).not.toHaveText('', { timeout: 15000 });
+
+    // Total savings should contain "Total Savings:" prefix and a formatted number with "tokens"
+    const savingsText = await headerSavings.textContent();
+    expect(savingsText).toContain('Total Savings:');
+    expect(savingsText).toContain('tokens');
+    // Should contain at least one digit (formatted number like "0", "1.2k", "3.4M")
+    expect(savingsText).toMatch(/\d/);
+
+    // Date range may be empty if no timeline data exists; if populated, verify format
+    const rangeText = await headerRange.textContent();
+    if (rangeText && rangeText.trim().length > 0) {
+      // Should contain a month abbreviation and a time-like pattern (HH:MM or H:MM AM/PM)
+      expect(rangeText).toMatch(/(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)/);
+      expect(rangeText).toMatch(/\d{1,2}:\d{2}/);
+      // Should contain an em-dash separator between from and to dates
+      expect(rangeText).toContain('—');
+    }
+  });
+
+  // ── PR #81: Per-session chart datasets ────────────────────────
+  test('token chart renders per-session datasets when session_trajectories exist', async ({ page }) => {
+    // Check if session trajectories data is available
+    const hasTrajectories = await page.evaluate(() => {
+      return window.__lastTimeline?.session_trajectories
+        && Object.keys(window.__lastTimeline.session_trajectories).length > 0;
+    });
+
+    if (!hasTrajectories) {
+      // When no trajectories, fallback aggregate "Context Tokens" line should appear
+      const chartInfo = await page.evaluate(() => {
+        const canvas = document.getElementById('tokenChart') as HTMLCanvasElement;
+        if (!canvas) return null;
+        const Chart = (window as any).Chart;
+        if (!Chart || typeof Chart.getChart !== 'function') return null;
+        const chart = Chart.getChart(canvas);
+        if (!chart) return null;
+        return chart.data.datasets.map((ds: any) => ds.label);
+      });
+      if (chartInfo) {
+        expect(chartInfo).toContain('Context Tokens');
+      }
+      return;
+    }
+
+    // With trajectories: each session should produce a dataset labeled with session_labels[sid] or sid
+    const datasetLabels = await page.evaluate(() => {
+      const canvas = document.getElementById('tokenChart') as HTMLCanvasElement;
+      if (!canvas) return null;
+      const Chart = (window as any).Chart;
+      if (!Chart || typeof Chart.getChart !== 'function') return null;
+      const chart = Chart.getChart(canvas);
+      if (!chart) return null;
+      return chart.data.datasets.map((ds: any) => ds.label);
+    });
+
+    expect(datasetLabels).not.toBeNull();
+    // The aggregate "Context Tokens" fallback should NOT be present when sessions exist
+    expect(datasetLabels).not.toContain('Context Tokens');
+
+    // Verify dataset labels match session_labels from the API (or raw session IDs as fallback)
+    const expectedLabels = await page.evaluate(() => {
+      const timeline = window.__lastTimeline;
+      if (!timeline?.session_trajectories) return [];
+      const sessionLabels = timeline.session_labels || {};
+      return Object.keys(timeline.session_trajectories).sort().map((sid: string) => sessionLabels[sid] || sid);
+    });
+
+    for (const label of expectedLabels) {
+      expect(datasetLabels).toContain(label);
+    }
+  });
+
+  // ── PR #81: Compaction marker alignment ───────────────────────
+  test('compaction markers render as line dataset with null-filled data clamped to ceiling', async ({ page }) => {
+    // Check if compaction events exist in the timeline
+    const hasCompactions = await page.evaluate(() => {
+      return window.__lastTimeline?.token_timeline?.some((p: any) => p.compacted);
+    });
+
+    if (!hasCompactions) {
+      // No compaction events means no Compaction dataset — that's correct
+      const compactionDataset = await page.evaluate(() => {
+        const canvas = document.getElementById('tokenChart') as HTMLCanvasElement;
+        if (!canvas) return null;
+        const Chart = (window as any).Chart;
+        if (!Chart || typeof Chart.getChart !== 'function') return null;
+        const chart = Chart.getChart(canvas);
+        if (!chart) return null;
+        return chart.data.datasets.find((ds: any) => ds.label === 'Compaction') || null;
+      });
+      expect(compactionDataset).toBeNull();
+      return;
+    }
+
+    // Compaction dataset should exist and be a line-type dataset (not scatter)
+    const compactionInfo = await page.evaluate(() => {
+      const canvas = document.getElementById('tokenChart') as HTMLCanvasElement;
+      if (!canvas) return null;
+      const Chart = (window as any).Chart;
+      if (!Chart || typeof Chart.getChart !== 'function') return null;
+      const chart = Chart.getChart(canvas);
+      if (!chart) return null;
+      const ds = chart.data.datasets.find((d: any) => d.label === 'Compaction');
+      if (!ds) return null;
+      const ceiling = window.__lastStats?.thresholds?.ceiling;
+      return {
+        type: chart.config.type,
+        dataLength: ds.data.length,
+        nonNullValues: ds.data.filter((v: any) => v !== null),
+        spanGaps: ds.spanGaps,
+        pointStyle: ds.pointStyle,
+        borderColor: ds.borderColor,
+        backgroundColor: ds.backgroundColor,
+        ceiling,
+      };
+    });
+
+    expect(compactionInfo).not.toBeNull();
+    // The overall chart type should be 'line' (not scatter)
+    expect(compactionInfo!.type).toBe('line');
+    // spanGaps should be false so null gaps are preserved
+    expect(compactionInfo!.spanGaps).toBe(false);
+    // Point style should be triangle for visual distinction
+    expect(compactionInfo!.pointStyle).toBe('triangle');
+    // Border and background should be transparent (markers only visible via points)
+    expect(compactionInfo!.borderColor).toBe('transparent');
+    expect(compactionInfo!.backgroundColor).toBe('transparent');
+    // Data array should contain mostly nulls with some non-null values at compaction points
+    expect(compactionInfo!.nonNullValues.length).toBeGreaterThan(0);
+    expect(compactionInfo!.dataLength).toBeGreaterThan(compactionInfo!.nonNullValues.length);
+
+    // Non-null values should be clamped to ceiling when ceiling is defined
+    if (compactionInfo!.ceiling != null) {
+      for (const val of compactionInfo!.nonNullValues) {
+        expect(val).toBeLessThanOrEqual(compactionInfo!.ceiling);
+      }
+    }
+  });
+
+  // ── PR #81: Compaction tokens excluded from y-axis scale ──────
+  test('y-axis suggestedMin/suggestedMax exclude compacted data points', async ({ page }) => {
+    const hasCompactions = await page.evaluate(() => {
+      return window.__lastTimeline?.token_timeline?.some((p: any) => p.compacted);
+    });
+
+    if (!hasCompactions) {
+      // Without compaction events, this test is not applicable
+      return;
+    }
+
+    const scaleInfo = await page.evaluate(() => {
+      const canvas = document.getElementById('tokenChart') as HTMLCanvasElement;
+      if (!canvas) return null;
+      const Chart = (window as any).Chart;
+      if (!Chart || typeof Chart.getChart !== 'function') return null;
+      const chart = Chart.getChart(canvas);
+      if (!chart) return null;
+      const yScale = chart.options.scales?.y;
+      const timeline = window.__lastTimeline;
+      if (!timeline) return null;
+      // Compute what the non-compacted token range should be
+      const nonCompactedTokens = timeline.token_timeline
+        .filter((p: any) => !p.compacted)
+        .map((p: any) => p.tokens);
+      return {
+        suggestedMin: yScale?.suggestedMin,
+        suggestedMax: yScale?.suggestedMax,
+        nonCompactedMin: nonCompactedTokens.length ? Math.min(...nonCompactedTokens) : null,
+        nonCompactedMax: nonCompactedTokens.length ? Math.max(...nonCompactedTokens) : null,
+        ceiling: window.__lastStats?.thresholds?.ceiling,
+      };
+    });
+
+    if (!scaleInfo || scaleInfo.nonCompactedMin == null) return;
+
+    // suggestedMin should be derived from non-compacted data (with some padding below)
+    // It should not exceed the non-compacted minimum
+    expect(scaleInfo.suggestedMin).toBeLessThanOrEqual(scaleInfo.nonCompactedMin);
+    expect(scaleInfo.suggestedMin).toBeGreaterThanOrEqual(0);
+
+    // suggestedMax should accommodate the non-compacted max plus padding
+    expect(scaleInfo.suggestedMax).toBeGreaterThanOrEqual(scaleInfo.nonCompactedMax);
+
+    // If ceiling exists, suggestedMax should include it (ceiling + padding)
+    if (scaleInfo.ceiling != null) {
+      expect(scaleInfo.suggestedMax).toBeGreaterThanOrEqual(scaleInfo.ceiling);
+    }
+  });
+
+  // ── PR #81: Cache-busting query param on script tag ──────────
+  test('main script tag includes cache-busting version query parameter', async ({ page }) => {
+    const scriptSrc = await page.evaluate(() => {
+      const scripts = Array.from(document.querySelectorAll('script[src]'));
+      const mainScript = scripts.find(s => s.getAttribute('src')?.includes('main.js'));
+      return mainScript ? mainScript.getAttribute('src') : null;
+    });
+
+    expect(scriptSrc).not.toBeNull();
+    expect(scriptSrc).toMatch(/\?v=\d+/);
+    // Specifically verify the current version is v=3
+    expect(scriptSrc).toContain('?v=3');
+  });
 });
