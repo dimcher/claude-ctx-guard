@@ -4,6 +4,31 @@ use tauri::{
     AppHandle, Manager, Runtime,
 };
 
+/// Shared helper: trigger /compact via iTerm2 (macOS only).
+pub async fn trigger_compact_impl() -> Result<String, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let output = tokio::process::Command::new("osascript")
+            .arg("-e")
+            .arg(r#"tell application "iTerm2" to tell current window to tell current session to write text "/compact""#)
+            .output()
+            .await
+            .map_err(|e| format!("Failed to run osascript: {}", e))?;
+
+        if output.status.success() {
+            Ok("Sent /compact to iTerm2".to_string())
+        } else {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            Err(format!("osascript failed: {}", stderr))
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err("Trigger compaction is only supported on macOS".to_string())
+    }
+}
+
 /// Set up the system tray icon and action menu.
 pub fn setup_tray<R: Runtime>(app: &tauri::App<R>) -> Result<(), Box<dyn std::error::Error>> {
     let open_dashboard = MenuItemBuilder::with_id("open_dashboard", "Open Dashboard in Browser")
@@ -13,7 +38,6 @@ pub fn setup_tray<R: Runtime>(app: &tauri::App<R>) -> Result<(), Box<dyn std::er
     let health_check = MenuItemBuilder::with_id("health_check", "Run Health Check")
         .build(app)?;
     let separator1 = tauri::menu::PredefinedMenuItem::separator(app)?;
-    let separator2 = tauri::menu::PredefinedMenuItem::separator(app)?;
     let quit = MenuItemBuilder::with_id("quit", "Quit CtxGuard")
         .accelerator("CmdOrCtrl+Q")
         .build(app)?;
@@ -26,28 +50,33 @@ pub fn setup_tray<R: Runtime>(app: &tauri::App<R>) -> Result<(), Box<dyn std::er
         .item(&quit)
         .build()?;
 
-    TrayIconBuilder::with_id("ctx-guard-tray")
+    // Use the tray icon from config (tauri.conf.json trayIcon) — no programmatic duplicate.
+    // If no icon is configured, fall back to a default safely.
+    let icon = app
+        .default_window_icon()
+        .cloned();
+
+    let mut builder = TrayIconBuilder::with_id("ctx-guard-tray")
         .tooltip("CtxGuard — Context Window Monitor")
-        .icon(app.default_window_icon().unwrap().clone())
-        .menu(&menu)
+        .menu(&menu);
+
+    if let Some(icon) = icon {
+        builder = builder.icon(icon);
+    }
+
+    builder
         .on_menu_event(move |app_handle, event| match event.id().as_ref() {
             "open_dashboard" => {
-                let _ = open::that("http://localhost:8765");
+                // Spawn on async runtime to avoid blocking the menu callback thread
+                tauri::async_runtime::spawn(async {
+                    let _ = open::that_detached("http://localhost:8765");
+                });
             }
             "trigger_compact" => {
-                let handle = app_handle.clone();
-                tauri::async_runtime::spawn(async move {
-                    #[cfg(target_os = "macos")]
-                    {
-                        let _ = tokio::process::Command::new("osascript")
-                            .arg("-e")
-                            .arg(r#"tell application "iTerm2" to tell current window to tell current session to write text "/compact""#)
-                            .output()
-                            .await;
-                    }
-                    #[cfg(not(target_os = "macos"))]
-                    {
-                        log::warn!("Trigger compaction is only supported on macOS");
+                tauri::async_runtime::spawn(async {
+                    match trigger_compact_impl().await {
+                        Ok(msg) => log::info!("{}", msg),
+                        Err(e) => log::error!("{}", e),
                     }
                 });
             }
@@ -58,7 +87,6 @@ pub fn setup_tray<R: Runtime>(app: &tauri::App<R>) -> Result<(), Box<dyn std::er
                 });
             }
             "quit" => {
-                // Stop the server before quitting
                 let handle = app_handle.clone();
                 tauri::async_runtime::spawn(async move {
                     crate::server::stop_dashboard_server().await;
@@ -86,10 +114,9 @@ pub fn setup_tray<R: Runtime>(app: &tauri::App<R>) -> Result<(), Box<dyn std::er
     Ok(())
 }
 
-/// Run `ctx-guard health` and show the output in a dialog.
+/// Run `ctx-guard health` and show the output safely via JSON serialization (no JS injection).
 async fn run_health_check(app: AppHandle) {
-    let output = tokio::process::Command::new("env")
-        .arg("ctx-guard")
+    let output = tokio::process::Command::new("ctx-guard")
         .arg("health")
         .output()
         .await;
@@ -107,14 +134,12 @@ async fn run_health_check(app: AppHandle) {
         Err(e) => format!("Failed to run health check: {}", e),
     };
 
-    // Show result via a simple dialog (requires dialog plugin or webview alert)
-    // For now, log it; a future iteration can add tauri-plugin-dialog
     log::info!("Health check result:\n{}", message);
 
-    // Attempt to show in the webview as an alert
+    // Safely display via JSON-serialized alert — prevents JS injection
     if let Some(window) = app.get_webview_window("main") {
-        let escaped = message.replace('\\', "\\\\").replace('`', "\\`");
-        let js = format!("alert(`{}`)", escaped);
+        let json_msg = serde_json::to_string(&message).unwrap_or_else(|_| "\"(error)\"".to_string());
+        let js = format!("alert({})", json_msg);
         let _ = window.eval(&js);
     }
 }
