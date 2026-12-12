@@ -40,33 +40,20 @@ async fn cmd_get_server_status() -> Result<bool, String> {
 }
 
 /// Sends /compact to the active iTerm2 session (macOS only).
+/// Delegates to shared implementation in tray module to avoid duplication.
 #[tauri::command]
 async fn cmd_trigger_compact() -> Result<String, String> {
-    #[cfg(target_os = "macos")]
-    {
-        let output = tokio::process::Command::new("osascript")
-            .arg("-e")
-            .arg(r#"tell application "iTerm2" to tell current window to tell current session to write text "/compact""#)
-            .output()
-            .await
-            .map_err(|e| format!("Failed to run osascript: {}", e))?;
-
-        if output.status.success() {
-            Ok("Sent /compact to iTerm2".to_string())
-        } else {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            Err(format!("osascript failed: {}", stderr))
-        }
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    {
-        Err("Trigger compaction is only supported on macOS".to_string())
-    }
+    tray::trigger_compact_impl().await
 }
 
-/// Opens the dashboard in the default browser.
+/// Opens the dashboard in the default browser (non-blocking).
 #[tauri::command]
 async fn cmd_open_browser() -> Result<(), String> {
-    open::that("http://localhost:8765").map_err(|e| format!("Failed to open browser: {}", e))
+    // Use spawn_blocking to avoid blocking the async executor thread
+    tokio::task::spawn_blocking(|| {
+        open::that_detached("http://localhost:8765")
+    })
+    .await
+    .map_err(|e| format!("Task join error: {}", e))?
+    .map_err(|e| format!("Failed to open browser: {}", e))
 }
