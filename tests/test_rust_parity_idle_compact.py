@@ -242,15 +242,24 @@ class TestDecisionBranches(IdleCompactParity):
         self.check(idle_payload, with_transcript(entries, extra), env={"IDLE_COMPACT_MIN_GAIN": "10000"})
 
     def test_learned_trigger_lowers_the_ceiling(self):
+        # Fix #4: effective_ceiling floors at configured ceiling (120k).
+        # Fix #1 parity: ceiling check runs first (75k < 120k -> no bypass),
+        # then threshold (75k >= 60k -> pass), then gain check (gain=70k >= 40k -> pass),
+        # then cache ratio (read=74k/75k=0.987 >= 0.85 -> skipped-cache).
         def extra(home):
             samples = [{"id": f"u{i}", "tokens": t} for i, t in enumerate([90000, 95000, 100000])]
             state_file(home, "compact-points.json", {"default": samples})
         entries = [usage(5000), usage(75000, read=74000)]
-        self.check_results(idle_payload, with_transcript(entries, extra), ["needs-compact", "no-tty"])
+        self.check_results(idle_payload, with_transcript(entries, extra), ["skipped-cache", "skipped"])
 
     def test_window_setting_lowers_the_ceiling(self):
+        # Fix #4: CLAUDE_CODE_AUTO_COMPACT_WINDOW=100000 would cap ceiling at
+        # 48000, but the floor keeps it at max(120000, 60000+20000)=120000.
+        # Fix #1 parity: ceiling check (65k < 120k -> no bypass), threshold
+        # (65k >= 60k -> pass), gain (60k >= 40k -> pass), cache (64k/65k=0.985
+        # >= 0.85 -> skipped-cache).
         entries = [usage(5000), usage(65000, read=64000)]
-        self.check_results(idle_payload, with_transcript(entries), ["needs-compact", "no-tty"],
+        self.check_results(idle_payload, with_transcript(entries), ["skipped-cache", "skipped"],
                            env={"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "100000"})
 
     def test_window_setting_too_small_is_ignored(self):

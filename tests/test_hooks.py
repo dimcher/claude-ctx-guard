@@ -664,7 +664,11 @@ class TestIdleCompactBaseGuard(unittest.TestCase):
     def test_high_base_session_is_skipped_with_reason(self):
         path = self.write_lines([self.boundary(), self.usage(100000), self.usage(125000)])
         logged = []
-        with patch.dict(os.environ, {"IDLE_COMPACT_TOKENS": "60000"}), \
+        # Ceiling must be above current tokens (125k) so the ceiling bypass does not
+        # fire first — we want to test that the gain check blocks compaction when
+        # growth is below min_gain despite being above threshold.
+        with patch.dict(os.environ, {"IDLE_COMPACT_TOKENS": "60000",
+                                     "IDLE_COMPACT_CEILING": "200000"}), \
                 patch.object(self.mod, "log", logged.append):
             self.assertFalse(self.mod.needs_compact({"transcript_path": path}))
         self.assertEqual(logged[0]["result"], "skipped-low-gain")
