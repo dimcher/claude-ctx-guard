@@ -281,7 +281,16 @@ def compute_stats(log_entries: list[dict], outcomes: list[dict]) -> dict:
     }
 
 
-LIVE_SESSION_MAX_AGE_SECONDS = 1800  # 30 minutes
+LIVE_SESSION_MAX_AGE_SECONDS = 14400  # 4 hours — keep sessions visible during long breaks
+IDLE_SESSION_THRESHOLD_SECONDS = 1800  # 30 min — mark as idle after this, but don't hide
+
+# Use 12-char prefix to reduce collision risk (was 8)
+SESSION_ID_PREFIX_LEN = 12
+
+
+def _short_session_id(session_id: str) -> str:
+    """Truncate session_id to a safe prefix length."""
+    return session_id[:SESSION_ID_PREFIX_LEN] if len(session_id) > SESSION_ID_PREFIX_LEN else session_id
 
 
 def _session_label(cwd: str) -> str:
@@ -298,6 +307,8 @@ def compute_timeline(log_entries: list[dict], outcomes: list[dict]) -> dict:
     session_trajectories: dict[str, list[dict]] = {}
     # Track the most recent cwd per session for human-readable labels
     session_cwds: dict[str, tuple[float, str]] = {}  # short_id -> (latest_ts, cwd)
+    # Per-session thresholds and ceilings (most recent non-zero value per session)
+    session_thresholds: dict[str, dict] = {}  # short_id -> {threshold, ceiling}
     for o in outcomes:
         ts = o.get("ts")
         tokens = o.get("tokens", 0)
@@ -312,27 +323,47 @@ def compute_timeline(log_entries: list[dict], outcomes: list[dict]) -> dict:
             }
             token_timeline.append(point)
             if session_id:
-                short_id = session_id[:8] if len(session_id) > 8 else session_id
+                short_id = _short_session_id(session_id)
                 if short_id not in session_trajectories:
                     session_trajectories[short_id] = []
                 session_trajectories[short_id].append({"ts": ts, "tokens": tokens})
+
+                # Add post-compaction trajectory point so the drop is visible on charts
+                if o.get("compacted") and isinstance(o.get("post_tokens"), (int, float)) and o["post_tokens"] > 0:
+                    session_trajectories[short_id].append({"ts": ts + 0.001, "tokens": o["post_tokens"], "post_compact": True})
+
                 # Track latest cwd for label derivation
                 if cwd and (short_id not in session_cwds or ts > session_cwds[short_id][0]):
                     session_cwds[short_id] = (ts, cwd)
+
+                # Track per-session threshold/ceiling (most recent non-zero wins)
+                t = o.get("threshold")
+                c = o.get("ceiling")
+                if short_id not in session_thresholds:
+                    session_thresholds[short_id] = {"threshold": None, "ceiling": None}
+                if isinstance(t, (int, float)) and t > 0:
+                    session_thresholds[short_id]["threshold"] = t
+                if isinstance(c, (int, float)) and c > 0:
+                    session_thresholds[short_id]["ceiling"] = c
+
     token_timeline.sort(key=lambda x: x["ts"])
     # Sort each session's trajectory by timestamp
     for sid in session_trajectories:
         session_trajectories[sid].sort(key=lambda x: x["ts"])
 
-    # Filter session_trajectories to only live sessions (activity within last 30 min).
-    # Dead sessions clutter the chart with stale lines that no longer update.
+    # Classify sessions as active or idle based on last activity age.
+    # Sessions idle > IDLE_SESSION_THRESHOLD are marked but NOT hidden until
+    # LIVE_SESSION_MAX_AGE_SECONDS, so they remain visible during normal breaks.
     now = time.time()
     live_trajectories: dict[str, list[dict]] = {}
+    session_status: dict[str, str] = {}  # short_id -> "active" | "idle"
     for sid, points in session_trajectories.items():
         if points:
             last_ts = max(p["ts"] for p in points)
-            if (now - last_ts) <= LIVE_SESSION_MAX_AGE_SECONDS:
+            age = now - last_ts
+            if age <= LIVE_SESSION_MAX_AGE_SECONDS:
                 live_trajectories[sid] = points
+                session_status[sid] = "idle" if age > IDLE_SESSION_THRESHOLD_SECONDS else "active"
     session_trajectories = live_trajectories
 
     compact_events: list[dict] = []
@@ -385,12 +416,17 @@ def compute_timeline(log_entries: list[dict], outcomes: list[dict]) -> dict:
             label = _session_label(cwd)
             session_labels[sid] = label if label else sid
 
+    # Filter session_thresholds to only live sessions
+    live_thresholds = {sid: session_thresholds[sid] for sid in session_trajectories if sid in session_thresholds}
+
     return {
         "token_timeline": token_timeline,
         "compact_events": compact_events,
         "cache_ratio_timeline": cache_ratio_timeline,
         "session_trajectories": session_trajectories,
         "session_labels": session_labels,
+        "session_thresholds": live_thresholds,
+        "session_status": session_status,
         "hourly_activity": hourly_activity,
         "minute_activity": minute_activity,
     }
@@ -530,8 +566,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
         try:
             while not _shutdown_event.is_set():
-                stats = compute_stats(read_jsonl(LOG_FILE), read_jsonl(OUTCOMES_FILE))
-                timeline = compute_timeline(read_jsonl(LOG_FILE), read_jsonl(OUTCOMES_FILE))
+                # Read each file once and pass to both functions (was 4 reads per push)
+                log_entries = read_jsonl(LOG_FILE)
+                outcomes = read_jsonl(OUTCOMES_FILE)
+                stats = compute_stats(log_entries, outcomes)
+                timeline = compute_timeline(log_entries, outcomes)
                 payload = json.dumps({"stats": stats, "timeline": timeline}, default=str)
                 self.wfile.write(f"data: {payload}\n\n".encode())
                 self.wfile.flush()
