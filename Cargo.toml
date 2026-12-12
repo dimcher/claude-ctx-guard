@@ -9,6 +9,9 @@ members = [
     "rust/ctxwarn",
     "rust/idle-compact",
 ]
+exclude = [
+    "desktop/src-tauri",
+]
 
 [workspace.package]
 edition = "2021"
