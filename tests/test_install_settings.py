@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Tests for the settings.json merge done by install.sh and the Homebrew formula."""
+
 import json
 import os
-import shlex
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -29,81 +30,107 @@ def merge_settings_function():
 
 
 def run_install_merge(home):
-    script = "\n".join([
-        "set -e",
-        "info() { :; }",
-        "ok() { :; }",
-        'fail() { echo "$*" >&2; exit 1; }',
-        f'HOME="{home}"',
-        f'PYTHON_BIN="{sys.executable}"',
-        f'SETTINGS_FILE="{home}/.claude/settings.json"',
-        f'HOOKS_DIR="{HOOKS_DIR}"',
-        merge_settings_function(),
-        "merge_settings",
-    ])
-    subprocess.run(["bash", "-c", script], check=True, capture_output=True, text=True,
-                   env={**os.environ, "HOME": str(home)})
+    script = "\n".join(
+        [
+            "set -e",
+            "info() { :; }",
+            "ok() { :; }",
+            'fail() { echo "$*" >&2; exit 1; }',
+            f'HOME="{home}"',
+            f'PYTHON_BIN="{sys.executable}"',
+            f'SETTINGS_FILE="{home}/.claude/settings.json"',
+            f'HOOKS_DIR="{HOOKS_DIR}"',
+            merge_settings_function(),
+            "merge_settings",
+        ]
+    )
+    subprocess.run(
+        ["bash", "-c", script],
+        check=True,
+        capture_output=True,
+        text=True,
+        env={**os.environ, "HOME": str(home)},
+    )
     return json.loads((Path(home) / ".claude" / "settings.json").read_text())
 
 
 def our_entries(settings, event):
-    return [e for e in settings["hooks"][event]
-            if any("context-guard" in h["command"] or "ctxwarn" in h["command"]
-                   or "idle-compact" in h["command"] for h in e["hooks"])]
+    return [
+        e
+        for e in settings["hooks"][event]
+        if any(
+            "context-guard" in h["command"]
+            or "ctxwarn" in h["command"]
+            or "idle-compact" in h["command"]
+            for h in e["hooks"]
+        )
+    ]
 
 
 class TestInstallMergeSettings(unittest.TestCase):
-
     def setUp(self):
         self.home = tempfile.mkdtemp()
 
     def test_wires_session_start_compact(self):
         settings = run_install_merge(self.home)
         entry = our_entries(settings, "SessionStart")[0]
-        self.assertEqual(entry["matcher"], "compact")
-        self.assertTrue(entry["hooks"][0]["command"].endswith("/context-guard"))
+        assert entry["matcher"] == "compact"
+        assert entry["hooks"][0]["command"].endswith("/context-guard")
 
     def test_sets_timeouts_on_every_event(self):
         settings = run_install_merge(self.home)
         for event, timeout in EXPECTED_TIMEOUTS.items():
             with self.subTest(event=event):
-                self.assertEqual(our_entries(settings, event)[0]["hooks"][0]["timeout"], timeout)
+                assert our_entries(settings, event)[0]["hooks"][0]["timeout"] == timeout
 
     def test_keeps_existing_matchers(self):
         settings = run_install_merge(self.home)
-        self.assertEqual(our_entries(settings, "PreToolUse")[0]["matcher"], "Bash|Read")
-        self.assertEqual(our_entries(settings, "Notification")[0]["matcher"], "idle_prompt")
-        self.assertNotIn("matcher", our_entries(settings, "UserPromptSubmit")[0])
+        assert our_entries(settings, "PreToolUse")[0]["matcher"] == "Bash|Read"
+        assert our_entries(settings, "Notification")[0]["matcher"] == "idle_prompt"
+        assert "matcher" not in our_entries(settings, "UserPromptSubmit")[0]
 
     def test_second_run_changes_nothing(self):
         first = run_install_merge(self.home)
         second = run_install_merge(self.home)
-        self.assertEqual(first, second)
+        assert first == second
 
     def test_old_entries_are_replaced_and_foreign_hooks_kept(self):
         settings_path = Path(self.home) / ".claude" / "settings.json"
         settings_path.parent.mkdir(parents=True)
-        old = {"hooks": {
-            "PreToolUse": [
-                {"matcher": "Bash|Read", "hooks": [{"type": "command", "command": "/usr/bin/python3 /old/context-guard"}]},
-                {"matcher": "Edit", "hooks": [{"type": "command", "command": "/bin/other"}]},
-            ],
-            "Stop": [{"hooks": [{"type": "command", "command": "/bin/stop"}]}],
-        }}
+        old = {
+            "hooks": {
+                "PreToolUse": [
+                    {
+                        "matcher": "Bash|Read",
+                        "hooks": [
+                            {"type": "command", "command": "/usr/bin/python3 /old/context-guard"}
+                        ],
+                    },
+                    {"matcher": "Edit", "hooks": [{"type": "command", "command": "/bin/other"}]},
+                ],
+                "Stop": [{"hooks": [{"type": "command", "command": "/bin/stop"}]}],
+            }
+        }
         settings_path.write_text(json.dumps(old))
         settings = run_install_merge(self.home)
         commands = [h["command"] for e in settings["hooks"]["PreToolUse"] for h in e["hooks"]]
-        self.assertNotIn("/usr/bin/python3 /old/context-guard", commands)
-        self.assertIn("/bin/other", commands)
-        self.assertEqual(len(our_entries(settings, "PreToolUse")), 1)
-        self.assertEqual(settings["hooks"]["Stop"], old["hooks"]["Stop"])
+        assert "/usr/bin/python3 /old/context-guard" not in commands
+        assert "/bin/other" in commands
+        assert len(our_entries(settings, "PreToolUse")) == 1
+        assert settings["hooks"]["Stop"] == old["hooks"]["Stop"]
 
     def test_script_takes_python_path_from_argument(self):
         settings_path = Path(self.home) / "settings.json"
-        subprocess.run([sys.executable, str(SETTINGS_SCRIPT), str(settings_path), "/h", "/opt/py"],
-                       check=True, env={**os.environ, "HOME": self.home})
+        subprocess.run(
+            [sys.executable, str(SETTINGS_SCRIPT), str(settings_path), "/h", "/opt/py"],
+            check=True,
+            env={**os.environ, "HOME": self.home},
+        )
         settings = json.loads(settings_path.read_text())
-        self.assertEqual(settings["hooks"]["Notification"][0]["hooks"][0]["command"], f"[ -f /h/idle-compact ] || exit 0; {compiled_prefix('idle-compact', self.home)}exec /opt/py /h/idle-compact")
+        assert (
+            settings["hooks"]["Notification"][0]["hooks"][0]["command"]
+            == f"[ -f /h/idle-compact ] || exit 0; {compiled_prefix('idle-compact', self.home)}exec /opt/py /h/idle-compact"
+        )
 
 
 if __name__ == "__main__":
@@ -118,61 +145,63 @@ def compiled_prefix(name, home=None):
 def merged(settings):
     sys.path.insert(0, str(HOOKS_DIR))
     import ctx_guard_settings
+
     return ctx_guard_settings.merge_hooks(settings, "/h", "/usr/bin/python3")
 
 
 class TestMergeShapes(unittest.TestCase):
-
     def test_hooks_as_list_is_left_alone(self):
-        self.assertEqual(merged({"hooks": []}), {"hooks": []})
+        assert merged({"hooks": []}) == {"hooks": []}
 
     def test_hooks_as_string_is_left_alone(self):
-        self.assertEqual(merged({"hooks": "x"}), {"hooks": "x"})
+        assert merged({"hooks": "x"}) == {"hooks": "x"}
 
     def test_event_value_not_a_list_is_left_alone(self):
         settings = merged({"hooks": {"PreToolUse": "weird", "Stop": 3}})
-        self.assertEqual(settings["hooks"]["PreToolUse"], "weird")
-        self.assertEqual(settings["hooks"]["Stop"], 3)
-        self.assertIn("SessionStart", settings["hooks"])
+        assert settings["hooks"]["PreToolUse"] == "weird"
+        assert settings["hooks"]["Stop"] == 3
+        assert "SessionStart" in settings["hooks"]
 
     def test_odd_entries_are_kept_without_crashing(self):
         odd = ["text", {"hooks": "nope"}, {"hooks": [None, "x"]}]
         settings = merged({"hooks": {"Notification": list(odd)}})
-        self.assertEqual(settings["hooks"]["Notification"][:3], odd)
-        self.assertEqual(len(settings["hooks"]["Notification"]), 4)
+        assert settings["hooks"]["Notification"][:3] == odd
+        assert len(settings["hooks"]["Notification"]) == 4
 
     def test_unrelated_hook_with_marker_in_path_is_kept(self):
         mine = {"type": "command", "command": "/opt/context-guard-tools/audit.sh"}
         settings = merged({"hooks": {"PreToolUse": [{"hooks": [mine]}]}})
         commands = [h["command"] for e in settings["hooks"]["PreToolUse"] for h in e["hooks"]]
-        self.assertIn(mine["command"], commands)
-        self.assertEqual(len(commands), 2)
+        assert mine["command"] in commands
+        assert len(commands) == 2
 
     def test_our_hook_is_matched_by_basename(self):
         old = {"type": "command", "command": "python3 /any/where/ctxwarn"}
         settings = merged({"hooks": {"UserPromptSubmit": [{"hooks": [old]}]}})
         commands = [h["command"] for e in settings["hooks"]["UserPromptSubmit"] for h in e["hooks"]]
-        self.assertEqual(commands, [
+        assert commands == [
             f"[ -f /h/ctxwarn ] || exit 0; {compiled_prefix('ctxwarn')}exec /usr/bin/python3 -S /h/ctxwarn",
             "[ -f /h/ctx-status ] || exit 0; exec /usr/bin/python3 -S /h/ctx-status",
-        ])
+        ]
 
     def test_idle_compact_starts_without_s(self):
         settings = merged({})
         commands = [h["command"] for e in settings["hooks"]["Notification"] for h in e["hooks"]]
-        self.assertEqual(commands, [f"[ -f /h/idle-compact ] || exit 0; {compiled_prefix('idle-compact')}exec /usr/bin/python3 /h/idle-compact"])
+        assert commands == [
+            f"[ -f /h/idle-compact ] || exit 0; {compiled_prefix('idle-compact')}exec /usr/bin/python3 /h/idle-compact"
+        ]
 
     def test_context_guard_covers_bash_and_read_by_default(self):
         settings = merged({})
-        self.assertEqual(self.pre_tool_matchers(settings), ["Bash|Read"])
+        assert self.pre_tool_matchers(settings) == ["Bash|Read"]
 
     def test_context_guard_skips_bash_when_wrapper_is_off(self):
         settings = merged({"env": {"CONTEXT_GUARD_BASH_WRAP": "off"}})
-        self.assertEqual(self.pre_tool_matchers(settings), ["Read"])
+        assert self.pre_tool_matchers(settings) == ["Read"]
 
     def test_context_guard_keeps_bash_when_wrapper_is_auto(self):
         settings = merged({"env": {"CONTEXT_GUARD_BASH_WRAP": "auto"}})
-        self.assertEqual(self.pre_tool_matchers(settings), ["Bash|Read"])
+        assert self.pre_tool_matchers(settings) == ["Bash|Read"]
 
     def pre_tool_matchers(self, settings):
         return [e.get("matcher") for e in settings["hooks"]["PreToolUse"]]
@@ -184,23 +213,33 @@ def shell_function(name):
 
 
 def run_settings_removal(settings_path, hooks_dir, home):
-    script = "\n".join([
-        "set -e",
-        "ok() { echo OK; }",
-        "warn() { echo WARN; }",
-        f'HOOKS_DIR="{hooks_dir}"',
-        f'SETTINGS_FILE="{settings_path}"',
-        shell_function("settings_module"),
-        shell_function("remove_settings_entries"),
-        "remove_settings_entries",
-    ])
-    return subprocess.run(["bash", "-c", script], check=True, capture_output=True, text=True,
-                          cwd=home, env={**os.environ, "HOME": home}).stdout
+    script = "\n".join(
+        [
+            "set -e",
+            "ok() { echo OK; }",
+            "warn() { echo WARN; }",
+            f'HOOKS_DIR="{hooks_dir}"',
+            f'SETTINGS_FILE="{settings_path}"',
+            shell_function("settings_module"),
+            shell_function("remove_settings_entries"),
+            "remove_settings_entries",
+        ]
+    )
+    return subprocess.run(
+        ["bash", "-c", script],
+        check=True,
+        capture_output=True,
+        text=True,
+        cwd=home,
+        env={**os.environ, "HOME": home},
+    ).stdout
 
 
 def python_search_functions():
     text = INSTALL_SH.read_text()
-    return re.search(r"^PYTHON_CANDIDATES=.*?(?=^resolve_python\(\) \{)", text, re.S | re.M).group(0)
+    return re.search(r"^PYTHON_CANDIDATES=.*?(?=^resolve_python\(\) \{)", text, re.S | re.M).group(
+        0
+    )
 
 
 def fake_python(folder, name):
@@ -212,8 +251,9 @@ def fake_python(folder, name):
 
 def newest_python_on(path_dir):
     script = python_search_functions() + "\nnewest_python\n"
-    result = subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True,
-                            env={"PATH": str(path_dir)})
+    result = subprocess.run(
+        ["/bin/bash", "-c", script], capture_output=True, text=True, env={"PATH": str(path_dir)}
+    )
     return result.stdout.strip()
 
 
@@ -223,20 +263,25 @@ class TestPythonChoice(unittest.TestCase):
             fake_python(folder, "python3")
             fake_python(folder, "python3.11")
             newest = fake_python(folder, "python3.13")
-            self.assertEqual(newest_python_on(folder), str(newest))
+            assert newest_python_on(folder) == str(newest)
 
     def test_plain_python3_is_the_fallback(self):
         with tempfile.TemporaryDirectory() as folder:
             plain = fake_python(folder, "python3")
-            self.assertEqual(newest_python_on(folder), str(plain))
+            assert newest_python_on(folder) == str(plain)
 
 
 def run_hook_command(hooks_dir):
     """Builds and runs the command under an empty HOME, so a binary installed on this machine is never run."""
     with tempfile.TemporaryDirectory() as home:
         command = command_built_under(home, hooks_dir)
-        return subprocess.run(["/bin/sh", "-c", command], input="{}", capture_output=True, text=True,
-                              env={**os.environ, "HOME": home})
+        return subprocess.run(
+            ["/bin/sh", "-c", command],
+            input="{}",
+            capture_output=True,
+            text=True,
+            env={**os.environ, "HOME": home},
+        )
 
 
 def command_built_under(home, hooks_dir):
@@ -252,6 +297,7 @@ def command_built_under(home, hooks_dir):
 def merged_with(hooks_dir):
     sys.path.insert(0, str(HOOKS_DIR))
     import ctx_guard_settings
+
     return ctx_guard_settings.merge_hooks({}, hooks_dir, sys.executable)
 
 
@@ -259,23 +305,23 @@ class TestMissingScript(unittest.TestCase):
     def test_hook_exits_zero_when_its_script_is_gone(self):
         with tempfile.TemporaryDirectory() as folder:
             result = run_hook_command(folder)
-        self.assertEqual(result.returncode, 0)
-        self.assertEqual(result.stderr, "")
+        assert result.returncode == 0
+        assert result.stderr == ""
 
     def test_uninstall_removes_the_guarded_commands(self):
         import ctx_guard_settings
+
         settings = ctx_guard_settings.remove_hooks(merged_with("/h"))
-        self.assertEqual(settings.get("hooks", {}), {})
+        assert settings.get("hooks", {}) == {}
 
     def test_hook_runs_its_script_when_present(self):
         with tempfile.TemporaryDirectory() as folder:
             Path(folder, "ctxwarn").write_text("import sys\nprint('ran')\nsys.exit(3)\n")
             result = run_hook_command(folder)
-        self.assertEqual((result.returncode, result.stdout.strip()), (3, "ran"))
+        assert (result.returncode, result.stdout.strip()) == (3, "ran")
 
 
 class TestUninstallSettings(unittest.TestCase):
-
     def run_uninstall_removal(self, settings):
         home = tempfile.mkdtemp()
         settings_path = Path(home) / "settings.json"
@@ -287,26 +333,29 @@ class TestUninstallSettings(unittest.TestCase):
         other = {"type": "command", "command": "/opt/context-guard-tools/audit.sh"}
         ours = {"type": "command", "command": "/usr/bin/python3 /h/context-guard"}
         result = self.run_uninstall_removal({"hooks": {"PreToolUse": [{"hooks": [other, ours]}]}})
-        self.assertEqual(result["hooks"]["PreToolUse"], [{"hooks": [other]}])
+        assert result["hooks"]["PreToolUse"] == [{"hooks": [other]}]
 
     def test_our_hooks_and_empty_events_are_removed(self):
         ours = {"type": "command", "command": "/usr/bin/python3 /h/idle-compact"}
         result = self.run_uninstall_removal({"hooks": {"Notification": [{"hooks": [ours]}]}})
-        self.assertEqual(result["hooks"], {})
+        assert result["hooks"] == {}
 
     def test_odd_shapes_survive_uninstall(self):
         result = self.run_uninstall_removal({"hooks": {"Stop": "x"}})
-        self.assertEqual(result["hooks"], {"Stop": "x"})
+        assert result["hooks"] == {"Stop": "x"}
 
     def test_missing_module_warns_and_keeps_settings(self):
         home = tempfile.mkdtemp()
         settings_path = Path(home) / "settings.json"
-        original = {"hooks": {"Notification": [{"hooks": [{"type": "command", "command": "/h/idle-compact"}]}]}}
+        original = {
+            "hooks": {
+                "Notification": [{"hooks": [{"type": "command", "command": "/h/idle-compact"}]}]
+            }
+        }
         settings_path.write_text(json.dumps(original))
         output = run_settings_removal(settings_path, Path(home) / "no-hooks", home)
-        self.assertIn("WARN", output)
-        self.assertEqual(json.loads(settings_path.read_text()), original)
-
+        assert "WARN" in output
+        assert json.loads(settings_path.read_text()) == original
 
 
 class TestCompiledSwitch(unittest.TestCase):
@@ -328,23 +377,28 @@ class TestCompiledSwitch(unittest.TestCase):
     def run_hook(self, **env):
         sys.path.insert(0, str(Path(__file__).parent.parent / "hooks"))
         import ctx_guard_settings
+
         full_env = {"PATH": os.environ["PATH"], "HOME": str(self.home), **env}
         old_home = os.environ["HOME"]
         os.environ["HOME"] = str(self.home)
         try:
-            command = ctx_guard_settings.hook_command(sys.executable, str(self.hooks), "bash-budget")
+            command = ctx_guard_settings.hook_command(
+                sys.executable, str(self.hooks), "bash-budget"
+            )
         finally:
             os.environ["HOME"] = old_home
-        return subprocess.run(["sh", "-c", command], capture_output=True, text=True, env=full_env).stdout.strip()
+        return subprocess.run(
+            ["sh", "-c", command], capture_output=True, text=True, env=full_env
+        ).stdout.strip()
 
     def test_binary_runs_by_default(self):
-        self.assertEqual(self.run_hook(), "compiled")
+        assert self.run_hook() == "compiled"
 
     def test_switch_off_runs_the_python_hook(self):
-        self.assertEqual(self.run_hook(CTX_GUARD_COMPILED="off"), "python")
+        assert self.run_hook(CTX_GUARD_COMPILED="off") == "python"
 
     def test_any_other_value_keeps_the_binary(self):
-        self.assertEqual(self.run_hook(CTX_GUARD_COMPILED="on"), "compiled")
+        assert self.run_hook(CTX_GUARD_COMPILED="on") == "compiled"
 
 
 class TestUpdatePythonChoice(unittest.TestCase):
@@ -354,7 +408,7 @@ class TestUpdatePythonChoice(unittest.TestCase):
 
     def update_block(self):
         text = (self.ROOT / "update.sh").read_text()
-        return text[text.index("PYTHON_CANDIDATES=("):text.index("rewire_settings() {")]
+        return text[text.index("PYTHON_CANDIDATES=(") : text.index("rewire_settings() {")]
 
     def choose(self, home, **env):
         script = f'set -euo pipefail\nHOME="{home}"\n' + self.update_block() + "choose_python\n"
@@ -366,16 +420,16 @@ class TestUpdatePythonChoice(unittest.TestCase):
         self.addCleanup(lambda: subprocess.run(["rm", "-r", str(home)]))
         (home / ".claude/context-guard").mkdir(parents=True)
         (home / ".claude/context-guard/python").write_text(sys.executable + "\n")
-        self.assertEqual(self.choose(home).stdout.strip(), sys.executable)
+        assert self.choose(home).stdout.strip() == sys.executable
 
     def test_missing_record_falls_back_to_a_real_interpreter(self):
         home = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: subprocess.run(["rm", "-r", str(home)]))
         chosen = self.choose(home).stdout.strip()
-        self.assertTrue(os.access(chosen, os.X_OK), chosen)
+        assert os.access(chosen, os.X_OK), chosen
 
     def test_install_and_update_try_the_same_interpreters(self):
         pattern = re.compile(r"^PYTHON_CANDIDATES=\(.*\)$", re.M)
         install = pattern.search((self.ROOT / "install.sh").read_text()).group(0)
         update = pattern.search((self.ROOT / "update.sh").read_text()).group(0)
-        self.assertEqual(install, update)
+        assert install == update

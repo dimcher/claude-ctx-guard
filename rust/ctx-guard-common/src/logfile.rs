@@ -28,7 +28,10 @@ fn start_of_first_whole_line(data: &[u8], start: usize) -> usize {
 }
 
 fn temp_path_for(path: &Path) -> PathBuf {
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     path.with_file_name(format!(".{}.{}.tmp", name, std::process::id()))
 }
 
@@ -42,7 +45,9 @@ fn write_replacing(path: &Path, data: &[u8]) {
 
 /// Cuts `path` down to its newest lines when it is over `MAX_LOG_BYTES`. Never fails the caller.
 pub fn trim_if_large(path: &Path) {
-    let large = fs::metadata(path).map(|meta| meta.len() > MAX_LOG_BYTES).unwrap_or(false);
+    let large = fs::metadata(path)
+        .map(|meta| meta.len() > MAX_LOG_BYTES)
+        .unwrap_or(false);
     if !large {
         return;
     }
@@ -88,7 +93,9 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let line = "x".repeat(99);
-        let filler: String = (0..(MAX_LOG_BYTES / 100 + 5)).map(|_| format!("{}\n", line)).collect();
+        let filler: String = (0..(MAX_LOG_BYTES / 100 + 5))
+            .map(|_| format!("{}\n", line))
+            .collect();
         fs::write(&path, filler).unwrap();
         append_line(&path, "newest").unwrap();
         let text = fs::read_to_string(&path).unwrap();

@@ -6,6 +6,7 @@ Usage: bench-hooks.py [--runs N] [--bin-dir DIR] [--summary FILE]
 Each run starts a fresh process the way settings.json does, so the time includes interpreter start.
 It only reports; it never fails because one side is slow.
 """
+
 import argparse
 import json
 import os
@@ -26,7 +27,11 @@ from ctx_guard_settings import FAST_START_SCRIPTS  # noqa: E402
 
 def transcript(home):
     path = home / "transcript.jsonl"
-    usage = {"input_tokens": 1000, "cache_read_input_tokens": 50000, "cache_creation_input_tokens": 2000}
+    usage = {
+        "input_tokens": 1000,
+        "cache_read_input_tokens": 50000,
+        "cache_creation_input_tokens": 2000,
+    }
     path.write_text(json.dumps({"type": "assistant", "message": {"usage": usage}}) + "\n")
     return path
 
@@ -36,10 +41,22 @@ def cases(home):
     small = "".join(f"{index} line of output\n" for index in range(50))
     spill = home / "spill.txt"
     return [
-        ("context-guard", [], {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "ls"}}),
-        ("bash-budget", [], {"tool_name": "Bash", "tool_response": {"stdout": small, "stderr": ""}}),
+        (
+            "context-guard",
+            [],
+            {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "ls"}},
+        ),
+        (
+            "bash-budget",
+            [],
+            {"tool_name": "Bash", "tool_response": {"stdout": small, "stderr": ""}},
+        ),
         ("output-budget", [], {"tool_name": "mcp__x__fetch", "tool_response": small}),
-        ("ctxwarn", [], {"hook_event_name": "UserPromptSubmit", "transcript_path": str(transcript(home))}),
+        (
+            "ctxwarn",
+            [],
+            {"hook_event_name": "UserPromptSubmit", "transcript_path": str(transcript(home))},
+        ),
         ("context-guard-filter", [str(spill), str(spill) + ".done"], "x" * 100 + "\n" * 1000),
     ]
 
@@ -79,13 +96,17 @@ def row(hook, python_times, rust_times):
 def bench(bin_dir, runs):
     home = Path(tempfile.mkdtemp())
     try:
-        lines = ["| Hook | Python median ms | Python p90 ms | Rust median ms | Rust p90 ms | Faster |",
-                 "|---|---|---|---|---|---|"]
+        lines = [
+            "| Hook | Python median ms | Python p90 ms | Rust median ms | Rust p90 ms | Faster |",
+            "|---|---|---|---|---|---|",
+        ]
         for hook, args, stdin in cases(home):
             data = as_bytes(stdin)
             python_times = time_runs([*python_command(hook), *args], data, home, runs)
             binary = bin_dir / hook
-            rust_times = time_runs([str(binary), *args], data, home, runs) if binary.exists() else []
+            rust_times = (
+                time_runs([str(binary), *args], data, home, runs) if binary.exists() else []
+            )
             lines.append(row(hook, python_times, rust_times))
         return "\n".join(lines)
     finally:

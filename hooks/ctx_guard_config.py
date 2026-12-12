@@ -4,11 +4,14 @@ Used by both hook scripts and the CLI config tool. Resolution order:
 env var > config.json > calibrated_thresholds.json (per-project) > hardcoded
 default. Fails open on any error.
 """
+
 import json
 import os
 
 CONFIG_PATH = os.path.join(os.path.expanduser("~/.claude/context-guard"), "config.json")
-CALIBRATED_PATH = os.path.join(os.path.expanduser("~/.claude/context-guard"), "calibrated_thresholds.json")
+CALIBRATED_PATH = os.path.join(
+    os.path.expanduser("~/.claude/context-guard"), "calibrated_thresholds.json"
+)
 
 # Maps ctx_guard_config keys to the keys calibrate-thresholds writes.
 PROJECT_KEY_MAP = {
@@ -74,6 +77,7 @@ def load_config():
 def save_config(cfg):
     """Atomically write config dict to config.json. Creates parent dir if needed."""
     import tempfile
+
     dir_path = os.path.dirname(CONFIG_PATH)
     os.makedirs(dir_path, exist_ok=True)
     fd, tmp_path = tempfile.mkstemp(dir=dir_path, suffix=".tmp")

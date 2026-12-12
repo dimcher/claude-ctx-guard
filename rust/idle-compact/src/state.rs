@@ -1,6 +1,8 @@
 //! The per-session idle claims in `idle-compact.json`, guarded by `idle-compact.lock`.
 use crate::pyfmt::{io_text, truthy, R};
-use crate::settings::{claim_wait_seconds, longest_wait_seconds, session_wait_seconds, MAX_WAIT_MULTIPLIER};
+use crate::settings::{
+    claim_wait_seconds, longest_wait_seconds, session_wait_seconds, MAX_WAIT_MULTIPLIER,
+};
 use ctx_guard_common::pyjson::py_dumps;
 use ctx_guard_common::{now_secs, parse_lenient, state_dir};
 use serde_json::{json, Map, Value};
@@ -61,7 +63,8 @@ pub fn load_state() -> State {
 pub fn save_state(state: &State) -> R<()> {
     let path = state_path();
     let temp = PathBuf::from(format!("{}.tmp", path_text(&path)));
-    fs::write(&temp, py_dumps(&Value::Object(state.clone()))).map_err(|error| io_text(&error, &path_text(&temp)))?;
+    fs::write(&temp, py_dumps(&Value::Object(state.clone())))
+        .map_err(|error| io_text(&error, &path_text(&temp)))?;
     fs::rename(&temp, &path).map_err(|error| io_text(&error, &path_text(&temp)))
 }
 
@@ -99,7 +102,10 @@ pub fn already_handled(entry: Option<&Value>, mtime: f64) -> bool {
     if entry.get("mtime").and_then(Value::as_f64) != Some(mtime) {
         return false;
     }
-    if matches!(entry.get("status").and_then(Value::as_str), Some("done") | Some(SHADOW_STATUS)) {
+    if matches!(
+        entry.get("status").and_then(Value::as_str),
+        Some("done") | Some(SHADOW_STATUS)
+    ) {
         return true;
     }
     let ts = entry.get("ts").and_then(Value::as_f64).unwrap_or(0.0);
@@ -128,15 +134,25 @@ pub fn finish_idle(session_id: &str, mtime: f64, status: &str) -> R<()> {
 }
 
 fn without_confirm(state: State) -> State {
-    state.into_iter().filter(|(key, _)| key != CONFIRM_KEY).collect()
+    state
+        .into_iter()
+        .filter(|(key, _)| key != CONFIRM_KEY)
+        .collect()
 }
 
 fn confirm_entry(state: &State) -> Map<String, Value> {
-    state.get(CONFIRM_KEY).and_then(Value::as_object).cloned().unwrap_or_default()
+    state
+        .get(CONFIRM_KEY)
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default()
 }
 
 fn pause_value(entry: &Map<String, Value>) -> Option<f64> {
-    entry.get("paused_until").filter(|value| value.is_number()).and_then(Value::as_f64)
+    entry
+        .get("paused_until")
+        .filter(|value| value.is_number())
+        .and_then(Value::as_f64)
 }
 
 fn miss_count(entry: &Map<String, Value>, now: f64) -> i64 {
@@ -149,7 +165,11 @@ fn miss_count(entry: &Map<String, Value>, now: f64) -> i64 {
 
 /// True when the last miss is more than a day old, so the count starts again.
 fn miss_is_stale(entry: &Map<String, Value>, now: f64) -> bool {
-    entry.get("ts").filter(|value| value.is_number()).and_then(Value::as_f64).is_some_and(|last| now - last > STALE_MISS_SECONDS)
+    entry
+        .get("ts")
+        .filter(|value| value.is_number())
+        .and_then(Value::as_f64)
+        .is_some_and(|last| now - last > STALE_MISS_SECONDS)
 }
 
 /// The time the current pause ends, if one is running. An ended pause is cleared, which also resets the count.
@@ -274,21 +294,33 @@ mod tests {
     fn third_miss_starts_a_pause_and_a_running_pause_is_kept() {
         let none = Map::new();
         assert_eq!(pause_after(&none, 2, 100.0), (None, false));
-        assert_eq!(pause_after(&none, 3, 100.0), (Some(100.0 + PAUSE_SECONDS), true));
-        let running = json!({"paused_until": 500.0}).as_object().cloned().unwrap_or_default();
+        assert_eq!(
+            pause_after(&none, 3, 100.0),
+            (Some(100.0 + PAUSE_SECONDS), true)
+        );
+        let running = json!({"paused_until": 500.0})
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
         assert_eq!(pause_after(&running, 4, 100.0), (Some(500.0), false));
     }
 
     #[test]
     fn an_ended_pause_resets_the_miss_count() {
-        let entry = json!({"misses": 3, "paused_until": 50.0}).as_object().cloned().unwrap_or_default();
+        let entry = json!({"misses": 3, "paused_until": 50.0})
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
         assert_eq!(miss_count(&entry, 100.0), 0);
         assert_eq!(miss_count(&entry, 10.0), 3);
     }
 
     #[test]
     fn a_stale_miss_count_starts_again() {
-        let old = json!({"misses": 2, "ts": 100.0}).as_object().cloned().unwrap_or_default();
+        let old = json!({"misses": 2, "ts": 100.0})
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
         assert_eq!(miss_count(&old, 100.0 + STALE_MISS_SECONDS + 1.0), 0);
         assert_eq!(miss_count(&old, 200.0), 2);
     }
@@ -297,7 +329,10 @@ mod tests {
     fn shadow_entries_stop_a_requeue() {
         let entry = idle_entry(SHADOW_STATUS, 5.5, None);
         assert!(already_handled(Some(&entry), 5.5));
-        assert_eq!(recent_compact_count(&[("s".to_string(), entry)].into_iter().collect()), 0);
+        assert_eq!(
+            recent_compact_count(&[("s".to_string(), entry)].into_iter().collect()),
+            0
+        );
     }
 
     #[test]

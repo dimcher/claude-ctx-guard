@@ -5,6 +5,7 @@ A fake `ps` and a fake `osascript` sit first on PATH, so nothing reaches a real 
 really detaches a worker, and the fake `osascript` only answers "sent" when the screen it is handed matches the
 screen it showed, like the AppleScript does.
 """
+
 import json
 import os
 import re
@@ -17,7 +18,15 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from rust_parity import HOOKS_DIR, STATE_REL, ParityCase, binary_path, run_pair, run_side, skip_without
+from rust_parity import (
+    HOOKS_DIR,
+    STATE_REL,
+    ParityCase,
+    binary_path,
+    run_pair,
+    run_side,
+    skip_without,
+)
 
 FIXED_MTIME = 1_700_000_000
 FAKE_BIN = Path(tempfile.mkdtemp(prefix="idle-compact-fakebin-"))
@@ -49,10 +58,20 @@ else
 fi
 """
 SAFE_PATH = f"{FAKE_BIN}:/usr/bin:/bin"
-BASE_ENV = {"PATH": SAFE_PATH, "IDLE_COMPACT_AUTO_CALIBRATE": "off", "IDLE_COMPACT_CONFIRM_SECONDS": "0"}
+BASE_ENV = {
+    "PATH": SAFE_PATH,
+    "IDLE_COMPACT_AUTO_CALIBRATE": "off",
+    "IDLE_COMPACT_CONFIRM_SECONDS": "0",
+}
 BOUNDARY_LINE = json.dumps({"type": "system", "subtype": "compact_boundary"})
-WORKER_KWARGS = {"threshold": 60000, "ceiling": 120000, "threshold_source": "default",
-                 "cwd": "/work", "session_id": "s1", "tokens": 90000}
+WORKER_KWARGS = {
+    "threshold": 60000,
+    "ceiling": 120000,
+    "threshold_source": "default",
+    "cwd": "/work",
+    "session_id": "s1",
+    "tokens": 90000,
+}
 
 
 def install_fake(name, text):
@@ -70,7 +89,11 @@ NO_OSASCRIPT_ENV = {"PATH": str(NO_OSASCRIPT_BIN)}
 
 
 def usage(total, read=0, creation=None, **extra):
-    body = {"input_tokens": total - read, "cache_creation_input_tokens": 0, "cache_read_input_tokens": read}
+    body = {
+        "input_tokens": total - read,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": read,
+    }
     if creation:
         body["cache_creation"] = creation
     return {"type": "assistant", "message": {"usage": body}, **extra}
@@ -99,12 +122,18 @@ def with_transcript(entries, extra=None):
         write_transcript(home, entries)
         if extra:
             extra(home)
+
     return setup
 
 
 def idle_payload(home, **fields):
-    return {"notification_type": "idle_prompt", "session_id": "s1", "cwd": "/work",
-            "transcript_path": str(home / "t.jsonl"), **fields}
+    return {
+        "notification_type": "idle_prompt",
+        "session_id": "s1",
+        "cwd": "/work",
+        "transcript_path": str(home / "t.jsonl"),
+        **fields,
+    }
 
 
 PAUSE_TIME_KEYS = ("seconds_after_idle", "until", "paused_until")
@@ -126,7 +155,9 @@ def scrub_timing(side):
     scrub_row(side.state)
 
 
-def worker_args(session="s1", mtime="1.0", tty="/dev/ttys099", kwargs=WORKER_KWARGS, offset="0", owner=None):
+def worker_args(
+    session="s1", mtime="1.0", tty="/dev/ttys099", kwargs=WORKER_KWARGS, offset="0", owner=None
+):
     args = ["--worker", session, "<PATH>", mtime, tty]
     if kwargs is not None:
         args.append(kwargs if isinstance(kwargs, str) else json.dumps(kwargs))
@@ -140,7 +171,14 @@ def worker_args(session="s1", mtime="1.0", tty="/dev/ttys099", kwargs=WORKER_KWA
 @skip_without("idle-compact")
 class IdleCompactParity(ParityCase):
     def check(self, payload, setup=None, env=None, args=()):
-        python, rust = run_pair("idle-compact", "idle-compact", payload, setup=setup, env={**BASE_ENV, **(env or {})}, args=args)
+        python, rust = run_pair(
+            "idle-compact",
+            "idle-compact",
+            payload,
+            setup=setup,
+            env={**BASE_ENV, **(env or {})},
+            args=args,
+        )
         scrub_timing(python)
         scrub_timing(rust)
         self.assert_parity(python, rust)
@@ -152,7 +190,7 @@ class IdleCompactParity(ParityCase):
 
     def check_results(self, payload, setup, expected, env=None):
         python = self.check(payload, setup, env)
-        self.assertEqual(self.results(python), expected)
+        assert self.results(python) == expected
         return python
 
     def check_worker(self, entries, trailing="", env=None, **kwargs):
@@ -163,12 +201,15 @@ class IdleCompactParity(ParityCase):
         scrub_timing(python)
         scrub_timing(rust)
         self.assert_parity(python, rust)
-        self.assertEqual(raw_state_shape(rust.home), raw_state_shape(python.home))
+        assert raw_state_shape(rust.home) == raw_state_shape(python.home)
         return python
 
     def run_worker_pair(self, setup, args, env):
         sides = []
-        for command in ([sys.executable, str(HOOKS_DIR / "idle-compact")], [str(binary_path("idle-compact"))]):
+        for command in (
+            [sys.executable, str(HOOKS_DIR / "idle-compact")],
+            [str(binary_path("idle-compact"))],
+        ):
             home = Path(tempfile.mkdtemp())
             setup(home)
             filled = [str(home / "t.jsonl") if a == "<PATH>" else a for a in args]
@@ -178,15 +219,22 @@ class IdleCompactParity(ParityCase):
 
 class TestDecisionBranches(IdleCompactParity):
     def test_other_notification_types_do_nothing(self):
-        python = self.check(lambda h: {"notification_type": "permission_prompt", "transcript_path": str(h / "t.jsonl")},
-                            with_transcript([usage(90000)]))
-        self.assertEqual(python.state, {})
+        python = self.check(
+            lambda h: {
+                "notification_type": "permission_prompt",
+                "transcript_path": str(h / "t.jsonl"),
+            },
+            with_transcript([usage(90000)]),
+        )
+        assert python.state == {}
 
     def test_below_threshold_is_skipped(self):
         self.check_results(idle_payload, with_transcript([usage(30000)]), ["skipped"])
 
     def test_above_threshold_without_gain_is_skipped_for_low_gain(self):
-        self.check_results(idle_payload, with_transcript([usage(70000)]), ["skipped-low-gain", "skipped"])
+        self.check_results(
+            idle_payload, with_transcript([usage(70000)]), ["skipped-low-gain", "skipped"]
+        )
 
     def test_large_baseline_scales_min_gain(self):
         """Fix #2 parity: large baseline scales min_gain proportionally."""
@@ -194,16 +242,19 @@ class TestDecisionBranches(IdleCompactParity):
         # gain(20k) < min_gain(40k) -> skipped-low-gain
         # Ceiling must be above 160k so the ceiling bypass does not fire first.
         entries = [usage(140000), usage(160000)]
-        self.check_results(idle_payload, with_transcript(entries), ['skipped-low-gain', 'skipped'],
-                           env={"IDLE_COMPACT_CEILING": "200000"})
+        self.check_results(
+            idle_payload,
+            with_transcript(entries),
+            ["skipped-low-gain", "skipped"],
+            env={"IDLE_COMPACT_CEILING": "200000"},
+        )
 
     def test_near_ceiling_bypass_overrides_gain_check(self):
         """Fix #2 parity: tokens >= 90% of ceiling bypass gain check."""
         # ceiling=120k, tokens=110k (91.7% of ceiling). Even with low gain,
         # near-ceiling bypass should allow compaction.
         entries = [usage(100000), usage(110000)]
-        self.check_results(idle_payload, with_transcript(entries), ['needs-compact', 'no-tty'])
-
+        self.check_results(idle_payload, with_transcript(entries), ["needs-compact", "no-tty"])
 
     def test_high_cache_ratio_is_skipped(self):
         entries = [usage(20000), usage(70000, read=65000)]
@@ -219,44 +270,74 @@ class TestDecisionBranches(IdleCompactParity):
 
     def test_threshold_from_env(self):
         entries = [usage(5000), usage(30000, read=100)]
-        self.check_results(idle_payload, with_transcript(entries), ["needs-compact", "no-tty"],
-                           env={"IDLE_COMPACT_TOKENS": "25000", "IDLE_COMPACT_MIN_GAIN": "10000"})
+        self.check_results(
+            idle_payload,
+            with_transcript(entries),
+            ["needs-compact", "no-tty"],
+            env={"IDLE_COMPACT_TOKENS": "25000", "IDLE_COMPACT_MIN_GAIN": "10000"},
+        )
 
     def test_ceiling_from_env(self):
         entries = [usage(5000), usage(100000, read=99000)]
-        self.check_results(idle_payload, with_transcript(entries), ["needs-compact", "no-tty"],
-                           env={"IDLE_COMPACT_CEILING": "90000"})
+        self.check_results(
+            idle_payload,
+            with_transcript(entries),
+            ["needs-compact", "no-tty"],
+            env={"IDLE_COMPACT_CEILING": "90000"},
+        )
 
     def test_cache_ratio_from_env(self):
         entries = [usage(20000), usage(70000, read=35000)]
-        self.check_results(idle_payload, with_transcript(entries), ["skipped-cache", "skipped"],
-                           env={"IDLE_COMPACT_CACHE_RATIO": "0.4"})
+        self.check_results(
+            idle_payload,
+            with_transcript(entries),
+            ["skipped-cache", "skipped"],
+            env={"IDLE_COMPACT_CACHE_RATIO": "0.4"},
+        )
 
     def test_min_gain_from_env_with_bad_value_falls_back(self):
-        self.check(idle_payload, with_transcript([usage(70000)]), env={"IDLE_COMPACT_MIN_GAIN": "lots"})
+        self.check(
+            idle_payload, with_transcript([usage(70000)]), env={"IDLE_COMPACT_MIN_GAIN": "lots"}
+        )
 
     def test_config_json_overrides(self):
         def extra(home):
-            state_file(home, "config.json", {"idle_compact_tokens": 20000, "idle_compact_cache_ratio": 0.5})
+            state_file(
+                home, "config.json", {"idle_compact_tokens": 20000, "idle_compact_cache_ratio": 0.5}
+            )
+
         entries = [usage(5000), usage(60000, read=20000)]
-        self.check_results(idle_payload, with_transcript(entries, extra), ["needs-compact", "no-tty"])
+        self.check_results(
+            idle_payload, with_transcript(entries, extra), ["needs-compact", "no-tty"]
+        )
 
     def test_env_beats_config_json(self):
         def extra(home):
             state_file(home, "config.json", {"idle_compact_tokens": 20000})
-        self.check_results(idle_payload, with_transcript([usage(30000)], extra), ["skipped"],
-                           env={"IDLE_COMPACT_TOKENS": "50000"})
+
+        self.check_results(
+            idle_payload,
+            with_transcript([usage(30000)], extra),
+            ["skipped"],
+            env={"IDLE_COMPACT_TOKENS": "50000"},
+        )
 
     def test_bad_config_json_is_ignored(self):
         def extra(home):
             state_file(home, "config.json", "{broken")
+
         self.check(idle_payload, with_transcript([usage(30000)], extra))
 
     def test_calibrated_threshold_for_the_project(self):
         def extra(home):
-            state_file(home, "calibrated_thresholds.json", {os.getcwd(): {"compact_threshold": 25000}})
+            state_file(
+                home, "calibrated_thresholds.json", {os.getcwd(): {"compact_threshold": 25000}}
+            )
+
         entries = [usage(5000), usage(30000, read=100)]
-        self.check(idle_payload, with_transcript(entries, extra), env={"IDLE_COMPACT_MIN_GAIN": "10000"})
+        self.check(
+            idle_payload, with_transcript(entries, extra), env={"IDLE_COMPACT_MIN_GAIN": "10000"}
+        )
 
     def test_learned_trigger_lowers_the_ceiling(self):
         # Fix #4: effective_ceiling floors at configured ceiling (120k).
@@ -266,8 +347,11 @@ class TestDecisionBranches(IdleCompactParity):
         def extra(home):
             samples = [{"id": f"u{i}", "tokens": t} for i, t in enumerate([90000, 95000, 100000])]
             state_file(home, "compact-points.json", {"default": samples})
+
         entries = [usage(5000), usage(75000, read=74000)]
-        self.check_results(idle_payload, with_transcript(entries, extra), ["skipped-cache", "skipped"])
+        self.check_results(
+            idle_payload, with_transcript(entries, extra), ["skipped-cache", "skipped"]
+        )
 
     def test_window_setting_lowers_the_ceiling(self):
         # Fix #4: CLAUDE_CODE_AUTO_COMPACT_WINDOW=100000 would cap ceiling at
@@ -276,12 +360,18 @@ class TestDecisionBranches(IdleCompactParity):
         # (65k >= 60k -> pass), gain (60k >= 40k -> pass), cache (64k/65k=0.985
         # >= 0.85 -> skipped-cache).
         entries = [usage(5000), usage(65000, read=64000)]
-        self.check_results(idle_payload, with_transcript(entries), ["skipped-cache", "skipped"],
-                           env={"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "100000"})
+        self.check_results(
+            idle_payload,
+            with_transcript(entries),
+            ["skipped-cache", "skipped"],
+            env={"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "100000"},
+        )
 
     def test_window_setting_too_small_is_ignored(self):
         entries = [usage(5000), usage(65000, read=64000)]
-        self.check(idle_payload, with_transcript(entries), env={"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "40000"})
+        self.check(
+            idle_payload, with_transcript(entries), env={"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "40000"}
+        )
 
     def test_compact_marker_resets_the_context(self):
         entries = [usage(90000), compact_boundary()]
@@ -292,13 +382,22 @@ class TestDecisionBranches(IdleCompactParity):
         self.check_results(idle_payload, with_transcript(entries), ["needs-compact", "no-tty"])
 
     def test_sidechain_and_synthetic_usage_are_ignored(self):
-        entries = [usage(20000), usage(95000, isSidechain=True),
-                   {"type": "assistant", "message": {"model": "<synthetic>", "usage": {"input_tokens": 99000}}}]
+        entries = [
+            usage(20000),
+            usage(95000, isSidechain=True),
+            {
+                "type": "assistant",
+                "message": {"model": "<synthetic>", "usage": {"input_tokens": 99000}},
+            },
+        ]
         self.check(idle_payload, with_transcript(entries))
 
     def test_garbage_lines_in_the_transcript_are_skipped(self):
         def setup(home):
-            write_transcript(home, [usage(20000), usage(70000, read=10)], trailing="not json\n[1]\n")
+            write_transcript(
+                home, [usage(20000), usage(70000, read=10)], trailing="not json\n[1]\n"
+            )
+
         self.check_results(idle_payload, setup, ["needs-compact", "no-tty"])
 
     def test_long_transcript_is_read_from_the_tail(self):
@@ -310,36 +409,65 @@ class TestDecisionBranches(IdleCompactParity):
 
     def test_already_handled_claim_stops_before_a_worker(self):
         def extra(home):
-            state_file(home, "idle-compact.json",
-                       {"s1": {"status": "done", "mtime": float(FIXED_MTIME), "ts": time.time()}})
+            state_file(
+                home,
+                "idle-compact.json",
+                {"s1": {"status": "done", "mtime": float(FIXED_MTIME), "ts": time.time()}},
+            )
+
         entries = [usage(20000), usage(70000, read=10)]
-        self.check_results(idle_payload, with_transcript(entries, extra), ["needs-compact", "already-handled"],
-                           env={"FAKE_TTY": "ttys099"})
+        self.check_results(
+            idle_payload,
+            with_transcript(entries, extra),
+            ["needs-compact", "already-handled"],
+            env={"FAKE_TTY": "ttys099"},
+        )
 
     def test_pending_claim_inside_its_wait_is_handled(self):
         def extra(home):
-            state_file(home, "idle-compact.json",
-                       {"s1": {"status": "pending", "mtime": float(FIXED_MTIME), "ts": time.time(), "wait": 900}})
+            state_file(
+                home,
+                "idle-compact.json",
+                {
+                    "s1": {
+                        "status": "pending",
+                        "mtime": float(FIXED_MTIME),
+                        "ts": time.time(),
+                        "wait": 900,
+                    }
+                },
+            )
+
         entries = [usage(20000), usage(70000, read=10)]
-        self.check_results(idle_payload, with_transcript(entries, extra), ["needs-compact", "already-handled"],
-                           env={"FAKE_TTY": "ttys099"})
+        self.check_results(
+            idle_payload,
+            with_transcript(entries, extra),
+            ["needs-compact", "already-handled"],
+            env={"FAKE_TTY": "ttys099"},
+        )
 
     def test_idle_compact_off_does_nothing(self):
-        python = self.check(idle_payload, with_transcript([usage(90000)]), env={"IDLE_COMPACT": "off"})
-        self.assertEqual(python.state, {})
+        python = self.check(
+            idle_payload, with_transcript([usage(90000)]), env={"IDLE_COMPACT": "off"}
+        )
+        assert python.state == {}
 
     def test_payload_cwd_missing_uses_current_directory(self):
-        self.check(lambda h: {"notification_type": "idle_prompt", "transcript_path": str(h / "t.jsonl")},
-                   with_transcript([usage(30000)]))
+        self.check(
+            lambda h: {"notification_type": "idle_prompt", "transcript_path": str(h / "t.jsonl")},
+            with_transcript([usage(30000)]),
+        )
 
 
 class TestFailOpen(IdleCompactParity):
     def test_missing_transcript_file_logs_an_error(self):
         python = self.check(lambda h: idle_payload(h, transcript_path=str(h / "gone.jsonl")))
-        self.assertEqual(self.results(python), ["error"])
+        assert self.results(python) == ["error"]
 
     def test_missing_transcript_path_is_skipped(self):
-        self.check_results(lambda h: {"notification_type": "idle_prompt", "session_id": "s1"}, None, ["skipped"])
+        self.check_results(
+            lambda h: {"notification_type": "idle_prompt", "session_id": "s1"}, None, ["skipped"]
+        )
 
     def test_empty_transcript_path_is_skipped(self):
         self.check_results(lambda h: idle_payload(h, transcript_path=""), None, ["skipped"])
@@ -370,216 +498,322 @@ class TestRegret(IdleCompactParity):
         entries = [usage(10000), compact_boundary()] + [usage(40000 + i) for i in range(turns)]
 
         def extra(home):
-            record = {"ts": time.time(), "tokens": sent_tokens, "compacted": True, "decision": "sent", "session_id": session}
+            record = {
+                "ts": time.time(),
+                "tokens": sent_tokens,
+                "compacted": True,
+                "decision": "sent",
+                "session_id": session,
+            }
             state_file(home, "session-outcomes.jsonl", json.dumps(record) + "\n")
+
         return with_transcript(entries, extra)
 
     def test_regret_is_recorded_after_enough_turns(self):
         python = self.check(idle_payload, self.regret_setup())
-        self.assertIn("regret", self.results(python))
-        self.assertIn("regret_turns", python.state["idle-compact.json"]["s1"])
+        assert "regret" in self.results(python)
+        assert "regret_turns" in python.state["idle-compact.json"]["s1"]
 
     def test_regret_waits_for_enough_turns(self):
         python = self.check(idle_payload, self.regret_setup(turns=4))
-        self.assertNotIn("regret", self.results(python))
+        assert "regret" not in self.results(python)
 
     def test_regret_needs_a_sent_record_for_this_session(self):
         python = self.check(idle_payload, self.regret_setup(session="other"))
-        self.assertNotIn("regret", self.results(python))
+        assert "regret" not in self.results(python)
 
     def test_regret_is_measured_once_per_depth(self):
         def extra(home):
             self.regret_setup()(home)
-            state_file(home, "idle-compact.json", {"s1": {"status": "done", "mtime": 1.0, "ts": time.time(), "regret_turns": 5}})
+            state_file(
+                home,
+                "idle-compact.json",
+                {"s1": {"status": "done", "mtime": 1.0, "ts": time.time(), "regret_turns": 5}},
+            )
+
         python = self.check(idle_payload, extra)
-        self.assertNotIn("regret", self.results(python))
+        assert "regret" not in self.results(python)
 
     def test_regret_is_capped_at_one(self):
         python = self.check(idle_payload, self.regret_setup(sent_tokens=1000))
-        self.assertIn("regret", self.results(python))
+        assert "regret" in self.results(python)
 
 
 class TestAutoCalibrate(IdleCompactParity):
     def outcomes(self, count):
-        return "".join(json.dumps({"ts": time.time(), "tokens": 1, "compacted": False}) + "\n" for _ in range(count))
+        return "".join(
+            json.dumps({"ts": time.time(), "tokens": 1, "compacted": False}) + "\n"
+            for _ in range(count)
+        )
 
     def test_recent_calibration_blocks_a_new_run(self):
         def extra(home):
             state_file(home, "calibrated_thresholds.json", {})
             state_file(home, "session-outcomes.jsonl", self.outcomes(8))
-        python = self.check(idle_payload, with_transcript([usage(30000)], extra), env={"IDLE_COMPACT_AUTO_CALIBRATE": ""})
-        self.assertNotIn("auto-calibrate", self.results(python))
+
+        python = self.check(
+            idle_payload,
+            with_transcript([usage(30000)], extra),
+            env={"IDLE_COMPACT_AUTO_CALIBRATE": ""},
+        )
+        assert "auto-calibrate" not in self.results(python)
 
     def test_too_few_new_outcomes_do_not_trigger(self):
         def extra(home):
             state_file(home, "session-outcomes.jsonl", self.outcomes(3))
-        python = self.check(idle_payload, with_transcript([usage(30000)], extra), env={"IDLE_COMPACT_AUTO_CALIBRATE": ""})
-        self.assertNotIn("auto-calibrate", self.results(python))
+
+        python = self.check(
+            idle_payload,
+            with_transcript([usage(30000)], extra),
+            env={"IDLE_COMPACT_AUTO_CALIBRATE": ""},
+        )
+        assert "auto-calibrate" not in self.results(python)
 
     def test_broken_outcomes_file_does_not_trigger(self):
         def extra(home):
             state_file(home, "session-outcomes.jsonl", "garbage\n" * 9)
-        self.check(idle_payload, with_transcript([usage(30000)], extra), env={"IDLE_COMPACT_AUTO_CALIBRATE": ""})
+
+        self.check(
+            idle_payload,
+            with_transcript([usage(30000)], extra),
+            env={"IDLE_COMPACT_AUTO_CALIBRATE": ""},
+        )
 
 
 class TestLostOutcomes(IdleCompactParity):
     ENV = {"IDLE_COMPACT_WAIT": "300", "IDLE_COMPACT_CONFIRM_SECONDS": "300"}
 
     def row(self, age, session="s1", compacted=None, **extra):
-        return {"ts": time.time() - age, "tokens": 90000, "compacted": compacted, "cwd": "/work", "threshold": 60000,
-                "ceiling": 120000, "threshold_source": "default", "would_compact": True, "session_id": session, **extra}
+        return {
+            "ts": time.time() - age,
+            "tokens": 90000,
+            "compacted": compacted,
+            "cwd": "/work",
+            "threshold": 60000,
+            "ceiling": 120000,
+            "threshold_source": "default",
+            "would_compact": True,
+            "session_id": session,
+            **extra,
+        }
 
     def check_rows(self, rows, env=None):
         def extra(home):
-            state_file(home, "session-outcomes.jsonl", "".join(json.dumps(row) + "\n" for row in rows))
-        python = self.check(idle_payload, with_transcript([usage(30000)], extra), env={**self.ENV, **(env or {})})
+            state_file(
+                home, "session-outcomes.jsonl", "".join(json.dumps(row) + "\n" for row in rows)
+            )
+
+        python = self.check(
+            idle_payload, with_transcript([usage(30000)], extra), env={**self.ENV, **(env or {})}
+        )
         text = python.state["session-outcomes.jsonl"]
         return [row for row in text if row.get("decision") == "worker-lost"]
 
     def test_a_pending_record_past_every_wait_is_closed(self):
         lost = self.check_rows([self.row(7200)])
-        self.assertEqual([(r["compacted"], r["session_id"], r["tokens"]) for r in lost], [(False, "s1", 90000)])
+        assert [(r["compacted"], r["session_id"], r["tokens"]) for r in lost] == [
+            (False, "s1", 90000)
+        ]
 
     def test_a_pending_record_inside_the_longest_wait_is_left_alone(self):
-        self.assertEqual(self.check_rows([self.row(600)]), [])
+        assert self.check_rows([self.row(600)]) == []
 
     def test_an_answered_pending_record_is_left_alone(self):
-        self.assertEqual(self.check_rows([self.row(7200), self.row(7100, compacted=True, decision="sent")]), [])
+        assert (
+            self.check_rows([self.row(7200), self.row(7100, compacted=True, decision="sent")]) == []
+        )
 
     def test_an_answer_closes_only_one_of_two_pending_records(self):
-        rows = [self.row(9000), self.row(8000), self.row(7900, compacted=False, decision="compact-missed")]
-        self.assertEqual(len(self.check_rows(rows)), 1)
+        rows = [
+            self.row(9000),
+            self.row(8000),
+            self.row(7900, compacted=False, decision="compact-missed"),
+        ]
+        assert len(self.check_rows(rows)) == 1
 
     def test_a_skipped_record_does_not_answer_a_pending_one(self):
         skipped = self.row(7100, compacted=False, would_compact=False)
-        self.assertEqual(len(self.check_rows([self.row(7200), skipped])), 1)
+        assert len(self.check_rows([self.row(7200), skipped])) == 1
 
     def test_several_sessions_are_closed_in_file_order(self):
         lost = self.check_rows([self.row(9000, "a"), self.row(8000, "b"), self.row(7000, "c")])
-        self.assertEqual([r["session_id"] for r in lost], ["a", "b", "c"])
+        assert [r["session_id"] for r in lost] == ["a", "b", "c"]
 
     def test_pending_records_without_a_session_or_too_old_are_left_alone(self):
         rows = [self.row(7200, session=None), self.row(8 * 24 * 3600)]
-        self.assertEqual(self.check_rows(rows), [])
+        assert self.check_rows(rows) == []
 
     def test_a_regret_record_does_not_answer_a_pending_one(self):
         regret = self.row(7100, compacted=True, decision="regret")
-        self.assertEqual(len(self.check_rows([self.row(7200), regret])), 1)
+        assert len(self.check_rows([self.row(7200), regret])) == 1
 
     def test_an_already_handled_decision_leaves_nothing_to_close(self):
-        rows = [self.row(9000), self.row(8900, compacted=False, decision="compact-missed"),
-                self.row(8000), self.row(7900, compacted=False, decision="already-handled"),
-                self.row(7000), self.row(6900, compacted=True, decision="sent")]
-        self.assertEqual(self.check_rows(rows), [])
+        rows = [
+            self.row(9000),
+            self.row(8900, compacted=False, decision="compact-missed"),
+            self.row(8000),
+            self.row(7900, compacted=False, decision="already-handled"),
+            self.row(7000),
+            self.row(6900, compacted=True, decision="sent"),
+        ]
+        assert self.check_rows(rows) == []
 
     def test_interleaved_sessions_are_matched_one_to_one(self):
-        rows = [self.row(9000, "s1"), self.row(8900, "s2"), self.row(8800, "s1"),
-                self.row(8700, "s2", compacted=False, decision="compact-missed"),
-                self.row(8600, "s1", compacted=True, decision="sent"), self.row(8500, "s2")]
+        rows = [
+            self.row(9000, "s1"),
+            self.row(8900, "s2"),
+            self.row(8800, "s1"),
+            self.row(8700, "s2", compacted=False, decision="compact-missed"),
+            self.row(8600, "s1", compacted=True, decision="sent"),
+            self.row(8500, "s2"),
+        ]
         lost = self.check_rows(rows)
-        self.assertEqual([r["session_id"] for r in lost], ["s1", "s2"])
+        assert [r["session_id"] for r in lost] == ["s1", "s2"]
 
     def test_an_already_handled_claim_closes_its_own_record(self):
         def extra(home):
-            state_file(home, "idle-compact.json",
-                       {"s1": {"status": "done", "mtime": float(FIXED_MTIME), "ts": time.time()}})
-        python = self.check(idle_payload, with_transcript([usage(20000), usage(70000, read=10)], extra),
-                            env={**self.ENV, "FAKE_TTY": "ttys099"})
+            state_file(
+                home,
+                "idle-compact.json",
+                {"s1": {"status": "done", "mtime": float(FIXED_MTIME), "ts": time.time()}},
+            )
+
+        python = self.check(
+            idle_payload,
+            with_transcript([usage(20000), usage(70000, read=10)], extra),
+            env={**self.ENV, "FAKE_TTY": "ttys099"},
+        )
         decisions = [row.get("decision") for row in python.state["session-outcomes.jsonl"]]
-        self.assertEqual(decisions, [None, "already-handled"])
+        assert decisions == [None, "already-handled"]
 
     def test_a_longer_wait_setting_keeps_the_record_open(self):
-        self.assertEqual(self.check_rows([self.row(7200)], env={"IDLE_COMPACT_WAIT": "3000"}), [])
+        assert self.check_rows([self.row(7200)], env={"IDLE_COMPACT_WAIT": "3000"}) == []
 
     def test_the_cache_wait_counts_toward_the_longest_wait(self):
-        self.assertEqual(self.check_rows([self.row(7200)], env={"IDLE_COMPACT_CACHE_WAIT": "on"}), [])
+        assert self.check_rows([self.row(7200)], env={"IDLE_COMPACT_CACHE_WAIT": "on"}) == []
 
     def test_garbage_lines_in_the_outcomes_file_are_skipped(self):
         def extra(home):
-            state_file(home, "session-outcomes.jsonl", "garbage\n" + json.dumps(self.row(7200)) + "\n[1]\n")
+            state_file(
+                home, "session-outcomes.jsonl", "garbage\n" + json.dumps(self.row(7200)) + "\n[1]\n"
+            )
+
         self.check(idle_payload, with_transcript([usage(30000)], extra), env=self.ENV)
 
     def test_other_notification_types_close_nothing(self):
         def extra(home):
             state_file(home, "session-outcomes.jsonl", json.dumps(self.row(7200)) + "\n")
-        self.check(lambda home: idle_payload(home, notification_type="other"), with_transcript([usage(30000)], extra), env=self.ENV)
+
+        self.check(
+            lambda home: idle_payload(home, notification_type="other"),
+            with_transcript([usage(30000)], extra),
+            env=self.ENV,
+        )
 
 
 class TestWorker(IdleCompactParity):
     def test_truncated_transcript_ends_the_wait(self):
         python = self.check_worker([usage(1)], offset="999999")
-        self.assertEqual(self.results(python), ["activity-during-wait"])
+        assert self.results(python) == ["activity-during-wait"]
 
     def test_user_line_after_the_offset_ends_the_wait(self):
         python = self.check_worker([{"type": "user"}])
-        self.assertEqual(self.results(python), ["activity-during-wait"])
+        assert self.results(python) == ["activity-during-wait"]
 
     def test_bookkeeping_lines_are_counted_and_ignored(self):
-        entries = [{"type": "system", "subtype": "away_summary"}, {"type": "ai-title"}, {"type": "ai-title"}, {"type": "user"}]
+        entries = [
+            {"type": "system", "subtype": "away_summary"},
+            {"type": "ai-title"},
+            {"type": "ai-title"},
+            {"type": "user"},
+        ]
         self.check_worker(entries)
 
     def test_partial_trailing_line_ends_the_wait(self):
         self.check_worker([{"type": "ai-title"}], trailing='{"type": "us')
 
     def test_quiet_transcript_with_a_safe_screen_sends_compact(self):
-        python = self.check_worker([{"type": "ai-title"}, {"type": "system", "subtype": "away_summary"}])
-        self.assertEqual(self.results(python), ["sent", "compact-missed"])
-        self.assertEqual(python.state["idle-compact.json"]["s1"]["status"], "done")
+        python = self.check_worker(
+            [{"type": "ai-title"}, {"type": "system", "subtype": "away_summary"}]
+        )
+        assert self.results(python) == ["sent", "compact-missed"]
+        assert python.state["idle-compact.json"]["s1"]["status"] == "done"
 
     def test_typed_text_in_the_prompt_is_not_safe(self):
         python = self.check_worker([{"type": "ai-title"}], env={"FAKE_SCREEN": "❯ half typed"})
-        self.assertEqual(self.results(python), ["screen-not-safe"])
+        assert self.results(python) == ["screen-not-safe"]
 
     def test_fresh_prompt_hint_lets_the_compact_through(self):
-        python = self.check_worker([{"type": "ai-title"}], env={"FAKE_SCREEN": '❯ Try "how does <filepath> work?" \n  ⏵⏵ auto mode on · ← 5 agents'})
-        self.assertEqual(self.results(python), ["sent", "compact-missed"])
+        python = self.check_worker(
+            [{"type": "ai-title"}],
+            env={
+                "FAKE_SCREEN": '❯ Try "how does <filepath> work?" \n  ⏵⏵ auto mode on · ← 5 agents'
+            },
+        )
+        assert self.results(python) == ["sent", "compact-missed"]
 
     def test_dialog_on_screen_is_not_safe(self):
         self.check_worker([{"type": "ai-title"}], env={"FAKE_SCREEN": "Do you want to proceed?\n❯"})
 
     def test_background_work_on_screen_is_not_safe_and_logs_what_matched(self):
         python = self.check_worker([{"type": "ai-title"}], env={"FAKE_SCREEN": "2 shells\n❯"})
-        self.assertEqual(python.state["log.jsonl"][-1]["busy_match"], "2 shells")
+        assert python.state["log.jsonl"][-1]["busy_match"] == "2 shells"
 
     def test_agent_view_pill_alone_lets_the_compact_through(self):
-        python = self.check_worker([{"type": "ai-title"}], env={"FAKE_SCREEN": "❯\n  ⏵⏵ auto mode on · ← 5 agents"})
-        self.assertEqual(self.results(python), ["sent", "compact-missed"])
+        python = self.check_worker(
+            [{"type": "ai-title"}], env={"FAKE_SCREEN": "❯\n  ⏵⏵ auto mode on · ← 5 agents"}
+        )
+        assert self.results(python) == ["sent", "compact-missed"]
 
     def test_real_work_next_to_the_agent_view_pill_is_still_reported(self):
-        python = self.check_worker([{"type": "ai-title"}], env={"FAKE_SCREEN": "❯\n2 shells · ← 5 agents"})
-        self.assertEqual(python.state["log.jsonl"][-1]["busy_match"], "2 shells")
+        python = self.check_worker(
+            [{"type": "ai-title"}], env={"FAKE_SCREEN": "❯\n2 shells · ← 5 agents"}
+        )
+        assert python.state["log.jsonl"][-1]["busy_match"] == "2 shells"
 
     def test_own_subagent_without_a_shell_blocks_and_logs_what_matched(self):
-        python = self.check_worker([{"type": "ai-title"}], env={"FAKE_SCREEN": "❯\n  ⏵⏵ auto mode on (shift+tab to cycle) · ← 5 agents · ↓ to manage\n  ⏺ main\n  ◯ general-purpose  Read dict words file in chunks"})
-        self.assertEqual(self.results(python), ["screen-not-safe"])
-        self.assertEqual(python.state["log.jsonl"][-1]["busy_match"], "↓ to manage")
+        python = self.check_worker(
+            [{"type": "ai-title"}],
+            env={
+                "FAKE_SCREEN": "❯\n  ⏵⏵ auto mode on (shift+tab to cycle) · ← 5 agents · ↓ to manage\n  ⏺ main\n  ◯ general-purpose  Read dict words file in chunks"
+            },
+        )
+        assert self.results(python) == ["screen-not-safe"]
+        assert python.state["log.jsonl"][-1]["busy_match"] == "↓ to manage"
 
     def test_owner_still_on_the_tty_lets_the_compact_through(self):
-        python = self.check_worker([{"type": "ai-title"}], owner="4242", env={"FAKE_TTY": "ttys099"})
-        self.assertEqual(self.results(python), ["sent", "compact-missed"])
+        python = self.check_worker(
+            [{"type": "ai-title"}], owner="4242", env={"FAKE_TTY": "ttys099"}
+        )
+        assert self.results(python) == ["sent", "compact-missed"]
 
     def test_owner_gone_means_no_compact_is_typed(self):
-        python = self.check_worker([{"type": "ai-title"}], owner="4242",
-                                   env={"FAKE_TTY": "ttys099", "FAKE_PS_GONE_PID": "4242"})
-        self.assertEqual(self.results(python), ["session-gone"])
-        self.assertEqual(python.state["log.jsonl"][-1]["owner_pid"], 4242)
-        self.assertEqual(python.state["idle-compact.json"]["s1"]["status"], "done")
-        self.assertFalse(python.state["session-outcomes.jsonl"][-1]["compacted"])
+        python = self.check_worker(
+            [{"type": "ai-title"}],
+            owner="4242",
+            env={"FAKE_TTY": "ttys099", "FAKE_PS_GONE_PID": "4242"},
+        )
+        assert self.results(python) == ["session-gone"]
+        assert python.state["log.jsonl"][-1]["owner_pid"] == 4242
+        assert python.state["idle-compact.json"]["s1"]["status"] == "done"
+        assert not python.state["session-outcomes.jsonl"][-1]["compacted"]
 
     def test_owner_on_another_tty_means_no_compact_is_typed(self):
-        python = self.check_worker([{"type": "ai-title"}], owner="4242", env={"FAKE_TTY": "ttys100"})
-        self.assertEqual(self.results(python), ["session-gone"])
+        python = self.check_worker(
+            [{"type": "ai-title"}], owner="4242", env={"FAKE_TTY": "ttys100"}
+        )
+        assert self.results(python) == ["session-gone"]
 
     def test_bad_owner_pid_is_an_error_on_both_sides(self):
         python = self.check_worker([{"type": "ai-title"}], owner="x")
-        self.assertEqual(self.results(python), ["error"])
+        assert self.results(python) == ["error"]
 
     def test_long_prompt_line_is_cut_in_the_log(self):
         self.check_worker([{"type": "ai-title"}], env={"FAKE_SCREEN": "❯ " + "é" * 120})
 
     def test_worker_without_outcome_kwargs_records_no_outcome(self):
         python = self.check_worker([{"type": "user"}], kwargs=None, offset=None)
-        self.assertNotIn("session-outcomes.jsonl", python.state)
+        assert "session-outcomes.jsonl" not in python.state
 
     def test_worker_without_offset_starts_at_the_end(self):
         self.check_worker([{"type": "ai-title"}], kwargs=None, offset=None)
@@ -593,7 +827,7 @@ class TestWorker(IdleCompactParity):
     def test_worker_with_too_few_arguments_logs_an_error(self):
         python, rust = self.run_worker_pair(with_transcript([]), ["--worker", "s1"], None)
         self.assert_parity(python, rust)
-        self.assertEqual(self.results(python), ["error"])
+        assert self.results(python) == ["error"]
 
     def test_worker_with_bad_mtime_logs_an_error(self):
         self.check_worker([{"type": "user"}], mtime="soon")
@@ -602,17 +836,24 @@ class TestWorker(IdleCompactParity):
         self.check_worker([{"type": "user"}], offset="x")
 
     def test_worker_with_missing_transcript_logs_an_error(self):
-        python, rust = self.run_worker_pair(lambda home: None, ["--worker", "s1", "<PATH>", "1.0", "/dev/x"], None)
+        python, rust = self.run_worker_pair(
+            lambda home: None, ["--worker", "s1", "<PATH>", "1.0", "/dev/x"], None
+        )
         self.assert_parity(python, rust)
 
     def test_worker_off_switch(self):
         python = self.check_worker([{"type": "user"}], env={"IDLE_COMPACT": "off"})
-        self.assertEqual(python.state, {})
+        assert python.state == {}
 
     def test_cache_wait_log_mode_records_the_candidate(self):
-        entries = [usage(50000, creation={"ephemeral_1h_input_tokens": 100, "ephemeral_5m_input_tokens": 0}), {"type": "user"}]
+        entries = [
+            usage(
+                50000, creation={"ephemeral_1h_input_tokens": 100, "ephemeral_5m_input_tokens": 0}
+            ),
+            {"type": "user"},
+        ]
         python = self.check_worker(entries, env={"IDLE_COMPACT_CACHE_WAIT": "log"})
-        self.assertIn("cache-wait-candidate", self.results(python))
+        assert "cache-wait-candidate" in self.results(python)
 
     def test_cache_wait_on_mode(self):
         entries = [usage(50000, creation={"ephemeral_1h_input_tokens": 100}), {"type": "user"}]
@@ -621,12 +862,12 @@ class TestWorker(IdleCompactParity):
     def test_cache_wait_off_mode_skips_the_candidate(self):
         entries = [usage(50000, creation={"ephemeral_1h_input_tokens": 100}), {"type": "user"}]
         python = self.check_worker(entries, env={"IDLE_COMPACT_CACHE_WAIT": "off"})
-        self.assertNotIn("cache-wait-candidate", self.results(python))
+        assert "cache-wait-candidate" not in self.results(python)
 
     def test_explicit_wait_disables_the_cache_candidate(self):
         entries = [usage(50000, creation={"ephemeral_1h_input_tokens": 100}), {"type": "user"}]
         python = self.check_worker(entries, env={"IDLE_COMPACT_WAIT": "60"})
-        self.assertNotIn("cache-wait-candidate", self.results(python))
+        assert "cache-wait-candidate" not in self.results(python)
 
 
 def outcomes_of(side):
@@ -635,44 +876,57 @@ def outcomes_of(side):
 
 class TestShadowMode(IdleCompactParity):
     def test_shadow_logs_would_send_and_never_types(self):
-        python = self.check_worker([{"type": "ai-title"}], env={"IDLE_COMPACT": "shadow", "FAKE_OSA_LOG": "/dev/null"})
-        self.assertEqual(self.results(python), ["would-send"])
-        self.assertEqual(python.state["log.jsonl"][-1]["session_id"], "s1")
-        self.assertEqual(python.state["idle-compact.json"]["s1"]["status"], "shadow")
+        python = self.check_worker(
+            [{"type": "ai-title"}], env={"IDLE_COMPACT": "shadow", "FAKE_OSA_LOG": "/dev/null"}
+        )
+        assert self.results(python) == ["would-send"]
+        assert python.state["log.jsonl"][-1]["session_id"] == "s1"
+        assert python.state["idle-compact.json"]["s1"]["status"] == "shadow"
 
     def test_shadow_records_an_unsent_outcome(self):
         python = self.check_worker([{"type": "ai-title"}], env={"IDLE_COMPACT": "shadow"})
         last = outcomes_of(python)[-1]
-        self.assertEqual((last["compacted"], last["decision"]), (False, "would-send"))
-        self.assertNotIn("_confirm", python.state["idle-compact.json"])
+        assert (last["compacted"], last["decision"]) == (False, "would-send")
+        assert "_confirm" not in python.state["idle-compact.json"]
 
     def test_shadow_still_checks_the_screen(self):
-        python = self.check_worker([{"type": "ai-title"}], env={"IDLE_COMPACT": "shadow", "FAKE_SCREEN": "❯ half typed"})
-        self.assertEqual(self.results(python), ["screen-not-safe"])
+        python = self.check_worker(
+            [{"type": "ai-title"}], env={"IDLE_COMPACT": "shadow", "FAKE_SCREEN": "❯ half typed"}
+        )
+        assert self.results(python) == ["screen-not-safe"]
 
     def test_shadow_hook_still_decides_and_queues(self):
         entries = [usage(20000), usage(70000, read=10)]
-        self.check_results(idle_payload, with_transcript(entries), ["needs-compact", "no-tty"],
-                           env={"IDLE_COMPACT": "shadow"})
+        self.check_results(
+            idle_payload,
+            with_transcript(entries),
+            ["needs-compact", "no-tty"],
+            env={"IDLE_COMPACT": "shadow"},
+        )
 
 
 class TestWorkerError(IdleCompactParity):
     def last_worker_error(self, side):
         rows = outcomes_of(side)
-        self.assertEqual(len(rows), 1)
-        self.assertEqual((rows[0]["compacted"], rows[0]["decision"]), (False, "worker-error"))
+        assert len(rows) == 1
+        assert (rows[0]["compacted"], rows[0]["decision"]) == (False, "worker-error")
         return rows[0]
 
     def test_osascript_failure_closes_the_outcome_and_logs_the_error(self):
         python = self.check_worker([{"type": "ai-title"}], env=NO_OSASCRIPT_ENV)
-        self.assertEqual(self.results(python), ["error"])
-        self.assertIn("osascript", python.state["log.jsonl"][-1]["error"])
+        assert self.results(python) == ["error"]
+        assert "osascript" in python.state["log.jsonl"][-1]["error"]
         row = self.last_worker_error(python)
-        self.assertEqual((row["tokens"], row["session_id"], row["threshold"], row["would_compact"]), (90000, "s1", 60000, True))
+        assert (row["tokens"], row["session_id"], row["threshold"], row["would_compact"]) == (
+            90000,
+            "s1",
+            60000,
+            True,
+        )
 
     def test_bad_owner_pid_closes_the_outcome(self):
         python = self.check_worker([{"type": "ai-title"}], owner="x")
-        self.assertEqual(self.results(python), ["error"])
+        assert self.results(python) == ["error"]
         self.last_worker_error(python)
 
     def test_bad_offset_closes_the_outcome(self):
@@ -686,23 +940,27 @@ class TestWorkerError(IdleCompactParity):
     def test_unreadable_transcript_closes_the_outcome(self):
         python, rust = self.run_worker_pair(lambda home: None, worker_args(), None)
         self.assert_parity(python, rust)
-        self.assertEqual(self.results(python), ["error"])
+        assert self.results(python) == ["error"]
         self.last_worker_error(python)
 
     def test_unreadable_transcript_without_decision_tokens_still_closes_the_outcome(self):
-        python, rust = self.run_worker_pair(lambda home: None, worker_args(kwargs={**WORKER_KWARGS, "tokens": 0}), None)
+        python, rust = self.run_worker_pair(
+            lambda home: None, worker_args(kwargs={**WORKER_KWARGS, "tokens": 0}), None
+        )
         self.assert_parity(python, rust)
-        self.assertEqual(self.last_worker_error(python)["tokens"], 0)
+        assert self.last_worker_error(python)["tokens"] == 0
 
     def test_error_without_outcome_kwargs_records_nothing(self):
         python = self.check_worker([{"type": "ai-title"}], kwargs=None, owner="x")
-        self.assertNotIn("session-outcomes.jsonl", python.state)
+        assert "session-outcomes.jsonl" not in python.state
 
     def assert_sent_but_unconfirmed(self, python, results):
-        self.assertEqual(self.results(python), results)
+        assert self.results(python) == results
         rows = outcomes_of(python)
-        self.assertEqual([(r["compacted"], r["decision"]) for r in rows], [(True, "worker-error-after-send")])
-        self.assertNotIn("_confirm", python.state.get("idle-compact.json", {}))
+        assert [(r["compacted"], r["decision"]) for r in rows] == [
+            (True, "worker-error-after-send")
+        ]
+        assert "_confirm" not in python.state.get("idle-compact.json", {})
 
     def test_error_while_closing_the_idle_period_after_the_send_is_sent_but_unconfirmed(self):
         python = self.check_worker([{"type": "ai-title"}], env={"FAKE_BREAK_LOCK_NOW": "1"})
@@ -715,7 +973,7 @@ class TestWorkerError(IdleCompactParity):
 
     def test_a_normal_miss_is_not_followed_by_a_worker_error(self):
         python = self.check_worker([{"type": "ai-title"}])
-        self.assertEqual([row["decision"] for row in outcomes_of(python)], ["compact-missed"])
+        assert [row["decision"] for row in outcomes_of(python)] == ["compact-missed"]
 
 
 class TestConfirmation(IdleCompactParity):
@@ -723,104 +981,128 @@ class TestConfirmation(IdleCompactParity):
 
     def test_boundary_after_send_confirms(self):
         python = self.check_worker([{"type": "ai-title"}], env=self.SENT_ENV)
-        self.assertEqual(self.results(python), ["sent", "compact-confirmed"])
+        assert self.results(python) == ["sent", "compact-confirmed"]
         last = outcomes_of(python)[-1]
-        self.assertEqual((last["compacted"], last["decision"]), (True, "sent"))
+        assert (last["compacted"], last["decision"]) == (True, "sent")
 
     def test_compact_summary_line_confirms_too(self):
         line = json.dumps({"type": "user", "isCompactSummary": True})
         python = self.check_worker([{"type": "ai-title"}], env={"FAKE_APPEND_ON_SEND": line})
-        self.assertEqual(self.results(python)[-1], "compact-confirmed")
+        assert self.results(python)[-1] == "compact-confirmed"
 
     def test_no_boundary_is_a_miss(self):
         python = self.check_worker([{"type": "ai-title"}])
-        self.assertEqual(self.results(python), ["sent", "compact-missed"])
+        assert self.results(python) == ["sent", "compact-missed"]
         last = outcomes_of(python)[-1]
-        self.assertEqual((last["compacted"], last["decision"]), (False, "compact-missed"))
-        self.assertEqual(python.state["idle-compact.json"]["_confirm"]["misses"], 1)
+        assert (last["compacted"], last["decision"]) == (False, "compact-missed")
+        assert python.state["idle-compact.json"]["_confirm"]["misses"] == 1
 
     def test_unrelated_line_after_send_is_a_miss(self):
-        python = self.check_worker([{"type": "ai-title"}], env={"FAKE_APPEND_ON_SEND": '{"type": "ai-title"}'})
-        self.assertEqual(self.results(python)[-1], "compact-missed")
+        python = self.check_worker(
+            [{"type": "ai-title"}], env={"FAKE_APPEND_ON_SEND": '{"type": "ai-title"}'}
+        )
+        assert self.results(python)[-1] == "compact-missed"
 
     def test_confirmation_resets_the_miss_count(self):
         def setup(home):
             write_transcript(home, [{"type": "ai-title"}])
             state_file(home, "idle-compact.json", {"_confirm": {"misses": 2, "ts": time.time()}})
+
         python, rust = self.run_worker_pair(setup, worker_args(), self.SENT_ENV)
         self.assert_parity(python, rust)
-        self.assertNotIn("_confirm", python.state["idle-compact.json"])
+        assert "_confirm" not in python.state["idle-compact.json"]
 
     def test_third_miss_starts_a_pause(self):
         def setup(home):
             write_transcript(home, [{"type": "ai-title"}])
             state_file(home, "idle-compact.json", {"_confirm": {"misses": 2, "ts": time.time()}})
+
         python, rust = self.run_worker_pair(setup, worker_args(), None)
         scrub_timing(python)
         scrub_timing(rust)
         self.assert_parity(python, rust)
-        self.assertEqual(self.results(python), ["sent", "compact-missed", "paused"])
-        self.assertEqual(python.state["idle-compact.json"]["_confirm"]["misses"], 3)
-        self.assertIn("until", python.state["log.jsonl"][-1])
+        assert self.results(python) == ["sent", "compact-missed", "paused"]
+        assert python.state["idle-compact.json"]["_confirm"]["misses"] == 3
+        assert "until" in python.state["log.jsonl"][-1]
 
     def miss_with_previous(self, misses, age):
         def setup(home):
             write_transcript(home, [{"type": "ai-title"}])
-            state_file(home, "idle-compact.json", {"_confirm": {"misses": misses, "ts": time.time() - age}})
+            state_file(
+                home, "idle-compact.json", {"_confirm": {"misses": misses, "ts": time.time() - age}}
+            )
+
         python, rust = self.run_worker_pair(setup, worker_args(), None)
         self.assert_parity(python, rust)
         return python
 
     def test_miss_more_than_a_day_after_the_last_one_starts_the_count_again(self):
         python = self.miss_with_previous(2, 24 * 3600 + 60)
-        self.assertEqual(python.state["idle-compact.json"]["_confirm"]["misses"], 1)
-        self.assertNotIn("paused", self.results(python))
+        assert python.state["idle-compact.json"]["_confirm"]["misses"] == 1
+        assert "paused" not in self.results(python)
 
     def test_miss_within_a_day_adds_to_the_count(self):
         python = self.miss_with_previous(1, 3600)
-        self.assertEqual(python.state["idle-compact.json"]["_confirm"]["misses"], 2)
+        assert python.state["idle-compact.json"]["_confirm"]["misses"] == 2
 
     def test_session_gone_during_the_confirm_wait_is_unconfirmed_not_a_miss(self):
-        python = self.check_worker([{"type": "ai-title"}], owner="4242",
-                                   env={"FAKE_TTY": "ttys099", "FAKE_PS_GONE_AFTER_SEND": "4242"})
-        self.assertEqual(self.results(python), ["sent", "compact-unconfirmed"])
-        self.assertEqual(python.state["log.jsonl"][-1]["reason"], "session-gone")
+        python = self.check_worker(
+            [{"type": "ai-title"}],
+            owner="4242",
+            env={"FAKE_TTY": "ttys099", "FAKE_PS_GONE_AFTER_SEND": "4242"},
+        )
+        assert self.results(python) == ["sent", "compact-unconfirmed"]
+        assert python.state["log.jsonl"][-1]["reason"] == "session-gone"
         last = outcomes_of(python)[-1]
-        self.assertEqual((last["compacted"], last["decision"]), (False, "compact-unconfirmed"))
-        self.assertNotIn("_confirm", python.state["idle-compact.json"])
+        assert (last["compacted"], last["decision"]) == (False, "compact-unconfirmed")
+        assert "_confirm" not in python.state["idle-compact.json"]
 
     def test_boundary_beats_a_gone_session(self):
-        python = self.check_worker([{"type": "ai-title"}], owner="4242",
-                                   env={"FAKE_TTY": "ttys099", "FAKE_PS_GONE_AFTER_SEND": "4242",
-                                        "FAKE_APPEND_ON_SEND": BOUNDARY_LINE})
-        self.assertEqual(self.results(python)[-1], "compact-confirmed")
+        python = self.check_worker(
+            [{"type": "ai-title"}],
+            owner="4242",
+            env={
+                "FAKE_TTY": "ttys099",
+                "FAKE_PS_GONE_AFTER_SEND": "4242",
+                "FAKE_APPEND_ON_SEND": BOUNDARY_LINE,
+            },
+        )
+        assert self.results(python)[-1] == "compact-confirmed"
 
     def test_worker_that_waited_through_a_pause_does_not_type(self):
         def setup(home):
             write_transcript(home, [{"type": "ai-title"}])
-            state_file(home, "idle-compact.json",
-                       {"_confirm": {"misses": 3, "paused_until": time.time() + 3600, "ts": time.time()}})
+            state_file(
+                home,
+                "idle-compact.json",
+                {"_confirm": {"misses": 3, "paused_until": time.time() + 3600, "ts": time.time()}},
+            )
+
         python, rust = self.run_worker_pair(setup, worker_args(), {"FAKE_OSA_LOG": "/dev/null"})
         scrub_timing(python)
         scrub_timing(rust)
         self.assert_parity(python, rust)
-        self.assertEqual(self.results(python), ["paused-after-misses"])
+        assert self.results(python) == ["paused-after-misses"]
         last = outcomes_of(python)[-1]
-        self.assertEqual((last["compacted"], last["decision"]), (False, "paused-after-misses"))
-        self.assertFalse((python.home / "sent.flag").exists())
-        self.assertFalse((rust.home / "sent.flag").exists())
+        assert (last["compacted"], last["decision"]) == (False, "paused-after-misses")
+        assert not (python.home / "sent.flag").exists()
+        assert not (rust.home / "sent.flag").exists()
 
     def test_short_confirm_window_still_sees_the_boundary(self):
         def setup(home):
             write_transcript(home, [{"type": "ai-title"}])
+
         env = {"IDLE_COMPACT_CONFIRM_SECONDS": "1", "FAKE_APPEND_ON_SEND": BOUNDARY_LINE}
         python, rust = self.run_worker_pair(setup, worker_args(), env)
         self.assert_parity(python, rust)
-        self.assertEqual(self.results(python)[-1], "compact-confirmed")
+        assert self.results(python)[-1] == "compact-confirmed"
 
     def test_bad_confirm_seconds_fall_back_to_the_default(self):
-        python = self.check_worker([{"type": "ai-title"}], env={"IDLE_COMPACT_CONFIRM_SECONDS": "-5", "FAKE_APPEND_ON_SEND": BOUNDARY_LINE})
-        self.assertEqual(self.results(python)[-1], "compact-confirmed")
+        python = self.check_worker(
+            [{"type": "ai-title"}],
+            env={"IDLE_COMPACT_CONFIRM_SECONDS": "-5", "FAKE_APPEND_ON_SEND": BOUNDARY_LINE},
+        )
+        assert self.results(python)[-1] == "compact-confirmed"
 
 
 class TestPause(IdleCompactParity):
@@ -828,30 +1110,43 @@ class TestPause(IdleCompactParity):
 
     def paused_setup(self, until, misses=3):
         def extra(home):
-            state_file(home, "idle-compact.json", {"_confirm": {"misses": misses, "paused_until": until, "ts": time.time()}})
+            state_file(
+                home,
+                "idle-compact.json",
+                {"_confirm": {"misses": misses, "paused_until": until, "ts": time.time()}},
+            )
+
         return with_transcript(self.NEEDS, extra)
 
     def test_active_pause_skips_queueing(self):
-        python = self.check_results(idle_payload, self.paused_setup(time.time() + 3600),
-                                    ["needs-compact", "paused-after-misses"], env={"FAKE_TTY": "ttys099"})
+        python = self.check_results(
+            idle_payload,
+            self.paused_setup(time.time() + 3600),
+            ["needs-compact", "paused-after-misses"],
+            env={"FAKE_TTY": "ttys099"},
+        )
         last = outcomes_of(python)[-1]
-        self.assertEqual((last["compacted"], last["would_compact"]), (False, False))
-        self.assertNotIn("s1", python.state["idle-compact.json"])
+        assert (last["compacted"], last["would_compact"]) == (False, False)
+        assert "s1" not in python.state["idle-compact.json"]
 
     def test_pause_keeps_the_state_entry(self):
         python = self.check(idle_payload, self.paused_setup(time.time() + 3600))
-        self.assertEqual(python.state["idle-compact.json"]["_confirm"]["misses"], 3)
-        self.assertEqual(outcomes_of(python)[-1]["decision"], "paused-after-misses")
+        assert python.state["idle-compact.json"]["_confirm"]["misses"] == 3
+        assert outcomes_of(python)[-1]["decision"] == "paused-after-misses"
 
     def test_ended_pause_resets_the_count_and_works_again(self):
-        python = self.check_results(idle_payload, self.paused_setup(time.time() - 5),
-                                    ["needs-compact", "no-tty"])
-        self.assertNotIn("_confirm", python.state["idle-compact.json"])
+        python = self.check_results(
+            idle_payload, self.paused_setup(time.time() - 5), ["needs-compact", "no-tty"]
+        )
+        assert "_confirm" not in python.state["idle-compact.json"]
 
     def test_misses_below_the_limit_do_not_pause(self):
         def extra(home):
             state_file(home, "idle-compact.json", {"_confirm": {"misses": 2, "ts": time.time()}})
-        self.check_results(idle_payload, with_transcript(self.NEEDS, extra), ["needs-compact", "no-tty"])
+
+        self.check_results(
+            idle_payload, with_transcript(self.NEEDS, extra), ["needs-compact", "no-tty"]
+        )
 
 
 def raw_state_shape(home):
@@ -868,12 +1163,17 @@ def wait_for_worker(home, timeout=20.0):
     log = home / STATE_REL / "log.jsonl"
     deadline = time.time() + timeout
     while time.time() < deadline:
-        if log.exists() and any(json.loads(l).get("tty") and json.loads(l).get("result") != "queued"
-                                for l in log.read_text().splitlines() if l.strip()):
+        if log.exists() and any(
+            json.loads(l).get("tty") and json.loads(l).get("result") != "queued"
+            for l in log.read_text().splitlines()
+            if l.strip()
+        ):
             time.sleep(0.3)
             return
         time.sleep(0.1)
-    raise AssertionError(f"worker did not finish within {timeout}s: {log.read_text() if log.exists() else 'no log'}")
+    raise AssertionError(
+        f"worker did not finish within {timeout}s: {log.read_text() if log.exists() else 'no log'}"
+    )
 
 
 @skip_without("idle-compact")
@@ -887,7 +1187,13 @@ class TestDetachedWorker(ParityCase):
         write_transcript(home, self.ENTRIES)
         osa_log = home / "osascript.log"
         ps_log = home / "ps.log"
-        full_env = {**BASE_ENV, "FAKE_TTY": "ttys099", "FAKE_OSA_LOG": str(osa_log), "FAKE_PS_LOG": str(ps_log), **env}
+        full_env = {
+            **BASE_ENV,
+            "FAKE_TTY": "ttys099",
+            "FAKE_OSA_LOG": str(osa_log),
+            "FAKE_PS_LOG": str(ps_log),
+            **env,
+        }
         run_side(command, home, idle_payload(home), full_env, ())
         wait_for_worker(home)
         side = run_side(["true"], home, None, {}, ())
@@ -902,34 +1208,36 @@ class TestDetachedWorker(ParityCase):
         return python, rust
 
     def results(self, side):
-        return [row.get("result") for row in side.state.get("log.jsonl", []) if isinstance(row, dict)]
+        return [
+            row.get("result") for row in side.state.get("log.jsonl", []) if isinstance(row, dict)
+        ]
 
     def assert_detached(self, calls):
         for call in calls:
             fields = dict(part.split("=", 1) for part in call.split()[1:])
-            self.assertEqual(fields["pid"], fields["pgid"], call)
+            assert fields["pid"] == fields["pgid"], call
 
     def test_clean_screen_sends_compact_once_from_a_detached_worker(self):
         (python, py_calls), (rust, rs_calls) = self.run_both()
         self.assert_parity(python, rust)
-        self.assertEqual(self.results(python)[-2:], ["sent", "compact-missed"])
-        self.assertEqual(raw_log_shape(rust.home), raw_log_shape(python.home))
+        assert self.results(python)[-2:] == ["sent", "compact-missed"]
+        assert raw_log_shape(rust.home) == raw_log_shape(python.home)
         for calls in (py_calls, rs_calls):
-            self.assertEqual([c.split()[0] for c in calls], ["read", "send"])
+            assert [c.split()[0] for c in calls] == ["read", "send"]
             self.assert_detached(calls)
 
     def test_worker_checks_the_process_that_ran_the_hook(self):
         self.run_live([str(binary_path("idle-compact"))], {})
-        self.assertEqual(self.last_owner_checked, str(os.getpid()))
+        assert self.last_owner_checked == str(os.getpid())
         self.run_live([sys.executable, str(HOOKS_DIR / "idle-compact")], {})
-        self.assertEqual(self.last_owner_checked, str(os.getpid()))
+        assert self.last_owner_checked == str(os.getpid())
 
     def test_screen_that_changed_before_send_is_not_compacted(self):
         (python, _), (rust, rs_calls) = self.run_both({"FAKE_SCREEN_AT_SEND": "❯ half typed"})
         self.assert_parity(python, rust)
-        self.assertEqual(self.results(python)[-1], "screen-changed")
+        assert self.results(python)[-1] == "screen-changed"
         outcomes = python.state.get("session-outcomes.jsonl", [])
-        self.assertFalse(outcomes[-1]["compacted"])
+        assert not outcomes[-1]["compacted"]
 
 
 if __name__ == "__main__":

@@ -14,7 +14,8 @@ pub fn state_file(dir: &Path, transcript: &str) -> PathBuf {
 }
 
 pub fn fresh_state() -> State {
-    let value = json!({"offset": 0, "size": 0, "compactions": 0, "warned_at": 0, "warning_cooldowns": {}});
+    let value =
+        json!({"offset": 0, "size": 0, "compactions": 0, "warned_at": 0, "warning_cooldowns": {}});
     value.as_object().cloned().unwrap_or_default()
 }
 
@@ -25,7 +26,9 @@ pub fn reset_state() -> State {
 }
 
 pub fn load_state(path: &Path) -> State {
-    let parsed = fs::read_to_string(path).ok().and_then(|text| parse_lenient(&text));
+    let parsed = fs::read_to_string(path)
+        .ok()
+        .and_then(|text| parse_lenient(&text));
     match parsed {
         Some(Value::Object(map)) => map,
         _ => fresh_state(),
@@ -82,7 +85,10 @@ mod tests {
     use super::*;
 
     fn with_tokens(values: &[i64]) -> State {
-        let entries: Vec<Value> = values.iter().map(|t| json!({"ts": 1.0, "tokens": t})).collect();
+        let entries: Vec<Value> = values
+            .iter()
+            .map(|t| json!({"ts": 1.0, "tokens": t}))
+            .collect();
         let mut state = fresh_state();
         state.insert("growth_history".into(), Value::Array(entries));
         state
@@ -95,7 +101,10 @@ mod tests {
 
     #[test]
     fn rate_uses_last_five_samples() {
-        assert_eq!(growth(&with_tokens(&[0, 100, 200, 300, 400, 1400])), (325.0, 6));
+        assert_eq!(
+            growth(&with_tokens(&[0, 100, 200, 300, 400, 1400])),
+            (325.0, 6)
+        );
     }
 
     #[test]

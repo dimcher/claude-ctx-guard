@@ -7,7 +7,13 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 
-const ACTIVITY_TYPES: [&str; 5] = ["user", "assistant", "attachment", "queue-operation", "progress"];
+const ACTIVITY_TYPES: [&str; 5] = [
+    "user",
+    "assistant",
+    "attachment",
+    "queue-operation",
+    "progress",
+];
 const ACTIVITY_TYPE_PREFIX: &str = "api-request";
 const ACTIVITY_SYSTEM_SUBTYPES: [&str; 2] = ["local_command", "compact_boundary"];
 
@@ -21,20 +27,28 @@ pub struct IdleWatch {
 }
 
 pub fn file_size(path: &str) -> R<u64> {
-    fs::metadata(path).map(|meta| meta.len()).map_err(|error| io_text(&error, path))
+    fs::metadata(path)
+        .map(|meta| meta.len())
+        .map_err(|error| io_text(&error, path))
 }
 
 fn open_at(path: &str, offset: u64) -> R<File> {
     let mut file = File::open(path).map_err(|error| io_text(&error, path))?;
-    file.seek(SeekFrom::Start(offset)).map_err(|error| io_text(&error, path))?;
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|error| io_text(&error, path))?;
     Ok(file)
 }
 
 /// The complete lines appended after `offset` and the offset just past the last newline.
 fn read_new_lines(path: &str, offset: u64) -> R<(Vec<String>, u64)> {
     let mut data = Vec::new();
-    open_at(path, offset)?.read_to_end(&mut data).map_err(|error| io_text(&error, path))?;
-    let end = data.iter().rposition(|byte| *byte == b'\n').map_or(0, |index| index + 1);
+    open_at(path, offset)?
+        .read_to_end(&mut data)
+        .map_err(|error| io_text(&error, path))?;
+    let end = data
+        .iter()
+        .rposition(|byte| *byte == b'\n')
+        .map_or(0, |index| index + 1);
     let lines = data[..end]
         .split(|byte| *byte == b'\n')
         .map(decode_ignoring_errors)
@@ -48,7 +62,9 @@ fn starts_mid_line(path: &str, offset: u64) -> R<bool> {
         return Ok(false);
     }
     let mut byte = [0u8; 1];
-    open_at(path, offset - 1)?.read(&mut byte).map_err(|error| io_text(&error, path))?;
+    open_at(path, offset - 1)?
+        .read(&mut byte)
+        .map_err(|error| io_text(&error, path))?;
     Ok(byte[0] != b'\n')
 }
 
@@ -84,8 +100,14 @@ fn partial_line_activity() -> (Value, Value) {
 }
 
 fn activity_of(entry: Option<&Entry>) -> (Value, Value) {
-    let last_type = entry.and_then(|e| e.get("type")).cloned().unwrap_or_else(|| json!("unparsed"));
-    let last_subtype = entry.and_then(|e| e.get("subtype")).cloned().unwrap_or(Value::Null);
+    let last_type = entry
+        .and_then(|e| e.get("type"))
+        .cloned()
+        .unwrap_or_else(|| json!("unparsed"));
+    let last_subtype = entry
+        .and_then(|e| e.get("subtype"))
+        .cloned()
+        .unwrap_or(Value::Null);
     (last_type, last_subtype)
 }
 
@@ -129,14 +151,19 @@ impl IdleWatch {
     pub fn saw_compact_marker(&mut self) -> R<bool> {
         let (lines, offset) = read_new_lines(&self.path, self.offset)?;
         self.offset = offset;
-        Ok(lines.iter().filter_map(|line| parse_entry(line)).any(|entry| is_compact_marker(&entry)))
+        Ok(lines
+            .iter()
+            .filter_map(|line| parse_entry(line))
+            .any(|entry| is_compact_marker(&entry)))
     }
 
     fn accept(&mut self, entry: Option<Entry>) -> bool {
         if is_activity(entry.as_ref()) {
             return self.stop(activity_of(entry.as_ref()));
         }
-        let label = entry.as_ref().map_or_else(|| "unparsed".to_string(), entry_label);
+        let label = entry
+            .as_ref()
+            .map_or_else(|| "unparsed".to_string(), entry_label);
         *self.ignored.entry(label).or_insert(0) += 1;
         true
     }
@@ -154,7 +181,10 @@ impl IdleWatch {
         if let Some((last_type, last_subtype)) = &self.activity {
             found.insert("last_type".into(), last_type.clone());
             found.insert("last_subtype".into(), last_subtype.clone());
-            found.insert("seconds_after_idle".into(), json!(round_to(now_secs() - self.start, 1)));
+            found.insert(
+                "seconds_after_idle".into(),
+                json!(round_to(now_secs() - self.start, 1)),
+            );
         }
         found
     }
@@ -170,7 +200,11 @@ mod tests {
     }
 
     fn temp_file(name: &str, content: &str) -> String {
-        let path = std::env::temp_dir().join(format!("idle-compact-watch-{}-{}", std::process::id(), name));
+        let path = std::env::temp_dir().join(format!(
+            "idle-compact-watch-{}-{}",
+            std::process::id(),
+            name
+        ));
         let _ = File::create(&path).and_then(|mut f| f.write_all(content.as_bytes()));
         path.to_string_lossy().into_owned()
     }
@@ -184,15 +218,25 @@ mod tests {
 
     #[test]
     fn bookkeeping_lines_are_not_activity() {
-        assert!(!is_activity(Some(&entry(json!({"type": "system", "subtype": "away_summary"})))));
+        assert!(!is_activity(Some(&entry(
+            json!({"type": "system", "subtype": "away_summary"})
+        ))));
         assert!(!is_activity(Some(&entry(json!({"type": "ai-title"})))));
-        assert!(is_activity(Some(&entry(json!({"type": "system", "subtype": "local_command"})))));
+        assert!(is_activity(Some(&entry(
+            json!({"type": "system", "subtype": "local_command"})
+        ))));
     }
 
     #[test]
     fn labels_prefer_subtype_then_operation_then_type() {
-        assert_eq!(entry_label(&entry(json!({"type": "t", "subtype": "s"}))), "s");
-        assert_eq!(entry_label(&entry(json!({"type": "t", "operation": "o"}))), "o");
+        assert_eq!(
+            entry_label(&entry(json!({"type": "t", "subtype": "s"}))),
+            "s"
+        );
+        assert_eq!(
+            entry_label(&entry(json!({"type": "t", "operation": "o"}))),
+            "o"
+        );
         assert_eq!(entry_label(&entry(json!({"x": 1}))), "unknown");
         assert_eq!(entry_label(&entry(json!({}))), "unparsed");
     }

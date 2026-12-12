@@ -56,8 +56,11 @@ pub fn is_compact_marker(entry: &Entry) -> bool {
 
 fn main_thread_usage(entry: &Entry) -> Option<&Entry> {
     let message = object_at(entry, "message");
-    let usage = message.and_then(|m| object_at(m, "usage")).filter(|u| !u.is_empty())?;
-    let synthetic = message.and_then(|m| m.get("model")).and_then(Value::as_str) == Some("<synthetic>");
+    let usage = message
+        .and_then(|m| object_at(m, "usage"))
+        .filter(|u| !u.is_empty())?;
+    let synthetic =
+        message.and_then(|m| m.get("model")).and_then(Value::as_str) == Some("<synthetic>");
     if flag(entry, "isSidechain") || synthetic {
         return None;
     }
@@ -66,13 +69,17 @@ fn main_thread_usage(entry: &Entry) -> Option<&Entry> {
 
 fn count(usage: &Entry, key: &str) -> i64 {
     match usage.get(key) {
-        Some(Value::Number(number)) => number.as_i64().unwrap_or_else(|| number.as_f64().unwrap_or(0.0) as i64),
+        Some(Value::Number(number)) => number
+            .as_i64()
+            .unwrap_or_else(|| number.as_f64().unwrap_or(0.0) as i64),
         _ => 0,
     }
 }
 
 fn input_total(usage: &Entry) -> i64 {
-    count(usage, "input_tokens") + count(usage, "cache_creation_input_tokens") + count(usage, "cache_read_input_tokens")
+    count(usage, "input_tokens")
+        + count(usage, "cache_creation_input_tokens")
+        + count(usage, "cache_read_input_tokens")
 }
 
 pub fn usage_total(entry: &Entry) -> Option<i64> {
@@ -101,13 +108,18 @@ fn cache_writes(entry: &Entry) -> CacheWrites {
         .and_then(|m| object_at(m, "usage"))
         .and_then(|u| object_at(u, "cache_creation"));
     let pick = |key: &str| creation.map_or(0, |c| count(c, key));
-    CacheWrites { long: pick("ephemeral_1h_input_tokens"), short: pick("ephemeral_5m_input_tokens") }
+    CacheWrites {
+        long: pick("ephemeral_1h_input_tokens"),
+        short: pick("ephemeral_5m_input_tokens"),
+    }
 }
 
 pub fn uses_long_cache(path: &str) -> R<bool> {
     let (mut long, mut short, mut seen) = (0, 0, 0);
     for line in read_tail_lines(path)?.iter().rev() {
-        let Some(entry) = parse_entry(line) else { continue };
+        let Some(entry) = parse_entry(line) else {
+            continue;
+        };
         if usage_total(&entry).is_none() {
             continue;
         }
@@ -127,7 +139,9 @@ pub fn uses_long_cache(path: &str) -> R<bool> {
 
 pub fn context_tokens(path: &str) -> R<i64> {
     for line in read_tail_lines(path)?.iter().rev() {
-        let Some(entry) = parse_entry(line) else { continue };
+        let Some(entry) = parse_entry(line) else {
+            continue;
+        };
         if is_compact_marker(&entry) {
             return Ok(0);
         }
@@ -141,7 +155,9 @@ pub fn context_tokens(path: &str) -> R<i64> {
 pub fn session_base_tokens(path: &str) -> R<i64> {
     let mut base: Option<i64> = None;
     for line in read_tail_lines(path)? {
-        let Some(entry) = parse_entry(&line) else { continue };
+        let Some(entry) = parse_entry(&line) else {
+            continue;
+        };
         if is_compact_marker(&entry) {
             base = None;
             continue;
@@ -155,7 +171,9 @@ pub fn session_base_tokens(path: &str) -> R<i64> {
 
 pub fn latest_cache_ratio(path: &str) -> R<f64> {
     for line in read_tail_lines(path)?.iter().rev() {
-        let Some(entry) = parse_entry(line) else { continue };
+        let Some(entry) = parse_entry(line) else {
+            continue;
+        };
         if is_compact_marker(&entry) {
             return Ok(0.0);
         }
@@ -170,7 +188,9 @@ pub fn latest_cache_ratio(path: &str) -> R<f64> {
 pub fn count_post_boundary_turns(path: &str) -> R<(i64, bool)> {
     let (mut turns, mut boundary_found) = (0, false);
     for line in read_tail_lines(path)? {
-        let Some(entry) = parse_entry(&line) else { continue };
+        let Some(entry) = parse_entry(&line) else {
+            continue;
+        };
         if is_compact_marker(&entry) {
             boundary_found = true;
             turns = 0;
@@ -206,7 +226,8 @@ mod tests {
         let mut side = usage(5, 0, 0);
         side.insert("isSidechain".into(), json!(true));
         assert_eq!(usage_total(&side), None);
-        let synthetic = entry(json!({"message": {"model": "<synthetic>", "usage": {"input_tokens": 5}}}));
+        let synthetic =
+            entry(json!({"message": {"model": "<synthetic>", "usage": {"input_tokens": 5}}}));
         assert_eq!(usage_total(&synthetic), None);
     }
 
@@ -219,8 +240,12 @@ mod tests {
     #[test]
     fn compact_marker_by_summary_flag_or_boundary() {
         assert!(is_compact_marker(&entry(json!({"isCompactSummary": true}))));
-        assert!(is_compact_marker(&entry(json!({"type": "system", "subtype": "compact_boundary"}))));
-        assert!(!is_compact_marker(&entry(json!({"type": "system", "subtype": "other"}))));
+        assert!(is_compact_marker(&entry(
+            json!({"type": "system", "subtype": "compact_boundary"})
+        )));
+        assert!(!is_compact_marker(&entry(
+            json!({"type": "system", "subtype": "other"})
+        )));
     }
 
     #[test]
@@ -234,6 +259,9 @@ mod tests {
     #[test]
     fn missing_file_reports_python_style_error() {
         let error = context_tokens("/nonexistent/idle-compact-test.jsonl").unwrap_err();
-        assert_eq!(error, "[Errno 2] No such file or directory: '/nonexistent/idle-compact-test.jsonl'");
+        assert_eq!(
+            error,
+            "[Errno 2] No such file or directory: '/nonexistent/idle-compact-test.jsonl'"
+        );
     }
 }
