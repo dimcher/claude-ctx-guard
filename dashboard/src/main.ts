@@ -309,7 +309,10 @@ function updateCharts(timeline: TimelineData, stats: StatsData): void {
             bestIdx = i;
           }
         }
-        compactPoints.push({ x: labels[bestIdx], y: ev.tokens });
+        // Clamp y to the chart's visible ceiling so markers don't float above the data
+        const ceiling = stats.thresholds?.ceiling;
+        const clampedY = ceiling ? Math.min(ev.tokens, ceiling) : ev.tokens;
+        compactPoints.push({ x: labels[bestIdx], y: clampedY });
       }
       if (compactPoints.length > 0) {
         datasets.push({
