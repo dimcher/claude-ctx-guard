@@ -1167,14 +1167,16 @@ function updateCharts(timeline, stats) {
 	document.getElementById("token-empty").style.display = hasTokens ? "none" : "";
 	if (hasTokens) {
 		if (tokenChart) tokenChart.destroy();
-		// Build timestamp set from both token_timeline and session trajectories
-		// to ensure all historical and per-session data points are visible
-		const allTsSet = new Set();
-		timeline.token_timeline.forEach(p => allTsSet.add(p.ts));
+		// Build timestamp set from active session trajectories only
 		const trajectories = timeline.session_trajectories || {};
+		const allTsSet = new Set();
 		Object.values(trajectories).forEach(points => {
 			points.forEach(p => allTsSet.add(p.ts));
 		});
+		// If no active sessions, fall back to token_timeline
+		if (allTsSet.size === 0) {
+			timeline.token_timeline.forEach(p => allTsSet.add(p.ts));
+		}
 		const allTsSorted = [...allTsSet].sort((a, b) => a - b);
 		const labels = allTsSorted.map(ts => formatTime(ts));
 		const tsToIndex = {};
@@ -1184,11 +1186,23 @@ function updateCharts(timeline, stats) {
 			"#f778ba", "#79c0ff", "#ffa198", "#8957e5", "#7ee787",
 			"#ffd700", "#3fb950", "#db61a2", "#a5d6ff", "#f0883e"
 		];
-		// Always include aggregated token_timeline as the primary dataset
+		// Build aggregated dataset filtered to only active session time range
 		const aggData = new Array(allTsSorted.length).fill(null);
+		let activeMinTs = Infinity, activeMaxTs = -Infinity;
+		Object.values(trajectories).forEach(points => {
+			points.forEach(p => {
+				if (p.ts < activeMinTs) activeMinTs = p.ts;
+				if (p.ts > activeMaxTs) activeMaxTs = p.ts;
+			});
+		});
+		const hasActiveSessions = activeMinTs !== Infinity;
 		timeline.token_timeline.forEach(p => {
 			const idx2 = tsToIndex[p.ts];
-			if (idx2 !== undefined) aggData[idx2] = p.tokens;
+			if (idx2 !== undefined) {
+				if (!hasActiveSessions || (p.ts >= activeMinTs && p.ts <= activeMaxTs)) {
+					aggData[idx2] = p.tokens;
+				}
+			}
 		});
 		const datasets = [{
 			label: "Context Tokens",
@@ -1197,30 +1211,30 @@ function updateCharts(timeline, stats) {
 			backgroundColor: c.accent + "18",
 			fill: true, tension: 0.3, pointRadius: 2, pointHoverRadius: 5, borderWidth: 2,
 		}];
-		// Overlay per-session trajectories on top
-		const sessionLabels = timeline.session_labels || {};
-		const sessionIds = Object.keys(trajectories).sort();
-		sessionIds.forEach((sid, idx) => {
-			const points = trajectories[sid];
-			const dataArr = new Array(allTsSorted.length).fill(null);
-			points.forEach(p => {
-				const idx2 = tsToIndex[p.ts];
-				if (idx2 !== undefined) dataArr[idx2] = p.tokens;
-			});
-			const color = sessionColors[idx % sessionColors.length];
-			datasets.push({
-				label: sessionLabels[sid] || sid,
-				data: dataArr,
-				borderColor: color,
-				backgroundColor: color + "18",
-				fill: false,
-				tension: 0.3,
-				pointRadius: 2,
-				pointHoverRadius: 5,
-				borderWidth: 2,
-				spanGaps: true,
-			});
-		});
+		// // Overlay per-session trajectories on top
+		// const sessionLabels = timeline.session_labels || {};
+		// const sessionIds = Object.keys(trajectories).sort();
+		// sessionIds.forEach((sid, idx) => {
+		// const points = trajectories[sid];
+		// const dataArr = new Array(allTsSorted.length).fill(null);
+		// points.forEach(p => {
+		// const idx2 = tsToIndex[p.ts];
+		// if (idx2 !== undefined) dataArr[idx2] = p.tokens;
+		// });
+		// const color = sessionColors[idx % sessionColors.length];
+		// datasets.push({
+		// label: sessionLabels[sid] || sid,
+		// data: dataArr,
+		// borderColor: color,
+		// backgroundColor: color + "18",
+		// fill: false,
+		// tension: 0.3,
+		// pointRadius: 2,
+		// pointHoverRadius: 5,
+		// borderWidth: 2,
+		// spanGaps: true,
+		// });
+		// });
 		const compactPoints = timeline.token_timeline.filter(p => p.compacted).map(p => ({ x: formatTime(p.ts), y: p.tokens }));
 		if (compactPoints.length > 0) {
 			datasets.push({
