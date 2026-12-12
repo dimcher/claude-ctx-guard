@@ -164,11 +164,34 @@ def compute_stats(log_entries: list[dict], outcomes: list[dict]) -> dict:
                 })
     implicit_compactions.sort(key=lambda x: x["ts"])
 
-    # Merge implicit compactions into savings totals
+# Deduplicate: remove implicit compactions that overlap with explicit ones
+    # (outcomes that already have compacted=True and post_tokens set).
+    explicit_ts_by_session: dict[str, set[float]] = {}
+    for o in outcomes:
+        if o.get("compacted") and o.get("post_tokens") is not None:
+            sid = o.get("session_id", "")
+            ts = o.get("ts")
+            if sid and isinstance(ts, (int, float)):
+                short_id = sid[:8] if len(sid) > 8 else sid
+                if short_id not in explicit_ts_by_session:
+                    explicit_ts_by_session[short_id] = set()
+                explicit_ts_by_session[short_id].add(round(ts, 1))
+
+    deduped_compactions: list[dict] = []
     for ic in implicit_compactions:
+        sid = ic["session_id"]
+        explicit_times = explicit_ts_by_session.get(sid, set())
+        # Skip if an explicit compaction exists within 60s of this implicit one
+        if any(abs(ic["ts"] - et) < 60 for et in explicit_times):
+            continue
+        deduped_compactions.append(ic)
+
+    # Merge deduplicated implicit compactions into savings totals
+    for ic in deduped_compactions:
         total_savings += ic["saved"]
         savings_list.append(ic["saved"])
-    compacted_count += len(implicit_compactions)
+    compacted_count += len(deduped_compactions)
+    implicit_compactions = deduped_compactions
 
     avg_savings = total_savings / len(savings_list) if savings_list else 0
     max_savings = max(savings_list) if savings_list else 0
@@ -370,6 +393,8 @@ SECURITY_HEADERS = {
 class QuietHTTPServer(HTTPServer):
     """HTTPServer that suppresses ConnectionResetError tracebacks from SSE reconnects."""
 
+    allow_reuse_address = True
+
     def handle_error(self, request, client_address):
         import sys
         exc_type = sys.exc_info()[0]
@@ -448,7 +473,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         self.send_response(200)
         self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Access-Control-Allow-Origin", "*")
+        # Restrict CORS to localhost to prevent any webpage from reading session data
+        _origin = self.headers.get("Origin", "")
+        if _origin.startswith("http://localhost:") or _origin.startswith("http://127.0.0.1:"):
+            self.send_header("Access-Control-Allow-Origin", _origin)
         self.send_header("Content-Length", str(len(content)))
         self.send_header("Cache-Control", "no-store")
         self._add_security_headers()
@@ -464,7 +492,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache, no-store")
-        self.send_header("Access-Control-Allow-Origin", "*")
+        # Restrict CORS to localhost to prevent any webpage from reading session data
+        _origin = self.headers.get("Origin", "")
+        if _origin.startswith("http://localhost:") or _origin.startswith("http://127.0.0.1:"):
+            self.send_header("Access-Control-Allow-Origin", _origin)
         self.send_header("Connection", "keep-alive")
         self.send_header("X-Accel-Buffering", "no")  # nginx proxy compat
         self._add_security_headers()
@@ -487,9 +518,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
         # Import here to avoid circular deps; config module lives in hooks/
         import importlib.util
         config_path = Path(__file__).resolve().parent.parent / "hooks" / "ctx_guard_config.py"
-        spec = importlib.util.spec_from_file_location("ctx_guard_config", config_path)
-        cfg_mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(cfg_mod)
+        try:
+            spec = importlib.util.spec_from_file_location("ctx_guard_config", config_path)
+            cfg_mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(cfg_mod)
+        except Exception as e:
+            self._send_json(500, {"error": f"Failed to load config module: {e}"})
+            return
 
         resolved = cfg_mod.resolve_all()
         result = {}
@@ -527,9 +562,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
         import importlib.util
         config_path = Path(__file__).resolve().parent.parent / "hooks" / "ctx_guard_config.py"
-        spec = importlib.util.spec_from_file_location("ctx_guard_config", config_path)
-        cfg_mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(cfg_mod)
+        try:
+            spec = importlib.util.spec_from_file_location("ctx_guard_config", config_path)
+            cfg_mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(cfg_mod)
+        except Exception as e:
+            self._send_json(500, {"error": f"Failed to load config module: {e}"})
+            return
 
         # Validate each key
         updates = {}
