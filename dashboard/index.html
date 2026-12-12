@@ -489,8 +489,12 @@
  background: var(--surface);
  border: 1px solid var(--border);
  border-radius: var(--radius-md);
- padding: 20px;
+ padding: 16px 20px;
  box-shadow: var(--shadow);
+ display: flex;
+ flex-wrap: wrap;
+ align-items: center;
+ gap: 12px;
  }
 
  .setting-card label {
@@ -498,18 +502,25 @@
  font-size: 13px;
  font-weight: 600;
  color: var(--text-primary);
- margin-bottom: 4px;
+ margin-bottom: 0;
+ flex: 1 1 auto;
+ min-width: 140px;
  }
 
  .setting-card .setting-desc {
  font-size: 12px;
  color: var(--text-tertiary);
- margin-bottom: 12px;
+ margin-bottom: 0;
  line-height: 1.5;
+ flex-basis: 100%;
+ order: 3;
  }
 
  .setting-card input[type="number"] {
- width: 100%;
+ width: auto;
+ min-width: 120px;
+ max-width: 180px;
+ flex: 0 0 auto;
  padding: 8px 12px;
  font-family: var(--font-mono);
  font-size: 14px;
