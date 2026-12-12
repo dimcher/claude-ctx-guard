@@ -425,7 +425,11 @@ class TestDashboardIdleCompactSends(unittest.TestCase):
             ]
         )
         sends = self.sends()
-        assert sends["refusal_reasons"] == {"background-work": 4, "dialog": 1, "prompt-not-empty": 1}
+        assert sends["refusal_reasons"] == {
+            "background-work": 4,
+            "dialog": 1,
+            "prompt-not-empty": 1,
+        }
         assert sends["top_busy_matches"][0] == {"text": "1 shell", "count": 3}
 
     def test_zero_sends_with_refusals_names_the_biggest_reason(self):
@@ -533,12 +537,26 @@ class TestDashboardIdleCompactSends(unittest.TestCase):
         )
         sends = self.sends()
         assert sends["results"]["other"] == 6
-        assert sends["top_other_results"] == [{"text": "osascript-weird", "count": 3}, {"text": "a", "count": 1}, {"text": "b", "count": 1}]
+        assert sends["top_other_results"] == [
+            {"text": "osascript-weird", "count": 3},
+            {"text": "a", "count": 1},
+            {"text": "b", "count": 1},
+        ]
 
     def test_json_output_has_the_documented_shape(self):
         self.write_log([self.row("sent", session_id="a")])
         sends = json.loads(json.dumps(self.mod.generate_report(7)))["idle_compact_sends"]
-        assert set(sends) == {"results", "worker_errors", "refusal_reasons", "top_busy_matches", "top_other_results", "confirm_rate", "median_seconds_to_confirm", "max_seconds_to_confirm", "note"}
+        assert set(sends) == {
+            "results",
+            "worker_errors",
+            "refusal_reasons",
+            "top_busy_matches",
+            "top_other_results",
+            "confirm_rate",
+            "median_seconds_to_confirm",
+            "max_seconds_to_confirm",
+            "note",
+        }
         assert set(sends["worker_errors"]) == {"worker-error", "worker-error-after-send"}
         assert "other" in sends["results"]
 
@@ -666,7 +684,9 @@ class TestCalibrationChangeLog(unittest.TestCase):
                 "calibrated_at": 2,
             }
         }
-        assert self.mod.changed_values(before, after) == {"/p": {"compact_threshold": [150000, 160000]}}
+        assert self.mod.changed_values(before, after) == {
+            "/p": {"compact_threshold": [150000, 160000]}
+        }
 
     def test_counts_alone_are_not_reported(self):
         before = {
@@ -834,4 +854,6 @@ class TestHealthDashboardRapidRecompact(unittest.TestCase):
         entries = [self.sent(1000, "a"), self.sent(1100, "a")]
         types = [a["type"] for a in self.mod.detect_anomalies(entries)]
         assert "rapid_recompact" in types
-        assert "rapid_recompact" not in [a["type"] for a in self.mod.detect_anomalies([self.sent(1, "a")])]
+        assert "rapid_recompact" not in [
+            a["type"] for a in self.mod.detect_anomalies([self.sent(1, "a")])
+        ]

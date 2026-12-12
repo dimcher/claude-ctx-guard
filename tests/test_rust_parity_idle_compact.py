@@ -611,13 +611,17 @@ class TestLostOutcomes(IdleCompactParity):
 
     def test_a_pending_record_past_every_wait_is_closed(self):
         lost = self.check_rows([self.row(7200)])
-        assert [(r["compacted"], r["session_id"], r["tokens"]) for r in lost] == [(False, "s1", 90000)]
+        assert [(r["compacted"], r["session_id"], r["tokens"]) for r in lost] == [
+            (False, "s1", 90000)
+        ]
 
     def test_a_pending_record_inside_the_longest_wait_is_left_alone(self):
         assert self.check_rows([self.row(600)]) == []
 
     def test_an_answered_pending_record_is_left_alone(self):
-        assert self.check_rows([self.row(7200), self.row(7100, compacted=True, decision="sent")]) == []
+        assert (
+            self.check_rows([self.row(7200), self.row(7100, compacted=True, decision="sent")]) == []
+        )
 
     def test_an_answer_closes_only_one_of_two_pending_records(self):
         rows = [
@@ -913,7 +917,12 @@ class TestWorkerError(IdleCompactParity):
         assert self.results(python) == ["error"]
         assert "osascript" in python.state["log.jsonl"][-1]["error"]
         row = self.last_worker_error(python)
-        assert (row["tokens"], row["session_id"], row["threshold"], row["would_compact"]) == (90000, "s1", 60000, True)
+        assert (row["tokens"], row["session_id"], row["threshold"], row["would_compact"]) == (
+            90000,
+            "s1",
+            60000,
+            True,
+        )
 
     def test_bad_owner_pid_closes_the_outcome(self):
         python = self.check_worker([{"type": "ai-title"}], owner="x")
@@ -948,7 +957,9 @@ class TestWorkerError(IdleCompactParity):
     def assert_sent_but_unconfirmed(self, python, results):
         assert self.results(python) == results
         rows = outcomes_of(python)
-        assert [(r["compacted"], r["decision"]) for r in rows] == [(True, "worker-error-after-send")]
+        assert [(r["compacted"], r["decision"]) for r in rows] == [
+            (True, "worker-error-after-send")
+        ]
         assert "_confirm" not in python.state.get("idle-compact.json", {})
 
     def test_error_while_closing_the_idle_period_after_the_send_is_sent_but_unconfirmed(self):

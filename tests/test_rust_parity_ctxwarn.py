@@ -338,7 +338,10 @@ class TestCtxwarnParity(ParityCase):
         ws = Workspace(self)
         ws.write(usage_line(90000) + compact_boundary_line() * 2 + usage_line(95000))
         message = self.message_of(self.check(ws.payload()))
-        assert "Consider /compact, or /clear if this is a new task. This session has compacted" in message
+        assert (
+            "Consider /compact, or /clear if this is a new task. This session has compacted"
+            in message
+        )
 
     def test_missing_transcript_is_silent(self):
         ws = Workspace(self)

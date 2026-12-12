@@ -102,7 +102,10 @@ class TestScanTranscript(unittest.TestCase):
         )
         scan = CB.scan_transcript(str(path))
         assert scan["first_call"] == 40000
-        assert [(c["trigger"], c["tokens"]) for c in scan["compacts"]] == [("auto", 90000), ("manual", 70000)]
+        assert [(c["trigger"], c["tokens"]) for c in scan["compacts"]] == [
+            ("auto", 90000),
+            ("manual", 70000),
+        ]
 
     def test_only_attachments_before_the_first_call_after_a_compact_count(self):
         path = self.dir.write(
@@ -130,7 +133,10 @@ class TestScanTranscript(unittest.TestCase):
             "a.jsonl",
             [boundary("auto"), attachment("invoked_skills", skills=skills), assistant(90000)],
         )
-        assert dict(CB.scan_transcript(str(path))["compacts"][0]["skills"]) == {"big": 4003, "small": 405}
+        assert dict(CB.scan_transcript(str(path))["compacts"][0]["skills"]) == {
+            "big": 4003,
+            "small": 405,
+        }
 
     def test_bookkeeping_keys_are_not_counted_as_text(self):
         entry = attachment(

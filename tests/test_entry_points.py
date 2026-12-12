@@ -91,7 +91,9 @@ class HookProcessCase(unittest.TestCase):
         result = subprocess.run(
             command, input=stdin, capture_output=True, text=True, env=clean_env, timeout=60
         )
-        assert result.returncode == 0, f"{script} exited {result.returncode}: {result.stderr[-500:]}"
+        assert result.returncode == 0, (
+            f"{script} exited {result.returncode}: {result.stderr[-500:]}"
+        )
         assert self.error_lines() == [], f"{script} logged errors"
         return result
 

@@ -20,7 +20,6 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-import pytest
 from isolated_home import IsolatedHome
 
 HOOKS_DIR = Path(__file__).parent.parent / "hooks"
@@ -1029,7 +1028,10 @@ class TestIdleCompactShadow(IdleCompactWorkerCase):
             self.mod.compact_when_idle("s1", self.path, 1.0, "/dev/ttys9", self.kwargs, 0, None)
         assert calls == ["read"]
         assert self.results() == ["would-send"]
-        assert (self.last_outcome()["compacted"], self.last_outcome()["decision"]) == (False, "would-send")
+        assert (self.last_outcome()["compacted"], self.last_outcome()["decision"]) == (
+            False,
+            "would-send",
+        )
 
     def test_shadow_does_not_count_as_a_recent_compact(self):
         with (
@@ -1066,18 +1068,26 @@ class TestIdleCompactWorkerError(IdleCompactWorkerCase):
 
     def run_failing(self, args, target="run_iterm", error=OSError("boom")):
         with patch.object(self.mod, target, side_effect=error):
-            with pytest.raises(type(error)):
+            with self.assertRaises(type(error)):
                 self.mod.run_worker(args)
 
     def test_osascript_failure_closes_the_pending_outcome(self):
         self.run_failing(self.worker_args())
-        assert (self.last_outcome()["compacted"], self.last_outcome()["decision"]) == (False, "worker-error")
+        assert (self.last_outcome()["compacted"], self.last_outcome()["decision"]) == (
+            False,
+            "worker-error",
+        )
         assert len(self.read_jsonl("session-outcomes.jsonl")) == 1
 
     def test_error_outcome_keeps_the_decision_context(self):
         self.run_failing(self.worker_args())
         row = self.last_outcome()
-        assert (row["tokens"], row["threshold"], row["session_id"], row["would_compact"]) == (90000, 60000, "s1", True)
+        assert (row["tokens"], row["threshold"], row["session_id"], row["would_compact"]) == (
+            90000,
+            60000,
+            "s1",
+            True,
+        )
 
     def test_transcript_read_failure_closes_the_outcome(self):
         self.run_failing(self.worker_args(), target="IdleWatch", error=OSError("cannot read"))
@@ -1095,7 +1105,7 @@ class TestIdleCompactWorkerError(IdleCompactWorkerCase):
             patch.object(self.mod, "run_iterm", side_effect=fake_iterm),
             patch.object(self.mod, target, side_effect=OSError("gone")),
         ):
-            with pytest.raises(OSError):
+            with self.assertRaises(OSError):
                 self.mod.run_worker(self.worker_args())
 
     def assert_sent_but_unconfirmed(self):
@@ -1121,7 +1131,10 @@ class TestIdleCompactWorkerError(IdleCompactWorkerCase):
     def test_a_failure_before_the_send_stays_a_plain_worker_error(self):
         self.run_failing(self.worker_args())
         self.run_failing(self.worker_args(), target="IdleWatch")
-        assert [r["decision"] for r in self.read_jsonl("session-outcomes.jsonl")] == ["worker-error", "worker-error"]
+        assert [r["decision"] for r in self.read_jsonl("session-outcomes.jsonl")] == [
+            "worker-error",
+            "worker-error",
+        ]
 
     def test_the_sent_flag_does_not_leak_into_the_next_run(self):
         self.fail_in_confirm_phase("wait_for_compact_marker")
@@ -1129,7 +1142,7 @@ class TestIdleCompactWorkerError(IdleCompactWorkerCase):
         assert self.last_outcome()["decision"] == "worker-error"
 
     def test_bad_argument_closes_the_outcome(self):
-        with pytest.raises(ValueError):
+        with self.assertRaises(ValueError):
             self.mod.run_worker(self.worker_args()[:5] + ["x"])
         assert self.last_outcome()["decision"] == "worker-error"
 
@@ -1141,9 +1154,11 @@ class TestIdleCompactWorkerError(IdleCompactWorkerCase):
             raise OSError("late")
 
         with patch.object(self.mod, "compact_when_idle", side_effect=fail_after_recording):
-            with pytest.raises(OSError):
+            with self.assertRaises(OSError):
                 self.mod.run_worker(self.worker_args())
-        assert [r["decision"] for r in self.read_jsonl("session-outcomes.jsonl")] == ["compact-missed"]
+        assert [r["decision"] for r in self.read_jsonl("session-outcomes.jsonl")] == [
+            "compact-missed"
+        ]
 
     def test_no_outcome_kwargs_means_no_outcome_on_error(self):
         args = self.worker_args()[:4]
@@ -1203,7 +1218,13 @@ class TestIdleCompactLostOutcomes(IdleCompactWorkerCase):
     def test_the_closing_record_keeps_the_decision_context(self):
         self.write_outcomes([self.pending(7200)])
         row = self.close()[1]
-        assert (row["tokens"], row["threshold"], row["ceiling"], row["cwd"], row["session_id"]) == (90000, 60000, 120000, "/w", "s1")
+        assert (row["tokens"], row["threshold"], row["ceiling"], row["cwd"], row["session_id"]) == (
+            90000,
+            60000,
+            120000,
+            "/w",
+            "s1",
+        )
         assert row["would_compact"] is True
 
     def test_a_pending_record_inside_the_longest_wait_is_left_alone(self):
@@ -1269,7 +1290,11 @@ class TestIdleCompactLostOutcomes(IdleCompactWorkerCase):
         ):
             self.mod.queue_compact({"session_id": "s1", "transcript_path": self.path}, self.kwargs)
         row = self.last_outcome()
-        assert (row["compacted"], row["would_compact"], row["decision"]) == (False, True, "already-handled")
+        assert (row["compacted"], row["would_compact"], row["decision"]) == (
+            False,
+            True,
+            "already-handled",
+        )
 
     def test_an_already_handled_decision_leaves_nothing_to_close(self):
         handled = self.answer(7100)
@@ -1312,7 +1337,10 @@ class TestIdleCompactConfirmation(IdleCompactWorkerCase):
     def test_no_boundary_is_a_miss(self):
         self.run_worker()
         assert self.results() == ["sent", "compact-missed"]
-        assert (self.last_outcome()["compacted"], self.last_outcome()["decision"]) == (False, "compact-missed")
+        assert (self.last_outcome()["compacted"], self.last_outcome()["decision"]) == (
+            False,
+            "compact-missed",
+        )
         assert self.state()["_confirm"]["misses"] == 1
 
     def test_only_one_outcome_is_recorded_per_send(self):
@@ -1336,7 +1364,10 @@ class TestIdleCompactConfirmation(IdleCompactWorkerCase):
             self.mod.compact_when_idle("s1", self.path, 1.0, "/dev/ttys9", self.kwargs, 0, 4242)
         assert self.results() == ["sent", "compact-unconfirmed"]
         assert self.read_jsonl("log.jsonl")[-1]["reason"] == "session-gone"
-        assert (self.last_outcome()["compacted"], self.last_outcome()["decision"]) == (False, "compact-unconfirmed")
+        assert (self.last_outcome()["compacted"], self.last_outcome()["decision"]) == (
+            False,
+            "compact-unconfirmed",
+        )
         assert "_confirm" not in self.state()
 
     def test_screen_changed_is_not_confirmed_or_missed(self):
@@ -1401,7 +1432,10 @@ class TestIdleCompactPause(IdleCompactWorkerCase):
             )
         queue.assert_not_called()
         assert self.results()[-2:] == ["needs-compact", "paused-after-misses"]
-        assert (self.last_outcome()["compacted"], self.last_outcome()["would_compact"]) == (False, False)
+        assert (self.last_outcome()["compacted"], self.last_outcome()["would_compact"]) == (
+            False,
+            False,
+        )
         assert outcome_kwargs == self.kwargs
 
     def test_after_the_pause_the_count_resets_and_queueing_resumes(self):
@@ -1506,7 +1540,12 @@ class TestIdleCompactIdleWatch(unittest.TestCase):
             self.append(path, json.dumps(entry) + "\n")
         assert watch.check()
         assert watch.settled()
-        assert watch.details()["ignored"] == {"away_summary": 1, "cost-state": 1, "turn_duration": 1, "ai-title": 1}
+        assert watch.details()["ignored"] == {
+            "away_summary": 1,
+            "cost-state": 1,
+            "turn_duration": 1,
+            "ai-title": 1,
+        }
 
     def test_real_activity_ends_the_idle_with_its_type(self):
         for entry in (

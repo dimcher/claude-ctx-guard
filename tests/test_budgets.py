@@ -131,7 +131,12 @@ class TestBashBudget(unittest.TestCase):
 
     def test_other_keys_are_kept(self):
         raw = json.loads(run_hook("bash-budget", bash_payload(numbered_lines(2500))))
-        assert set(raw["hookSpecificOutput"]["updatedToolOutput"]) == {"stdout", "stderr", "interrupted", "isImage"}
+        assert set(raw["hookSpecificOutput"]["updatedToolOutput"]) == {
+            "stdout",
+            "stderr",
+            "interrupted",
+            "isImage",
+        }
 
     def test_spill_is_logged_in_the_shared_format(self):
         run_hook("bash-budget", bash_payload(numbered_lines(2500)))
@@ -141,13 +146,28 @@ class TestBashBudget(unittest.TestCase):
         assert "ts" in spills[-1]
 
     def test_global_off_switch_covers_it(self):
-        assert run_hook("bash-budget", bash_payload(numbered_lines(1000)), {"CONTEXT_GUARD": "off"}).strip() == ""
+        assert (
+            run_hook(
+                "bash-budget", bash_payload(numbered_lines(1000)), {"CONTEXT_GUARD": "off"}
+            ).strip()
+            == ""
+        )
 
     def test_off_switch_disables_it(self):
-        assert run_hook("bash-budget", bash_payload(numbered_lines(2500)), {"BASH_BUDGET": "off"}).strip() == ""
+        assert (
+            run_hook(
+                "bash-budget", bash_payload(numbered_lines(2500)), {"BASH_BUDGET": "off"}
+            ).strip()
+            == ""
+        )
 
     def test_log_mode_changes_nothing(self):
-        assert run_hook("bash-budget", bash_payload(numbered_lines(2500)), {"BASH_BUDGET": "log"}).strip() == ""
+        assert (
+            run_hook(
+                "bash-budget", bash_payload(numbered_lines(2500)), {"BASH_BUDGET": "log"}
+            ).strip()
+            == ""
+        )
 
     def test_bad_input_fails_open(self):
         assert run_hook("bash-budget", {"tool_name": "Bash", "tool_response": "text"}).strip() == ""
@@ -195,7 +215,10 @@ class TestOutputBudget(unittest.TestCase):
         assert short.rstrip().endswith("hand it to a subagent.]")
 
     def test_global_off_switch_covers_it(self):
-        assert run_hook("output-budget", mcp_payload("x" * 50000), {"CONTEXT_GUARD": "off"}).strip() == ""
+        assert (
+            run_hook("output-budget", mcp_payload("x" * 50000), {"CONTEXT_GUARD": "off"}).strip()
+            == ""
+        )
 
     def test_head_and_tail_never_split_a_multibyte_character(self):
         short = mcp_text(run_hook("output-budget", mcp_payload("é" * 30000)))
@@ -242,7 +265,10 @@ class TestOutputBudget(unittest.TestCase):
         assert log_events()[-1]["event"] == "mcp_would_trim"
 
     def test_off_switch_disables_it(self):
-        assert run_hook("output-budget", mcp_payload("x" * 50000), {"OUTPUT_BUDGET": "off"}).strip() == ""
+        assert (
+            run_hook("output-budget", mcp_payload("x" * 50000), {"OUTPUT_BUDGET": "off"}).strip()
+            == ""
+        )
 
     def test_bad_input_fails_open(self):
         result = subprocess.run(
@@ -399,7 +425,9 @@ class TestTrimSelfCheck(unittest.TestCase):
     def test_trim_seen_in_transcript_keeps_wrapper_off_even_on_older_version(self):
         transcript, _, shown = self.trim("2.1.300")
         self.append(transcript, tool_result_line(shown, "2.1.300"))
-        assert not self.guard.guard_bash({"tool_name": "Bash", "tool_input": {"command": "ls"}, "transcript_path": transcript})
+        assert not self.guard.guard_bash(
+            {"tool_name": "Bash", "tool_input": {"command": "ls"}, "transcript_path": transcript}
+        )
         assert "trim_honored" in [event.get("event") for event in log_events()]
 
     def test_full_output_in_transcript_turns_wrapper_back_on(self):
@@ -442,7 +470,16 @@ class TestSettingsMerge(unittest.TestCase):
 
     def test_both_post_tool_hooks_survive_one_merge(self):
         self.merge()
-        assert self.post_tool_scripts() == [("Bash", f"[ -f /h/bash-budget ] || exit 0; {compiled_prefix('bash-budget')}exec /opt/py -S /h/bash-budget"), ("mcp__.*", f"[ -f /h/output-budget ] || exit 0; {compiled_prefix('output-budget')}exec /opt/py -S /h/output-budget")]
+        assert self.post_tool_scripts() == [
+            (
+                "Bash",
+                f"[ -f /h/bash-budget ] || exit 0; {compiled_prefix('bash-budget')}exec /opt/py -S /h/bash-budget",
+            ),
+            (
+                "mcp__.*",
+                f"[ -f /h/output-budget ] || exit 0; {compiled_prefix('output-budget')}exec /opt/py -S /h/output-budget",
+            ),
+        ]
 
     def test_second_merge_changes_nothing(self):
         self.merge()
@@ -501,7 +538,10 @@ class TestSettingsMerge(unittest.TestCase):
             os.path.join(os.path.expanduser("~"), ".claude/scripts/bin/idle-compact")
         )
         compiled = f'[ "${{CTX_GUARD_COMPILED:-}}" != off ] && [ -x {binary} ] && exec {binary}; '
-        assert entry["hooks"][0]["command"] == f"[ -f '/My Home/hooks/idle-compact' ] || exit 0; {compiled}exec '/opt/my py/python3' '/My Home/hooks/idle-compact'"
+        assert (
+            entry["hooks"][0]["command"]
+            == f"[ -f '/My Home/hooks/idle-compact' ] || exit 0; {compiled}exec '/opt/my py/python3' '/My Home/hooks/idle-compact'"
+        )
         subprocess.run(
             [sys.executable, str(SETTINGS_SCRIPT), "--remove", str(self.path)], check=True
         )

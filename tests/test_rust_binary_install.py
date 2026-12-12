@@ -563,13 +563,15 @@ class TestContentKey(unittest.TestCase):
         (repo / "Cargo.lock").write_text("x\n")
         subprocess.run(git + ["add", "-A"], check=True)
         subprocess.run(git + ["commit", "-qm", "one"], check=True)
+
         def key():
             return subprocess.run(
-                    [str(ROOT / "scripts/rust-key.sh"), str(repo)],
-                    capture_output=True,
-                    text=True,
-                    check=True,
-                ).stdout.strip()
+                [str(ROOT / "scripts/rust-key.sh"), str(repo)],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout.strip()
+
         first = key()
         (repo / "README.md").write_text("docs\n")
         subprocess.run(git + ["add", "-A"], check=True)

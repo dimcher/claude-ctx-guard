@@ -127,7 +127,10 @@ class TestInstallMergeSettings(unittest.TestCase):
             env={**os.environ, "HOME": self.home},
         )
         settings = json.loads(settings_path.read_text())
-        assert settings["hooks"]["Notification"][0]["hooks"][0]["command"] == f"[ -f /h/idle-compact ] || exit 0; {compiled_prefix('idle-compact', self.home)}exec /opt/py /h/idle-compact"
+        assert (
+            settings["hooks"]["Notification"][0]["hooks"][0]["command"]
+            == f"[ -f /h/idle-compact ] || exit 0; {compiled_prefix('idle-compact', self.home)}exec /opt/py /h/idle-compact"
+        )
 
 
 if __name__ == "__main__":
@@ -176,12 +179,17 @@ class TestMergeShapes(unittest.TestCase):
         old = {"type": "command", "command": "python3 /any/where/ctxwarn"}
         settings = merged({"hooks": {"UserPromptSubmit": [{"hooks": [old]}]}})
         commands = [h["command"] for e in settings["hooks"]["UserPromptSubmit"] for h in e["hooks"]]
-        assert commands == [f"[ -f /h/ctxwarn ] || exit 0; {compiled_prefix('ctxwarn')}exec /usr/bin/python3 -S /h/ctxwarn", "[ -f /h/ctx-status ] || exit 0; exec /usr/bin/python3 -S /h/ctx-status"]
+        assert commands == [
+            f"[ -f /h/ctxwarn ] || exit 0; {compiled_prefix('ctxwarn')}exec /usr/bin/python3 -S /h/ctxwarn",
+            "[ -f /h/ctx-status ] || exit 0; exec /usr/bin/python3 -S /h/ctx-status",
+        ]
 
     def test_idle_compact_starts_without_s(self):
         settings = merged({})
         commands = [h["command"] for e in settings["hooks"]["Notification"] for h in e["hooks"]]
-        assert commands == [f"[ -f /h/idle-compact ] || exit 0; {compiled_prefix('idle-compact')}exec /usr/bin/python3 /h/idle-compact"]
+        assert commands == [
+            f"[ -f /h/idle-compact ] || exit 0; {compiled_prefix('idle-compact')}exec /usr/bin/python3 /h/idle-compact"
+        ]
 
     def test_context_guard_covers_bash_and_read_by_default(self):
         settings = merged({})

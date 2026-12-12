@@ -96,11 +96,12 @@ class TestOutcomesRotationParity(RotationParity):
 
         def payload(home):
             return {
-                    "notification_type": "idle_prompt",
-                    "session_id": "s1",
-                    "cwd": "/work",
-                    "transcript_path": str(home / "t.jsonl"),
-                }
+                "notification_type": "idle_prompt",
+                "session_id": "s1",
+                "cwd": "/work",
+                "transcript_path": str(home / "t.jsonl"),
+            }
+
         python, rust = run_pair(
             "idle-compact",
             "idle-compact",
