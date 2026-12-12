@@ -184,6 +184,8 @@ function updateStats(s: StatsData, timeline: TimelineData): void {
   // Update date range indicator from timeline data
   const rangeEl = document.getElementById('date-range-indicator')!;
   const rangeText = document.getElementById('date-range-text')!;
+  const headerRange = document.getElementById('header-date-range');
+  const headerSavings = document.getElementById('header-total-savings');
   if (timeline && timeline.token_timeline && timeline.token_timeline.length > 0) {
     const timestamps = timeline.token_timeline.map((p: TimelinePoint) => p.ts).filter((t: number) => typeof t === 'number');
     if (timestamps.length > 0) {
@@ -192,14 +194,19 @@ function updateStats(s: StatsData, timeline: TimelineData): void {
       const fmtOpts: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' };
       const fromStr = new Date(minTs * 1000).toLocaleString(undefined, fmtOpts);
       const toStr = new Date(maxTs * 1000).toLocaleString(undefined, fmtOpts);
-      rangeText.textContent = 'Data range: ' + fromStr + ' — ' + toStr;
+      const rangeStr = fromStr + ' — ' + toStr;
+      rangeText.textContent = 'Data range: ' + rangeStr;
       rangeEl.style.display = 'block';
+      if (headerRange) headerRange.textContent = rangeStr;
     } else {
       rangeEl.style.display = 'none';
+      if (headerRange) headerRange.textContent = '';
     }
   } else {
     rangeEl.style.display = 'none';
+    if (headerRange) headerRange.textContent = '';
   }
+  if (headerSavings) headerSavings.textContent = 'Total Savings: ' + formatNumber(s.compaction.total_savings) + ' tokens';
 }
 
 /* ── Charts ─────────────────────────────────────────────────── */
@@ -287,15 +294,35 @@ function updateCharts(timeline: TimelineData, stats: StatsData): void {
         fill: true, tension: 0.3, pointRadius: 2, pointHoverRadius: 5, borderWidth: 2, spanGaps: false,
       });
     }
-    const compactPoints = timeline.token_timeline.filter((p: TimelinePoint) => p.compacted).map((p: TimelinePoint) => ({ x: formatTime(p.ts), y: p.tokens }));
-    if (compactPoints.length > 0) {
-      datasets.push({
-        label: "Compaction",
-        data: compactPoints,
-        type: "scatter",
-        pointBackgroundColor: c.red,
-        pointRadius: 6, pointStyle: "triangle", pointHoverRadius: 8,
-      });
+    // Compaction markers: snap to nearest trajectory timestamp so they align with the x-axis
+    const compactEvents = timeline.token_timeline.filter((p: TimelinePoint) => p.compacted);
+    if (compactEvents.length > 0 && allTsSorted.length > 0) {
+      const compactPoints: Array<{ x: string; y: number }> = [];
+      for (const ev of compactEvents) {
+        // Find closest timestamp in the trajectory x-axis
+        let bestIdx = 0;
+        let bestDiff = Math.abs(ev.ts - allTsSorted[0]);
+        for (let i = 1; i < allTsSorted.length; i++) {
+          const diff = Math.abs(ev.ts - allTsSorted[i]);
+          if (diff < bestDiff) {
+            bestDiff = diff;
+            bestIdx = i;
+          }
+        }
+        // Only include if within reasonable proximity (5 minutes)
+        if (bestDiff < 300) {
+          compactPoints.push({ x: labels[bestIdx], y: ev.tokens });
+        }
+      }
+      if (compactPoints.length > 0) {
+        datasets.push({
+          label: "Compaction",
+          data: compactPoints,
+          type: "scatter",
+          pointBackgroundColor: c.red,
+          pointRadius: 6, pointStyle: "triangle", pointHoverRadius: 8,
+        });
+      }
     }
     tokenChart = new Chart(document.getElementById("tokenChart") as HTMLCanvasElement, {
       type: "line",
