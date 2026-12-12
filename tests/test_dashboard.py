@@ -211,11 +211,13 @@ class TestComputeTimeline(unittest.TestCase):
 
     def test_session_trajectories_multi_session(self):
         """Per-session trajectories are separated by session_id."""
+        import time
+        now = time.time()
         outcomes = [
-            {"ts": 1700000100, "tokens": 50000, "session_id": "aaa111bbb222"},
-            {"ts": 1700000200, "tokens": 60000, "session_id": "aaa111bbb222"},
-            {"ts": 1700000150, "tokens": 80000, "session_id": "ccc333ddd444"},
-            {"ts": 1700000250, "tokens": 90000, "session_id": "ccc333ddd444"},
+            {"ts": now - 200, "tokens": 50000, "session_id": "aaa111bbb222"},
+            {"ts": now - 100, "tokens": 60000, "session_id": "aaa111bbb222"},
+            {"ts": now - 150, "tokens": 80000, "session_id": "ccc333ddd444"},
+            {"ts": now - 50, "tokens": 90000, "session_id": "ccc333ddd444"},
         ]
         timeline = server.compute_timeline([], outcomes)
         traj = timeline["session_trajectories"]
@@ -233,9 +235,11 @@ class TestComputeTimeline(unittest.TestCase):
 
     def test_session_trajectories_excludes_empty_session_id(self):
         """Outcomes without session_id appear in token_timeline but not trajectories."""
+        import time
+        now = time.time()
         outcomes = [
-            {"ts": 1700000100, "tokens": 50000},  # no session_id
-            {"ts": 1700000200, "tokens": 60000, "session_id": "abc123def456"},
+            {"ts": now - 200, "tokens": 50000},  # no session_id
+            {"ts": now - 100, "tokens": 60000, "session_id": "abc123def456"},
         ]
         timeline = server.compute_timeline([], outcomes)
         # Both appear in aggregate timeline
@@ -246,9 +250,11 @@ class TestComputeTimeline(unittest.TestCase):
 
     def test_session_trajectories_short_id_truncation(self):
         """Session IDs longer than 8 chars are truncated; short IDs kept as-is."""
+        import time
+        now = time.time()
         outcomes = [
-            {"ts": 1700000100, "tokens": 50000, "session_id": "ab"},
-            {"ts": 1700000200, "tokens": 60000, "session_id": "abcdefghij"},
+            {"ts": now - 200, "tokens": 50000, "session_id": "ab"},
+            {"ts": now - 100, "tokens": 60000, "session_id": "abcdefghij"},
         ]
         timeline = server.compute_timeline([], outcomes)
         traj = timeline["session_trajectories"]

@@ -195,6 +195,9 @@ def compute_stats(log_entries: list[dict], outcomes: list[dict]) -> dict:
     }
 
 
+LIVE_SESSION_MAX_AGE_SECONDS = 1800  # 30 minutes
+
+
 def compute_timeline(log_entries: list[dict], outcomes: list[dict]) -> dict:
     """Compute time-series data for charts."""
     token_timeline: list[dict] = []
@@ -221,6 +224,17 @@ def compute_timeline(log_entries: list[dict], outcomes: list[dict]) -> dict:
     # Sort each session's trajectory by timestamp
     for sid in session_trajectories:
         session_trajectories[sid].sort(key=lambda x: x["ts"])
+
+    # Filter session_trajectories to only live sessions (activity within last 30 min).
+    # Dead sessions clutter the chart with stale lines that no longer update.
+    now = time.time()
+    live_trajectories: dict[str, list[dict]] = {}
+    for sid, points in session_trajectories.items():
+        if points:
+            last_ts = max(p["ts"] for p in points)
+            if (now - last_ts) <= LIVE_SESSION_MAX_AGE_SECONDS:
+                live_trajectories[sid] = points
+    session_trajectories = live_trajectories
 
     compact_events: list[dict] = []
     for o in outcomes:
