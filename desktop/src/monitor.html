@@ -302,6 +302,33 @@
  } catch (e) { console.error(e); }
  });
 
+	// Dynamic cursor passthrough: when hovering over interactive elements,
+	// tell Tauri to disable ignore_cursor_events so clicks register on buttons.
+	// When leaving, re-enable click-through for transparent areas.
+	function setupInteractivePassthrough() {
+		const interactives = document.querySelectorAll('button, a, [role="button"]');
+		interactives.forEach(function(el) {
+			el.addEventListener('mouseenter', function() {
+				if (window.__TAURI__) {
+					window.__TAURI__.invoke('cmd_set_monitor_interactive', { interactive: true });
+				}
+			});
+			el.addEventListener('mouseleave', function() {
+				if (window.__TAURI__) {
+					window.__TAURI__.invoke('cmd_set_monitor_interactive', { interactive: false });
+				}
+			});
+		});
+	}
+
+	// Re-setup passthrough after each poll re-renders session cards
+	var _origRenderSessions = renderSessions;
+	renderSessions = function(timeline, stats) {
+		_origRenderSessions(timeline, stats);
+		setupInteractivePassthrough();
+	};
+
+	setupInteractivePassthrough();
  poll();
  setInterval(poll, POLL_INTERVAL);
  </script>
