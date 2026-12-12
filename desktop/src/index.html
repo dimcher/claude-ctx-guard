@@ -1,37 +1,43 @@
 <!DOCTYPE html>
 <html>
 <head>
-  <meta charset="UTF-8">
-  <title>CtxGuard Dashboard</title>
-  <style>
-    body { margin: 0; background: #0d1117; color: #e6edf3; font-family: -apple-system, BlinkMacSystemFont, sans-serif; display: flex; align-items: center; justify-content: center; height: 100vh; }
-    .loading { text-align: center; }
-    .spinner { width: 40px; height: 40px; border: 3px solid #30363d; border-top-color: #58a6ff; border-radius: 50%; animation: spin 0.8s linear infinite; margin: 0 auto 16px; }
-    @keyframes spin { to { transform: rotate(360deg); } }
-  </style>
+ <meta charset="UTF-8">
+ <meta name="viewport" content="width=device-width, initial-scale=1.0">
+ <title>CtxGuard Dashboard</title>
+ <style>
+ body { margin: 0; background: #0d1117; color: #e6edf3; font-family: -apple-system, BlinkMacSystemFont, sans-serif; display: flex; align-items: center; justify-content: center; height: 100vh; }
+ .loading { text-align: center; }
+ .spinner { width: 40px; height: 40px; border: 3px solid #30363d; border-top-color: #58a6ff; border-radius: 50%; animation: spin 0.8s linear infinite; margin: 0 auto 16px; }
+ @keyframes spin { to { transform: rotate(360deg); } }
+ </style>
 </head>
 <body>
-  <div class="loading">
-    <div class="spinner"></div>
-    <p>Starting ctx-guard dashboard server…</p>
-  </div>
-  <script>
-    // The Tauri backend starts the Python server; once ready it navigates this window.
-    // This page is only shown during startup or if the server fails.
-    async function waitForServer() {
-      for (let i = 0; i < 30; i++) {
-        try {
-          const resp = await fetch('http://localhost:8765/', { signal: AbortSignal.timeout(1000) });
-          if (resp.ok) {
-            window.location.href = 'http://localhost:8765/';
-            return;
-          }
-        } catch (_) {}
-        await new Promise(r => setTimeout(r, 500));
-      }
-      document.querySelector('.loading p').textContent = 'Failed to start dashboard server. Check logs.';
-    }
-    waitForServer();
-  </script>
+ <div class="loading">
+ <div class="spinner"></div>
+ <p id="status-text">Starting ctx-guard dashboard server…</p>
+ </div>
+ <script>
+ // The Tauri backend starts the Python server; once ready it navigates this window.
+ // This page is only shown during startup or if the server fails.
+ // Uses AbortController + setTimeout instead of AbortSignal.timeout for WebKit compatibility.
+ async function waitForServer() {
+ var maxAttempts = 30;
+ for (var i = 0; i < maxAttempts; i++) {
+ try {
+ var controller = new AbortController();
+ var timeoutId = setTimeout(function() { controller.abort(); }, 1000);
+ var resp = await fetch('http://localhost:8765/', { signal: controller.signal });
+ clearTimeout(timeoutId);
+ if (resp.ok) {
+ window.location.href = 'http://localhost:8765/';
+ return;
+ }
+ } catch (_) {}
+ await new Promise(function(r) { setTimeout(r, 500); });
+ }
+ document.getElementById('status-text').textContent = 'Failed to start dashboard server. Check logs.';
+ }
+ waitForServer();
+ </script>
 </body>
 </html>
