@@ -365,11 +365,276 @@
  clip: rect(0,0,0,0); white-space: nowrap; border: 0;
  }
 
+ /* ── Tabs ──────────────────────────────────────────────────── */
+ .tab-bar {
+ display: flex;
+ gap: 2px;
+ margin-bottom: 24px;
+ border-bottom: 1px solid var(--border);
+ }
+
+ .tab-btn {
+ padding: 10px 20px;
+ font-size: 13px;
+ font-weight: 500;
+ font-family: inherit;
+ color: var(--text-secondary);
+ background: transparent;
+ border: none;
+ border-bottom: 2px solid transparent;
+ cursor: pointer;
+ transition: all var(--transition);
+ white-space: nowrap;
+ }
+
+ .tab-btn:hover { color: var(--text-primary); background: var(--surface-hover); }
+ .tab-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+ .tab-btn.active {
+ color: var(--accent);
+ border-bottom-color: var(--accent);
+ }
+
+ .tab-panel { display: none; }
+ .tab-panel.active { display: block; }
+
+ /* ── Technical details content ─────────────────────────────── */
+ .tech-section {
+ background: var(--surface);
+ border: 1px solid var(--border);
+ border-radius: var(--radius-md);
+ padding: 20px 24px;
+ margin-bottom: 16px;
+ box-shadow: var(--shadow);
+ }
+
+ .tech-section h2 {
+ font-size: 15px;
+ font-weight: 600;
+ margin-bottom: 12px;
+ color: var(--text-primary);
+ display: flex;
+ align-items: center;
+ gap: 8px;
+ }
+
+ .tech-section h3 {
+ font-size: 13px;
+ font-weight: 600;
+ margin: 16px 0 8px;
+ color: var(--text-primary);
+ }
+
+ .tech-section p, .tech-section li {
+ font-size: 13px;
+ line-height: 1.7;
+ color: var(--text-secondary);
+ }
+
+ .tech-section ul { padding-left: 20px; margin-bottom: 8px; }
+ .tech-section li { margin-bottom: 4px; }
+
+ .tech-section code {
+ font-family: var(--font-mono);
+ font-size: 12px;
+ background: var(--surface-hover);
+ padding: 2px 6px;
+ border-radius: 4px;
+ color: var(--accent);
+ }
+
+ .tech-section pre {
+ background: var(--bg);
+ border: 1px solid var(--border);
+ border-radius: var(--radius-sm);
+ padding: 12px 16px;
+ overflow-x: auto;
+ margin: 8px 0 12px;
+ font-family: var(--font-mono);
+ font-size: 12px;
+ line-height: 1.6;
+ color: var(--text-primary);
+ }
+
+ .tech-grid {
+ display: grid;
+ grid-template-columns: 1fr 1fr;
+ gap: 16px;
+ }
+
+ @media (max-width: 900px) { .tech-grid { grid-template-columns: 1fr; } }
+
+ .tech-metric {
+ display: flex;
+ justify-content: space-between;
+ align-items: baseline;
+ padding: 8px 0;
+ border-bottom: 1px solid var(--border);
+ font-size: 13px;
+ }
+
+ .tech-metric:last-child { border-bottom: none; }
+ .tech-metric-label { color: var(--text-secondary); }
+ .tech-metric-value { font-family: var(--font-mono); font-weight: 600; color: var(--text-primary); }
+
+ /* ── Settings form ──────────────────────────────────────────── */
+ .settings-grid {
+ display: grid;
+ grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+ gap: 16px;
+ margin-bottom: 24px;
+ }
+
+ .setting-card {
+ background: var(--surface);
+ border: 1px solid var(--border);
+ border-radius: var(--radius-md);
+ padding: 16px 20px;
+ box-shadow: var(--shadow);
+ display: flex;
+ flex-wrap: wrap;
+ align-items: center;
+ gap: 12px;
+ }
+
+ .setting-card label {
+ display: block;
+ font-size: 13px;
+ font-weight: 600;
+ color: var(--text-primary);
+ margin-bottom: 0;
+ flex: 1 1 auto;
+ min-width: 140px;
+ }
+
+ .setting-card .setting-desc {
+ font-size: 12px;
+ color: var(--text-tertiary);
+ margin-bottom: 0;
+ line-height: 1.5;
+ flex-basis: 100%;
+ order: 3;
+ }
+
+ .setting-card input[type="number"] {
+ width: auto;
+ min-width: 120px;
+ max-width: 180px;
+ flex: 0 0 auto;
+ padding: 8px 12px;
+ font-family: var(--font-mono);
+ font-size: 14px;
+ color: var(--text-primary);
+ background: var(--bg);
+ border: 1px solid var(--border);
+ border-radius: var(--radius-sm);
+ outline: none;
+ transition: border-color var(--transition);
+ box-sizing: border-box;
+ }
+
+ .setting-card input[type="number"]:focus {
+ border-color: var(--accent);
+ }
+
+ .setting-card input[type="number"].invalid {
+ border-color: var(--red);
+ }
+
+ .setting-meta {
+ display: flex;
+ justify-content: space-between;
+ align-items: center;
+ margin-top: 8px;
+ font-size: 11px;
+ color: var(--text-tertiary);
+ font-family: var(--font-mono);
+ }
+
+ .setting-source {
+ padding: 2px 6px;
+ border-radius: 4px;
+ background: var(--surface-hover);
+ font-size: 10px;
+ text-transform: uppercase;
+ letter-spacing: 0.5px;
+ }
+
+ .setting-source.env { color: var(--purple); }
+ .setting-source.config { color: var(--green); }
+ .setting-source.calibrated { color: var(--orange); }
+ .setting-source.default { color: var(--text-tertiary); }
+
+ .settings-actions {
+ display: flex;
+ gap: 12px;
+ align-items: center;
+ flex-wrap: wrap;
+ margin-bottom: 16px;
+ }
+
+ .settings-actions .btn { padding: 8px 20px; font-size: 13px; }
+
+ .preset-btn {
+ padding: 6px 14px;
+ font-size: 12px;
+ font-family: inherit;
+ font-weight: 500;
+ color: var(--text-secondary);
+ background: var(--surface);
+ border: 1px solid var(--border);
+ border-radius: var(--radius-sm);
+ cursor: pointer;
+ transition: all var(--transition);
+ }
+
+ .preset-btn:hover { background: var(--surface-hover); color: var(--text-primary); border-color: var(--accent); }
+ .preset-btn.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+
+ .settings-feedback {
+ padding: 12px 16px;
+ border-radius: var(--radius-sm);
+ font-size: 13px;
+ margin-bottom: 16px;
+ display: none;
+ }
+
+ .settings-feedback.success {
+ display: block;
+ background: rgba(63, 185, 80, 0.15);
+ color: var(--green);
+ border: 1px solid rgba(63, 185, 80, 0.3);
+ }
+
+ .settings-feedback.error {
+ display: block;
+ background: rgba(248, 81, 73, 0.15);
+ color: var(--red);
+ border: 1px solid rgba(248, 81, 73, 0.3);
+ }
+
+ .settings-feedback.warning {
+ display: block;
+ background: rgba(210, 153, 34, 0.15);
+ color: var(--orange);
+ border: 1px solid rgba(210, 153, 34, 0.3);
+ }
+
+ .config-path-note {
+ font-size: 11px;
+ color: var(--text-tertiary);
+ font-family: var(--font-mono);
+ margin-top: 16px;
+ padding-top: 12px;
+ border-top: 1px solid var(--border);
+ }
+
  /* ── Print ─────────────────────────────────────────────────── */
  @media print {
  body { background: #fff; color: #000; padding: 0; }
- .btn, .theme-toggle, .header-controls { display: none; }
- .chart-card, .stat-card { break-inside: avoid; border: 1px solid #ccc; box-shadow: none; }
+ .btn, .theme-toggle, .header-controls, .tab-bar { display: none; }
+ .tab-panel { display: block !important; page-break-inside: avoid; }
+ .chart-card, .stat-card, .tech-section, .setting-card { break-inside: avoid; border: 1px solid #ccc; box-shadow: none; }
  }
 </style>
 </head>
@@ -401,6 +666,17 @@
  <span id="error-message">Failed to load data</span>
  <button class="btn" onclick="loadData()" style="margin-left:auto;padding:4px 10px;font-size:12px;">Retry</button>
  </div>
+
+	<!-- Tab navigation -->
+	<nav class="tab-bar" role="tablist" aria-label="Dashboard views">
+		<button class="tab-btn active" role="tab" aria-selected="true" aria-controls="panel-dashboard" id="tab-dashboard" onclick="switchTab('dashboard')">📊 Dashboard</button>
+		<button class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-tech" id="tab-tech" onclick="switchTab('tech')">🔧 Technical Details</button>
+		<button class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-settings" id="tab-settings" onclick="switchTab('settings')">⚙️ Settings</button>
+	</nav>
+
+	<!-- Dashboard panel -->
+	<div class="tab-panel active" id="panel-dashboard" role="tabpanel" aria-labelledby="tab-dashboard">
+
 
  <!-- Stats cards -->
  <section class="stats-grid" id="stats-grid" aria-label="Key metrics">
@@ -438,7 +714,32 @@
  </section>
  </div>
 
- <!-- Hook activity with resolution toggle -->
+ <!-- Compaction events table -->
+	<section class="chart-card" aria-label="Compaction events">
+		<h2>Compaction Events</h2>
+		<div class="table-wrapper">
+			<table class="hook-table" id="compaction-events-table">
+				<thead>
+					<tr>
+						<th scope="col">Time</th>
+						<th scope="col">Session</th>
+						<th scope="col">Before</th>
+						<th scope="col">After</th>
+						<th scope="col">Saved</th>
+					</tr>
+				</thead>
+				<tbody id="compaction-events-body">
+					<tr><td colspan="5" style="text-align:center;color:var(--text-secondary);padding:24px;">Loading…</td></tr>
+				</tbody>
+			</table>
+		</div>
+		<div class="empty-state" id="compaction-events-empty" style="display:none;">
+			<strong>No compaction events detected</strong>
+			<p>Token drops &gt;10k within 10 minutes are shown here as implicit compactions.</p>
+		</div>
+	</section>
+
+	<!-- Hook activity with resolution toggle -->
  <section class="chart-card" aria-label="Hook activity over time">
  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
  <h2 style="margin-bottom:0;">Hook Activity</h2>
@@ -470,6 +771,180 @@
  </table>
  </div>
  </section>
+
+	</div><!-- /panel-dashboard -->
+
+	<!-- Technical Details panel -->
+	<div class="tab-panel" id="panel-tech" role="tabpanel" aria-labelledby="tab-tech">
+
+		<div class="tech-section">
+			<h2>🏗️ Architecture Overview</h2>
+			<p>ctx-guard is a context window management system for Claude Code sessions. It consists of three hook scripts that run at key lifecycle points, a log aggregation layer, and this real-time dashboard.</p>
+			<h3>Component Diagram</h3>
+			<pre>Claude Code Session
+ │
+ ├── stop-hook (session-snapshot) ──► session-outcomes.jsonl
+ │ Records token count, threshold, ceiling,
+ │ session_id, cwd, compacted status
+ │
+ ├── idle-compact hook ─────────────► log.jsonl
+ │ Checks cache ratio, screen safety,
+ │ activity; queues/sends compaction requests
+ │
+ └── ctx_guard_log.py ──────────────► log.jsonl
+ Shared logging utility for all hooks
+
+Dashboard Server (server.py)
+ │
+ ├── /api/stats ── compute_stats(log, outcomes)
+ ├── /api/timeline ── compute_timeline(log, outcomes)
+ └── /api/live ── SSE stream (5s interval)
+ Reads JSONL files, computes aggregates,
+ pushes updates to browser via SSE</pre>
+		</div>
+
+		<div class="tech-grid">
+			<div class="tech-section">
+				<h2>📁 Data Files</h2>
+				<div class="tech-metric"><span class="tech-metric-label">Log file</span><span class="tech-metric-value">~/.claude/context-guard/log.jsonl</span></div>
+				<div class="tech-metric"><span class="tech-metric-label">Session outcomes</span><span class="tech-metric-value">~/.claude/context-guard/session-outcomes.jsonl</span></div>
+				<div class="tech-metric"><span class="tech-metric-label">Log format</span><span class="tech-metric-value">JSONL (one JSON object per line)</span></div>
+				<div class="tech-metric"><span class="tech-metric-label">SSE interval</span><span class="tech-metric-value">5 seconds</span></div>
+				<div class="tech-metric"><span class="tech-metric-label">Server bind</span><span class="tech-metric-value">127.0.0.1:8765</span></div>
+				<h3>Log Entry Schema</h3>
+				<pre>{
+ "ts": 1734000000.123,
+ "hook": "idle-compact",
+ "result": "skipped-cache",
+ "cache_ratio": 0.938,
+ "tokens": 89500,
+ "session_id": "abc123...",
+ "cwd": "/path/to/project"
+}</pre>
+				<h3>Session Outcome Schema</h3>
+				<pre>{
+ "ts": 1734000000.456,
+ "session_id": "abc123...",
+ "tokens": 89500,
+ "threshold": 60000,
+ "ceiling": 120000,
+ "compacted": false,
+ "post_tokens": null,
+ "cwd": "/path/to/project"
+}</pre>
+			</div>
+
+			<div class="tech-section">
+				<h2>⚙️ Compaction Pipeline</h2>
+				<p>The idle-compact hook follows a multi-stage pipeline. Each stage can abort the process, which is why understanding skip reasons is critical for diagnosing compaction behavior.</p>
+				<h3>Pipeline Stages</h3>
+				<ul>
+					<li><strong>1. Idle Detection</strong> — Hook fires when Claude Code detects user inactivity</li>
+					<li><strong>2. Screen Safety Check</strong> — Verifies no sensitive content is visible (result: <code>screen-not-safe</code>)</li>
+					<li><strong>3. Transcript Availability</strong> — Ensures transcript exists for summarization (result: <code>no-transcript</code>)</li>
+					<li><strong>4. Cache Ratio Evaluation</strong> — Skips if cache ratio &gt; threshold to preserve cache efficiency (result: <code>skipped-cache</code>)</li>
+					<li><strong>5. Activity During Wait</strong> — Aborts if user resumes typing during idle timer (result: <code>activity-during-wait</code>)</li>
+					<li><strong>6. Queue &amp; Send</strong> — Sends compaction request to worker (result: <code>queued</code> → <code>sent</code>)</li>
+					<li><strong>7. Confirmation</strong> — Worker confirms compaction completed (result: <code>compact-confirmed</code>)</li>
+				</ul>
+				<h3>Current Bottleneck Analysis</h3>
+				<p>Based on current log data, the primary bottleneck is at <strong>Stage 4 (Cache Ratio)</strong>: 129 of 154 skip events are <code>skipped-cache</code> with ratios between 0.88–0.94. This means the context is heavily cached and compacting would destroy cache efficiency, so the system correctly avoids it. Secondary bottleneck: <strong>Stage 5</strong> with 57 <code>activity-during-wait</code> aborts.</p>
+			</div>
+		</div>
+
+		<div class="tech-section">
+			<h2>📊 Dashboard API Endpoints</h2>
+			<div class="tech-grid">
+				<div>
+					<h3>GET /api/stats</h3>
+					<p>Returns aggregate statistics computed from all log entries and session outcomes.</p>
+					<pre>{
+ "log_entries": 534,
+ "session_outcomes": 13,
+ "hooks": { ... },
+ "tokens": { "avg": 89700, "max": 100800 },
+ "compaction": { "total_compacted": 0, ... },
+ "idle_compact": {
+ "skip_reasons": { ... },
+ "confirmation_rate": 0.0
+ },
+ "thresholds": {
+ "threshold": 60000,
+ "ceiling": 120000
+ }
+}</pre>
+				</div>
+				<div>
+					<h3>GET /api/timeline</h3>
+					<p>Returns time-series data for chart rendering.</p>
+					<pre>{
+ "token_timeline": [ ... ],
+ "compact_events": [ ... ],
+ "cache_ratio_timeline": [ ... ],
+ "session_trajectories": { ... },
+ "hourly_activity": { ... },
+ "minute_activity": { ... }
+}</pre>
+					<h3>GET /api/live (SSE)</h3>
+					<p>Server-Sent Events stream pushing combined stats + timeline every 5 seconds. Falls back to 30s polling if SSE connection fails.</p>
+				</div>
+			</div>
+		</div>
+
+		<div class="tech-section">
+			<h2>🔑 Key Configuration Values</h2>
+			<div class="tech-grid">
+				<div>
+					<div class="tech-metric"><span class="tech-metric-label">Compaction Threshold</span><span class="tech-metric-value">60,000 tokens</span></div>
+					<div class="tech-metric"><span class="tech-metric-label">Context Ceiling</span><span class="tech-metric-value">120,000 tokens</span></div>
+					<div class="tech-metric"><span class="tech-metric-label">Cache Skip Ratio</span><span class="tech-metric-value">&gt; 0.85 (configurable)</span></div>
+				</div>
+				<div>
+					<div class="tech-metric"><span class="tech-metric-label">Idle Timer</span><span class="tech-metric-value">Configured per session</span></div>
+					<div class="tech-metric"><span class="tech-metric-label">SSE Reconnect</span><span class="tech-metric-value">Automatic (EventSource)</span></div>
+					<div class="tech-metric"><span class="tech-metric-label">Poll Fallback</span><span class="tech-metric-value">30 seconds</span></div>
+				</div>
+			</div>
+		</div>
+
+		<div class="tech-section">
+			<h2>🛠️ Performance Report Guide</h2>
+			<p>When writing performance reports, use the following data sources and metrics from this dashboard:</p>
+			<h3>Key Metrics to Include</h3>
+			<ul>
+				<li><strong>Token Growth Rate</strong> — Derive from session trajectories: tokens/hour per session indicates workload intensity</li>
+				<li><strong>Cache Efficiency</strong> — High cache ratios (0.88+) indicate effective prompt caching; low ratios suggest context churn</li>
+				<li><strong>Compaction Success Rate</strong> — confirmed/sent ratio measures pipeline health; low rates indicate timing or configuration issues</li>
+				<li><strong>Skip Reason Distribution</strong> — Identifies whether compaction avoidance is intentional (cache preservation) or pathological (activity interrupts)</li>
+				<li><strong>Error Rate by Hook</strong> — Hover over error counts in Hook Health table to see specific error messages</li>
+				<li><strong>Threshold Proximity</strong> — Use reference lines on token chart to assess how close sessions run to compaction triggers vs ceiling</li>
+			</ul>
+			<h3>Data Export</h3>
+			<p>Raw data files are at <code>~/.claude/context-guard/log.jsonl</code> and <code>~/.claude/context-guard/session-outcomes.jsonl</code>. These can be processed with <code>jq</code>, Python, or imported into analysis tools for deeper investigation.</p>
+		</div>
+
+	</div><!-- /panel-tech -->
+
+	<!-- Settings panel -->
+	<div class="tab-panel" id="panel-settings" role="tabpanel" aria-labelledby="tab-settings">
+
+		<div class="settings-feedback" id="settings-feedback"></div>
+
+		<div class="settings-actions">
+			<button class="btn" onclick="saveSettings()" id="save-settings-btn">💾 Save Changes</button>
+			<span style="font-size:12px;color:var(--text-tertiary);margin-left:8px;">Presets:</span>
+			<button class="preset-btn" onclick="applyPreset('conservative')">Conservative</button>
+			<button class="preset-btn" onclick="applyPreset('balanced')">Balanced</button>
+			<button class="preset-btn" onclick="applyPreset('aggressive')">Aggressive</button>
+		</div>
+
+		<div class="settings-grid" id="settings-grid">
+			<div class="setting-card"><p style="color:var(--text-tertiary)">Loading configuration…</p></div>
+		</div>
+
+		<div class="config-path-note" id="config-path-note"></div>
+
+	</div><!-- /panel-settings -->
 
  <!-- Footer -->
  <footer class="footer">
@@ -647,13 +1122,13 @@ function updateStats(s) {
  set('stat-avg-tokens', formatNumber(s.tokens.avg));
  set('stat-max-tokens', 'Max: ' + formatNumber(s.tokens.max));
  set('stat-compactions', s.compaction.total_compacted);
- set('stat-savings', 'Avg: ' + formatNumber(s.compaction.avg_savings));
+ set('stat-savings', 'Avg: ' + formatNumber(s.compaction.avg_savings) + ' tokens');
 
  const rate = s.idle_compact.confirmation_rate;
  set('stat-idle-rate', rate + '%');
  set('stat-idle-detail', s.idle_compact.confirmed + '/' + s.idle_compact.sent + ' confirmed');
- set('stat-total-savings', formatNumber(s.compaction.total_savings));
- set('stat-avg-savings', 'Max: ' + formatNumber(s.compaction.max_savings));
+ set('stat-total-savings', formatNumber(s.compaction.total_savings) + ' tokens');
+ set('stat-avg-savings', 'Max: ' + formatNumber(s.compaction.max_savings) + ' tokens');
 }
 
 /* ── Charts ─────────────────────────────────────────────────── */
@@ -665,34 +1140,74 @@ function updateCharts(timeline, stats) {
  };
  const legendOpts = { labels: { color: c.text, font: { size: 11 }, usePointStyle: true, pointStyleWidth: 8, padding: 16 } };
 
- // Token timeline
- const hasTokens = timeline.token_timeline.length > 0;
- document.getElementById('tokenChart').style.display = hasTokens ? '' : 'none';
- document.getElementById('token-empty').style.display = hasTokens ? 'none' : '';
- if (hasTokens) {
- if (tokenChart) tokenChart.destroy();
- const labels = timeline.token_timeline.map(p => formatTime(p.ts));
- const data = timeline.token_timeline.map(p => p.tokens);
- const compactPoints = timeline.token_timeline.filter(p => p.compacted).map(p => ({ x: formatTime(p.ts), y: p.tokens }));
- tokenChart = new Chart(document.getElementById('tokenChart'), {
- type: 'line',
- data: {
- labels,
- datasets: [{
- label: 'Context Tokens',
- data,
- borderColor: c.accent,
- backgroundColor: c.accent + '18',
- fill: true, tension: 0.3, pointRadius: 2, pointHoverRadius: 5, borderWidth: 2,
- }, {
- label: 'Compaction',
- data: compactPoints,
- type: 'scatter',
- pointBackgroundColor: c.red,
- pointRadius: 6, pointStyle: 'triangle', pointHoverRadius: 8,
- }],
- },
- options: {
+	// Token timeline — per-session trajectories
+	const hasTokens = timeline.token_timeline.length > 0;
+	document.getElementById("tokenChart").style.display = hasTokens ? "" : "none";
+	document.getElementById("token-empty").style.display = hasTokens ? "none" : "";
+	if (hasTokens) {
+		if (tokenChart) tokenChart.destroy();
+		const allTsSet = new Set();
+		timeline.token_timeline.forEach(p => allTsSet.add(p.ts));
+		const allTsSorted = [...allTsSet].sort((a, b) => a - b);
+		const labels = allTsSorted.map(ts => formatTime(ts));
+		const tsToIndex = {};
+		allTsSorted.forEach((ts, i) => { tsToIndex[ts] = i; });
+		const sessionColors = [
+			c.accent, "#f97583", "#56d364", "#e3b341", "#79c0ff",
+			"#f778ba", "#a5d6ff", "#ffab70", "#d2a8ff", "#7ee787",
+			"#ffa198", "#ffd700", "#8957e5", "#3fb950", "#db61a2"
+		];
+		const trajectories = timeline.session_trajectories || {};
+		const sessionLabels = timeline.session_labels || {};
+		const sessionIds = Object.keys(trajectories).sort();
+		const datasets = sessionIds.map((sid, idx) => {
+			const points = trajectories[sid];
+			const dataArr = new Array(allTsSorted.length).fill(null);
+			points.forEach(p => {
+				const idx2 = tsToIndex[p.ts];
+				if (idx2 !== undefined) dataArr[idx2] = p.tokens;
+			});
+			const color = sessionColors[idx % sessionColors.length];
+			return {
+				label: sessionLabels[sid] || sid,
+				data: dataArr,
+				borderColor: color,
+				backgroundColor: color + "18",
+				fill: false,
+				tension: 0.3,
+				pointRadius: 2,
+				pointHoverRadius: 5,
+				borderWidth: 2,
+				spanGaps: true,
+			};
+		});
+		if (datasets.length === 0) {
+			const aggData = timeline.token_timeline.map(p => p.tokens);
+			datasets.push({
+				label: "Context Tokens",
+				data: aggData,
+				borderColor: c.accent,
+				backgroundColor: c.accent + "18",
+				fill: true, tension: 0.3, pointRadius: 2, pointHoverRadius: 5, borderWidth: 2,
+			});
+		}
+		const compactPoints = timeline.token_timeline.filter(p => p.compacted).map(p => ({ x: formatTime(p.ts), y: p.tokens }));
+		if (compactPoints.length > 0) {
+			datasets.push({
+				label: "Compaction",
+				data: compactPoints,
+				type: "scatter",
+				pointBackgroundColor: c.red,
+				pointRadius: 6, pointStyle: "triangle", pointHoverRadius: 8,
+			});
+		}
+		tokenChart = new Chart(document.getElementById("tokenChart"), {
+			type: "line",
+			data: {
+				labels,
+				datasets,
+			},
+			options: {
  responsive: true, maintainAspectRatio: false,
  interaction: { mode: 'index', intersect: false },
  plugins: {
@@ -703,8 +1218,18 @@ function updateCharts(timeline, stats) {
  ...commonScales,
  y: {
  ...commonScales.y,
- min: Math.min(75000, ...(stats.thresholds?.threshold ? [stats.thresholds.threshold - 5000] : [])),
- max: Math.max(110000, ...(stats.thresholds?.ceiling ? [stats.thresholds.ceiling + 5000] : [])),
+ suggestedMin: (() => {
+ const allTokens = timeline.token_timeline.map(p => p.tokens);
+ const dataMin = allTokens.length ? Math.min(...allTokens) : 75000;
+ const thresholdPad = stats.thresholds?.threshold ? stats.thresholds.threshold - 5000 : Infinity;
+ return Math.min(dataMin - 5000, thresholdPad, 75000);
+ })(),
+ suggestedMax: (() => {
+ const allTokens = timeline.token_timeline.map(p => p.tokens);
+ const dataMax = allTokens.length ? Math.max(...allTokens) : 110000;
+ const ceilingPad = stats.thresholds?.ceiling ? stats.thresholds.ceiling + 5000 : -Infinity;
+ return Math.max(dataMax + 5000, ceilingPad, 110000);
+ })(),
  },
  },
  },
@@ -775,7 +1300,33 @@ function updateCharts(timeline, stats) {
  });
  }
 
- // Idle-compact outcomes — detailed skip reason breakdown
+ 	// Compaction events table (implicit compactions from token drops)
+	const compactEvents = (s.compaction && s.compaction.events) || [];
+	const ceBody = document.getElementById('compaction-events-body');
+	const ceEmpty = document.getElementById('compaction-events-empty');
+	const ceTable = document.getElementById('compaction-events-table');
+	if (compactEvents.length > 0) {
+		ceTable.style.display = '';
+		ceEmpty.style.display = 'none';
+		ceBody.innerHTML = compactEvents.slice().reverse().map(e => {
+			const time = new Date(e.ts * 1000).toLocaleTimeString();
+			const savedK = (e.saved / 1000).toFixed(1) + 'k';
+			const beforeK = (e.before / 1000).toFixed(1) + 'k';
+			const afterK = (e.after / 1000).toFixed(1) + 'k';
+			return `<tr>
+				<td>${time}</td>
+				<td>${e.session_id || '-'}</td>
+				<td>${beforeK}</td>
+				<td>${afterK}</td>
+				<td style="color:var(--green,#4ade80);font-weight:600;">-${savedK}</td>
+			</tr>`;
+		}).join('');
+	} else {
+		ceTable.style.display = 'none';
+		ceEmpty.style.display = '';
+	}
+
+// Idle-compact outcomes — detailed skip reason breakdown
  if (idleChart) idleChart.destroy();
  const skipReasons = stats.idle_compact.skip_reasons || {};
  const sentUnconfirmed = Math.max(0, stats.idle_compact.sent - stats.idle_compact.confirmed);
@@ -867,6 +1418,162 @@ function updateHookTable(hooks) {
  <td><span class="badge ${badgeClass}">${statusText}</span></td>
  </tr>`;
  }).join('');
+}
+
+/* ── Tab switching ──────────────────────────────────────────── */
+function switchTab(tabName) {
+	document.querySelectorAll('.tab-btn').forEach(btn => {
+		const isActive = btn.id === 'tab-' + tabName;
+		btn.classList.toggle('active', isActive);
+		btn.setAttribute('aria-selected', isActive);
+	});
+	document.querySelectorAll('.tab-panel').forEach(panel => {
+		panel.classList.toggle('active', panel.id === 'panel-' + tabName);
+	});
+	// Load settings data on first visit — coupled to tab visibility so it fires
+	// reliably regardless of whether earlier JS initialization succeeded.
+	if (tabName === 'settings' && !_settingsData) loadSettings();
+}
+
+/* ── Settings tab logic ─────────────────────────────────────── */
+let _settingsData = null;
+
+const SETTING_LABELS = {
+	'idle_compact_tokens': 'Compaction Threshold',
+	'idle_compact_ceiling': 'Context Ceiling',
+	'idle_compact_cache_ratio': 'Cache Skip Ratio',
+	'idle_compact_wait': 'Idle Wait (seconds)',
+};
+
+const SETTING_DESCS = {
+	'idle_compact_tokens': 'Token count at which idle-compact triggers compaction evaluation.',
+	'idle_compact_ceiling': 'Hard upper limit for context tokens before forced compaction.',
+	'idle_compact_cache_ratio': 'Skip compaction when cache ratio exceeds this value (0.0–1.0).',
+	'idle_compact_wait': 'Seconds of user inactivity before idle-compact fires.',
+};
+
+async function loadSettings() {
+	try {
+		const resp = await fetch('/api/config');
+		if (!resp.ok) throw new Error('Failed to load config');
+		_settingsData = await resp.json();
+		renderSettings(_settingsData);
+	} catch (e) {
+		document.getElementById('settings-grid').innerHTML =
+			'<div class="setting-card"><p style="color:var(--red)">Failed to load configuration: ' + e.message + '</p></div>';
+	}
+}
+
+function renderSettings(data) {
+	const grid = document.getElementById('settings-grid');
+	const config = data.config || {};
+	let html = '';
+	for (const [key, info] of Object.entries(config)) {
+		const label = SETTING_LABELS[key] || key;
+		const desc = SETTING_DESCS[key] || '';
+		const step = key === 'idle_compact_cache_ratio' ? '0.01' : '1';
+		const sourceClass = info.source === 'env' ? 'env' : info.source === 'config.json' ? 'config' : info.source === 'calibrated' ? 'calibrated' : 'default';
+		html += '<div class="setting-card">' +
+			'<label for="setting-' + key + '">' + label + '</label>' +
+			'<div class="setting-desc">' + desc + '</div>' +
+			'<input type="number" id="setting-' + key + '" ' +
+				'value="' + info.value + '" ' +
+				'step="' + step + '" ' +
+				(info.min != null ? 'min="' + info.min + '" ' : '') +
+				(info.max != null ? 'max="' + info.max + '" ' : '') +
+				'oninput="validateSetting(this, ' + (info.min || 0) + ', ' + (info.max || 999999) + ')" />' +
+			'<div class="setting-meta">' +
+				'<span>Default: ' + (info.default != null ? info.default : '—') + '</span>' +
+				'<span class="setting-source ' + sourceClass + '">' + info.source + '</span>' +
+			'</div>' +
+		'</div>';
+	}
+	grid.innerHTML = html;
+	document.getElementById('config-path-note').textContent = 'Config file: ' + (data.config_path || '~/.claude/context-guard/config.json');
+	showFeedback('', '');
+}
+
+function validateSetting(input, min, max) {
+	const val = parseFloat(input.value);
+	if (isNaN(val) || val < min || val > max) {
+		input.classList.add('invalid');
+	} else {
+		input.classList.remove('invalid');
+	}
+}
+
+function applyPreset(name) {
+	if (!_settingsData || !_settingsData.presets || !_settingsData.presets[name]) return;
+	const preset = _settingsData.presets[name];
+	for (const [key, value] of Object.entries(preset)) {
+		const input = document.getElementById('setting-' + key);
+		if (input) {
+			input.value = value;
+			input.classList.remove('invalid');
+		}
+	}
+	// Highlight active preset button
+	document.querySelectorAll('.preset-btn').forEach(btn => btn.classList.remove('active'));
+	event.target.classList.add('active');
+	showFeedback('Preset "' + name + '" applied. Click Save to persist.', 'warning');
+}
+
+async function saveSettings() {
+	const btn = document.getElementById('save-settings-btn');
+	btn.disabled = true;
+	btn.textContent = 'Saving…';
+
+	const updates = {};
+	let hasInvalid = false;
+	for (const key of Object.keys(SETTING_LABELS)) {
+		const input = document.getElementById('setting-' + key);
+		if (!input) continue;
+		if (input.classList.contains('invalid')) {
+			hasInvalid = true;
+			continue;
+		}
+		updates[key] = parseFloat(input.value);
+	}
+
+	if (hasInvalid) {
+		showFeedback('Fix invalid values (highlighted in red) before saving.', 'error');
+		btn.disabled = false;
+		btn.textContent = '💾 Save Changes';
+		return;
+	}
+
+	try {
+		const resp = await fetch('/api/config', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify(updates),
+		});
+		const result = await resp.json();
+		if (!resp.ok) {
+			showFeedback(result.message || 'Save failed', 'error');
+		} else {
+			_settingsData = result;
+			renderSettings(result);
+			const warnings = result.warnings || [];
+			if (warnings.length > 0) {
+				showFeedback('Saved with warnings: ' + warnings.join('; '), 'warning');
+			} else {
+				showFeedback('Configuration saved successfully.', 'success');
+			}
+		}
+	} catch (e) {
+		showFeedback('Save failed: ' + e.message, 'error');
+	} finally {
+		btn.disabled = false;
+		btn.textContent = '💾 Save Changes';
+	}
+}
+
+function showFeedback(msg, type) {
+	const el = document.getElementById('settings-feedback');
+	el.className = 'settings-feedback ' + type;
+	el.textContent = msg;
+	el.style.display = msg ? 'block' : 'none';
 }
 
 /* ── Init ───────────────────────────────────────────────────── */

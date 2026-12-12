@@ -127,6 +127,49 @@ def compute_stats(log_entries: list[dict], outcomes: list[dict]) -> dict:
             total_savings += saved
             savings_list.append(saved)
 
+    # Detect implicit compactions from token drops between consecutive snapshots.
+    # ctx-guard's idle-compact hook sends /compact but doesn't always record
+    # compacted=true or post_tokens. A drop > 10k tokens within 10 minutes is
+    # treated as an implicit compaction event.
+    IMPLICIT_COMPACT_MIN_DROP = 10000
+    IMPLICIT_COMPACT_MAX_GAP = 600  # seconds
+    session_points: dict[str, list[tuple[float, int]]] = {}
+    for o in outcomes:
+        sid = o.get("session_id", "")
+        ts = o.get("ts")
+        tokens = o.get("tokens", 0)
+        if not sid or not isinstance(ts, (int, float)) or not isinstance(tokens, (int, float)) or tokens <= 0:
+            continue
+        short_id = sid[:8] if len(sid) > 8 else sid
+        if short_id not in session_points:
+            session_points[short_id] = []
+        session_points[short_id].append((ts, int(tokens)))
+
+    implicit_compactions: list[dict] = []
+    for sid, points in session_points.items():
+        points.sort()
+        for i in range(1, len(points)):
+            prev_ts, prev_tokens = points[i - 1]
+            curr_ts, curr_tokens = points[i]
+            drop = prev_tokens - curr_tokens
+            gap = curr_ts - prev_ts
+            if drop >= IMPLICIT_COMPACT_MIN_DROP and gap <= IMPLICIT_COMPACT_MAX_GAP:
+                implicit_compactions.append({
+                    "ts": curr_ts,
+                    "session_id": sid,
+                    "before": prev_tokens,
+                    "after": curr_tokens,
+                    "saved": drop,
+                    "gap_seconds": round(gap),
+                })
+    implicit_compactions.sort(key=lambda x: x["ts"])
+
+    # Merge implicit compactions into savings totals
+    for ic in implicit_compactions:
+        total_savings += ic["saved"]
+        savings_list.append(ic["saved"])
+    compacted_count += len(implicit_compactions)
+
     avg_savings = total_savings / len(savings_list) if savings_list else 0
     max_savings = max(savings_list) if savings_list else 0
 
@@ -179,6 +222,7 @@ def compute_stats(log_entries: list[dict], outcomes: list[dict]) -> dict:
             "avg_savings": round(avg_savings),
             "max_savings": max_savings,
             "savings_data_points": len(savings_list),
+            "events": implicit_compactions[-20:],  # last 20 compaction events with before/after
         },
         "idle_compact": {
             "total_invocations": len(idle_entries),
@@ -195,15 +239,29 @@ def compute_stats(log_entries: list[dict], outcomes: list[dict]) -> dict:
     }
 
 
+LIVE_SESSION_MAX_AGE_SECONDS = 1800  # 30 minutes
+
+
+def _session_label(cwd: str) -> str:
+    """Derive a human-readable session label from the working directory path."""
+    if not cwd:
+        return ""
+    import os
+    return os.path.basename(cwd.rstrip("/")) or ""
+
+
 def compute_timeline(log_entries: list[dict], outcomes: list[dict]) -> dict:
     """Compute time-series data for charts."""
     token_timeline: list[dict] = []
     # Per-session trajectories: session_id -> list of {ts, tokens}
     session_trajectories: dict[str, list[dict]] = {}
+    # Track the most recent cwd per session for human-readable labels
+    session_cwds: dict[str, tuple[float, str]] = {}  # short_id -> (latest_ts, cwd)
     for o in outcomes:
         ts = o.get("ts")
         tokens = o.get("tokens", 0)
         session_id = o.get("session_id", "")
+        cwd = o.get("cwd", "")
         if isinstance(ts, (int, float)) and isinstance(tokens, (int, float)) and tokens > 0:
             point = {
                 "ts": ts,
@@ -217,10 +275,24 @@ def compute_timeline(log_entries: list[dict], outcomes: list[dict]) -> dict:
                 if short_id not in session_trajectories:
                     session_trajectories[short_id] = []
                 session_trajectories[short_id].append({"ts": ts, "tokens": tokens})
+                # Track latest cwd for label derivation
+                if cwd and (short_id not in session_cwds or ts > session_cwds[short_id][0]):
+                    session_cwds[short_id] = (ts, cwd)
     token_timeline.sort(key=lambda x: x["ts"])
     # Sort each session's trajectory by timestamp
     for sid in session_trajectories:
         session_trajectories[sid].sort(key=lambda x: x["ts"])
+
+    # Filter session_trajectories to only live sessions (activity within last 30 min).
+    # Dead sessions clutter the chart with stale lines that no longer update.
+    now = time.time()
+    live_trajectories: dict[str, list[dict]] = {}
+    for sid, points in session_trajectories.items():
+        if points:
+            last_ts = max(p["ts"] for p in points)
+            if (now - last_ts) <= LIVE_SESSION_MAX_AGE_SECONDS:
+                live_trajectories[sid] = points
+    session_trajectories = live_trajectories
 
     compact_events: list[dict] = []
     for o in outcomes:
@@ -259,11 +331,19 @@ def compute_timeline(log_entries: list[dict], outcomes: list[dict]) -> dict:
         minute_activity.setdefault(minute_key, {})
         minute_activity[minute_key][hook] = minute_activity[minute_key].get(hook, 0) + 1
 
+    # Build human-readable session labels from cwd paths
+    session_labels: dict[str, str] = {}
+    for sid, (_, cwd) in session_cwds.items():
+        if sid in session_trajectories:  # only label live sessions
+            label = _session_label(cwd)
+            session_labels[sid] = label if label else sid
+
     return {
         "token_timeline": token_timeline,
         "compact_events": compact_events,
         "cache_ratio_timeline": cache_ratio_timeline,
         "session_trajectories": session_trajectories,
+        "session_labels": session_labels,
         "hourly_activity": hourly_activity,
         "minute_activity": minute_activity,
     }
@@ -287,11 +367,22 @@ SECURITY_HEADERS = {
 }
 
 
+class QuietHTTPServer(HTTPServer):
+    """HTTPServer that suppresses ConnectionResetError tracebacks from SSE reconnects."""
+
+    def handle_error(self, request, client_address):
+        import sys
+        exc_type = sys.exc_info()[0]
+        if exc_type in (ConnectionResetError, BrokenPipeError):
+            return  # Normal SSE client disconnect; suppress traceback
+        super().handle_error(request, client_address)
+
+
 class DashboardHandler(BaseHTTPRequestHandler):
     """HTTP handler with security headers, path validation, and SSE support."""
 
     # Whitelist of allowed API paths — reject everything else
-    ALLOWED_PATHS = frozenset({"/", "/index.html", "/api/stats", "/api/timeline", "/api/live"})
+    ALLOWED_PATHS = frozenset({"/", "/index.html", "/api/stats", "/api/timeline", "/api/live", "/api/config"})
 
     def do_GET(self):  # noqa: N802
         # Strip query string for routing
@@ -307,8 +398,17 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._serve_json(compute_stats(read_jsonl(LOG_FILE), read_jsonl(OUTCOMES_FILE)))
         elif path == "/api/timeline":
             self._serve_json(compute_timeline(read_jsonl(LOG_FILE), read_jsonl(OUTCOMES_FILE)))
+        elif path == "/api/config":
+            self._serve_config_get()
         elif path == "/api/live":
             self._serve_sse()
+
+    def do_POST(self):  # noqa: N802
+        path = self.path.split("?")[0]
+        if path == "/api/config":
+            self._serve_config_post()
+        else:
+            self._send_error(405, "Method not allowed")
 
     def _add_security_headers(self):
         for key, value in SECURITY_HEADERS.items():
@@ -382,6 +482,102 @@ class DashboardHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, OSError):
             pass
 
+    def _serve_config_get(self):
+        """Return current config values with source labels, defaults, validation bounds, and presets."""
+        # Import here to avoid circular deps; config module lives in hooks/
+        import importlib.util
+        config_path = Path(__file__).resolve().parent.parent / "hooks" / "ctx_guard_config.py"
+        spec = importlib.util.spec_from_file_location("ctx_guard_config", config_path)
+        cfg_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cfg_mod)
+
+        resolved = cfg_mod.resolve_all()
+        result = {}
+        for key, (value, source) in resolved.items():
+            result[key] = {
+                "value": value,
+                "source": source,
+                "default": cfg_mod.DEFAULTS.get(key),
+                "min": cfg_mod.VALIDATION.get(key, {}).get("min"),
+                "max": cfg_mod.VALIDATION.get(key, {}).get("max"),
+            }
+        response = {
+            "config": result,
+            "presets": cfg_mod.PRESETS,
+            "config_path": str(cfg_mod.CONFIG_PATH),
+        }
+        self._serve_json(response)
+
+    def _serve_config_post(self):
+        """Update config.json with validated values from POST body."""
+        content_length = int(self.headers.get("Content-Length", 0))
+        if content_length == 0:
+            self._send_error(400, "Empty request body")
+            return
+        try:
+            body = self.rfile.read(content_length)
+            data = json.loads(body.decode())
+        except (json.JSONDecodeError, UnicodeDecodeError) as e:
+            self._send_error(400, f"Invalid JSON: {e}")
+            return
+
+        if not isinstance(data, dict):
+            self._send_error(400, "Request body must be a JSON object")
+            return
+
+        import importlib.util
+        config_path = Path(__file__).resolve().parent.parent / "hooks" / "ctx_guard_config.py"
+        spec = importlib.util.spec_from_file_location("ctx_guard_config", config_path)
+        cfg_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cfg_mod)
+
+        # Validate each key
+        updates = {}
+        errors = []
+        for key, value in data.items():
+            cast_val, err = cfg_mod.validate(key, value)
+            if err:
+                errors.append(err)
+            else:
+                updates[key] = cast_val
+
+        if errors:
+            self._send_error(400, "; ".join(errors))
+            return
+
+        # Cross-validate
+        warnings = cfg_mod.cross_validate(updates)
+
+        # Merge with existing config and save
+        existing = cfg_mod.load_config()
+        merged = dict(existing)
+        merged.update(updates)
+        try:
+            cfg_mod.save_config(merged)
+        except OSError as e:
+            self._send_error(500, f"Failed to save config: {e}")
+            return
+
+        # Return updated state
+        resolved = cfg_mod.resolve_all()
+        result = {}
+        for key, (value, source) in resolved.items():
+            result[key] = {
+                "value": value,
+                "source": source,
+                "default": cfg_mod.DEFAULTS.get(key),
+                "min": cfg_mod.VALIDATION.get(key, {}).get("min"),
+                "max": cfg_mod.VALIDATION.get(key, {}).get("max"),
+            }
+        response = {
+            "status": "ok",
+            "warnings": warnings,
+            "config": result,
+            "presets": cfg_mod.PRESETS,
+            "config_path": str(cfg_mod.CONFIG_PATH),
+        }
+        self._serve_json(response)
+
     def do_HEAD(self):  # noqa: N802
         """Handle HEAD requests by delegating to GET logic (headers only)."""
         self.do_GET()
@@ -424,7 +620,7 @@ def main():
     )
     args = parser.parse_args()
 
-    server = HTTPServer(("127.0.0.1", args.port), DashboardHandler)
+    server = QuietHTTPServer(("127.0.0.1", args.port), DashboardHandler)
     server.allow_reuse_address = True
 
     def shutdown_handler(signum, frame):  # noqa: ARG001

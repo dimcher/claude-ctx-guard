@@ -209,6 +209,73 @@ class TestComputeTimeline(unittest.TestCase):
         total = sum(sum(v.values()) for v in timeline["hourly_activity"].values())
         self.assertEqual(total, 1)
 
+    def test_session_trajectories_multi_session(self):
+        """Per-session trajectories are separated by session_id."""
+        import time
+        now = time.time()
+        outcomes = [
+            {"ts": now - 200, "tokens": 50000, "session_id": "aaa111bbb222"},
+            {"ts": now - 100, "tokens": 60000, "session_id": "aaa111bbb222"},
+            {"ts": now - 150, "tokens": 80000, "session_id": "ccc333ddd444"},
+            {"ts": now - 50, "tokens": 90000, "session_id": "ccc333ddd444"},
+        ]
+        timeline = server.compute_timeline([], outcomes)
+        traj = timeline["session_trajectories"]
+        self.assertEqual(len(traj), 2)
+        # Keys are truncated to 8 chars
+        self.assertIn("aaa111bb", traj)
+        self.assertIn("ccc333dd", traj)
+        # Each session's points are sorted by timestamp
+        self.assertEqual(len(traj["aaa111bb"]), 2)
+        self.assertEqual(traj["aaa111bb"][0]["tokens"], 50000)
+        self.assertEqual(traj["aaa111bb"][1]["tokens"], 60000)
+        self.assertEqual(len(traj["ccc333dd"]), 2)
+        self.assertEqual(traj["ccc333dd"][0]["tokens"], 80000)
+        self.assertEqual(traj["ccc333dd"][1]["tokens"], 90000)
+
+    def test_session_trajectories_excludes_empty_session_id(self):
+        """Outcomes without session_id appear in token_timeline but not trajectories."""
+        import time
+        now = time.time()
+        outcomes = [
+            {"ts": now - 200, "tokens": 50000},  # no session_id
+            {"ts": now - 100, "tokens": 60000, "session_id": "abc123def456"},
+        ]
+        timeline = server.compute_timeline([], outcomes)
+        # Both appear in aggregate timeline
+        self.assertEqual(len(timeline["token_timeline"]), 2)
+        # Only one session in trajectories
+        self.assertEqual(len(timeline["session_trajectories"]), 1)
+        self.assertIn("abc123de", timeline["session_trajectories"])
+
+    def test_session_trajectories_short_id_truncation(self):
+        """Session IDs longer than 8 chars are truncated; short IDs kept as-is."""
+        import time
+        now = time.time()
+        outcomes = [
+            {"ts": now - 200, "tokens": 50000, "session_id": "ab"},
+            {"ts": now - 100, "tokens": 60000, "session_id": "abcdefghij"},
+        ]
+        timeline = server.compute_timeline([], outcomes)
+        traj = timeline["session_trajectories"]
+        self.assertIn("ab", traj)  # short ID kept as-is
+        self.assertIn("abcdefgh", traj)  # long ID truncated to 8
+
+    def test_cache_ratio_timeline(self):
+        """Cache ratio timeline is populated from skipped-cache log entries."""
+        log_entries = [
+            {"ts": 1700000100, "result": "skipped-cache", "cache_ratio": 0.92},
+            {"ts": 1700000200, "result": "sent"},  # no cache_ratio
+            {"ts": 1700000300, "result": "skipped-cache", "cache_ratio": 0.88},
+        ]
+        timeline = server.compute_timeline(log_entries, [])
+        crt = timeline["cache_ratio_timeline"]
+        self.assertEqual(len(crt), 2)
+        self.assertEqual(crt[0]["ratio"], 0.92)
+        self.assertEqual(crt[1]["ratio"], 0.88)
+        # Sorted by timestamp
+        self.assertLessEqual(crt[0]["ts"], crt[1]["ts"])
+
 
 class TestDashboardServer(unittest.TestCase):
     """Integration tests for the HTTP server endpoints."""
