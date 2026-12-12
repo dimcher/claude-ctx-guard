@@ -309,10 +309,7 @@ function updateCharts(timeline: TimelineData, stats: StatsData): void {
             bestIdx = i;
           }
         }
-        // Only include if within reasonable proximity (5 minutes)
-        if (bestDiff < 300) {
-          compactPoints.push({ x: labels[bestIdx], y: ev.tokens });
-        }
+        compactPoints.push({ x: labels[bestIdx], y: ev.tokens });
       }
       if (compactPoints.length > 0) {
         datasets.push({
