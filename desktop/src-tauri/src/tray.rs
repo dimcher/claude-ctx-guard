@@ -1,7 +1,7 @@
 use tauri::{
     menu::{MenuBuilder, MenuItemBuilder},
     tray::TrayIconBuilder,
-    AppHandle, Manager, Runtime,
+    AppHandle, Manager, Wry,
 };
 
 /// Shared helper: trigger /compact via iTerm2 (macOS only).
@@ -29,8 +29,37 @@ pub async fn trigger_compact_impl() -> Result<String, String> {
     }
 }
 
+/// Toggle the compact monitor overlay near the tray icon (popover style).
+fn toggle_monitor(app: &AppHandle<Wry>) {
+    if let Some(window) = app.get_webview_window("monitor") {
+        let is_visible = window.is_visible().unwrap_or(false);
+        if is_visible {
+            let _ = window.hide();
+        } else {
+            // Position below menu bar, right-aligned on macOS
+            #[cfg(target_os = "macos")]
+            {
+                if let Ok(Some(monitor)) = window.current_monitor() {
+                    let screen = monitor.size();
+                    let scale = monitor.scale_factor();
+                    let win_w = 300.0 * scale;
+                    let x = (screen.width as f64) - win_w - (20.0 * scale);
+                    let y = 30.0 * scale; // just below menu bar
+                    let _ = window.set_position(tauri::PhysicalPosition::new(
+                        x as i32,
+                        y as i32,
+                    ));
+                }
+            }
+            let _ = window.show();
+            let _ = window.set_focus();
+            let _ = window.set_always_on_top(true);
+        }
+    }
+}
+
 /// Set up the system tray icon and action menu.
-pub fn setup_tray<R: Runtime>(app: &tauri::App<R>) -> Result<(), Box<dyn std::error::Error>> {
+pub fn setup_tray(app: &AppHandle<Wry>) -> Result<(), Box<dyn std::error::Error>> {
     let open_dashboard = MenuItemBuilder::with_id("open_dashboard", "Open Dashboard in Browser")
         .build(app)?;
     let trigger_compact = MenuItemBuilder::with_id("trigger_compact", "Trigger Compaction")
@@ -50,11 +79,7 @@ pub fn setup_tray<R: Runtime>(app: &tauri::App<R>) -> Result<(), Box<dyn std::er
         .item(&quit)
         .build()?;
 
-    // Use the tray icon from config (tauri.conf.json trayIcon) — no programmatic duplicate.
-    // If no icon is configured, fall back to a default safely.
-    let icon = app
-        .default_window_icon()
-        .cloned();
+    let icon = app.default_window_icon().cloned();
 
     let mut builder = TrayIconBuilder::with_id("ctx-guard-tray")
         .tooltip("CtxGuard — Context Window Monitor")
@@ -67,7 +92,6 @@ pub fn setup_tray<R: Runtime>(app: &tauri::App<R>) -> Result<(), Box<dyn std::er
     builder
         .on_menu_event(move |app_handle, event| match event.id().as_ref() {
             "open_dashboard" => {
-                // Spawn on async runtime to avoid blocking the menu callback thread
                 tauri::async_runtime::spawn(async {
                     let _ = open::that_detached("http://localhost:8765");
                 });
@@ -96,17 +120,14 @@ pub fn setup_tray<R: Runtime>(app: &tauri::App<R>) -> Result<(), Box<dyn std::er
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
-            // Left-click opens the main window
+            // Left-click toggles the compact monitor overlay (popover style)
             if let tauri::tray::TrayIconEvent::Click {
                 button: tauri::tray::MouseButton::Left,
                 ..
             } = event
             {
                 let app = tray.app_handle();
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                }
+                toggle_monitor(app);
             }
         })
         .build(app)?;
@@ -114,7 +135,7 @@ pub fn setup_tray<R: Runtime>(app: &tauri::App<R>) -> Result<(), Box<dyn std::er
     Ok(())
 }
 
-/// Run `ctx-guard health` and show the output safely via JSON serialization (no JS injection).
+/// Run `ctx-guard health` and display result in the visible window.
 async fn run_health_check(app: AppHandle) {
     let output = tokio::process::Command::new("ctx-guard")
         .arg("health")
@@ -136,10 +157,23 @@ async fn run_health_check(app: AppHandle) {
 
     log::info!("Health check result:\n{}", message);
 
-    // Safely display via JSON-serialized alert — prevents JS injection
-    if let Some(window) = app.get_webview_window("main") {
-        let json_msg = serde_json::to_string(&message).unwrap_or_else(|_| "\"(error)\"".to_string());
+    // Show in whichever window is currently visible
+    let target = app
+        .get_webview_window("monitor")
+        .filter(|w| w.is_visible().unwrap_or(false))
+        .or_else(|| app.get_webview_window("main"));
+
+    if let Some(window) = target {
+        let json_msg =
+            serde_json::to_string(&message).unwrap_or_else(|_| "\"(error)\"".to_string());
         let js = format!("alert({})", json_msg);
         let _ = window.eval(&js);
     }
+}
+
+/// Tauri command: display health check result in the monitor window.
+#[tauri::command]
+pub async fn cmd_health_check_display(app: AppHandle) -> Result<(), String> {
+    run_health_check(app).await;
+    Ok(())
 }

@@ -3,8 +3,6 @@
 mod server;
 mod tray;
 
-use tauri::Manager;
-
 fn main() {
     env_logger::init();
 
@@ -20,7 +18,7 @@ fn main() {
             });
 
             // Set up the system tray with action menu
-            tray::setup_tray(app)?;
+            tray::setup_tray(app.handle())?;
 
             Ok(())
         })
@@ -28,6 +26,7 @@ fn main() {
             cmd_get_server_status,
             cmd_trigger_compact,
             cmd_open_browser,
+            tray::cmd_health_check_display,
         ])
         .run(tauri::generate_context!())
         .expect("error while running CtxGuard desktop");
