@@ -1048,7 +1048,7 @@ function connectSSE() {
  const data = JSON.parse(event.data);
  window.__lastStats = data.stats;
  window.__lastTimeline = data.timeline;
- updateStats(data.stats);
+ updateStats(data.stats, data.timeline);
  updateCharts(data.timeline, data.stats);
  updateHookTable(data.stats.hooks);
  statusText.textContent = 'Live · ' + new Date().toLocaleTimeString();
@@ -1093,7 +1093,7 @@ async function loadData() {
  window.__lastStats = stats;
  window.__lastTimeline = timeline;
 
- updateStats(stats);
+ updateStats(stats, timeline);
  updateCharts(timeline, stats);
  updateHookTable(stats.hooks);
 
@@ -1115,7 +1115,7 @@ function fallbackToPolling() {
 }
 
 /* ── Stats cards ────────────────────────────────────────────── */
-function updateStats(s) {
+function updateStats(s, timeline) {
  const set = (id, val) => { const el = document.getElementById(id); el.textContent = val; el.classList.remove('skeleton','skeleton-value','skeleton-detail'); };
  set('stat-log-entries', formatNumber(s.log_entries));
  set('stat-outcomes', formatNumber(s.session_outcomes));
@@ -1129,6 +1129,26 @@ function updateStats(s) {
  set('stat-idle-detail', s.idle_compact.confirmed + '/' + s.idle_compact.sent + ' confirmed');
  set('stat-total-savings', formatNumber(s.compaction.total_savings) + ' tokens');
  set('stat-avg-savings', 'Max: ' + formatNumber(s.compaction.max_savings) + ' tokens');
+
+// Update date range indicator from timeline data
+	const rangeEl = document.getElementById('date-range-indicator');
+	const rangeText = document.getElementById('date-range-text');
+	if (timeline && timeline.token_timeline && timeline.token_timeline.length > 0) {
+		const timestamps = timeline.token_timeline.map(p => p.ts).filter(t => typeof t === 'number');
+		if (timestamps.length > 0) {
+			const minTs = Math.min(...timestamps);
+			const maxTs = Math.max(...timestamps);
+			const fmtOpts = { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' };
+			const fromStr = new Date(minTs * 1000).toLocaleString(undefined, fmtOpts);
+			const toStr = new Date(maxTs * 1000).toLocaleString(undefined, fmtOpts);
+			rangeText.textContent = 'Data range: ' + fromStr + ' \u2014 ' + toStr;
+			rangeEl.style.display = 'block';
+		} else {
+			rangeEl.style.display = 'none';
+		}
+	} else {
+		rangeEl.style.display = 'none';
+	}
 }
 
 /* ── Charts ─────────────────────────────────────────────────── */
@@ -1146,8 +1166,19 @@ function updateCharts(timeline, stats) {
 	document.getElementById("token-empty").style.display = hasTokens ? "none" : "";
 	if (hasTokens) {
 		if (tokenChart) tokenChart.destroy();
+		// Build timestamp set from session trajectories (actual data), not token_timeline
+		// which may contain stale entries from before active sessions began
 		const allTsSet = new Set();
-		timeline.token_timeline.forEach(p => allTsSet.add(p.ts));
+		const trajectories = timeline.session_trajectories || {};
+		const hasTrajectories = Object.keys(trajectories).length > 0;
+		if (hasTrajectories) {
+			Object.values(trajectories).forEach(points => {
+				points.forEach(p => allTsSet.add(p.ts));
+			});
+		} else {
+			// Fallback: use token_timeline if no per-session data available
+			timeline.token_timeline.forEach(p => allTsSet.add(p.ts));
+		}
 		const allTsSorted = [...allTsSet].sort((a, b) => a - b);
 		const labels = allTsSorted.map(ts => formatTime(ts));
 		const tsToIndex = {};
@@ -1157,7 +1188,6 @@ function updateCharts(timeline, stats) {
 			"#f778ba", "#a5d6ff", "#ffab70", "#d2a8ff", "#7ee787",
 			"#ffa198", "#ffd700", "#8957e5", "#3fb950", "#db61a2"
 		];
-		const trajectories = timeline.session_trajectories || {};
 		const sessionLabels = timeline.session_labels || {};
 		const sessionIds = Object.keys(trajectories).sort();
 		const datasets = sessionIds.map((sid, idx) => {
@@ -1220,15 +1250,24 @@ function updateCharts(timeline, stats) {
  ...commonScales.y,
  suggestedMin: (() => {
  const allTokens = timeline.token_timeline.map(p => p.tokens);
- const dataMin = allTokens.length ? Math.min(...allTokens) : 75000;
- const thresholdPad = stats.thresholds?.threshold ? stats.thresholds.threshold - 5000 : Infinity;
- return Math.min(dataMin - 5000, thresholdPad, 75000);
+ if (!allTokens.length) return 0;
+ const dataMin = Math.min(...allTokens);
+ const threshold = stats.thresholds?.threshold;
+ // Include threshold in scale if it's near the data range
+ const anchorMin = threshold && threshold < dataMin * 2
+ ? Math.min(dataMin - 5000, threshold - 5000)
+ : dataMin - 5000;
+ return Math.max(0, anchorMin);
  })(),
  suggestedMax: (() => {
  const allTokens = timeline.token_timeline.map(p => p.tokens);
- const dataMax = allTokens.length ? Math.max(...allTokens) : 110000;
- const ceilingPad = stats.thresholds?.ceiling ? stats.thresholds.ceiling + 5000 : -Infinity;
- return Math.max(dataMax + 5000, ceilingPad, 110000);
+ if (!allTokens.length) return 100000;
+ const dataMax = Math.max(...allTokens);
+ const ceiling = stats.thresholds?.ceiling;
+ // Always include ceiling if it exists — it's the critical safety line
+ return ceiling
+ ? Math.max(dataMax + 5000, ceiling + 5000)
+ : dataMax + 10000;
  })(),
  },
  },
