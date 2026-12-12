@@ -242,15 +242,21 @@ class TestDecisionBranches(IdleCompactParity):
         self.check(idle_payload, with_transcript(entries, extra), env={"IDLE_COMPACT_MIN_GAIN": "10000"})
 
     def test_learned_trigger_lowers_the_ceiling(self):
+        # Fix #4: effective_ceiling now floors at the configured ceiling, so a
+        # learned trigger of ~90k cannot drag the default ceiling (120k) down.
+        # With tokens=75k < ceiling=120k, needs_compact returns False -> skipped.
         def extra(home):
             samples = [{"id": f"u{i}", "tokens": t} for i, t in enumerate([90000, 95000, 100000])]
             state_file(home, "compact-points.json", {"default": samples})
         entries = [usage(5000), usage(75000, read=74000)]
-        self.check_results(idle_payload, with_transcript(entries, extra), ["needs-compact", "no-tty"])
+        self.check_results(idle_payload, with_transcript(entries, extra), ["skipped-low-gain", "skipped"])
 
     def test_window_setting_lowers_the_ceiling(self):
+        # Fix #4: CLAUDE_CODE_AUTO_COMPACT_WINDOW=100000 would cap ceiling at
+        # 100000-32000-20000=48000, but the floor keeps it at max(120000, 60000+20000)=120000.
+        # With tokens=65k < ceiling=120k, needs_compact returns False -> skipped.
         entries = [usage(5000), usage(65000, read=64000)]
-        self.check_results(idle_payload, with_transcript(entries), ["needs-compact", "no-tty"],
+        self.check_results(idle_payload, with_transcript(entries), ["skipped-low-gain", "skipped"],
                            env={"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "100000"})
 
     def test_window_setting_too_small_is_ignored(self):

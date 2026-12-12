@@ -882,75 +882,13 @@ def attempt_if_still_there(tty, owner):
     return attempt_compact(tty)
 
 
-URGENCY_SHORT_WAIT_SECONDS = 30
-ESCALATION_THRESHOLD = 3
-
-
-def is_urgency_breach(outcome_kwargs):
-    """True when tokens have reached or exceeded the effective ceiling — compact urgently."""
-    if not outcome_kwargs:
-        return False
-    tokens = outcome_kwargs.get("tokens", 0)
-    ceiling = outcome_kwargs.get("ceiling", 0)
-    return ceiling > 0 and tokens >= ceiling
-
-
-def escalation_count(state, session_id):
-    """Number of consecutive blocked-eligible periods for this session."""
-    entry = state.get(session_id)
-    if not isinstance(entry, dict):
-        return 0
-    return entry.get("escalation", 0)
-
-
-def record_escalation(session_id, increment=True):
-    """Bump or reset the escalation counter for a session."""
-    with locked():
-        state = fresh_entries(load_state())
-        entry = state.get(session_id)
-        if not isinstance(entry, dict):
-            entry = {"status": "pending", "mtime": 0, "ts": time.time()}
-        count = entry.get("escalation", 0)
-        entry["escalation"] = max(0, count + (1 if increment else -count))
-        state[session_id] = entry
-        save_state(state)
-    return entry["escalation"]
-
-
 def compact_when_idle(session_id, path, mtime, tty, outcome_kwargs=None, offset=None, owner=None):
-    urgent = is_urgency_breach(outcome_kwargs)
-    escalated = False
-    if not urgent:
-        with locked():
-            escalated = escalation_count(load_state(), session_id) >= ESCALATION_THRESHOLD
     watch = IdleWatch(path, start_offset(path, offset), mtime)
-    # Fix #3: Urgency bypass — when tokens >= ceiling, use a short safety delay instead
-    # of the full 300s idle wait. Also applies after ESCALATION_THRESHOLD consecutive
-    # blocked-eligible periods (fix #5).
-    if urgent or escalated:
-        mode = "urgency" if urgent else "escalated"
-        log({"result": f"{mode}-bypass", "tty": tty, "session_id": session_id,
-             "tokens": (outcome_kwargs or {}).get("tokens"),
-             "ceiling": (outcome_kwargs or {}).get("ceiling"),
-             "escalation": escalation_count(load_state(), session_id)})
-        time.sleep(URGENCY_SHORT_WAIT_SECONDS)
-        if not watch.check() and not urgent:
-            # Escalated but not urgent: still respect activity for non-ceiling cases
-            log({"result": "activity-during-wait", "tty": tty, **safe_watch_details(watch)})
-            record_escalation(session_id, increment=True)
-            _record_worker_outcome(path, outcome_kwargs, compacted=False,
-                                   decision="activity-during-wait")
-            return
-    else:
-        if not wait_for_idle(watch, mtime):
-            log({"result": "activity-during-wait", "tty": tty, **safe_watch_details(watch)})
-            record_escalation(session_id, increment=True)
-            _record_worker_outcome(path, outcome_kwargs, compacted=False,
-                                   decision="activity-during-wait")
-            return
-    # Reset escalation on successful idle wait or urgency bypass
-    if not urgent:
-        record_escalation(session_id, increment=False)
+    if not wait_for_idle(watch, mtime):
+        log({"result": "activity-during-wait", "tty": tty, **safe_watch_details(watch)})
+        _record_worker_outcome(path, outcome_kwargs, compacted=False,
+                               decision="activity-during-wait")
+        return
     result, details = attempt_if_still_there(tty, owner)
     WORKER_COMPACT_SENT["done"] = result == "sent"
     finish_idle(session_id, mtime, SHADOW_STATUS if result == "would-send" else "done")
