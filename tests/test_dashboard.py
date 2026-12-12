@@ -223,16 +223,16 @@ class TestComputeTimeline(unittest.TestCase):
         timeline = server.compute_timeline([], outcomes)
         traj = timeline["session_trajectories"]
         assert len(traj) == 2
-        # Keys are truncated to 8 chars
-        assert "aaa111bb" in traj
-        assert "ccc333dd" in traj
+        # Keys are truncated to 12 chars
+        assert "aaa111bbb222" in traj
+        assert "ccc333ddd444" in traj
         # Each session's points are sorted by timestamp
-        assert len(traj["aaa111bb"]) == 2
-        assert traj["aaa111bb"][0]["tokens"] == 50000
-        assert traj["aaa111bb"][1]["tokens"] == 60000
-        assert len(traj["ccc333dd"]) == 2
-        assert traj["ccc333dd"][0]["tokens"] == 80000
-        assert traj["ccc333dd"][1]["tokens"] == 90000
+        assert len(traj["aaa111bbb222"]) == 2
+        assert traj["aaa111bbb222"][0]["tokens"] == 50000
+        assert traj["aaa111bbb222"][1]["tokens"] == 60000
+        assert len(traj["ccc333ddd444"]) == 2
+        assert traj["ccc333ddd444"][0]["tokens"] == 80000
+        assert traj["ccc333ddd444"][1]["tokens"] == 90000
 
     def test_session_trajectories_excludes_empty_session_id(self):
         """Outcomes without session_id appear in token_timeline but not trajectories."""
@@ -248,21 +248,21 @@ class TestComputeTimeline(unittest.TestCase):
         assert len(timeline["token_timeline"]) == 2
         # Only one session in trajectories
         assert len(timeline["session_trajectories"]) == 1
-        assert "abc123de" in timeline["session_trajectories"]
+        assert "abc123def456" in timeline["session_trajectories"]
 
     def test_session_trajectories_short_id_truncation(self):
-        """Session IDs longer than 8 chars are truncated; short IDs kept as-is."""
+        """Session IDs longer than 12 chars are truncated; short IDs kept as-is."""
         import time
 
         now = time.time()
         outcomes = [
             {"ts": now - 200, "tokens": 50000, "session_id": "ab"},
-            {"ts": now - 100, "tokens": 60000, "session_id": "abcdefghij"},
+            {"ts": now - 100, "tokens": 60000, "session_id": "abcdefghijklmn"},
         ]
         timeline = server.compute_timeline([], outcomes)
         traj = timeline["session_trajectories"]
         assert "ab" in traj  # short ID kept as-is
-        assert "abcdefgh" in traj  # long ID truncated to 8
+        assert "abcdefghijkl" in traj  # long ID truncated to 12
 
     def test_cache_ratio_timeline(self):
         """Cache ratio timeline is populated from skipped-cache log entries."""
