@@ -393,6 +393,8 @@ SECURITY_HEADERS = {
 class QuietHTTPServer(HTTPServer):
     """HTTPServer that suppresses ConnectionResetError tracebacks from SSE reconnects."""
 
+    allow_reuse_address = True
+
     def handle_error(self, request, client_address):
         import sys
         exc_type = sys.exc_info()[0]

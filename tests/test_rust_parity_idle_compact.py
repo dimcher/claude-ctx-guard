@@ -192,8 +192,10 @@ class TestDecisionBranches(IdleCompactParity):
         """Fix #2 parity: large baseline scales min_gain proportionally."""
         # base=140k, tokens=160k, gain=20k. Scaled min_gain = max(40k, 140k*0.15=21k) = 40k.
         # gain(20k) < min_gain(40k) -> skipped-low-gain
+        # Ceiling must be above 160k so the ceiling bypass does not fire first.
         entries = [usage(140000), usage(160000)]
-        self.check_results(idle_payload, with_transcript(entries), ['skipped-low-gain', 'skipped'])
+        self.check_results(idle_payload, with_transcript(entries), ['skipped-low-gain', 'skipped'],
+                           env={"IDLE_COMPACT_CEILING": "200000"})
 
     def test_near_ceiling_bypass_overrides_gain_check(self):
         """Fix #2 parity: tokens >= 90% of ceiling bypass gain check."""
