@@ -1,5 +1,4 @@
 use tauri::{
-    menu::{MenuBuilder, MenuItemBuilder},
     tray::TrayIconBuilder,
     AppHandle, Manager, Wry,
 };
@@ -58,71 +57,31 @@ fn toggle_monitor(app: &AppHandle<Wry>) {
     }
 }
 
-/// Set up the system tray icon and action menu.
+/// Set up the system tray icon (no native menu — all actions are in the unified popover panel).
 pub fn setup_tray(app: &AppHandle<Wry>) -> Result<(), Box<dyn std::error::Error>> {
-    let open_dashboard = MenuItemBuilder::with_id("open_dashboard", "Open Dashboard in Browser")
-        .build(app)?;
-    let trigger_compact = MenuItemBuilder::with_id("trigger_compact", "Trigger Compaction")
-        .build(app)?;
-    let health_check = MenuItemBuilder::with_id("health_check", "Run Health Check")
-        .build(app)?;
-    let separator1 = tauri::menu::PredefinedMenuItem::separator(app)?;
-    let quit = MenuItemBuilder::with_id("quit", "Quit CtxGuard")
-        .accelerator("CmdOrCtrl+Q")
-        .build(app)?;
-
-    let menu = MenuBuilder::new(app)
-        .item(&open_dashboard)
-        .item(&trigger_compact)
-        .item(&health_check)
-        .item(&separator1)
-        .item(&quit)
-        .build()?;
-
     let icon = app.default_window_icon().cloned();
 
     let mut builder = TrayIconBuilder::with_id("ctx-guard-tray")
-        .tooltip("CtxGuard — Context Window Monitor")
-        .menu(&menu);
+        .tooltip("CtxGuard — Context Window Monitor");
 
     if let Some(icon) = icon {
         builder = builder.icon(icon);
     }
 
     builder
-        .on_menu_event(move |app_handle, event| match event.id().as_ref() {
-            "open_dashboard" => {
-                tauri::async_runtime::spawn(async {
-                    let _ = open::that_detached("http://localhost:8765");
-                });
-            }
-            "trigger_compact" => {
-                tauri::async_runtime::spawn(async {
-                    match trigger_compact_impl().await {
-                        Ok(msg) => log::info!("{}", msg),
-                        Err(e) => log::error!("{}", e),
-                    }
-                });
-            }
-            "health_check" => {
-                let handle = app_handle.clone();
-                tauri::async_runtime::spawn(async move {
-                    run_health_check(handle).await;
-                });
-            }
-            "quit" => {
-                let handle = app_handle.clone();
-                tauri::async_runtime::spawn(async move {
-                    crate::server::stop_dashboard_server().await;
-                    handle.exit(0);
-                });
-            }
-            _ => {}
-        })
         .on_tray_icon_event(|tray, event| {
-            // Left-click toggles the compact monitor overlay (popover style)
+            // Left-click toggles the unified monitor popover
             if let tauri::tray::TrayIconEvent::Click {
                 button: tauri::tray::MouseButton::Left,
+                ..
+            } = event
+            {
+                let app = tray.app_handle();
+                toggle_monitor(app);
+            }
+            // Right-click also toggles the popover (replaces the old native menu)
+            if let tauri::tray::TrayIconEvent::Click {
+                button: tauri::tray::MouseButton::Right,
                 ..
             } = event
             {
