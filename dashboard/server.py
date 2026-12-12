@@ -290,7 +290,11 @@ SESSION_ID_PREFIX_LEN = 12
 
 def _short_session_id(session_id: str) -> str:
     """Truncate session_id to a safe prefix length."""
-    return session_id[:SESSION_ID_PREFIX_LEN] if len(session_id) > SESSION_ID_PREFIX_LEN else session_id
+    return (
+        session_id[:SESSION_ID_PREFIX_LEN]
+        if len(session_id) > SESSION_ID_PREFIX_LEN
+        else session_id
+    )
 
 
 def _session_label(cwd: str) -> str:
@@ -329,8 +333,14 @@ def compute_timeline(log_entries: list[dict], outcomes: list[dict]) -> dict:
                 session_trajectories[short_id].append({"ts": ts, "tokens": tokens})
 
                 # Add post-compaction trajectory point so the drop is visible on charts
-                if o.get("compacted") and isinstance(o.get("post_tokens"), (int, float)) and o["post_tokens"] > 0:
-                    session_trajectories[short_id].append({"ts": ts + 0.001, "tokens": o["post_tokens"], "post_compact": True})
+                if (
+                    o.get("compacted")
+                    and isinstance(o.get("post_tokens"), (int, float))
+                    and o["post_tokens"] > 0
+                ):
+                    session_trajectories[short_id].append(
+                        {"ts": ts + 0.001, "tokens": o["post_tokens"], "post_compact": True}
+                    )
 
                 # Track latest cwd for label derivation
                 if cwd and (short_id not in session_cwds or ts > session_cwds[short_id][0]):
@@ -417,7 +427,9 @@ def compute_timeline(log_entries: list[dict], outcomes: list[dict]) -> dict:
             session_labels[sid] = label if label else sid
 
     # Filter session_thresholds to only live sessions
-    live_thresholds = {sid: session_thresholds[sid] for sid in session_trajectories if sid in session_thresholds}
+    live_thresholds = {
+        sid: session_thresholds[sid] for sid in session_trajectories if sid in session_thresholds
+    }
 
     return {
         "token_timeline": token_timeline,
