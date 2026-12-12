@@ -294,10 +294,12 @@ function updateCharts(timeline: TimelineData, stats: StatsData): void {
         fill: true, tension: 0.3, pointRadius: 2, pointHoverRadius: 5, borderWidth: 2, spanGaps: false,
       });
     }
-    // Compaction markers: snap to nearest trajectory timestamp so they align with the x-axis
+    // Compaction markers: rendered as a line dataset with null-filled array data
+    // so they share the same category x-axis as session lines (scatter datasets
+    // use numeric coordinates which misalign with category scales in Chart.js 4.x)
     const compactEvents = timeline.token_timeline.filter((p: TimelinePoint) => p.compacted);
     if (compactEvents.length > 0 && allTsSorted.length > 0) {
-      const compactPoints: Array<{ x: string; y: number }> = [];
+      const compactData: Array<number | null> = new Array(allTsSorted.length).fill(null);
       for (const ev of compactEvents) {
         // Find closest timestamp in the trajectory x-axis
         let bestIdx = 0;
@@ -309,20 +311,25 @@ function updateCharts(timeline: TimelineData, stats: StatsData): void {
             bestIdx = i;
           }
         }
-        // Only include if within reasonable proximity (5 minutes)
-        if (bestDiff < 300) {
-          compactPoints.push({ x: labels[bestIdx], y: ev.tokens });
-        }
+        // Clamp y to the chart's visible ceiling so markers don't float above the data
+        const ceiling = stats.thresholds?.ceiling;
+        const clampedY = ceiling ? Math.min(ev.tokens, ceiling) : ev.tokens;
+        compactData[bestIdx] = clampedY;
       }
-      if (compactPoints.length > 0) {
-        datasets.push({
-          label: "Compaction",
-          data: compactPoints,
-          type: "scatter",
-          pointBackgroundColor: c.red,
-          pointRadius: 6, pointStyle: "triangle", pointHoverRadius: 8,
-        });
-      }
+      datasets.push({
+        label: "Compaction",
+        data: compactData,
+        borderColor: "transparent",
+        backgroundColor: "transparent",
+        fill: false,
+        tension: 0,
+        pointBackgroundColor: c.red,
+        pointBorderColor: c.red,
+        pointRadius: 6,
+        pointStyle: "triangle",
+        pointHoverRadius: 8,
+        spanGaps: false,
+      });
     }
     tokenChart = new Chart(document.getElementById("tokenChart") as HTMLCanvasElement, {
       type: "line",
@@ -342,7 +349,7 @@ function updateCharts(timeline: TimelineData, stats: StatsData): void {
           y: {
             ...commonScales.y,
             suggestedMin: (() => {
-              const allTokens = timeline.token_timeline.map((p: TimelinePoint) => p.tokens);
+              const allTokens = timeline.token_timeline.filter((p: TimelinePoint) => !p.compacted).map((p: TimelinePoint) => p.tokens);
               if (!allTokens.length) return 0;
               const dataMin = Math.min(...allTokens);
               const threshold = stats.thresholds?.threshold;
@@ -353,7 +360,7 @@ function updateCharts(timeline: TimelineData, stats: StatsData): void {
               return Math.max(0, anchorMin);
             })(),
             suggestedMax: (() => {
-              const allTokens = timeline.token_timeline.map((p: TimelinePoint) => p.tokens);
+              const allTokens = timeline.token_timeline.filter((p: TimelinePoint) => !p.compacted).map((p: TimelinePoint) => p.tokens);
               if (!allTokens.length) return 100000;
               const dataMax = Math.max(...allTokens);
               const ceiling = stats.thresholds?.ceiling;
