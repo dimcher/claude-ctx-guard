@@ -235,9 +235,9 @@ function updateCharts(timeline: TimelineData, stats: StatsData): void {
     const tsToIndex: Record<number, number> = {};
     allTsSorted.forEach((ts: number, i: number) => { tsToIndex[ts] = i; });
     const sessionColors = [
-      c.accent, "#f97583", "#56d364", "#e3b341", "#79c0ff",
-      "#f778ba", "#a5d6ff", "#ffab70", "#d2a8ff", "#7ee787",
-      "#ffa198", "#ffd700", "#8957e5", "#3fb950", "#db61a2"
+      "#f97583", "#56d364", "#e3b341", "#d2a8ff", "#ffab70",
+      "#f778ba", "#79c0ff", "#ffa198", "#8957e5", "#7ee787",
+      "#ffd700", "#3fb950", "#db61a2", "#a5d6ff", "#f0883e"
     ];
     const sessionLabels = timeline.session_labels || {};
     const sessionIds = Object.keys(trajectories).sort();
@@ -262,8 +262,23 @@ function updateCharts(timeline: TimelineData, stats: StatsData): void {
         spanGaps: true,
       };
     });
+    // Filter aggregated data to active session time range only
+    let activeMinTs = Infinity;
+    let activeMaxTs = -Infinity;
+    Object.values(trajectories).forEach((points: TrajectoryPoints[]) => {
+      points.forEach((p: TrajectoryPoints) => {
+        if (p.ts < activeMinTs) activeMinTs = p.ts;
+        if (p.ts > activeMaxTs) activeMaxTs = p.ts;
+      });
+    });
+    const hasActiveSessions = activeMinTs !== Infinity;
     if (datasets.length === 0) {
-      const aggData = timeline.token_timeline.map((p: TimelinePoint) => p.tokens);
+      const aggData: Array<number | null> = timeline.token_timeline.map((p: TimelinePoint) => {
+        if (!hasActiveSessions || (p.ts >= activeMinTs && p.ts <= activeMaxTs)) {
+          return p.tokens;
+        }
+        return null;
+      });
       datasets.push({
         label: "Context Tokens",
         data: aggData,
