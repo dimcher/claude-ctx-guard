@@ -6,12 +6,11 @@ Tests cover:
 - ctxwarn: incremental scanning, growth rate tracking, signal writing
 - context-guard: output budgeting, log format normalization
 """
-import fcntl
+
 import importlib.util
 import io
 import json
 import os
-import subprocess
 import sys
 import tempfile
 import time
@@ -21,11 +20,14 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from isolated_home import IsolatedHome  # noqa: E402
+import pytest
+from isolated_home import IsolatedHome
 
 HOOKS_DIR = Path(__file__).parent.parent / "hooks"
 ISOLATED_HOME = IsolatedHome()
-SCREEN_SAMPLES = json.loads((Path(__file__).parent / "fixtures" / "idle-compact-screens.json").read_text(encoding="utf-8"))
+SCREEN_SAMPLES = json.loads(
+    (Path(__file__).parent / "fixtures" / "idle-compact-screens.json").read_text(encoding="utf-8")
+)
 
 
 def setUpModule():
@@ -55,59 +57,60 @@ class TestGainIsTooSmallScaling(unittest.TestCase):
 
     def setUp(self):
         self.tmpdir = tempfile.mkdtemp()
-        self.transcript = os.path.join(self.tmpdir, 'transcript.jsonl')
-        with patch.dict(os.environ, {'IDLE_COMPACT': 'off'}):
-            self.mod = load_hook('idle-compact')
+        self.transcript = os.path.join(self.tmpdir, "transcript.jsonl")
+        with patch.dict(os.environ, {"IDLE_COMPACT": "off"}):
+            self.mod = load_hook("idle-compact")
 
     def tearDown(self):
         import shutil as _shutil
+
         _shutil.rmtree(self.tmpdir, ignore_errors=True)
 
     def _write_usage_entries(self, token_values):
         lines = []
         for tokens in token_values:
             entry = {
-                'type': 'assistant',
-                'message': {'usage': {'input_tokens': tokens}},
-                'timestamp': '2025-01-01T00:00:00Z'
+                "type": "assistant",
+                "message": {"usage": {"input_tokens": tokens}},
+                "timestamp": "2025-01-01T00:00:00Z",
             }
             lines.append(json.dumps(entry))
-        with open(self.transcript, 'w') as f:
-            f.write('\n'.join(lines) + '\n')
+        with open(self.transcript, "w") as f:
+            f.write("\n".join(lines) + "\n")
 
     def test_large_baseline_scales_min_gain_up(self):
         """base=300k -> scaled min_gain = max(40k, 45k) = 45k."""
         self._write_usage_entries([300000, 340000])
         # gain=40k < scaled_min_gain=45k -> should skip
         result = self.mod.gain_is_too_small(self.transcript, 340000, ceiling=500000)
-        self.assertTrue(result)
+        assert result
 
     def test_large_baseline_gain_above_scaled_threshold(self):
         """base=300k, tokens=360k -> gain=60k >= scaled 45k -> proceed."""
         self._write_usage_entries([300000, 360000])
         result = self.mod.gain_is_too_small(self.transcript, 360000, ceiling=500000)
-        self.assertFalse(result)
+        assert not result
 
     def test_very_large_baseline_caps_at_2x_default(self):
         """base=500k -> scaled would be 75k but capped at 80k (2x 40k)."""
         self._write_usage_entries([500000, 570000])
         # gain=70k < capped_min_gain=80k -> should skip
         result = self.mod.gain_is_too_small(self.transcript, 570000, ceiling=800000)
-        self.assertTrue(result)
+        assert result
 
     def test_near_ceiling_bypass_overrides_low_gain(self):
         """tokens >= 90% of ceiling bypasses gain check entirely."""
         self._write_usage_entries([100000, 110000])
         # gain=10k < default min_gain=40k, but 110k >= 90% of 120k ceiling
         result = self.mod.gain_is_too_small(self.transcript, 110000, ceiling=120000)
-        self.assertFalse(result)
+        assert not result
 
     def test_no_ceiling_parameter_works(self):
         """ceiling=None disables near-ceiling bypass."""
         self._write_usage_entries([100000, 110000])
         # gain=10k < min_gain=40k, no ceiling bypass
         result = self.mod.gain_is_too_small(self.transcript, 110000, ceiling=None)
-        self.assertTrue(result)
+        assert result
 
 
 class TestIdleCompactCacheRatio(unittest.TestCase):
@@ -140,7 +143,7 @@ class TestIdleCompactCacheRatio(unittest.TestCase):
                 }
             }
         }
-        self.assertEqual(self.mod.cache_hit_ratio(entry), 0.0)
+        assert self.mod.cache_hit_ratio(entry) == 0.0
 
     def test_cache_hit_ratio_sidechain_ignored(self):
         entry = {
@@ -153,40 +156,50 @@ class TestIdleCompactCacheRatio(unittest.TestCase):
                 }
             },
         }
-        self.assertEqual(self.mod.cache_hit_ratio(entry), 0.0)
+        assert self.mod.cache_hit_ratio(entry) == 0.0
 
     def test_needs_compact_skips_high_cache(self):
         tmpdir = tempfile.mkdtemp()
         transcript = os.path.join(tmpdir, "transcript.jsonl")
         with open(transcript, "w") as f:
-            f.write(json.dumps({
-                "message": {
-                    "usage": {
-                        "input_tokens": 10000,
-                        "cache_read_input_tokens": 60000,
-                        "cache_creation_input_tokens": 0,
+            f.write(
+                json.dumps(
+                    {
+                        "message": {
+                            "usage": {
+                                "input_tokens": 10000,
+                                "cache_read_input_tokens": 60000,
+                                "cache_creation_input_tokens": 0,
+                            }
+                        }
                     }
-                }
-            }) + "\n")
+                )
+                + "\n"
+            )
         # ~85.7% cache ratio > 85% threshold → skip
-        self.assertFalse(self.mod.needs_compact({"transcript_path": transcript}))
+        assert not self.mod.needs_compact({"transcript_path": transcript})
 
     def test_needs_compact_triggers_above_ceiling(self):
         tmpdir = tempfile.mkdtemp()
         transcript = os.path.join(tmpdir, "transcript.jsonl")
         with open(transcript, "w") as f:
             f.write(json.dumps({"message": {"usage": {"input_tokens": 5000}}}) + "\n")
-            f.write(json.dumps({
-                "message": {
-                    "usage": {
-                        "input_tokens": 10000,
-                        "cache_read_input_tokens": 150000,
-                        "cache_creation_input_tokens": 0,
+            f.write(
+                json.dumps(
+                    {
+                        "message": {
+                            "usage": {
+                                "input_tokens": 10000,
+                                "cache_read_input_tokens": 150000,
+                                "cache_creation_input_tokens": 0,
+                            }
+                        }
                     }
-                }
-            }) + "\n")
+                )
+                + "\n"
+            )
         # 160K total > default ceiling (120K) → trigger regardless of cache
-        self.assertTrue(self.mod.needs_compact({"transcript_path": transcript}))
+        assert self.mod.needs_compact({"transcript_path": transcript})
 
 
 class TestCtxwarnIncrementalScanning(unittest.TestCase):
@@ -205,34 +218,50 @@ class TestCtxwarnIncrementalScanning(unittest.TestCase):
 
     def test_incremental_scan_detects_growth(self):
         with open(self.transcript, "w") as f:
-            f.write(json.dumps({
-                "message": {"usage": {"input_tokens": 1000, "cache_read_input_tokens": 0}}
-            }) + "\n")
+            f.write(
+                json.dumps(
+                    {"message": {"usage": {"input_tokens": 1000, "cache_read_input_tokens": 0}}}
+                )
+                + "\n"
+            )
         size1, _ = self.mod.scan_transcript_incremental(self.transcript, 5000)
-        self.assertEqual(size1, 1000)
+        assert size1 == 1000
 
         with open(self.transcript, "a") as f:
-            f.write(json.dumps({
-                "message": {"usage": {"input_tokens": 5000, "cache_read_input_tokens": 0}}
-            }) + "\n")
+            f.write(
+                json.dumps(
+                    {"message": {"usage": {"input_tokens": 5000, "cache_read_input_tokens": 0}}}
+                )
+                + "\n"
+            )
         size2, _ = self.mod.scan_transcript_incremental(self.transcript, 5000)
-        self.assertEqual(size2, 5000)
+        assert size2 == 5000
 
     def test_incremental_scan_resets_on_truncation(self):
         with open(self.transcript, "w") as f:
             for _ in range(100):
-                f.write(json.dumps({
-                    "message": {"usage": {"input_tokens": 50000, "cache_read_input_tokens": 0}}
-                }) + "\n")
+                f.write(
+                    json.dumps(
+                        {
+                            "message": {
+                                "usage": {"input_tokens": 50000, "cache_read_input_tokens": 0}
+                            }
+                        }
+                    )
+                    + "\n"
+                )
         self.mod.scan_transcript_incremental(self.transcript, 5000)
 
         # Truncate (simulate /clear)
         with open(self.transcript, "w") as f:
-            f.write(json.dumps({
-                "message": {"usage": {"input_tokens": 500, "cache_read_input_tokens": 0}}
-            }) + "\n")
+            f.write(
+                json.dumps(
+                    {"message": {"usage": {"input_tokens": 500, "cache_read_input_tokens": 0}}}
+                )
+                + "\n"
+            )
         size, _ = self.mod.scan_transcript_incremental(self.transcript, 5000)
-        self.assertEqual(size, 500)
+        assert size == 500
 
     def test_growth_rate_computation(self):
         state = {
@@ -244,7 +273,7 @@ class TestCtxwarnIncrementalScanning(unittest.TestCase):
         }
         rate, samples = self.mod.compute_growth_rate(state)
         self.assertAlmostEqual(rate, 5000.0, places=0)
-        self.assertEqual(samples, 3)
+        assert samples == 3
 
 
 class TestContextGuardLogFormat(unittest.TestCase):
@@ -266,12 +295,12 @@ class TestContextGuardLogFormat(unittest.TestCase):
         with open(log_path) as f:
             entry = json.loads(f.readline())
 
-        self.assertIn("ts", entry)
-        self.assertIn("hook", entry)
-        self.assertIn("event", entry)
-        self.assertEqual(entry["hook"], "context-guard")
-        self.assertEqual(entry["event"], "test_kind")
-        self.assertIsInstance(entry["ts"], float)
+        assert "ts" in entry
+        assert "hook" in entry
+        assert "event" in entry
+        assert entry["hook"] == "context-guard"
+        assert entry["event"] == "test_kind"
+        assert isinstance(entry["ts"], float)
 
 
 class TestCooldownScaling(unittest.TestCase):
@@ -284,7 +313,7 @@ class TestCooldownScaling(unittest.TestCase):
 
     def test_scaled_wait_increases_with_compacts(self):
         wait_base = self.mod.scaled_wait_seconds({})
-        self.assertEqual(wait_base, self.mod.WAIT_SECONDS)
+        assert wait_base == self.mod.WAIT_SECONDS
 
         now = time.time()
         state_with_compacts = {
@@ -293,25 +322,29 @@ class TestCooldownScaling(unittest.TestCase):
         }
         wait_scaled = self.mod.scaled_wait_seconds(state_with_compacts)
         # 1 + min(MAX_WAIT_MULTIPLIER, 2) = 3x
-        self.assertEqual(wait_scaled, self.mod.WAIT_SECONDS * 3)
+        assert wait_scaled == self.mod.WAIT_SECONDS * 3
 
     def test_recent_compact_count_expires(self):
         old_time = time.time() - 7200  # 2 hours ago
         state = {"old_session": {"status": "done", "ts": old_time}}
-        self.assertEqual(self.mod.recent_compact_count(state), 0)
+        assert self.mod.recent_compact_count(state) == 0
 
 
 if __name__ == "__main__":
     unittest.main()
 
+
 class TestCalibratedThresholdTier(unittest.TestCase):
     """Calibrated thresholds act as a per-project tier between config.json and default."""
 
     def setUp(self):
-        sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), 'hooks'))
+        sys.path.insert(
+            0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "hooks")
+        )
         import ctx_guard_config as m
+
         self.mod = m
-        fd, self.path = tempfile.mkstemp(suffix='.json')
+        fd, self.path = tempfile.mkstemp(suffix=".json")
         os.close(fd)
         self.mod.CALIBRATED_PATH = self.path
         self._cwd = os.getcwd()
@@ -321,46 +354,50 @@ class TestCalibratedThresholdTier(unittest.TestCase):
         os.chdir(self._cwd)
 
     def write(self, data):
-        with open(self.path, 'w') as f:
+        with open(self.path, "w") as f:
             json.dump(data, f)
 
     def test_calibrated_wins_over_default(self):
         os.chdir(tempfile.mkdtemp())
-        self.write({os.getcwd(): {
-            'compact_threshold': 45000,
-            'ceiling': 90000,
-        }})
-        value, source = self.mod.resolve('idle_compact_tokens')
-        self.assertEqual((value, source), (45000, 'calibrated'))
-        value, source = self.mod.resolve('idle_compact_ceiling')
-        self.assertEqual((value, source), (90000, 'calibrated'))
+        self.write(
+            {
+                os.getcwd(): {
+                    "compact_threshold": 45000,
+                    "ceiling": 90000,
+                }
+            }
+        )
+        value, source = self.mod.resolve("idle_compact_tokens")
+        assert (value, source) == (45000, "calibrated")
+        value, source = self.mod.resolve("idle_compact_ceiling")
+        assert (value, source) == (90000, "calibrated")
 
     def test_calibrated_clamped_to_validation(self):
         os.chdir(tempfile.mkdtemp())
-        self.write({os.getcwd(): {'compact_threshold': 999999}})
-        value, source = self.mod.resolve('idle_compact_tokens')
-        self.assertEqual(source, 'calibrated')
-        self.assertEqual(value, self.mod.VALIDATION['idle_compact_tokens']['max'])
+        self.write({os.getcwd(): {"compact_threshold": 999999}})
+        value, source = self.mod.resolve("idle_compact_tokens")
+        assert source == "calibrated"
+        assert value == self.mod.VALIDATION["idle_compact_tokens"]["max"]
 
     def test_missing_or_corrupt_falls_through(self):
         os.chdir(tempfile.mkdtemp())
-        with open(self.path, 'w') as f:
-            f.write('not json{')
-        value, source = self.mod.resolve('idle_compact_tokens')
-        self.assertEqual(source, 'default')
-        self.assertEqual(value, self.mod.DEFAULTS['idle_compact_tokens'])
+        with open(self.path, "w") as f:
+            f.write("not json{")
+        value, source = self.mod.resolve("idle_compact_tokens")
+        assert source == "default"
+        assert value == self.mod.DEFAULTS["idle_compact_tokens"]
 
     def test_other_project_ignored(self):
         os.chdir(tempfile.mkdtemp())
-        self.write({'/some/other/project': {'compact_threshold': 45000}})
-        value, source = self.mod.resolve('idle_compact_tokens')
-        self.assertEqual(source, 'default')
+        self.write({"/some/other/project": {"compact_threshold": 45000}})
+        value, source = self.mod.resolve("idle_compact_tokens")
+        assert source == "default"
 
     def test_keys_without_calibration_go_to_default(self):
         os.chdir(tempfile.mkdtemp())
-        self.write({os.getcwd(): {'compact_threshold': 45000}})
-        value, source = self.mod.resolve('idle_compact_wait')
-        self.assertEqual(source, 'default')
+        self.write({os.getcwd(): {"compact_threshold": 45000}})
+        value, source = self.mod.resolve("idle_compact_wait")
+        assert source == "default"
 
 
 if __name__ == "__main__":
@@ -372,62 +409,64 @@ class TestCalibrateLoopClosure(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        sys.path.insert(0, os.path.join(
-            os.path.dirname(os.path.dirname(os.path.realpath(__file__))), 'hooks'))
-        import importlib.util
+        sys.path.insert(
+            0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "hooks")
+        )
         import importlib.machinery
-        name = 'ccg_calibrate_test'
+        import importlib.util
+
+        name = "ccg_calibrate_test"
         spec = importlib.util.spec_from_loader(
             name,
-            importlib.machinery.SourceFileLoader(name, os.path.join(
-                os.path.dirname(os.path.dirname(os.path.realpath(__file__))),
-                'hooks', 'calibrate-thresholds')))
+            importlib.machinery.SourceFileLoader(
+                name,
+                os.path.join(
+                    os.path.dirname(os.path.dirname(os.path.realpath(__file__))),
+                    "hooks",
+                    "calibrate-thresholds",
+                ),
+            ),
+        )
         cls.mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cls.mod)
 
     def test_uses_noncompact_pool_and_envelope(self):
         now = time.time()
         recs = [
-            {'ts': now, 'cwd': '/p', 'tokens': 50000, 'compacted': False,
-             'threshold': 40000},
-            {'ts': now, 'cwd': '/p', 'tokens': 55000, 'compacted': False,
-             'threshold': 40000},
-            {'ts': now, 'cwd': '/p', 'tokens': 60000, 'compacted': False,
-             'threshold': 40000},
-            {'ts': now, 'cwd': '/p', 'tokens': 90000, 'compacted': False,
-             'threshold': 40000},
-            {'ts': now, 'cwd': '/p', 'tokens': 100000, 'compacted': False,
-             'threshold': 40000},
+            {"ts": now, "cwd": "/p", "tokens": 50000, "compacted": False, "threshold": 40000},
+            {"ts": now, "cwd": "/p", "tokens": 55000, "compacted": False, "threshold": 40000},
+            {"ts": now, "cwd": "/p", "tokens": 60000, "compacted": False, "threshold": 40000},
+            {"ts": now, "cwd": "/p", "tokens": 90000, "compacted": False, "threshold": 40000},
+            {"ts": now, "cwd": "/p", "tokens": 100000, "compacted": False, "threshold": 40000},
         ]
         cal = self.mod.calibrate(recs, previous_calibrated={})
-        proj = cal['/p']
+        proj = cal["/p"]
         # non-compacted at-threshold median is 60000 -> threshold 51000
-        self.assertEqual(proj['compact_threshold'], 51000)
+        assert proj["compact_threshold"] == 51000
         # envelope: ceiling >= threshold * 2 and >= threshold * 1.25
-        self.assertGreaterEqual(proj['ceiling'], proj['compact_threshold'] * 2)
+        assert proj["ceiling"] >= proj["compact_threshold"] * 2
 
     def test_falls_back_to_all_sessions_without_threshold_field(self):
         now = time.time()
         recs = [
-            {'ts': now, 'cwd': '/q', 'tokens': t, 'compacted': False}
+            {"ts": now, "cwd": "/q", "tokens": t, "compacted": False}
             for t in (20000, 25000, 30000, 35000, 40000)
         ]
         cal = self.mod.calibrate(recs, previous_calibrated={})
-        self.assertIn('/q', cal)
+        assert "/q" in cal
 
     def test_damping_limits_big_jump(self):
         now = time.time()
         recs = [
-            {'ts': now, 'cwd': '/r', 'tokens': t, 'compacted': False,
-             'threshold': 40000}
+            {"ts": now, "cwd": "/r", "tokens": t, "compacted": False, "threshold": 40000}
             for t in (50000, 55000, 60000, 90000, 100000)
         ]
-        prev = {'/r': {'compact_threshold': 40000, 'ceiling': 80000}}
+        prev = {"/r": {"compact_threshold": 40000, "ceiling": 80000}}
         cal = self.mod.calibrate(recs, previous_calibrated=prev)
-        thr = cal['/r']['compact_threshold']
+        thr = cal["/r"]["compact_threshold"]
         # raw 51000 is a >25% jump from 40000 -> damped to 40000 + 0.5*11000
-        self.assertEqual(thr, 45500)
-        self.assertGreater(cal['/r']['ceiling'], thr)
+        assert thr == 45500
+        assert cal["/r"]["ceiling"] > thr
 
 
 class TestRegretWeighting(unittest.TestCase):
@@ -435,46 +474,69 @@ class TestRegretWeighting(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        sys.path.insert(0, os.path.join(
-            os.path.dirname(os.path.dirname(os.path.realpath(__file__))), 'hooks'))
-        import importlib.util
+        sys.path.insert(
+            0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "hooks")
+        )
         import importlib.machinery
-        name = 'ccg_calibrate_test3'
+        import importlib.util
+
+        name = "ccg_calibrate_test3"
         spec = importlib.util.spec_from_loader(
             name,
-            importlib.machinery.SourceFileLoader(name, os.path.join(
-                os.path.dirname(os.path.dirname(os.path.realpath(__file__))),
-                'hooks', 'calibrate-thresholds')))
+            importlib.machinery.SourceFileLoader(
+                name,
+                os.path.join(
+                    os.path.dirname(os.path.dirname(os.path.realpath(__file__))),
+                    "hooks",
+                    "calibrate-thresholds",
+                ),
+            ),
+        )
         cls.mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cls.mod)
 
     def _base_recs(self, cwd):
         now = time.time()
         return [
-            {'ts': now, 'cwd': cwd, 'tokens': t, 'compacted': False,
-             'threshold': 40000}
+            {"ts": now, "cwd": cwd, "tokens": t, "compacted": False, "threshold": 40000}
             for t in (45000, 50000, 55000, 60000, 65000)
         ]
 
     def test_high_regret_raises_threshold(self):
-        recs = self._base_recs('/r1')
+        recs = self._base_recs("/r1")
         ts = time.time() + 60
         recs += [
-            {'ts': ts, 'cwd': '/r1', 'tokens': 20000,
-             'compacted': True, 'decision': 'regret', 'regret': 0.9},
-            {'ts': ts, 'cwd': '/r1', 'tokens': 25000,
-             'compacted': True, 'decision': 'regret', 'regret': 0.85},
-            {'ts': ts, 'cwd': '/r1', 'tokens': 30000,
-             'compacted': True, 'decision': 'regret', 'regret': 0.8},
+            {
+                "ts": ts,
+                "cwd": "/r1",
+                "tokens": 20000,
+                "compacted": True,
+                "decision": "regret",
+                "regret": 0.9,
+            },
+            {
+                "ts": ts,
+                "cwd": "/r1",
+                "tokens": 25000,
+                "compacted": True,
+                "decision": "regret",
+                "regret": 0.85,
+            },
+            {
+                "ts": ts,
+                "cwd": "/r1",
+                "tokens": 30000,
+                "compacted": True,
+                "decision": "regret",
+                "regret": 0.8,
+            },
         ]
-        base = self.mod.calibrate(self._base_recs('/r1'), previous_calibrated={})
+        base = self.mod.calibrate(self._base_recs("/r1"), previous_calibrated={})
         with_regret = self.mod.calibrate(recs, previous_calibrated={})
-        self.assertGreater(
-            with_regret['/r1']['compact_threshold'],
-            base['/r1']['compact_threshold'])
+        assert with_regret["/r1"]["compact_threshold"] > base["/r1"]["compact_threshold"]
 
     def test_low_regret_leaves_threshold_alone(self):
-        recs = self._base_recs('/r2')
+        recs = self._base_recs("/r2")
         # Future timestamps: decay_weight returns exactly 1.0 for every
         # record (age_days < 0 clamp), so the (weight, regret) tuples sort
         # purely by regret value and the weighted median deterministically
@@ -483,20 +545,36 @@ class TestRegretWeighting(unittest.TestCase):
         # run and makes the median flake.
         ts = time.time() + 60
         recs += [
-            {'ts': ts, 'cwd': '/r2', 'tokens': 20000,
-             'compacted': True, 'decision': 'regret', 'regret': 0.2},
-            {'ts': ts, 'cwd': '/r2', 'tokens': 25000,
-             'compacted': True, 'decision': 'regret', 'regret': 0.3},
-            {'ts': ts, 'cwd': '/r2', 'tokens': 30000,
-             'compacted': True, 'decision': 'regret', 'regret': 0.9},
+            {
+                "ts": ts,
+                "cwd": "/r2",
+                "tokens": 20000,
+                "compacted": True,
+                "decision": "regret",
+                "regret": 0.2,
+            },
+            {
+                "ts": ts,
+                "cwd": "/r2",
+                "tokens": 25000,
+                "compacted": True,
+                "decision": "regret",
+                "regret": 0.3,
+            },
+            {
+                "ts": ts,
+                "cwd": "/r2",
+                "tokens": 30000,
+                "compacted": True,
+                "decision": "regret",
+                "regret": 0.9,
+            },
         ]
-        base = self.mod.calibrate(self._base_recs('/r2'), previous_calibrated={})
+        base = self.mod.calibrate(self._base_recs("/r2"), previous_calibrated={})
         with_regret = self.mod.calibrate(recs, previous_calibrated={})
-        self.assertEqual(
-            with_regret['/r2']['compact_threshold'],
-            base['/r2']['compact_threshold'])
+        assert with_regret["/r2"]["compact_threshold"] == base["/r2"]["compact_threshold"]
         # exact-equal decay weights make the weighted median the middle regret value
-        self.assertEqual(with_regret['/r2']['median_regret'], 0.3)
+        assert with_regret["/r2"]["median_regret"] == 0.3
 
 
 class TestCalibrateIgnoresPending(unittest.TestCase):
@@ -504,52 +582,68 @@ class TestCalibrateIgnoresPending(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        sys.path.insert(0, os.path.join(
-            os.path.dirname(os.path.dirname(os.path.realpath(__file__))), 'hooks'))
-        import importlib.util
+        sys.path.insert(
+            0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "hooks")
+        )
         import importlib.machinery
-        name = 'ccg_calibrate_test2'
+        import importlib.util
+
+        name = "ccg_calibrate_test2"
         spec = importlib.util.spec_from_loader(
             name,
-            importlib.machinery.SourceFileLoader(name, os.path.join(
-                os.path.dirname(os.path.dirname(os.path.realpath(__file__))),
-                'hooks', 'calibrate-thresholds')))
+            importlib.machinery.SourceFileLoader(
+                name,
+                os.path.join(
+                    os.path.dirname(os.path.dirname(os.path.realpath(__file__))),
+                    "hooks",
+                    "calibrate-thresholds",
+                ),
+            ),
+        )
         cls.mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cls.mod)
 
     def test_pending_records_excluded(self):
         now = time.time()
         recs = [
-            {'ts': now, 'cwd': '/z', 'tokens': 99000, 'compacted': None,
-             'would_compact': True, 'threshold': 40000},
+            {
+                "ts": now,
+                "cwd": "/z",
+                "tokens": 99000,
+                "compacted": None,
+                "would_compact": True,
+                "threshold": 40000,
+            },
         ] + [
-            {'ts': now, 'cwd': '/z', 'tokens': t, 'compacted': False,
-             'threshold': 40000}
+            {"ts": now, "cwd": "/z", "tokens": t, "compacted": False, "threshold": 40000}
             for t in (45000, 50000, 55000, 60000, 65000)
         ]
         cal = self.mod.calibrate(recs, previous_calibrated={})
         # median of at-threshold non-compacted pool (45000..65000) is 55000;
         # if the pending 99000 leaked in, the median would shift upward
-        self.assertEqual(cal['/z']['median_tokens'], 55000)
+        assert cal["/z"]["median_tokens"] == 55000
 
     def test_per_record_threshold_comparison(self):
         now = time.time()
         # session A ran with threshold 30000, session B with threshold 80000;
         # the old min() logic would admit B's 50000 tokens as at-threshold
         recs = [
-            {'ts': now, 'cwd': '/w', 'tokens': 32000, 'compacted': False,
-             'threshold': 30000},
-            {'ts': now, 'cwd': '/w', 'tokens': 50000, 'compacted': False,
-             'threshold': 80000},  # never reached its own threshold
+            {"ts": now, "cwd": "/w", "tokens": 32000, "compacted": False, "threshold": 30000},
+            {
+                "ts": now,
+                "cwd": "/w",
+                "tokens": 50000,
+                "compacted": False,
+                "threshold": 80000,
+            },  # never reached its own threshold
         ] + [
-            {'ts': now, 'cwd': '/w', 'tokens': t, 'compacted': False,
-             'threshold': 40000}
+            {"ts": now, "cwd": "/w", "tokens": t, "compacted": False, "threshold": 40000}
             for t in (45000, 50000, 55000, 60000, 65000)
         ]
         cal = self.mod.calibrate(recs, previous_calibrated={})
         # 50000 (threshold 80000) must be excluded: pool is 32000..65000 (6
         # records), weighted median is 50000
-        self.assertEqual(cal['/w']['median_tokens'], 50000)
+        assert cal["/w"]["median_tokens"] == 50000
 
 
 if __name__ == "__main__":
@@ -561,70 +655,100 @@ class TestRegretPoolExclusion(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        sys.path.insert(0, os.path.join(
-            os.path.dirname(os.path.dirname(os.path.realpath(__file__))), 'hooks'))
-        import importlib.util
+        sys.path.insert(
+            0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "hooks")
+        )
         import importlib.machinery
-        name = 'ccg_calibrate_test4'
+        import importlib.util
+
+        name = "ccg_calibrate_test4"
         spec = importlib.util.spec_from_loader(
             name,
-            importlib.machinery.SourceFileLoader(name, os.path.join(
-                os.path.dirname(os.path.dirname(os.path.realpath(__file__))),
-                'hooks', 'calibrate-thresholds')))
+            importlib.machinery.SourceFileLoader(
+                name,
+                os.path.join(
+                    os.path.dirname(os.path.dirname(os.path.realpath(__file__))),
+                    "hooks",
+                    "calibrate-thresholds",
+                ),
+            ),
+        )
         cls.mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cls.mod)
 
     def test_regret_records_excluded_from_ceiling_pool(self):
         now = time.time()
         recs = [
-            {'ts': now, 'cwd': '/c', 'tokens': t, 'compacted': False,
-             'threshold': 40000}
+            {"ts": now, "cwd": "/c", "tokens": t, "compacted": False, "threshold": 40000}
             for t in (45000, 50000, 55000, 60000, 65000)
         ]
         # small post-compact regret records would drag the p90 ceiling down
         # if they leaked into the token pools
         recs += [
-            {'ts': now, 'cwd': '/c', 'tokens': 8000, 'compacted': True,
-             'decision': 'regret', 'regret': 0.4},
-            {'ts': now, 'cwd': '/c', 'tokens': 9000, 'compacted': True,
-             'decision': 'regret', 'regret': 0.5},
-            {'ts': now, 'cwd': '/c', 'tokens': 7000, 'compacted': True,
-             'decision': 'regret', 'regret': 0.4},
+            {
+                "ts": now,
+                "cwd": "/c",
+                "tokens": 8000,
+                "compacted": True,
+                "decision": "regret",
+                "regret": 0.4,
+            },
+            {
+                "ts": now,
+                "cwd": "/c",
+                "tokens": 9000,
+                "compacted": True,
+                "decision": "regret",
+                "regret": 0.5,
+            },
+            {
+                "ts": now,
+                "cwd": "/c",
+                "tokens": 7000,
+                "compacted": True,
+                "decision": "regret",
+                "regret": 0.4,
+            },
         ]
         base = self.mod.calibrate(recs[:5], previous_calibrated={})
         with_regret = self.mod.calibrate(recs, previous_calibrated={})
-        self.assertEqual(
-            with_regret['/c']['ceiling'], base['/c']['ceiling'])
-        self.assertIsNone(base['/c']['median_regret'])
-        self.assertIsNotNone(with_regret['/c']['median_regret'])
+        assert with_regret["/c"]["ceiling"] == base["/c"]["ceiling"]
+        assert base["/c"]["median_regret"] is None
+        assert with_regret["/c"]["median_regret"] is not None
 
     def test_single_regret_sample_does_not_bump(self):
         now = time.time()
         recs = [
-            {'ts': now, 'cwd': '/d', 'tokens': t, 'compacted': False,
-             'threshold': 40000}
+            {"ts": now, "cwd": "/d", "tokens": t, "compacted": False, "threshold": 40000}
             for t in (45000, 50000, 55000, 60000, 65000)
         ]
-        recs.append({'ts': now, 'cwd': '/d', 'tokens': 20000,
-                     'compacted': True, 'decision': 'regret', 'regret': 0.95})
+        recs.append(
+            {
+                "ts": now,
+                "cwd": "/d",
+                "tokens": 20000,
+                "compacted": True,
+                "decision": "regret",
+                "regret": 0.95,
+            }
+        )
         base = self.mod.calibrate(recs[:5], previous_calibrated={})
         with_regret = self.mod.calibrate(recs, previous_calibrated={})
-        self.assertEqual(
-            with_regret['/d']['compact_threshold'],
-            base['/d']['compact_threshold'])
-        self.assertIsNone(with_regret['/d']['median_regret'])
+        assert with_regret["/d"]["compact_threshold"] == base["/d"]["compact_threshold"]
+        assert with_regret["/d"]["median_regret"] is None
 
 
 class TestIdleCompactWorkerArgs(unittest.TestCase):
-
     @classmethod
     def setUpClass(cls):
         with patch.dict(os.environ, {"IDLE_COMPACT": "off"}):
             cls.mod = load_hook("idle-compact")
 
     def run_main_with_command(self, command):
-        with patch.object(sys, "argv", command[1:]), \
-                patch.object(self.mod, "compact_when_idle") as compact:
+        with (
+            patch.object(sys, "argv", command[1:]),
+            patch.object(self.mod, "compact_when_idle") as compact,
+        ):
             self.mod.main()
         return compact
 
@@ -633,33 +757,34 @@ class TestIdleCompactWorkerArgs(unittest.TestCase):
         command = self.mod.worker_command("s1", "/t/x.jsonl", 123.5, "/dev/ttys001", outcome)
         with patch.dict(os.environ, {"IDLE_COMPACT": ""}):
             compact = self.run_main_with_command(command)
-        compact.assert_called_once_with("s1", "/t/x.jsonl", 123.5, "/dev/ttys001", outcome, None, None)
+        compact.assert_called_once_with(
+            "s1", "/t/x.jsonl", 123.5, "/dev/ttys001", outcome, None, None
+        )
 
     def test_owner_pid_round_trips_through_main(self):
         command = self.mod.worker_command("s1", "/t/x.jsonl", 1.0, "/dev/ttys001", {}, 4096, 4242)
         with patch.dict(os.environ, {"IDLE_COMPACT": ""}):
             compact = self.run_main_with_command(command)
-        self.assertEqual(compact.call_args[0][5:], (4096, 4242))
+        assert compact.call_args[0][5:] == (4096, 4242)
 
     def test_offset_round_trips_through_main(self):
         command = self.mod.worker_command("s1", "/t/x.jsonl", 1.0, "/dev/ttys001", {}, 4096)
         with patch.dict(os.environ, {"IDLE_COMPACT": ""}):
             compact = self.run_main_with_command(command)
-        self.assertEqual(compact.call_args[0][5], 4096)
+        assert compact.call_args[0][5] == 4096
 
     def test_empty_outcome_round_trips_as_empty_dict(self):
         command = self.mod.worker_command("s1", "/t/x.jsonl", 1.0, "/dev/ttys001")
         with patch.dict(os.environ, {"IDLE_COMPACT": ""}):
             compact = self.run_main_with_command(command)
-        self.assertEqual(compact.call_args[0][4], {})
+        assert compact.call_args[0][4] == {}
 
     def test_bad_outcome_json_becomes_none(self):
-        self.assertIsNone(self.mod.parse_outcome_kwargs("{not json"))
-        self.assertIsNone(self.mod.parse_outcome_kwargs("[1]"))
+        assert self.mod.parse_outcome_kwargs("{not json") is None
+        assert self.mod.parse_outcome_kwargs("[1]") is None
 
 
 class TestIdleCompactEffectiveCeiling(unittest.TestCase):
-
     @classmethod
     def setUpClass(cls):
         with patch.dict(os.environ, {"IDLE_COMPACT": "off"}):
@@ -667,33 +792,38 @@ class TestIdleCompactEffectiveCeiling(unittest.TestCase):
 
     def write_transcript(self, input_tokens, cache_read):
         path = os.path.join(tempfile.mkdtemp(), "t.jsonl")
-        usage = {"input_tokens": input_tokens, "cache_read_input_tokens": cache_read,
-                 "cache_creation_input_tokens": 0}
+        usage = {
+            "input_tokens": input_tokens,
+            "cache_read_input_tokens": cache_read,
+            "cache_creation_input_tokens": 0,
+        }
         with open(path, "w") as handle:
             handle.write(json.dumps({"message": {"usage": {"input_tokens": 5000}}}) + "\n")
             handle.write(json.dumps({"message": {"usage": usage}}) + "\n")
         return path
 
     def test_ceiling_is_lifted_above_threshold(self):
-        self.assertEqual(self.mod.effective_ceiling(170000, 120000), 190000)
+        assert self.mod.effective_ceiling(170000, 120000) == 190000
 
     def test_ceiling_unchanged_when_already_above(self):
-        self.assertEqual(self.mod.effective_ceiling(60000, 120000), 120000)
+        assert self.mod.effective_ceiling(60000, 120000) == 120000
 
     def test_cache_rule_applies_when_threshold_is_above_default_ceiling(self):
         path = self.write_transcript(10000, 175000)
         env = {"IDLE_COMPACT_TOKENS": "170000"}
         with patch.dict(os.environ, env), patch.object(self.mod, "log"):
-            self.assertFalse(self.mod.needs_compact({"transcript_path": path}))
+            assert not self.mod.needs_compact({"transcript_path": path})
 
     def test_low_cache_between_threshold_and_lifted_ceiling_compacts(self):
         path = self.write_transcript(180000, 5000)
-        with patch.dict(os.environ, {"IDLE_COMPACT_TOKENS": "170000"}), patch.object(self.mod, "log"):
-            self.assertTrue(self.mod.needs_compact({"transcript_path": path}))
+        with (
+            patch.dict(os.environ, {"IDLE_COMPACT_TOKENS": "170000"}),
+            patch.object(self.mod, "log"),
+        ):
+            assert self.mod.needs_compact({"transcript_path": path})
 
 
 class TestIdleCompactBaseGuard(unittest.TestCase):
-
     @classmethod
     def setUpClass(cls):
         with patch.dict(os.environ, {"IDLE_COMPACT": "off"}):
@@ -714,12 +844,18 @@ class TestIdleCompactBaseGuard(unittest.TestCase):
 
     def test_base_is_first_usage_when_no_compact(self):
         path = self.write_lines([self.usage(100000), self.usage(120000)])
-        self.assertEqual(self.mod.session_base_tokens(path), 100000)
+        assert self.mod.session_base_tokens(path) == 100000
 
     def test_base_is_first_usage_after_last_boundary(self):
-        entries = [self.usage(50000), self.boundary(), self.usage(100000), self.boundary(),
-                   self.usage(110000), self.usage(150000)]
-        self.assertEqual(self.mod.session_base_tokens(self.write_lines(entries)), 110000)
+        entries = [
+            self.usage(50000),
+            self.boundary(),
+            self.usage(100000),
+            self.boundary(),
+            self.usage(110000),
+            self.usage(150000),
+        ]
+        assert self.mod.session_base_tokens(self.write_lines(entries)) == 110000
 
     def test_high_base_session_is_skipped_with_reason(self):
         path = self.write_lines([self.boundary(), self.usage(100000), self.usage(125000)])
@@ -727,34 +863,43 @@ class TestIdleCompactBaseGuard(unittest.TestCase):
         # Ceiling must be above current tokens (125k) so the ceiling bypass does not
         # fire first — we want to test that the gain check blocks compaction when
         # growth is below min_gain despite being above threshold.
-        with patch.dict(os.environ, {"IDLE_COMPACT_TOKENS": "60000",
-                                     "IDLE_COMPACT_CEILING": "200000"}), \
-                patch.object(self.mod, "log", logged.append):
-            self.assertFalse(self.mod.needs_compact({"transcript_path": path}))
-        self.assertEqual(logged[0]["result"], "skipped-low-gain")
-        self.assertEqual(logged[0]["base"], 100000)
-        self.assertEqual(logged[0]["gain"], 25000)
+        with (
+            patch.dict(
+                os.environ, {"IDLE_COMPACT_TOKENS": "60000", "IDLE_COMPACT_CEILING": "200000"}
+            ),
+            patch.object(self.mod, "log", logged.append),
+        ):
+            assert not self.mod.needs_compact({"transcript_path": path})
+        assert logged[0]["result"] == "skipped-low-gain"
+        assert logged[0]["base"] == 100000
+        assert logged[0]["gain"] == 25000
 
     def test_enough_gain_compacts(self):
         path = self.write_lines([self.boundary(), self.usage(100000), self.usage(150000)])
-        with patch.dict(os.environ, {"IDLE_COMPACT_TOKENS": "60000", "IDLE_COMPACT_CACHE_RATIO": "1.1"}), \
-                patch.object(self.mod, "log"):
-            self.assertTrue(self.mod.needs_compact({"transcript_path": path}))
+        with (
+            patch.dict(
+                os.environ, {"IDLE_COMPACT_TOKENS": "60000", "IDLE_COMPACT_CACHE_RATIO": "1.1"}
+            ),
+            patch.object(self.mod, "log"),
+        ):
+            assert self.mod.needs_compact({"transcript_path": path})
 
     def test_min_gain_env_overrides_default(self):
         path = self.write_lines([self.boundary(), self.usage(100000), self.usage(125000)])
-        env = {"IDLE_COMPACT_TOKENS": "60000", "IDLE_COMPACT_MIN_GAIN": "20000",
-               "IDLE_COMPACT_CACHE_RATIO": "1.1"}
+        env = {
+            "IDLE_COMPACT_TOKENS": "60000",
+            "IDLE_COMPACT_MIN_GAIN": "20000",
+            "IDLE_COMPACT_CACHE_RATIO": "1.1",
+        }
         with patch.dict(os.environ, env), patch.object(self.mod, "log"):
-            self.assertTrue(self.mod.needs_compact({"transcript_path": path}))
+            assert self.mod.needs_compact({"transcript_path": path})
 
     def test_bad_min_gain_env_falls_back_to_default(self):
         with patch.dict(os.environ, {"IDLE_COMPACT_MIN_GAIN": "lots"}):
-            self.assertEqual(self.mod.get_min_gain(), 40000)
+            assert self.mod.get_min_gain() == 40000
 
 
 class TestIdleCompactScreenReasons(unittest.TestCase):
-
     @classmethod
     def setUpClass(cls):
         with patch.dict(os.environ, {"IDLE_COMPACT": "off"}):
@@ -764,42 +909,44 @@ class TestIdleCompactScreenReasons(unittest.TestCase):
         for sample in SCREEN_SAMPLES:
             with self.subTest(sample["name"]):
                 reason = self.mod.screen_check("\n".join(sample["screen"]))[0]
-                self.assertEqual(reason or "safe", sample["expected"])
+                assert (reason or "safe") == sample["expected"]
 
     def test_last_prompt_line_is_cut_to_80_chars(self):
         line = "❯ " + "x" * 200
-        self.assertEqual(len(self.mod.last_prompt_line([line])), 80)
+        assert len(self.mod.last_prompt_line([line])) == 80
 
     def test_last_prompt_line_empty_without_prompt(self):
-        self.assertEqual(self.mod.last_prompt_line(["nothing"]), "")
+        assert self.mod.last_prompt_line(["nothing"]) == ""
 
     def test_unsafe_screen_logs_reason_without_extra_text(self):
         with patch.object(self.mod, "run_iterm", return_value="Do you want to go\n❯\n"):
             result, details = self.mod.attempt_compact("/dev/ttys001")
-        self.assertEqual(result, "screen-not-safe")
-        self.assertEqual(details["failed_check"], "dialog")
-        self.assertEqual(set(details), {"failed_check", "last_prompt_line"})
+        assert result == "screen-not-safe"
+        assert details["failed_check"] == "dialog"
+        assert set(details) == {"failed_check", "last_prompt_line"}
 
     def test_send_passes_the_screen_that_was_judged_safe(self):
         calls = []
+
         def fake_iterm(tty, action, expected=""):
             calls.append((action, expected))
             return "❯\n" if action == "read" else "sent"
+
         with patch.object(self.mod, "run_iterm", side_effect=fake_iterm):
             result, details = self.mod.attempt_compact("/dev/ttys001")
-        self.assertEqual(result, "sent")
-        self.assertEqual(calls, [("read", ""), ("send", "❯\n")])
+        assert result == "sent"
+        assert calls == [("read", ""), ("send", "❯\n")]
 
     def test_screen_changed_before_send_is_reported_not_sent(self):
         def fake_iterm(tty, action, expected=""):
             return "❯\n" if action == "read" else "screen-changed"
+
         with patch.object(self.mod, "run_iterm", side_effect=fake_iterm):
             result, _ = self.mod.attempt_compact("/dev/ttys001")
-        self.assertEqual(result, "screen-changed")
+        assert result == "screen-changed"
 
 
 class IdleCompactWorkerCase(unittest.TestCase):
-
     @classmethod
     def setUpClass(cls):
         with patch.dict(os.environ, {"IDLE_COMPACT": "off"}):
@@ -807,15 +954,28 @@ class IdleCompactWorkerCase(unittest.TestCase):
 
     def setUp(self):
         self.dir = tempfile.mkdtemp()
-        for name, leaf in (("STATE_DIR", ""), ("STATE_PATH", "idle-compact.json"), ("LOG_PATH", "log.jsonl"),
-                           ("LOCK_PATH", "idle-compact.lock"), ("SESSION_OUTCOMES_PATH", "session-outcomes.jsonl")):
-            patcher = patch.object(self.mod, name, os.path.join(self.dir, leaf) if leaf else self.dir)
+        for name, leaf in (
+            ("STATE_DIR", ""),
+            ("STATE_PATH", "idle-compact.json"),
+            ("LOG_PATH", "log.jsonl"),
+            ("LOCK_PATH", "idle-compact.lock"),
+            ("SESSION_OUTCOMES_PATH", "session-outcomes.jsonl"),
+        ):
+            patcher = patch.object(
+                self.mod, name, os.path.join(self.dir, leaf) if leaf else self.dir
+            )
             patcher.start()
             self.addCleanup(patcher.stop)
         self.path = os.path.join(self.dir, "t.jsonl")
         self.write_lines([{"type": "ai-title"}])
-        self.kwargs = {"tokens": 90000, "session_id": "s1", "threshold": 60000, "ceiling": 120000,
-                       "threshold_source": "default", "cwd": "/w"}
+        self.kwargs = {
+            "tokens": 90000,
+            "session_id": "s1",
+            "threshold": 60000,
+            "ceiling": 120000,
+            "threshold_source": "default",
+            "cwd": "/w",
+        }
 
     def write_lines(self, entries):
         with open(self.path, "w") as handle:
@@ -849,89 +1009,100 @@ class IdleCompactWorkerCase(unittest.TestCase):
             if append_on_send:
                 self.append_line(append_on_send)
             return iterm_answer
+
         with patch.object(self.mod, "run_iterm", side_effect=fake_iterm):
             self.mod.compact_when_idle("s1", self.path, mtime, "/dev/ttys9", self.kwargs, 0, None)
 
 
 class TestIdleCompactShadow(IdleCompactWorkerCase):
-
     def test_shadow_does_not_send_and_logs_would_send(self):
         calls = []
+
         def fake_iterm(tty, action, expected=""):
             calls.append(action)
             return "❯\n"
-        with patch.dict(os.environ, {"IDLE_COMPACT": "shadow"}), \
-                patch.object(self.mod, "run_iterm", side_effect=fake_iterm):
+
+        with (
+            patch.dict(os.environ, {"IDLE_COMPACT": "shadow"}),
+            patch.object(self.mod, "run_iterm", side_effect=fake_iterm),
+        ):
             self.mod.compact_when_idle("s1", self.path, 1.0, "/dev/ttys9", self.kwargs, 0, None)
-        self.assertEqual(calls, ["read"])
-        self.assertEqual(self.results(), ["would-send"])
-        self.assertEqual((self.last_outcome()["compacted"], self.last_outcome()["decision"]), (False, "would-send"))
+        assert calls == ["read"]
+        assert self.results() == ["would-send"]
+        assert (self.last_outcome()["compacted"], self.last_outcome()["decision"]) == (False, "would-send")
 
     def test_shadow_does_not_count_as_a_recent_compact(self):
-        with patch.dict(os.environ, {"IDLE_COMPACT": "shadow"}), \
-                patch.object(self.mod, "run_iterm", return_value="❯\n"):
+        with (
+            patch.dict(os.environ, {"IDLE_COMPACT": "shadow"}),
+            patch.object(self.mod, "run_iterm", return_value="❯\n"),
+        ):
             self.mod.compact_when_idle("s1", self.path, 1.0, "/dev/ttys9", self.kwargs, 0, None)
         entry = self.state()["s1"]
-        self.assertEqual(entry["status"], "shadow")
-        self.assertEqual(self.mod.recent_compact_count(self.state()), 0)
-        self.assertTrue(self.mod.already_handled(entry, 1.0))
+        assert entry["status"] == "shadow"
+        assert self.mod.recent_compact_count(self.state()) == 0
+        assert self.mod.already_handled(entry, 1.0)
 
     def test_shadow_log_line_has_the_fields_of_a_sent_line(self):
-        with patch.dict(os.environ, {"IDLE_COMPACT": "shadow"}), \
-                patch.object(self.mod, "run_iterm", return_value="❯\n"):
+        with (
+            patch.dict(os.environ, {"IDLE_COMPACT": "shadow"}),
+            patch.object(self.mod, "run_iterm", return_value="❯\n"),
+        ):
             self.mod.compact_when_idle("s1", self.path, 1.0, "/dev/ttys9", self.kwargs, 0, None)
         row = self.read_jsonl("log.jsonl")[-1]
-        self.assertEqual((row["tty"], row["session_id"]), ("/dev/ttys9", "s1"))
+        assert (row["tty"], row["session_id"]) == ("/dev/ttys9", "s1")
 
     def test_shadow_still_refuses_an_unsafe_screen(self):
-        with patch.dict(os.environ, {"IDLE_COMPACT": "shadow"}), \
-                patch.object(self.mod, "run_iterm", return_value="Do you want to go\n❯\n"):
+        with (
+            patch.dict(os.environ, {"IDLE_COMPACT": "shadow"}),
+            patch.object(self.mod, "run_iterm", return_value="Do you want to go\n❯\n"),
+        ):
             self.mod.compact_when_idle("s1", self.path, 1.0, "/dev/ttys9", self.kwargs, 0, None)
-        self.assertEqual(self.results(), ["screen-not-safe"])
+        assert self.results() == ["screen-not-safe"]
 
 
 class TestIdleCompactWorkerError(IdleCompactWorkerCase):
-
     def worker_args(self, extra=()):
         return ["s1", self.path, "1.0", "/dev/ttys9", json.dumps(self.kwargs), "0", *extra]
 
     def run_failing(self, args, target="run_iterm", error=OSError("boom")):
         with patch.object(self.mod, target, side_effect=error):
-            with self.assertRaises(type(error)):
+            with pytest.raises(type(error)):
                 self.mod.run_worker(args)
 
     def test_osascript_failure_closes_the_pending_outcome(self):
         self.run_failing(self.worker_args())
-        self.assertEqual((self.last_outcome()["compacted"], self.last_outcome()["decision"]), (False, "worker-error"))
-        self.assertEqual(len(self.read_jsonl("session-outcomes.jsonl")), 1)
+        assert (self.last_outcome()["compacted"], self.last_outcome()["decision"]) == (False, "worker-error")
+        assert len(self.read_jsonl("session-outcomes.jsonl")) == 1
 
     def test_error_outcome_keeps_the_decision_context(self):
         self.run_failing(self.worker_args())
         row = self.last_outcome()
-        self.assertEqual((row["tokens"], row["threshold"], row["session_id"], row["would_compact"]),
-                         (90000, 60000, "s1", True))
+        assert (row["tokens"], row["threshold"], row["session_id"], row["would_compact"]) == (90000, 60000, "s1", True)
 
     def test_transcript_read_failure_closes_the_outcome(self):
         self.run_failing(self.worker_args(), target="IdleWatch", error=OSError("cannot read"))
-        self.assertEqual(self.last_outcome()["decision"], "worker-error")
+        assert self.last_outcome()["decision"] == "worker-error"
 
     def test_state_lock_failure_closes_the_outcome(self):
         self.run_failing(self.worker_args(), target="scaled_wait_seconds", error=OSError("lock"))
-        self.assertEqual(self.last_outcome()["decision"], "worker-error")
+        assert self.last_outcome()["decision"] == "worker-error"
 
     def fail_in_confirm_phase(self, target):
         def fake_iterm(tty, action, expected=""):
             return "❯\n" if action == "read" else "sent"
-        with patch.object(self.mod, "run_iterm", side_effect=fake_iterm), \
-                patch.object(self.mod, target, side_effect=OSError("gone")):
-            with self.assertRaises(OSError):
+
+        with (
+            patch.object(self.mod, "run_iterm", side_effect=fake_iterm),
+            patch.object(self.mod, target, side_effect=OSError("gone")),
+        ):
+            with pytest.raises(OSError):
                 self.mod.run_worker(self.worker_args())
 
     def assert_sent_but_unconfirmed(self):
         row = self.last_outcome()
-        self.assertEqual((row["compacted"], row["decision"]), (True, "worker-error-after-send"))
-        self.assertEqual(len(self.read_jsonl("session-outcomes.jsonl")), 1)
-        self.assertNotIn("_confirm", self.state())
+        assert (row["compacted"], row["decision"]) == (True, "worker-error-after-send")
+        assert len(self.read_jsonl("session-outcomes.jsonl")) == 1
+        assert "_confirm" not in self.state()
 
     def test_failure_while_waiting_for_the_boundary_is_sent_but_unconfirmed(self):
         self.fail_in_confirm_phase("wait_for_compact_marker")
@@ -950,52 +1121,70 @@ class TestIdleCompactWorkerError(IdleCompactWorkerCase):
     def test_a_failure_before_the_send_stays_a_plain_worker_error(self):
         self.run_failing(self.worker_args())
         self.run_failing(self.worker_args(), target="IdleWatch")
-        self.assertEqual([r["decision"] for r in self.read_jsonl("session-outcomes.jsonl")], ["worker-error", "worker-error"])
+        assert [r["decision"] for r in self.read_jsonl("session-outcomes.jsonl")] == ["worker-error", "worker-error"]
 
     def test_the_sent_flag_does_not_leak_into_the_next_run(self):
         self.fail_in_confirm_phase("wait_for_compact_marker")
         self.run_failing(self.worker_args())
-        self.assertEqual(self.last_outcome()["decision"], "worker-error")
+        assert self.last_outcome()["decision"] == "worker-error"
 
     def test_bad_argument_closes_the_outcome(self):
-        with self.assertRaises(ValueError):
+        with pytest.raises(ValueError):
             self.mod.run_worker(self.worker_args()[:5] + ["x"])
-        self.assertEqual(self.last_outcome()["decision"], "worker-error")
+        assert self.last_outcome()["decision"] == "worker-error"
 
     def test_an_outcome_already_written_is_not_doubled(self):
         def fail_after_recording(*args, **kwargs):
-            self.mod._record_worker_outcome(self.path, self.kwargs, compacted=False, decision="compact-missed")
+            self.mod._record_worker_outcome(
+                self.path, self.kwargs, compacted=False, decision="compact-missed"
+            )
             raise OSError("late")
+
         with patch.object(self.mod, "compact_when_idle", side_effect=fail_after_recording):
-            with self.assertRaises(OSError):
+            with pytest.raises(OSError):
                 self.mod.run_worker(self.worker_args())
-        self.assertEqual([r["decision"] for r in self.read_jsonl("session-outcomes.jsonl")], ["compact-missed"])
+        assert [r["decision"] for r in self.read_jsonl("session-outcomes.jsonl")] == ["compact-missed"]
 
     def test_no_outcome_kwargs_means_no_outcome_on_error(self):
         args = self.worker_args()[:4]
         self.run_failing(args)
-        self.assertEqual(self.read_jsonl("session-outcomes.jsonl"), [])
+        assert self.read_jsonl("session-outcomes.jsonl") == []
 
     def test_main_still_logs_the_error_line(self):
-        with patch.object(self.mod, "run_iterm", side_effect=OSError("boom")), \
-                patch.object(sys, "argv", ["idle-compact", "--worker", *self.worker_args()]), \
-                patch.dict(os.environ, {"IDLE_COMPACT": "on"}):
+        with (
+            patch.object(self.mod, "run_iterm", side_effect=OSError("boom")),
+            patch.object(sys, "argv", ["idle-compact", "--worker", *self.worker_args()]),
+            patch.dict(os.environ, {"IDLE_COMPACT": "on"}),
+        ):
             self.mod.main()
-        self.assertEqual(self.results(), ["error"])
-        self.assertEqual(self.read_jsonl("log.jsonl")[-1]["error"], "boom")
-        self.assertEqual(self.last_outcome()["decision"], "worker-error")
+        assert self.results() == ["error"]
+        assert self.read_jsonl("log.jsonl")[-1]["error"] == "boom"
+        assert self.last_outcome()["decision"] == "worker-error"
 
 
 class TestIdleCompactLostOutcomes(IdleCompactWorkerCase):
-    ENV = {"IDLE_COMPACT_WAIT": "300", "IDLE_COMPACT_CONFIRM_SECONDS": "300", "IDLE_COMPACT_CACHE_WAIT": "off"}
+    ENV = {
+        "IDLE_COMPACT_WAIT": "300",
+        "IDLE_COMPACT_CONFIRM_SECONDS": "300",
+        "IDLE_COMPACT_CACHE_WAIT": "off",
+    }
 
     def write_outcomes(self, rows):
         with open(self.mod.SESSION_OUTCOMES_PATH, "w") as handle:
             handle.writelines(json.dumps(row) + "\n" for row in rows)
 
     def pending(self, age, session="s1"):
-        return {"ts": time.time() - age, "tokens": 90000, "compacted": None, "cwd": "/w", "threshold": 60000,
-                "ceiling": 120000, "threshold_source": "default", "would_compact": True, "session_id": session}
+        return {
+            "ts": time.time() - age,
+            "tokens": 90000,
+            "compacted": None,
+            "cwd": "/w",
+            "threshold": 60000,
+            "ceiling": 120000,
+            "threshold_source": "default",
+            "would_compact": True,
+            "session_id": session,
+        }
 
     def answer(self, age, session="s1", compacted=False):
         return {**self.pending(age, session), "compacted": compacted, "decision": "compact-missed"}
@@ -1008,95 +1197,107 @@ class TestIdleCompactLostOutcomes(IdleCompactWorkerCase):
     def test_a_pending_record_past_every_wait_is_closed_as_worker_lost(self):
         self.write_outcomes([self.pending(7200)])
         rows = self.close()
-        self.assertEqual(len(rows), 2)
-        self.assertEqual((rows[1]["compacted"], rows[1]["decision"]), (False, "worker-lost"))
+        assert len(rows) == 2
+        assert (rows[1]["compacted"], rows[1]["decision"]) == (False, "worker-lost")
 
     def test_the_closing_record_keeps_the_decision_context(self):
         self.write_outcomes([self.pending(7200)])
         row = self.close()[1]
-        self.assertEqual((row["tokens"], row["threshold"], row["ceiling"], row["cwd"], row["session_id"]),
-                         (90000, 60000, 120000, "/w", "s1"))
-        self.assertIs(row["would_compact"], True)
+        assert (row["tokens"], row["threshold"], row["ceiling"], row["cwd"], row["session_id"]) == (90000, 60000, 120000, "/w", "s1")
+        assert row["would_compact"] is True
 
     def test_a_pending_record_inside_the_longest_wait_is_left_alone(self):
         self.write_outcomes([self.pending(600)])
-        self.assertEqual(len(self.close()), 1)
+        assert len(self.close()) == 1
 
     def test_a_pending_record_answered_by_its_worker_is_left_alone(self):
         self.write_outcomes([self.pending(7200), self.answer(7100)])
-        self.assertEqual(len(self.close()), 2)
+        assert len(self.close()) == 2
 
     def test_an_answer_for_another_session_does_not_close_it(self):
         self.write_outcomes([self.pending(7200), self.answer(7100, session="s2")])
-        self.assertEqual(len(self.close()), 3)
+        assert len(self.close()) == 3
 
     def test_a_skipped_record_does_not_answer_a_pending_one(self):
         skipped = {**self.answer(7100), "would_compact": False}
         self.write_outcomes([self.pending(7200), skipped])
-        self.assertEqual(len(self.close()), 3)
+        assert len(self.close()) == 3
 
     def test_closing_twice_adds_one_record(self):
         self.write_outcomes([self.pending(7200)])
         self.close()
-        self.assertEqual(len(self.close()), 2)
+        assert len(self.close()) == 2
 
     def test_each_worker_outcome_answers_one_pending_record(self):
         self.write_outcomes([self.pending(9000), self.pending(8000), self.answer(7900)])
         rows = self.close()
-        self.assertEqual([r.get("decision") for r in rows[3:]], ["worker-lost"])
+        assert [r.get("decision") for r in rows[3:]] == ["worker-lost"]
 
     def test_a_pending_record_without_a_session_is_left_alone(self):
         self.write_outcomes([{**self.pending(7200), "session_id": None}])
-        self.assertEqual(len(self.close()), 1)
+        assert len(self.close()) == 1
 
     def test_a_week_old_pending_record_is_left_alone(self):
         self.write_outcomes([self.pending(8 * 24 * 3600)])
-        self.assertEqual(len(self.close()), 1)
+        assert len(self.close()) == 1
 
     def test_a_missing_outcomes_file_is_not_created(self):
         self.close()
-        self.assertFalse(os.path.exists(self.mod.SESSION_OUTCOMES_PATH))
+        assert not os.path.exists(self.mod.SESSION_OUTCOMES_PATH)
 
     def test_a_longer_wait_setting_keeps_the_record_open_longer(self):
         self.write_outcomes([self.pending(7200)])
         with patch.dict(os.environ, {**self.ENV, "IDLE_COMPACT_WAIT": "3000"}):
             self.mod.close_lost_outcomes()
-        self.assertEqual(len(self.read_jsonl("session-outcomes.jsonl")), 1)
+        assert len(self.read_jsonl("session-outcomes.jsonl")) == 1
 
     def test_the_cache_wait_counts_toward_the_longest_wait(self):
         self.write_outcomes([self.pending(7200)])
         with patch.dict(os.environ, {**self.ENV, "IDLE_COMPACT_CACHE_WAIT": "on"}):
             self.mod.close_lost_outcomes()
-        self.assertEqual(len(self.read_jsonl("session-outcomes.jsonl")), 1)
+        assert len(self.read_jsonl("session-outcomes.jsonl")) == 1
 
     def test_a_regret_record_does_not_answer_a_pending_one(self):
         regret = {**self.answer(7100, compacted=True), "decision": "regret"}
         self.write_outcomes([self.pending(7200), regret])
-        self.assertEqual(len(self.close()), 3)
+        assert len(self.close()) == 3
 
     def test_already_handled_queue_writes_its_own_outcome(self):
-        with patch.object(self.mod, "find_terminal", return_value=("/dev/ttys9", None)), \
-                patch.object(self.mod, "claim_idle", return_value=False):
+        with (
+            patch.object(self.mod, "find_terminal", return_value=("/dev/ttys9", None)),
+            patch.object(self.mod, "claim_idle", return_value=False),
+        ):
             self.mod.queue_compact({"session_id": "s1", "transcript_path": self.path}, self.kwargs)
         row = self.last_outcome()
-        self.assertEqual((row["compacted"], row["would_compact"], row["decision"]), (False, True, "already-handled"))
+        assert (row["compacted"], row["would_compact"], row["decision"]) == (False, True, "already-handled")
 
     def test_an_already_handled_decision_leaves_nothing_to_close(self):
         handled = self.answer(7100)
         handled["decision"] = "already-handled"
-        rows = [self.pending(9000), self.answer(8900), self.pending(8000), handled,
-                self.pending(7000), self.answer(6900)]
+        rows = [
+            self.pending(9000),
+            self.answer(8900),
+            self.pending(8000),
+            handled,
+            self.pending(7000),
+            self.answer(6900),
+        ]
         self.write_outcomes(rows)
-        self.assertEqual(len(self.close()), len(rows))
+        assert len(self.close()) == len(rows)
 
     def test_run_closes_lost_outcomes_on_an_idle_prompt(self):
         self.write_outcomes([self.pending(7200)])
         self.write_lines([{"type": "ai-title"}])
-        payload = {"notification_type": "idle_prompt", "session_id": "s9", "cwd": "/w", "transcript_path": self.path}
+        payload = {
+            "notification_type": "idle_prompt",
+            "session_id": "s9",
+            "cwd": "/w",
+            "transcript_path": self.path,
+        }
         with patch.dict(os.environ, self.ENV):
             self.mod.run(payload)
         decisions = [r.get("decision") for r in self.read_jsonl("session-outcomes.jsonl")]
-        self.assertIn("worker-lost", decisions)
+        assert "worker-lost" in decisions
 
 
 @patch.dict(os.environ, {"IDLE_COMPACT_CONFIRM_SECONDS": "0"})
@@ -1105,91 +1306,103 @@ class TestIdleCompactConfirmation(IdleCompactWorkerCase):
 
     def test_boundary_after_send_is_confirmed(self):
         self.run_worker(append_on_send=self.BOUNDARY)
-        self.assertEqual(self.results(), ["sent", "compact-confirmed"])
-        self.assertEqual((self.last_outcome()["compacted"], self.last_outcome()["decision"]), (True, "sent"))
+        assert self.results() == ["sent", "compact-confirmed"]
+        assert (self.last_outcome()["compacted"], self.last_outcome()["decision"]) == (True, "sent")
 
     def test_no_boundary_is_a_miss(self):
         self.run_worker()
-        self.assertEqual(self.results(), ["sent", "compact-missed"])
-        self.assertEqual((self.last_outcome()["compacted"], self.last_outcome()["decision"]), (False, "compact-missed"))
-        self.assertEqual(self.state()["_confirm"]["misses"], 1)
+        assert self.results() == ["sent", "compact-missed"]
+        assert (self.last_outcome()["compacted"], self.last_outcome()["decision"]) == (False, "compact-missed")
+        assert self.state()["_confirm"]["misses"] == 1
 
     def test_only_one_outcome_is_recorded_per_send(self):
         self.run_worker(append_on_send=self.BOUNDARY)
-        self.assertEqual(len(self.read_jsonl("session-outcomes.jsonl")), 1)
+        assert len(self.read_jsonl("session-outcomes.jsonl")) == 1
 
     def test_a_confirmed_compact_resets_the_count(self):
         self.mod.register_miss()
         self.mod.register_miss()
         self.run_worker(append_on_send=self.BOUNDARY)
-        self.assertNotIn("_confirm", self.state())
+        assert "_confirm" not in self.state()
 
     def test_no_boundary_and_a_gone_session_is_unconfirmed_not_a_miss(self):
         def fake_iterm(tty, action, expected=""):
             return "❯\n" if action == "read" else "sent"
-        with patch.object(self.mod, "run_iterm", side_effect=fake_iterm), \
-                patch.object(self.mod, "session_left_terminal", side_effect=[False, True]):
+
+        with (
+            patch.object(self.mod, "run_iterm", side_effect=fake_iterm),
+            patch.object(self.mod, "session_left_terminal", side_effect=[False, True]),
+        ):
             self.mod.compact_when_idle("s1", self.path, 1.0, "/dev/ttys9", self.kwargs, 0, 4242)
-        self.assertEqual(self.results(), ["sent", "compact-unconfirmed"])
-        self.assertEqual(self.read_jsonl("log.jsonl")[-1]["reason"], "session-gone")
-        self.assertEqual((self.last_outcome()["compacted"], self.last_outcome()["decision"]), (False, "compact-unconfirmed"))
-        self.assertNotIn("_confirm", self.state())
+        assert self.results() == ["sent", "compact-unconfirmed"]
+        assert self.read_jsonl("log.jsonl")[-1]["reason"] == "session-gone"
+        assert (self.last_outcome()["compacted"], self.last_outcome()["decision"]) == (False, "compact-unconfirmed")
+        assert "_confirm" not in self.state()
 
     def test_screen_changed_is_not_confirmed_or_missed(self):
         self.run_worker(iterm_answer="screen-changed")
-        self.assertEqual(self.results(), ["screen-changed"])
-        self.assertNotIn("_confirm", self.state())
+        assert self.results() == ["screen-changed"]
+        assert "_confirm" not in self.state()
 
     def test_confirm_seconds_defaults_and_rejects_bad_values(self):
         for raw in ("", "x", "-1", "nan", "inf"):
             with patch.dict(os.environ, {"IDLE_COMPACT_CONFIRM_SECONDS": raw}):
-                self.assertEqual(self.mod.confirm_seconds(), 300)
+                assert self.mod.confirm_seconds() == 300
         with patch.dict(os.environ, {"IDLE_COMPACT_CONFIRM_SECONDS": "2.5"}):
-            self.assertEqual(self.mod.confirm_seconds(), 2.5)
+            assert self.mod.confirm_seconds() == 2.5
 
     def test_waits_and_polls_until_the_boundary_shows_up(self):
         watch = self.mod.IdleWatch(self.path, os.path.getsize(self.path), time.time())
         sleeps = []
+
         def fake_sleep(seconds):
             sleeps.append(seconds)
             self.append_line(self.BOUNDARY)
+
         with patch.object(self.mod.time, "sleep", side_effect=fake_sleep):
-            self.assertTrue(self.mod.wait_for_compact_marker(watch, 30))
-        self.assertEqual(len(sleeps), 1)
-        self.assertLessEqual(sleeps[0], self.mod.POLL_SECONDS)
+            assert self.mod.wait_for_compact_marker(watch, 30)
+        assert len(sleeps) == 1
+        assert sleeps[0] <= self.mod.POLL_SECONDS
 
 
 @patch.dict(os.environ, {"IDLE_COMPACT_CONFIRM_SECONDS": "0"})
 class TestIdleCompactPause(IdleCompactWorkerCase):
-
     def test_three_misses_in_a_row_pause_for_a_day(self):
         for _ in range(3):
             self.run_worker()
         entry = self.state()["_confirm"]
-        self.assertEqual(entry["misses"], 3)
+        assert entry["misses"] == 3
         self.assertAlmostEqual(entry["paused_until"] - time.time(), 24 * 3600, delta=60)
-        self.assertEqual(self.results().count("paused"), 1)
+        assert self.results().count("paused") == 1
 
     def test_two_misses_do_not_pause(self):
         for _ in range(2):
             self.run_worker()
-        self.assertNotIn("paused_until", self.state()["_confirm"])
-        self.assertNotIn("paused", self.results())
+        assert "paused_until" not in self.state()["_confirm"]
+        assert "paused" not in self.results()
 
     def test_a_run_during_the_pause_logs_and_does_not_queue(self):
         for _ in range(3):
             self.run_worker()
         outcome_kwargs = dict(self.kwargs)
-        with patch.object(self.mod, "needs_compact", return_value=True), \
-                patch.object(self.mod, "queue_compact") as queue, \
-                patch.object(self.mod, "measure_regret"), \
-                patch.object(self.mod, "context_tokens", return_value=90000):
-            self.mod.run({"notification_type": "idle_prompt", "session_id": "s1", "cwd": "/w",
-                          "transcript_path": self.path})
+        with (
+            patch.object(self.mod, "needs_compact", return_value=True),
+            patch.object(self.mod, "queue_compact") as queue,
+            patch.object(self.mod, "measure_regret"),
+            patch.object(self.mod, "context_tokens", return_value=90000),
+        ):
+            self.mod.run(
+                {
+                    "notification_type": "idle_prompt",
+                    "session_id": "s1",
+                    "cwd": "/w",
+                    "transcript_path": self.path,
+                }
+            )
         queue.assert_not_called()
-        self.assertEqual(self.results()[-2:], ["needs-compact", "paused-after-misses"])
-        self.assertEqual((self.last_outcome()["compacted"], self.last_outcome()["would_compact"]), (False, False))
-        self.assertEqual(outcome_kwargs, self.kwargs)
+        assert self.results()[-2:] == ["needs-compact", "paused-after-misses"]
+        assert (self.last_outcome()["compacted"], self.last_outcome()["would_compact"]) == (False, False)
+        assert outcome_kwargs == self.kwargs
 
     def test_after_the_pause_the_count_resets_and_queueing_resumes(self):
         for _ in range(3):
@@ -1197,58 +1410,76 @@ class TestIdleCompactPause(IdleCompactWorkerCase):
         state = self.state()
         state["_confirm"]["paused_until"] = time.time() - 1
         self.mod.save_state(state)
-        with patch.object(self.mod, "needs_compact", return_value=True), \
-                patch.object(self.mod, "queue_compact") as queue, \
-                patch.object(self.mod, "measure_regret"), \
-                patch.object(self.mod, "context_tokens", return_value=90000):
-            self.mod.run({"notification_type": "idle_prompt", "session_id": "s1", "cwd": "/w",
-                          "transcript_path": self.path})
+        with (
+            patch.object(self.mod, "needs_compact", return_value=True),
+            patch.object(self.mod, "queue_compact") as queue,
+            patch.object(self.mod, "measure_regret"),
+            patch.object(self.mod, "context_tokens", return_value=90000),
+        ):
+            self.mod.run(
+                {
+                    "notification_type": "idle_prompt",
+                    "session_id": "s1",
+                    "cwd": "/w",
+                    "transcript_path": self.path,
+                }
+            )
         queue.assert_called_once()
-        self.assertNotIn("_confirm", self.state())
+        assert "_confirm" not in self.state()
 
     def test_a_miss_more_than_a_day_after_the_last_one_starts_the_count_again(self):
         self.mod.save_state({"_confirm": {"misses": 2, "ts": time.time() - 24 * 3600 - 60}})
-        self.assertEqual(self.mod.register_miss()[0], 1)
+        assert self.mod.register_miss()[0] == 1
 
     def test_a_miss_within_a_day_adds_to_the_count(self):
         self.mod.save_state({"_confirm": {"misses": 2, "ts": time.time() - 3600}})
-        self.assertEqual(self.mod.register_miss()[0], 3)
+        assert self.mod.register_miss()[0] == 3
 
     def test_a_worker_that_waited_through_a_pause_does_not_type(self):
         for _ in range(3):
             self.run_worker()
         calls = []
+
         def fake_iterm(tty, action, expected=""):
             calls.append(action)
             return "❯\n"
+
         with patch.object(self.mod, "run_iterm", side_effect=fake_iterm):
             self.mod.compact_when_idle("s1", self.path, 1.0, "/dev/ttys9", self.kwargs, 0, None)
-        self.assertEqual(calls, [])
-        self.assertEqual(self.results()[-1], "paused-after-misses")
-        self.assertEqual(self.last_outcome()["decision"], "paused-after-misses")
-        self.assertEqual(self.state()["_confirm"]["misses"], 3)
+        assert calls == []
+        assert self.results()[-1] == "paused-after-misses"
+        assert self.last_outcome()["decision"] == "paused-after-misses"
+        assert self.state()["_confirm"]["misses"] == 3
 
     def test_the_pause_outcome_from_run_carries_its_decision(self):
         for _ in range(3):
             self.run_worker()
-        with patch.object(self.mod, "needs_compact", return_value=True), \
-                patch.object(self.mod, "queue_compact"), patch.object(self.mod, "measure_regret"), \
-                patch.object(self.mod, "context_tokens", return_value=90000):
-            self.mod.run({"notification_type": "idle_prompt", "session_id": "s1", "cwd": "/w",
-                          "transcript_path": self.path})
-        self.assertEqual(self.last_outcome()["decision"], "paused-after-misses")
+        with (
+            patch.object(self.mod, "needs_compact", return_value=True),
+            patch.object(self.mod, "queue_compact"),
+            patch.object(self.mod, "measure_regret"),
+            patch.object(self.mod, "context_tokens", return_value=90000),
+        ):
+            self.mod.run(
+                {
+                    "notification_type": "idle_prompt",
+                    "session_id": "s1",
+                    "cwd": "/w",
+                    "transcript_path": self.path,
+                }
+            )
+        assert self.last_outcome()["decision"] == "paused-after-misses"
 
     def test_a_late_miss_during_a_pause_keeps_the_pause_and_logs_nothing_new(self):
         for _ in range(3):
             self.run_worker()
         until = self.state()["_confirm"]["paused_until"]
         self.run_worker()
-        self.assertEqual(self.state()["_confirm"]["paused_until"], until)
-        self.assertEqual(self.results().count("paused"), 1)
+        assert self.state()["_confirm"]["paused_until"] == until
+        assert self.results().count("paused") == 1
 
 
 class TestIdleCompactIdleWatch(unittest.TestCase):
-
     @classmethod
     def setUpClass(cls):
         with patch.dict(os.environ, {"IDLE_COMPACT": "off"}):
@@ -1266,99 +1497,123 @@ class TestIdleCompactIdleWatch(unittest.TestCase):
 
     def test_bookkeeping_lines_written_while_away_do_not_end_the_idle(self):
         path, watch = self.make_watch()
-        for entry in ({"type": "system", "subtype": "away_summary"}, {"type": "cost-state"},
-                      {"type": "system", "subtype": "turn_duration"}, {"type": "ai-title"}):
+        for entry in (
+            {"type": "system", "subtype": "away_summary"},
+            {"type": "cost-state"},
+            {"type": "system", "subtype": "turn_duration"},
+            {"type": "ai-title"},
+        ):
             self.append(path, json.dumps(entry) + "\n")
-        self.assertTrue(watch.check())
-        self.assertTrue(watch.settled())
-        self.assertEqual(watch.details()["ignored"],
-                         {"away_summary": 1, "cost-state": 1, "turn_duration": 1, "ai-title": 1})
+        assert watch.check()
+        assert watch.settled()
+        assert watch.details()["ignored"] == {"away_summary": 1, "cost-state": 1, "turn_duration": 1, "ai-title": 1}
 
     def test_real_activity_ends_the_idle_with_its_type(self):
-        for entry in ({"type": "user", "message": {"content": "secret text"}}, {"type": "assistant"},
-                      {"type": "api-request"}, {"type": "queue-operation", "operation": "enqueue"},
-                      {"type": "system", "subtype": "local_command"}):
+        for entry in (
+            {"type": "user", "message": {"content": "secret text"}},
+            {"type": "assistant"},
+            {"type": "api-request"},
+            {"type": "queue-operation", "operation": "enqueue"},
+            {"type": "system", "subtype": "local_command"},
+        ):
             path, watch = self.make_watch()
             self.append(path, json.dumps(entry) + "\n")
-            self.assertFalse(watch.check(), entry)
-            self.assertEqual(watch.details()["last_type"], entry["type"])
-            self.assertNotIn("secret text", json.dumps(watch.details()))
+            assert not watch.check(), entry
+            assert watch.details()["last_type"] == entry["type"]
+            assert "secret text" not in json.dumps(watch.details())
 
     def test_unparsed_line_counts_as_activity(self):
         path, watch = self.make_watch()
         self.append(path, "not json\n")
-        self.assertFalse(watch.check())
-        self.assertEqual(watch.details()["last_type"], "unparsed")
+        assert not watch.check()
+        assert watch.details()["last_type"] == "unparsed"
 
     def test_partial_line_is_judged_once_complete(self):
         path, watch = self.make_watch()
         self.append(path, '{"type": "us')
-        self.assertTrue(watch.check())
+        assert watch.check()
         self.append(path, 'er"}\n')
-        self.assertFalse(watch.check())
-        self.assertEqual(watch.details()["last_type"], "user")
+        assert not watch.check()
+        assert watch.details()["last_type"] == "user"
 
     def test_partial_line_at_deadline_is_not_settled(self):
         path, watch = self.make_watch()
         self.append(path, '{"type": "system"')
-        self.assertTrue(watch.check())
-        self.assertFalse(watch.settled())
-        self.assertEqual(watch.details()["last_type"], "partial-line")
+        assert watch.check()
+        assert not watch.settled()
+        assert watch.details()["last_type"] == "partial-line"
 
     def test_truncated_transcript_ends_the_idle(self):
         path, watch = self.make_watch()
         open(path, "w").close()
-        self.assertFalse(watch.check())
-        self.assertEqual(watch.details()["last_type"], "truncated")
+        assert not watch.check()
+        assert watch.details()["last_type"] == "truncated"
 
     def test_unicode_line_separator_inside_a_line_does_not_split_it(self):
         path, watch = self.make_watch()
-        self.append(path, json.dumps({"type": "ai-title", "title": "a\u2028b\u0085c"}, ensure_ascii=False) + "\n")
-        self.assertTrue(watch.check())
-        self.assertEqual(watch.details()["ignored"], {"ai-title": 1})
+        self.append(
+            path,
+            json.dumps({"type": "ai-title", "title": "a\u2028b\u0085c"}, ensure_ascii=False) + "\n",
+        )
+        assert watch.check()
+        assert watch.details()["ignored"] == {"ai-title": 1}
 
     def test_offset_in_the_middle_of_a_line_skips_the_fragment(self):
         path, _ = self.make_watch()
         self.append(path, json.dumps({"type": "system", "subtype": "turn_duration"}) + "\n")
         watch = self.mod.IdleWatch(path, os.path.getsize(path) - 10, time.time())
-        self.assertTrue(watch.check())
+        assert watch.check()
         self.append(path, json.dumps({"type": "user"}) + "\n")
-        self.assertFalse(watch.check())
+        assert not watch.check()
 
     def test_worker_without_offset_starts_at_current_size(self):
         path, _ = self.make_watch()
-        self.assertEqual(self.mod.start_offset(path, None), os.path.getsize(path))
-        self.assertEqual(self.mod.start_offset(path, 7), 7)
+        assert self.mod.start_offset(path, None) == os.path.getsize(path)
+        assert self.mod.start_offset(path, 7) == 7
 
 
 class TestContextGuardExecWord(unittest.TestCase):
-
     @classmethod
     def setUpClass(cls):
         with patch.dict(os.environ, {"CONTEXT_GUARD": "off"}):
             cls.mod = load_hook("context-guard")
 
     def test_command_position_matches(self):
-        for command in ("exec foo", "a; exec b", "a && exec b", "(exec z)", "then exec y", "a\nexec b",
-                        "if x; then exec y", "a | exec b", "FOO=1 exec cmd", "A=1 B=\"x\" exec cmd"):
+        for command in (
+            "exec foo",
+            "a; exec b",
+            "a && exec b",
+            "(exec z)",
+            "then exec y",
+            "a\nexec b",
+            "if x; then exec y",
+            "a | exec b",
+            "FOO=1 exec cmd",
+            'A=1 B="x" exec cmd',
+        ):
             with self.subTest(command=command):
-                self.assertTrue(self.mod.EXEC_WORD.search(command))
+                assert self.mod.EXEC_WORD.search(command)
 
     def test_argument_position_does_not_match(self):
-        for command in ("docker exec x", "echo \"run exec now\"", "kubectl exec -it pod -- sh",
-                        "git exec-path", "ls execs", "FOO=1 docker exec x"):
+        for command in (
+            "docker exec x",
+            'echo "run exec now"',
+            "kubectl exec -it pod -- sh",
+            "git exec-path",
+            "ls execs",
+            "FOO=1 docker exec x",
+        ):
             with self.subTest(command=command):
-                self.assertFalse(self.mod.EXEC_WORD.search(command))
+                assert not self.mod.EXEC_WORD.search(command)
 
     def test_docker_exec_gets_wrapped(self):
-        self.assertFalse(self.mod.bash_should_skip({"command": "docker exec x ls"}))
+        assert not self.mod.bash_should_skip({"command": "docker exec x ls"})
 
     def test_bare_exec_is_skipped(self):
-        self.assertTrue(self.mod.bash_should_skip({"command": "exec foo"}))
+        assert self.mod.bash_should_skip({"command": "exec foo"})
 
 
 class TestFilterPartialLineScan(unittest.TestCase):
-
     @classmethod
     def setUpClass(cls):
         cls.mod = load_hook("context-guard-filter")
@@ -1375,9 +1630,9 @@ class TestFilterPartialLineScan(unittest.TestCase):
 
     def test_leftover_partial_line_is_scanned_at_finish(self):
         shown = self.run_filter(self.payload_with_error_in_cut_line())
-        self.assertIn("error-looking lines", shown)
-        self.assertIn("fatal boom", shown)
+        assert "error-looking lines" in shown
+        assert "fatal boom" in shown
 
     def test_clean_partial_line_adds_no_hit(self):
         payload = b"h" * self.mod.HEAD + b"ok\n" * 2000 + b"all fine " + b"z" * self.mod.TAIL
-        self.assertNotIn("error-looking lines", self.run_filter(payload))
+        assert "error-looking lines" not in self.run_filter(payload)

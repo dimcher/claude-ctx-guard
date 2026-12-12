@@ -1,4 +1,5 @@
 """The Rust output-budget must match the Python hook on exit code, stdout and every state file."""
+
 import json
 import os
 import sys
@@ -58,16 +59,16 @@ class TestOutputBudgetParity(ParityCase):
 
     def test_small_result_is_left_alone(self):
         python = self.check(mcp("x" * 1000))
-        self.assertIsNone(python.stdout)
+        assert python.stdout is None
 
     def test_result_exactly_at_budget_is_left_alone_and_one_over_is_cut(self):
         self.check(mcp("x" * 20000))
         python = self.check(mcp("x" * 20001))
-        self.assertIn("updatedToolOutput", json.dumps(python.stdout))
+        assert "updatedToolOutput" in json.dumps(python.stdout)
 
     def test_big_text_result_is_cut_and_spilled(self):
         python = self.check(mcp(numbered_lines(5000)))
-        self.assertTrue(python.state)
+        assert python.state
 
     def test_text_blocks_are_joined_and_cut(self):
         self.check(mcp([text_block(numbered_lines(2000)), text_block(numbered_lines(2000))]))
@@ -76,11 +77,18 @@ class TestOutputBudgetParity(ParityCase):
         self.check(mcp({"content": [text_block(numbered_lines(3000))], "isError": False}))
 
     def test_other_dict_result_is_serialised_then_cut(self):
-        rows = [{"n": i, "name": f"é{i}", "ratio": i / 7, "ok": i % 2 == 0, "none": None} for i in range(900)]
-        self.check(mcp({"rows": rows, "next_cursor": "abc123", "big": 10 ** 30, "tiny": 1e-7, "huge": 1e22}))
+        rows = [
+            {"n": i, "name": f"é{i}", "ratio": i / 7, "ok": i % 2 == 0, "none": None}
+            for i in range(900)
+        ]
+        self.check(
+            mcp({"rows": rows, "next_cursor": "abc123", "big": 10**30, "tiny": 1e-7, "huge": 1e22})
+        )
 
     def test_json_text_gets_the_not_valid_json_note(self):
-        text = json.dumps({"items": [{"n": i, "pad": "x" * 40} for i in range(800)], "next_cursor": "abc"})
+        text = json.dumps(
+            {"items": [{"n": i, "pad": "x" * 40} for i in range(800)], "next_cursor": "abc"}
+        )
         self.check(mcp(text))
 
     def test_invalid_json_text_gets_no_note(self):
@@ -88,26 +96,64 @@ class TestOutputBudgetParity(ParityCase):
 
     def test_json_edge_texts_are_classified_alike(self):
         pad = " " * 21000
-        texts = ["NaN" + pad, "[Infinity, -Infinity, NaN]" + pad, "﻿[1]" + pad, '"' + "a\\u00e9" * 8000 + '"',
-                 "[1,]" + pad, "-" + pad, "01" + pad, "1.5e+3" + pad, '{"a": 1, "a": 2}' + pad, "[]" + pad]
+        texts = [
+            "NaN" + pad,
+            "[Infinity, -Infinity, NaN]" + pad,
+            "﻿[1]" + pad,
+            '"' + "a\\u00e9" * 8000 + '"',
+            "[1,]" + pad,
+            "-" + pad,
+            "01" + pad,
+            "1.5e+3" + pad,
+            '{"a": 1, "a": 2}' + pad,
+            "[]" + pad,
+        ]
         self.check_each(mcp(text) for text in texts)
 
     def test_deeply_nested_json_text_fails_open_like_python(self):
         self.check(mcp("[" * 3000 + "]" * 3000))
 
     def test_result_with_an_image_block_is_left_alone(self):
-        self.check(mcp([text_block(BIG), {"type": "image", "data": "AAAA", "mimeType": "image/png"}]))
+        self.check(
+            mcp([text_block(BIG), {"type": "image", "data": "AAAA", "mimeType": "image/png"}])
+        )
 
     def test_non_text_shapes_are_left_alone(self):
-        shapes = [5, 1.5, True, None, [], [{"type": "text"}], [{"type": "text", "text": 5}], ["x" * 30000],
-                  {"content": "x" * 30000}, {"content": [{"type": "resource"}]}]
+        shapes = [
+            5,
+            1.5,
+            True,
+            None,
+            [],
+            [{"type": "text"}],
+            [{"type": "text", "text": 5}],
+            ["x" * 30000],
+            {"content": "x" * 30000},
+            {"content": [{"type": "resource"}]},
+        ]
         self.check_each(mcp(shape) for shape in shapes)
 
     def test_missing_or_odd_tool_response_is_left_alone(self):
-        self.check_each([{"tool_name": "mcp__x__y"}, {"tool_name": "mcp__x__y", "tool_response": None}])
+        self.check_each(
+            [{"tool_name": "mcp__x__y"}, {"tool_name": "mcp__x__y", "tool_response": None}]
+        )
 
     def test_non_mcp_tools_and_odd_tool_names_are_handled_alike(self):
-        names = ["WebFetch", "Bash", "", None, 0, False, 5, 1.5, True, [1], {"a": 1}, "mcp_", "mcp__"]
+        names = [
+            "WebFetch",
+            "Bash",
+            "",
+            None,
+            0,
+            False,
+            5,
+            1.5,
+            True,
+            [1],
+            {"a": 1},
+            "mcp_",
+            "mcp__",
+        ]
         self.check_each({"tool_name": name, "tool_response": BIG} for name in names)
 
     def test_missing_tool_name_is_left_alone(self):
@@ -168,10 +214,27 @@ class TestOutputBudgetParity(ParityCase):
                 self.check(mcp(numbered_lines(5000)), {"OUTPUT_BUDGET_TAIL": value})
 
     def test_env_numbers_follow_python_int_rules(self):
-        values = ["abc", "-5", "0", " 3000 ", "1_000", "+2500", "1__0", "_5", "5_", "1.5", "", "0x10"]
+        values = [
+            "abc",
+            "-5",
+            "0",
+            " 3000 ",
+            "1_000",
+            "+2500",
+            "1__0",
+            "_5",
+            "5_",
+            "1.5",
+            "",
+            "0x10",
+        ]
         for value in values:
             with self.subTest(value=value):
-                env = {"OUTPUT_BUDGET_BYTES": "1000", "OUTPUT_BUDGET_HEAD": value, "OUTPUT_BUDGET_TAIL": value}
+                env = {
+                    "OUTPUT_BUDGET_BYTES": "1000",
+                    "OUTPUT_BUDGET_HEAD": value,
+                    "OUTPUT_BUDGET_TAIL": value,
+                }
                 self.check(mcp(numbered_lines(3000)), env)
                 self.check(mcp(numbered_lines(3000)), {"OUTPUT_BUDGET_BYTES": value})
 
@@ -179,7 +242,10 @@ class TestOutputBudgetParity(ParityCase):
         for char in ["é", "世", "😀"]:
             for head in ["6000", "6001", "6002", "6003"]:
                 with self.subTest(char=char, head=head):
-                    env = {"OUTPUT_BUDGET_HEAD": head, "OUTPUT_BUDGET_TAIL": str(2000 + int(head) % 4)}
+                    env = {
+                        "OUTPUT_BUDGET_HEAD": head,
+                        "OUTPUT_BUDGET_TAIL": str(2000 + int(head) % 4),
+                    }
                     self.check(mcp(char * 30000), env)
 
     def test_cut_prefers_a_line_break_in_the_right_half(self):
@@ -204,10 +270,42 @@ class TestOutputBudgetParity(ParityCase):
         self.check(mcp(BIG), setup=spill_is_a_file)
 
     def test_bad_json_fails_open_with_the_same_error_text(self):
-        bad = ["", "   ", "not json", "{", '{"a":', '{"a" 1}', '{"a":1,}', "[1,]", '{"a":1 "b":2}', "[1 2]", "[",
-               '"abc', '"a\\x"', '"a\\u12"', '"a\\u12zz9"', '"\\ud800\\uzzzz"', '"tab\there"', "{} extra", "01",
-               "-", "nul", "tru", "{'a': 1}", "﻿{}", "\n\n  oops", '{"a":\n\n  }', "{1: 2}", "[}", "{]",
-               '{"a": 1}\n\n}', '"\\u00e9', "1e", "1.", '"x" "y"']
+        bad = [
+            "",
+            "   ",
+            "not json",
+            "{",
+            '{"a":',
+            '{"a" 1}',
+            '{"a":1,}',
+            "[1,]",
+            '{"a":1 "b":2}',
+            "[1 2]",
+            "[",
+            '"abc',
+            '"a\\x"',
+            '"a\\u12"',
+            '"a\\u12zz9"',
+            '"\\ud800\\uzzzz"',
+            '"tab\there"',
+            "{} extra",
+            "01",
+            "-",
+            "nul",
+            "tru",
+            "{'a': 1}",
+            "﻿{}",
+            "\n\n  oops",
+            '{"a":\n\n  }',
+            "{1: 2}",
+            "[}",
+            "{]",
+            '{"a": 1}\n\n}',
+            '"\\u00e9',
+            "1e",
+            "1.",
+            '"x" "y"',
+        ]
         self.check_each(bad)
 
     def test_valid_json_that_is_not_an_object_fails_open_with_a_type_error(self):
@@ -225,14 +323,24 @@ class TestOutputBudgetParity(ParityCase):
         self.check('{"tool_name": "WebFetch", "other": "\\ud800"}')
 
     def test_duplicate_keys_keep_the_last_value(self):
-        raw = '{"tool_name": "WebFetch", "tool_name": "mcp__a__b", "tool_response": "' + "x" * 30000 + '"}'
+        raw = (
+            '{"tool_name": "WebFetch", "tool_name": "mcp__a__b", "tool_response": "'
+            + "x" * 30000
+            + '"}'
+        )
         self.check(raw)
 
     def test_dict_result_keeps_key_order_and_escapes(self):
-        response = {"z": 1, "a": {"q": "line\nbreak \"quoted\" \\ \t \u0001 \u007f é"}, "m": [1.0, -0.0, 1e16, 1e15, 123456789.123456789, 5e-324]}
+        response = {
+            "z": 1,
+            "a": {"q": 'line\nbreak "quoted" \\ \t \u0001 \u007f é'},
+            "m": [1.0, -0.0, 1e16, 1e15, 123456789.123456789, 5e-324],
+        }
         self.check(mcp({**response, "pad": "p" * 30000}))
-        self.check('{"tool_name": "mcp__a__b", "tool_response": {"n": [1E3, 0.1e1, -1e-5, 12345678901234567890123, -0, 0.5]}}',
-                   {"OUTPUT_BUDGET_BYTES": "10"})
+        self.check(
+            '{"tool_name": "mcp__a__b", "tool_response": {"n": [1E3, 0.1e1, -1e-5, 12345678901234567890123, -0, 0.5]}}',
+            {"OUTPUT_BUDGET_BYTES": "10"},
+        )
 
     def test_nan_and_infinity_in_a_dict_result_print_like_python(self):
         raw = '{"tool_name": "mcp__a__b", "tool_response": {"v": [NaN, Infinity, -Infinity]}}'

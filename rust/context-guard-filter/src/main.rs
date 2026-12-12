@@ -7,10 +7,10 @@
 //! the middle is replaced by a note, the error-looking lines from it, and
 //! the last TAIL bytes. The done marker is written last so the shell can
 //! wait for the final print before it exits.
+use ctx_guard_common::crash::guard;
 use regex::bytes::Regex;
 use std::env;
 use std::fs::{self, File};
-use ctx_guard_common::crash::guard;
 use std::io::{self, BufWriter, Read, Write};
 
 const HOOK: &str = "context-guard-filter";
@@ -203,7 +203,8 @@ fn write_crash_note(input: &mut dyn Read, out: &mut dyn Write, spill: &str) {
     let note = if save_rest_of_input(input, spill) {
         format!("\n[context-guard: the output filter crashed. Full output so far: {}. Grep it or read only the part you need.]\n", spill)
     } else {
-        "\n[context-guard: the output filter crashed and the rest of the output was dropped.]\n".to_string()
+        "\n[context-guard: the output filter crashed and the rest of the output was dropped.]\n"
+            .to_string()
     };
     let _ = out.write_all(note.as_bytes());
 }
@@ -259,7 +260,11 @@ mod tests {
         let spill = scratch_spill("saved");
         fs::write(&spill, b"first part ").unwrap();
         let mut out = Vec::new();
-        write_crash_note(&mut &b"rest of the output"[..], &mut out, spill.to_str().unwrap());
+        write_crash_note(
+            &mut &b"rest of the output"[..],
+            &mut out,
+            spill.to_str().unwrap(),
+        );
         assert_eq!(fs::read(&spill).unwrap(), b"first part rest of the output");
         let note = String::from_utf8(out).unwrap();
         assert!(note.contains("the output filter crashed"));

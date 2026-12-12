@@ -4,6 +4,7 @@ Each side gets its own temp HOME, prepared by the same setup callable, so the st
 writes can be compared. Binaries come from CTX_GUARD_RUST_BIN_DIR, else target/release. Test
 classes call skip_without(binary) so the suite still passes where nothing was built.
 """
+
 import json
 import os
 import re
@@ -29,7 +30,10 @@ def mask_error_text(value):
     port follows TARGET_PYTHON. On any other version only the wording of logged errors is left
     out of the comparison."""
     if isinstance(value, dict):
-        return {key: "<error>" if key == "error" else mask_error_text(item) for key, item in value.items()}
+        return {
+            key: "<error>" if key == "error" else mask_error_text(item)
+            for key, item in value.items()
+        }
     if isinstance(value, list):
         return [mask_error_text(item) for item in value]
     return value
@@ -107,9 +111,13 @@ class Side:
 
 
 def run_side(command, home, payload, env, args):
-    stdin = payload if isinstance(payload, str) else json.dumps(payload) if payload is not None else ""
+    stdin = (
+        payload if isinstance(payload, str) else json.dumps(payload) if payload is not None else ""
+    )
     clean_env = {"HOME": str(home), "PATH": os.environ.get("PATH", "/usr/bin:/bin"), **(env or {})}
-    result = subprocess.run([*command, *args], input=stdin, capture_output=True, text=True, env=clean_env, timeout=60)
+    result = subprocess.run(
+        [*command, *args], input=stdin, capture_output=True, text=True, env=clean_env, timeout=60
+    )
     return Side(result, home)
 
 
@@ -136,6 +144,6 @@ class ParityCase(unittest.TestCase):
     maxDiff = None
 
     def assert_parity(self, python, rust):
-        self.assertEqual(rust.returncode, python.returncode, rust.stderr[-500:])
-        self.assertEqual(comparable(rust.stdout), comparable(python.stdout))
-        self.assertEqual(comparable(rust.state), comparable(python.state))
+        assert rust.returncode == python.returncode, rust.stderr[-500:]
+        assert comparable(rust.stdout) == comparable(python.stdout)
+        assert comparable(rust.state) == comparable(python.state)

@@ -53,7 +53,10 @@ fn describe_json_error(text: &str, error: &serde_json::Error) -> String {
 fn into_object(value: Value) -> R<Map<String, Value>> {
     match value {
         Value::Object(map) => Ok(map),
-        other => Err(format!("'{}' object has no attribute 'get'", type_name(&other))),
+        other => Err(format!(
+            "'{}' object has no attribute 'get'",
+            type_name(&other)
+        )),
     }
 }
 
@@ -61,13 +64,16 @@ pub fn parse_payload(text: &str) -> R<Map<String, Value>> {
     if let Some(value) = ctx_guard_common::parse_lenient(text) {
         return into_object(value);
     }
-    let error = serde_json::from_str::<Value>(text).expect_err("lenient parse failed, so serde fails too");
+    let error =
+        serde_json::from_str::<Value>(text).expect_err("lenient parse failed, so serde fails too");
     Err(describe_json_error(text, &error))
 }
 
 pub fn read_payload() -> R<Map<String, Value>> {
     let mut bytes = Vec::new();
-    std::io::stdin().read_to_end(&mut bytes).map_err(|error| error.to_string())?;
+    std::io::stdin()
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
     let text = String::from_utf8(bytes).map_err(|error| error.to_string())?;
     parse_payload(&text)
 }
@@ -78,29 +84,50 @@ mod tests {
 
     #[test]
     fn empty_input_reports_expecting_value() {
-        assert_eq!(parse_payload("").unwrap_err(), "Expecting value: line 1 column 1 (char 0)");
+        assert_eq!(
+            parse_payload("").unwrap_err(),
+            "Expecting value: line 1 column 1 (char 0)"
+        );
     }
 
     #[test]
     fn plain_text_reports_expecting_value() {
-        assert_eq!(parse_payload("not json").unwrap_err(), "Expecting value: line 1 column 1 (char 0)");
+        assert_eq!(
+            parse_payload("not json").unwrap_err(),
+            "Expecting value: line 1 column 1 (char 0)"
+        );
     }
 
     #[test]
     fn leading_whitespace_moves_the_position() {
-        assert_eq!(parse_payload("  x").unwrap_err(), "Expecting value: line 1 column 3 (char 2)");
+        assert_eq!(
+            parse_payload("  x").unwrap_err(),
+            "Expecting value: line 1 column 3 (char 2)"
+        );
     }
 
     #[test]
     fn trailing_data_reports_extra_data() {
-        assert_eq!(parse_payload("{} x").unwrap_err(), "Extra data: line 1 column 4 (char 3)");
+        assert_eq!(
+            parse_payload("{} x").unwrap_err(),
+            "Extra data: line 1 column 4 (char 3)"
+        );
     }
 
     #[test]
     fn non_object_payload_reports_missing_get() {
-        assert_eq!(parse_payload("[]").unwrap_err(), "'list' object has no attribute 'get'");
-        assert_eq!(parse_payload("null").unwrap_err(), "'NoneType' object has no attribute 'get'");
-        assert_eq!(parse_payload("\"s\"").unwrap_err(), "'str' object has no attribute 'get'");
+        assert_eq!(
+            parse_payload("[]").unwrap_err(),
+            "'list' object has no attribute 'get'"
+        );
+        assert_eq!(
+            parse_payload("null").unwrap_err(),
+            "'NoneType' object has no attribute 'get'"
+        );
+        assert_eq!(
+            parse_payload("\"s\"").unwrap_err(),
+            "'str' object has no attribute 'get'"
+        );
     }
 
     #[test]

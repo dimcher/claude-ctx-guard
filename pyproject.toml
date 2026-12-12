@@ -1,0 +1,66 @@
+[tool.ruff]
+target-version = "py310"
+line-length = 100
+
+[tool.ruff.lint]
+select = [
+    "E",      # pycodestyle errors
+    "W",      # pycodestyle warnings
+    "F",      # pyflakes
+    "I",      # isort
+    "N",      # pep8-naming
+    "UP",     # pyupgrade
+    "B",      # flake8-bugbear
+    "A",      # flake8-builtins
+    "C4",     # flake8-comprehensions
+    "DTZ",    # flake8-datetimez
+    "EXE",    # flake8-executable
+    "ISC",    # flake8-implicit-str-concat
+    "PIE",    # flake8-pie
+    "PT",     # flake8-pytest-style (informational for unittest)
+    "Q",      # flake8-quotes
+    "RET",    # flake8-return
+    "SIM",    # flake8-simplify
+    "TID",    # flake8-tidy-imports
+    "ARG",    # flake8-unused-arguments
+    "PTH",    # flake8-use-pathlib
+    "RUF",    # ruff-specific rules
+]
+ignore = [
+    "S101",    # assert used in tests is fine
+    "PLR2004", # magic values in tests are acceptable
+    "D",       # docstrings not enforced yet
+    "E501",    # line length — many pre-existing long strings
+    "SIM",     # simplification suggestions — too noisy on existing code
+    "RET",     # return style — too noisy on existing code
+    "B",       # bugbear — too noisy on existing code
+    "C4",      # comprehensions — too noisy on existing code
+    "PIE",     # pie — too noisy on existing code
+    "ISC",     # implicit string concat — intentional in tests
+    "Q",       # quote style — not enforcing
+    "TID",     # tidy imports — not enforcing
+    "RUF",     # ruff-specific — too noisy on existing code
+    "UP",      # pyupgrade — not enforcing yet
+    "N",       # naming — too noisy on existing code
+    "A",       # builtins shadowing — acceptable
+    "DTZ",     # datetime tz — not enforcing
+    "EXE",     # executable shebang — not enforcing
+    "PTH",     # pathlib — os.path is fine for now
+    "ARG",     # unused arguments — common in test/helpers
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["ARG", "PTH", "E501", "E402", "E741", "F821", "SIM", "RET", "B", "C4", "PIE", "ISC", "Q", "TID", "RUF", "UP", "N", "A", "DTZ", "EXE", "PT"]
+"scripts/*" = ["PTH", "E501", "S"]
+"dashboard/server.py" = ["E501"]
+
+[tool.mypy]
+python_version = "3.10"
+warn_return_any = true
+warn_unused_configs = true
+disallow_untyped_defs = false
+check_untyped_defs = true
+
+[[tool.mypy.overrides]]
+module = "tests.*"
+disallow_untyped_defs = false

@@ -1,9 +1,9 @@
 //! MD5, only to name per-transcript state files the same way the Python hook does.
 
 const SHIFTS: [u32; 64] = [
-    7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9,
-    14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15,
-    21, 6, 10, 15, 21,
+    7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9,
+    14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10, 15,
+    21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
 ];
 
 fn round_constants() -> [u32; 64] {
@@ -46,7 +46,10 @@ fn process_block(state: &mut [u32; 4], block: &[u8], constants: &[u32; 64]) {
     let [mut a, mut b, mut c, mut d] = *state;
     for round in 0..64 {
         let (f, index) = mix(round, b, c, d);
-        let sum = a.wrapping_add(f).wrapping_add(constants[round]).wrapping_add(chunk[index]);
+        let sum = a
+            .wrapping_add(f)
+            .wrapping_add(constants[round])
+            .wrapping_add(chunk[index]);
         a = d;
         d = c;
         c = b;
@@ -96,12 +99,18 @@ mod tests {
     #[test]
     fn multi_block_input_matches_known_vector() {
         let digits = "1234567890".repeat(8);
-        assert_eq!(md5_hex(digits.as_bytes()), "57edf4a22be3c955ac49da2e2107b67a");
+        assert_eq!(
+            md5_hex(digits.as_bytes()),
+            "57edf4a22be3c955ac49da2e2107b67a"
+        );
     }
 
     #[test]
     fn exactly_fifty_six_bytes_needs_an_extra_block() {
         let input = "a".repeat(56);
-        assert_eq!(md5_hex(input.as_bytes()), "3b0c8ac703f828b04c6c197006d17218");
+        assert_eq!(
+            md5_hex(input.as_bytes()),
+            "3b0c8ac703f828b04c6c197006d17218"
+        );
     }
 }

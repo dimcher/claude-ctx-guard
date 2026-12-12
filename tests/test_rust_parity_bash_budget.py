@@ -1,4 +1,5 @@
 """The Rust bash-budget must match the Python hook on exit code, stdout and every state file."""
+
 import json
 import os
 import sys
@@ -8,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from rust_parity import ParityCase, STATE_REL, run_pair, skip_without
+from rust_parity import STATE_REL, ParityCase, run_pair, skip_without
 
 
 def numbered_lines(count):
@@ -49,7 +50,9 @@ def spill_is_a_file(home):
 def with_transcript(body, version="2.1.339", name="transcript.jsonl"):
     def build(home):
         path = home / name
-        path.write_text(json.dumps({"type": "user", "version": version, "message": {"content": "hi"}}) + "\n")
+        path.write_text(
+            json.dumps({"type": "user", "version": version, "message": {"content": "hi"}}) + "\n"
+        )
         return {**body, "transcript_path": str(path)}
 
     return build
@@ -64,7 +67,9 @@ def lone_surrogate_payload():
 @skip_without("bash-budget")
 class TestBashBudgetParity(ParityCase):
     def check(self, payload, env=None, setup=None, args=()):
-        python, rust = run_pair("bash-budget", "bash-budget", payload, setup=setup, env=env, args=args)
+        python, rust = run_pair(
+            "bash-budget", "bash-budget", payload, setup=setup, env=env, args=args
+        )
         self.assert_parity(python, rust)
         return python
 
@@ -79,11 +84,11 @@ class TestBashBudgetParity(ParityCase):
         return python
 
     def assert_trimmed(self, python):
-        self.assertIn("updatedToolOutput", json.dumps(python.stdout))
+        assert "updatedToolOutput" in json.dumps(python.stdout)
 
     def test_small_output_is_left_alone(self):
         python = self.check(bash("hello\n"))
-        self.assertIsNone(python.stdout)
+        assert python.stdout is None
 
     def test_output_exactly_at_budget_is_left_alone_and_one_over_is_cut(self):
         self.check(bash("x" * 8000))
@@ -91,12 +96,12 @@ class TestBashBudgetParity(ParityCase):
 
     def test_two_streams_over_budget_together_but_each_short_are_left_alone(self):
         python = self.check(bash("a" * 4500, "b" * 4500))
-        self.assertIsNone(python.stdout)
+        assert python.stdout is None
 
     def test_stdout_over_budget_is_cut_and_spilled(self):
         python = self.check(bash(numbered_lines(2500)))
         self.assert_trimmed(python)
-        self.assertTrue(python.state)
+        assert python.state
 
     def test_stderr_over_budget_is_cut_and_spilled(self):
         self.assert_trimmed(self.check(bash("", numbered_lines(2500))))
@@ -109,7 +114,7 @@ class TestBashBudgetParity(ParityCase):
 
     def test_output_at_the_harness_limit_is_skipped_and_logged(self):
         python = self.check(bash("x" * 30000))
-        self.assertIsNone(python.stdout)
+        assert python.stdout is None
         self.check(bash("x" * 29999, "", interrupted=False))
 
     def test_harness_limit_comes_from_env(self):
@@ -127,16 +132,20 @@ class TestBashBudgetParity(ParityCase):
     def test_bad_harness_limit_fails_the_same_way(self):
         for value in ("abc", " ", "1__0", "_1", "1.5", "0x10"):
             with self.subTest(value=value):
-                python = self.check(bash(numbered_lines(2500)), env={"BASH_MAX_OUTPUT_LENGTH": value})
-                self.assertEqual(python.returncode, 1)
+                python = self.check(
+                    bash(numbered_lines(2500)), env={"BASH_MAX_OUTPUT_LENGTH": value}
+                )
+                assert python.returncode == 1
 
     def test_bad_harness_limit_fails_even_when_the_hook_is_off(self):
         python = self.check(bash("x"), env={"BASH_MAX_OUTPUT_LENGTH": "abc", "BASH_BUDGET": "off"})
-        self.assertEqual(python.returncode, 1)
+        assert python.returncode == 1
 
     def test_error_lines_in_the_hidden_middle_are_listed(self):
-        python = self.check(bash(long_text(400, "Traceback (most recent call last):\n  panic: not found\n", 400)))
-        self.assertIn("error-looking", json.dumps(python.stdout))
+        python = self.check(
+            bash(long_text(400, "Traceback (most recent call last):\n  panic: not found\n", 400))
+        )
+        assert "error-looking" in json.dumps(python.stdout)
 
     def test_only_the_first_twenty_error_lines_are_listed(self):
         self.check_cut(bash(long_text(400, noisy_middle(60), 400)))
@@ -154,7 +163,7 @@ class TestBashBudgetParity(ParityCase):
 
     def test_no_error_lines_means_no_error_note(self):
         python = self.check(bash(numbered_lines(2500)))
-        self.assertNotIn("error-looking", json.dumps(python.stdout))
+        assert "error-looking" not in json.dumps(python.stdout)
 
     def test_text_without_any_newline_is_cut_at_fixed_sizes(self):
         self.check_cut(bash("x" * 9000))
@@ -190,8 +199,17 @@ class TestBashBudgetParity(ParityCase):
         self.assert_trimmed(python)
 
     def test_other_response_fields_pass_through_untouched(self):
-        body = bash(numbered_lines(2500), "", interrupted=False, isImage=False, backgroundTaskId="b1",
-                    returnCodeInterpretation=None, nested={"a": [1, 2.5, None, "é", 10 ** 30]}, count=3, ratio=1e22)
+        body = bash(
+            numbered_lines(2500),
+            "",
+            interrupted=False,
+            isImage=False,
+            backgroundTaskId="b1",
+            returnCodeInterpretation=None,
+            nested={"a": [1, 2.5, None, "é", 10**30]},
+            count=3,
+            ratio=1e22,
+        )
         self.check_cut(body)
 
     def test_interrupted_and_background_flags_do_not_change_the_cut(self):
@@ -203,47 +221,65 @@ class TestBashBudgetParity(ParityCase):
         self.check({"tool_name": "Bash", "tool_response": {"interrupted": True}})
 
     def test_non_string_streams_count_as_empty(self):
-        self.check_each([
-            {"tool_name": "Bash", "tool_response": {"stdout": None, "stderr": numbered_lines(2500)}},
-            {"tool_name": "Bash", "tool_response": {"stdout": ["x" * 9000], "stderr": 5}},
-            {"tool_name": "Bash", "tool_response": {"stdout": numbered_lines(2500), "stderr": {"a": 1}}},
-        ])
+        self.check_each(
+            [
+                {
+                    "tool_name": "Bash",
+                    "tool_response": {"stdout": None, "stderr": numbered_lines(2500)},
+                },
+                {"tool_name": "Bash", "tool_response": {"stdout": ["x" * 9000], "stderr": 5}},
+                {
+                    "tool_name": "Bash",
+                    "tool_response": {"stdout": numbered_lines(2500), "stderr": {"a": 1}},
+                },
+            ]
+        )
 
     def test_duplicate_keys_keep_the_last_value(self):
-        raw = '{"tool_name": "Bash", "tool_response": {"stdout": "a", "stderr": "b", "stdout": "' + "x\\n" * 5000 + '"}}'
+        raw = (
+            '{"tool_name": "Bash", "tool_response": {"stdout": "a", "stderr": "b", "stdout": "'
+            + "x\\n" * 5000
+            + '"}}'
+        )
         self.check_cut(raw)
 
     def test_other_tools_are_left_alone(self):
-        self.check_each([
-            {"tool_name": "Read", "tool_response": {"stdout": numbered_lines(2500)}},
-            {"tool_name": "bash", "tool_response": {"stdout": numbered_lines(2500)}},
-            {"tool_name": None, "tool_response": {"stdout": numbered_lines(2500)}},
-            {"tool_response": {"stdout": numbered_lines(2500)}},
-        ])
+        self.check_each(
+            [
+                {"tool_name": "Read", "tool_response": {"stdout": numbered_lines(2500)}},
+                {"tool_name": "bash", "tool_response": {"stdout": numbered_lines(2500)}},
+                {"tool_name": None, "tool_response": {"stdout": numbered_lines(2500)}},
+                {"tool_response": {"stdout": numbered_lines(2500)}},
+            ]
+        )
 
     def test_non_dict_responses_are_left_alone(self):
-        self.check_each([
-            {"tool_name": "Bash", "tool_response": numbered_lines(2500)},
-            {"tool_name": "Bash", "tool_response": [numbered_lines(2500)]},
-            {"tool_name": "Bash", "tool_response": None},
-            {"tool_name": "Bash"},
-        ])
+        self.check_each(
+            [
+                {"tool_name": "Bash", "tool_response": numbered_lines(2500)},
+                {"tool_name": "Bash", "tool_response": [numbered_lines(2500)]},
+                {"tool_name": "Bash", "tool_response": None},
+                {"tool_name": "Bash"},
+            ]
+        )
 
     def test_bad_input_fails_open_and_logs_the_error(self):
-        self.check_each([
-            "not json",
-            "",
-            "{",
-            '{"tool_name": "Bash",}',
-            "[1, 2",
-            '{"a": 1} trailing',
-            "﻿{}",
-            '{"a": "bad \\x escape"}',
-            "NaN",
-            "[" * 1100 + "]" * 1100,
-            "[" * 9998 + "]" * 9998,
-            "[" * 9999 + "]" * 9999,
-        ])
+        self.check_each(
+            [
+                "not json",
+                "",
+                "{",
+                '{"tool_name": "Bash",}',
+                "[1, 2",
+                '{"a": 1} trailing',
+                "﻿{}",
+                '{"a": "bad \\x escape"}',
+                "NaN",
+                "[" * 1100 + "]" * 1100,
+                "[" * 9998 + "]" * 9998,
+                "[" * 9999 + "]" * 9999,
+            ]
+        )
 
     def test_valid_json_that_is_not_an_object_logs_an_error(self):
         self.check_each(["[]", "[1]", '"text"', "5", "1.5", "true", "null"])
@@ -252,44 +288,59 @@ class TestBashBudgetParity(ParityCase):
         self.check("{" + "é" * 500)
 
     def test_nan_and_infinity_pass_through_like_python(self):
-        raw = '{"tool_name": "Bash", "tool_response": {"stdout": "' + "x\\n" * 5000 + '", "n": NaN, "i": -Infinity}}'
+        raw = (
+            '{"tool_name": "Bash", "tool_response": {"stdout": "'
+            + "x\\n" * 5000
+            + '", "n": NaN, "i": -Infinity}}'
+        )
         self.check_cut(raw)
 
     def test_off_mode_does_nothing(self):
-        for env in ({"BASH_BUDGET": "off"}, {"CONTEXT_GUARD": "off"}, {"CONTEXT_GUARD": " OFF "}, {"BASH_BUDGET": " Off "}):
+        for env in (
+            {"BASH_BUDGET": "off"},
+            {"CONTEXT_GUARD": "off"},
+            {"CONTEXT_GUARD": " OFF "},
+            {"BASH_BUDGET": " Off "},
+        ):
             with self.subTest(env=env):
                 python = self.check(bash(numbered_lines(2500)), env=env)
-                self.assertEqual(python.state, {})
+                assert python.state == {}
 
     def test_log_mode_records_the_response_shape_only(self):
-        python = self.check(bash(numbered_lines(2500), interrupted=False, n=3, f=1.5, l=[1], d={}, z=None),
-                            env={"BASH_BUDGET": "log"})
-        self.assertIsNone(python.stdout)
-        self.assertTrue(python.state)
+        python = self.check(
+            bash(numbered_lines(2500), interrupted=False, n=3, f=1.5, l=[1], d={}, z=None),
+            env={"BASH_BUDGET": "log"},
+        )
+        assert python.stdout is None
+        assert python.state
 
     def test_log_flag_acts_like_log_mode(self):
         self.check(bash(numbered_lines(2500)), args=["--log"])
 
     def test_log_mode_logs_small_output_and_odd_responses_too(self):
         env = {"BASH_BUDGET": "log"}
-        self.check_each([bash("hi"), {"tool_name": "Bash", "tool_response": {}}, {"tool_name": "Read"}])
+        self.check_each(
+            [bash("hi"), {"tool_name": "Bash", "tool_response": {}}, {"tool_name": "Read"}]
+        )
         self.check(bash("é" * 10), env=env)
 
     def test_unknown_mode_falls_back_to_trim(self):
         for value in ("", "nonsense", " TRIM "):
             with self.subTest(value=value):
-                self.assert_trimmed(self.check(bash(numbered_lines(2500)), env={"BASH_BUDGET": value}))
+                self.assert_trimmed(
+                    self.check(bash(numbered_lines(2500)), env={"BASH_BUDGET": value})
+                )
 
     def test_old_spill_files_are_pruned_and_fresh_ones_kept(self):
         self.check(bash(numbered_lines(2500)), setup=old_spill_files)
 
     def test_spill_dir_that_is_a_file_logs_the_error(self):
         python = self.check(bash(numbered_lines(2500)), setup=spill_is_a_file)
-        self.assertIsNone(python.stdout)
+        assert python.stdout is None
 
     def test_trim_is_recorded_for_the_self_check(self):
         python = self.check(with_transcript(bash(numbered_lines(2500))))
-        self.assertIn("trim-check.json", json.dumps(sorted(python.state)))
+        assert "trim-check.json" in json.dumps(sorted(python.state))
 
     def test_trim_of_the_larger_stderr_is_recorded_from_stderr(self):
         self.check_cut(with_transcript(bash(numbered_lines(300), numbered_lines(1500))))
@@ -323,8 +374,16 @@ class TestBashBudgetParity(ParityCase):
     def seed_pending(self, home):
         state = home / STATE_REL
         state.mkdir(parents=True)
-        pending = [{"transcript": f"/t{index}", "spill": f"s{index}.txt", "probe": "p", "version": "2.1.1", "ts": 1.0}
-                   for index in range(25)]
+        pending = [
+            {
+                "transcript": f"/t{index}",
+                "spill": f"s{index}.txt",
+                "probe": "p",
+                "version": "2.1.1",
+                "ts": 1.0,
+            }
+            for index in range(25)
+        ]
         (state / "trim-check.json").write_text(json.dumps({"pending": pending, "verdicts": {}}))
 
     def test_lone_surrogates_read_as_replacement_characters(self):

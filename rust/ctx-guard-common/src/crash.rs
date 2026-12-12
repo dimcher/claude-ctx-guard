@@ -27,7 +27,11 @@ fn shorten(text: &str) -> String {
 
 /// Logs a crash the way health-dashboard counts errors: `result: "error"` on a `crash_error` event.
 pub fn log_crash(hook: &str, text: &str) {
-    log_event(hook, "crash_error", json!({ "result": "error", "error": shorten(text) }));
+    log_event(
+        hook,
+        "crash_error",
+        json!({ "result": "error", "error": shorten(text) }),
+    );
 }
 
 /// Panics when CTX_GUARD_FORCE_PANIC names this hook. Only in a build with the `crash-test`

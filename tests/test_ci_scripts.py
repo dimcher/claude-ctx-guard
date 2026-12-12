@@ -1,4 +1,5 @@
 """The helper scripts CI runs: which changes rebuild the macOS binaries, the fuzz issue reporter, the benchmark."""
+
 import contextlib
 import importlib.util
 import io
@@ -42,8 +43,13 @@ def load_run_tests():
 
 
 def touches(repo, base, head="HEAD"):
-    result = subprocess.run([str(SCRIPTS / "touches-compiled.sh"), base, head], cwd=repo.path,
-                            capture_output=True, text=True, check=True)
+    result = subprocess.run(
+        [str(SCRIPTS / "touches-compiled.sh"), base, head],
+        cwd=repo.path,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
     return result.stdout.strip()
 
 
@@ -54,26 +60,26 @@ class TestTouchesCompiled(unittest.TestCase):
 
     def test_a_docs_change_does_not_rebuild(self):
         self.repo.commit("README.md", "docs\n")
-        self.assertEqual(touches(self.repo, self.first), "compiled=false")
+        assert touches(self.repo, self.first) == "compiled=false"
 
     def test_a_rust_change_rebuilds(self):
         self.repo.commit("rust/a.rs", "fn b() {}\n")
-        self.assertEqual(touches(self.repo, self.first), "compiled=true")
+        assert touches(self.repo, self.first) == "compiled=true"
 
     def test_a_packaging_change_rebuilds(self):
         self.repo.commit("scripts/package-prebuilt.sh", "# v2\n")
-        self.assertEqual(touches(self.repo, self.first), "compiled=true")
+        assert touches(self.repo, self.first) == "compiled=true"
 
     def test_an_unreadable_key_rebuilds(self):
         bare = Repo(self)
         first = bare.commit("README.md", "one\n")
         bare.commit("README.md", "two\n")
-        self.assertEqual(touches(bare, first), "compiled=true")
+        assert touches(bare, first) == "compiled=true"
 
     def test_an_unknown_base_rebuilds(self):
         for base in ("", "0000000000000000000000000000000000000000", "deadbeef"):
             with self.subTest(base=base):
-                self.assertEqual(touches(self.repo, base), "compiled=true")
+                assert touches(self.repo, base) == "compiled=true"
 
 
 FAKE_GH = """#!/bin/sh
@@ -93,97 +99,143 @@ class TestReportFuzzFailure(unittest.TestCase):
         (self.work / "gh").chmod(0o755)
         self.log = self.work / "gh.log"
         self.fuzz_log = self.work / "fuzz.log"
-        self.fuzz_log.write_text("FAIL: test_random_payloads_match (x.TestBashBudgetFuzz) [case 7] (payload='{}')\nOK\n")
+        self.fuzz_log.write_text(
+            "FAIL: test_random_payloads_match (x.TestBashBudgetFuzz) [case 7] (payload='{}')\nOK\n"
+        )
 
     def report(self, open_issue=""):
-        env = {**os.environ, "PATH": f"{self.work}:{os.environ['PATH']}", "GH_LOG": str(self.log),
-               "GH_OPEN_ISSUE": open_issue, "SEED": "123", "CASES": "500", "RUN_URL": "https://example/run"}
-        subprocess.run([str(SCRIPTS / "report-fuzz-failure.sh"), str(self.fuzz_log)], env=env, check=True,
-                       stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+        env = {
+            **os.environ,
+            "PATH": f"{self.work}:{os.environ['PATH']}",
+            "GH_LOG": str(self.log),
+            "GH_OPEN_ISSUE": open_issue,
+            "SEED": "123",
+            "CASES": "500",
+            "RUN_URL": "https://example/run",
+        }
+        subprocess.run(
+            [str(SCRIPTS / "report-fuzz-failure.sh"), str(self.fuzz_log)],
+            env=env,
+            check=True,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
         return self.log.read_text()
 
     def test_a_first_failure_opens_an_issue_with_the_replay_command(self):
         log = self.report()
-        self.assertIn("issue create --title Nightly fuzz", log)
-        self.assertIn("CTX_GUARD_FUZZ_SEED=123 CTX_GUARD_FUZZ_CASES=500", log)
-        self.assertIn("[case 7]", log)
-        self.assertNotIn("payload=", log)
+        assert "issue create --title Nightly fuzz" in log
+        assert "CTX_GUARD_FUZZ_SEED=123 CTX_GUARD_FUZZ_CASES=500" in log
+        assert "[case 7]" in log
+        assert "payload=" not in log
 
     def test_a_run_that_stopped_before_the_tests_says_so(self):
         self.fuzz_log.unlink()
-        self.assertIn("No fuzz log", self.report())
+        assert "No fuzz log" in self.report()
 
     def test_a_later_failure_comments_on_the_open_issue(self):
         log = self.report(open_issue="17")
-        self.assertIn("issue comment 17", log)
-        self.assertNotIn("issue create", log)
+        assert "issue comment 17" in log
+        assert "issue create" not in log
 
 
 class TestBenchHooks(unittest.TestCase):
     def test_it_prints_a_row_for_every_hook_even_without_binaries(self):
         empty = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, empty, True)
-        result = subprocess.run([sys.executable, str(SCRIPTS / "bench-hooks.py"), "--runs", "2", "--bin-dir", str(empty)],
-                                capture_output=True, text=True, check=True, timeout=120)
-        for hook in ("context-guard", "bash-budget", "output-budget", "ctxwarn", "context-guard-filter"):
-            self.assertRegex(result.stdout, rf"\| {hook} \| [\d.]+ \| [\d.]+ \| - \|")
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPTS / "bench-hooks.py"),
+                "--runs",
+                "2",
+                "--bin-dir",
+                str(empty),
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=120,
+        )
+        for hook in (
+            "context-guard",
+            "bash-budget",
+            "output-budget",
+            "ctxwarn",
+            "context-guard-filter",
+        ):
+            assert re.search(rf"\| {hook} \| [\d.]+ \| [\d.]+ \| - \|", result.stdout)
 
 
 class TestRunTests(unittest.TestCase):
-    MODULES = ["test_budgets", "test_rust_parity_fuzz", "test_rust_crash", "test_rust_binary_install", "test_hooks"]
+    MODULES = [
+        "test_budgets",
+        "test_rust_parity_fuzz",
+        "test_rust_crash",
+        "test_rust_binary_install",
+        "test_hooks",
+    ]
 
     def setUp(self):
         self.runner = load_run_tests()
 
     def test_the_default_run_skips_the_slow_modules_and_names_them(self):
         selected, skipped = self.runner.select_modules(self.MODULES, False)
-        self.assertEqual(selected, ["test_budgets", "test_hooks"])
-        self.assertEqual(skipped, ["test_rust_parity_fuzz", "test_rust_crash", "test_rust_binary_install"])
+        assert selected == ["test_budgets", "test_hooks"]
+        assert skipped == ["test_rust_parity_fuzz", "test_rust_crash", "test_rust_binary_install"]
 
     def test_all_runs_every_module_and_skips_none(self):
         selected, skipped = self.runner.select_modules(self.MODULES, True)
-        self.assertEqual(selected, self.MODULES)
-        self.assertEqual(skipped, [])
+        assert selected == self.MODULES
+        assert skipped == []
 
     def test_every_test_module_on_disk_is_found(self):
         found = self.runner.all_modules()
-        self.assertIn("test_ci_scripts", found)
-        self.assertEqual(found, sorted(found))
+        assert "test_ci_scripts" in found
+        assert found == sorted(found)
 
     def test_a_failing_module_gives_a_failing_exit_code(self):
         failing = ("test_x", 1, 0.1, "boom")
-        with unittest.mock.patch.object(self.runner, "all_modules", return_value=["test_x"]), \
-                unittest.mock.patch.object(self.runner, "run_module", return_value=failing), \
-                contextlib.redirect_stdout(io.StringIO()) as out:
+        with (
+            unittest.mock.patch.object(self.runner, "all_modules", return_value=["test_x"]),
+            unittest.mock.patch.object(self.runner, "run_module", return_value=failing),
+            contextlib.redirect_stdout(io.StringIO()) as out,
+        ):
             code = self.runner.main(["--all"])
-        self.assertEqual(code, 1)
-        self.assertIn("boom", out.getvalue())
+        assert code == 1
+        assert "boom" in out.getvalue()
 
     def test_no_modules_found_is_a_failure(self):
-        with unittest.mock.patch.object(self.runner, "all_modules", return_value=[]), \
-                contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(self.runner.main([]), 1)
+        with (
+            unittest.mock.patch.object(self.runner, "all_modules", return_value=[]),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            assert self.runner.main([]) == 1
 
     def test_a_module_that_hangs_times_out(self):
         timeout = subprocess.TimeoutExpired("python", 1)
         with unittest.mock.patch.object(self.runner.subprocess, "run", side_effect=timeout):
             code, output = self.runner.run_child(["python"])
-        self.assertEqual(code, self.runner.TIMED_OUT)
-        self.assertIn("timed out", output)
+        assert code == self.runner.TIMED_OUT
+        assert "timed out" in output
 
     def test_ctrl_c_stops_the_run(self):
-        with unittest.mock.patch.object(self.runner, "all_modules", return_value=["test_x"]), \
-                unittest.mock.patch.object(self.runner, "run_module", side_effect=KeyboardInterrupt), \
-                contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(self.runner.main(["--all"]), self.runner.INTERRUPTED)
+        with (
+            unittest.mock.patch.object(self.runner, "all_modules", return_value=["test_x"]),
+            unittest.mock.patch.object(self.runner, "run_module", side_effect=KeyboardInterrupt),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            assert self.runner.main(["--all"]) == self.runner.INTERRUPTED
 
     def test_a_module_whose_tests_were_all_skipped_says_so(self):
         output = "Ran 3 tests in 0.1s\n\nOK (skipped=3)\n"
-        self.assertEqual(self.runner.skip_note(output), " (all tests skipped)")
+        assert self.runner.skip_note(output) == " (all tests skipped)"
 
     def test_some_skipped_tests_are_counted(self):
         output = "Ran 5 tests in 0.1s\n\nOK (skipped=2)\n"
-        self.assertEqual(self.runner.skip_note(output), " (2 skipped)")
+        assert self.runner.skip_note(output) == " (2 skipped)"
 
 
 if __name__ == "__main__":

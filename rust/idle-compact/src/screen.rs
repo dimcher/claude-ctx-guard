@@ -20,7 +20,8 @@ const DIALOG_MARKERS: [&str; 7] = [
     "(esc to",
 ];
 /// "↓ to manage" and the "◯ name" rows show this session's own running subagents, which have no counted pill.
-const BUSY_PATTERN: &str = r"(?m)esc to interrupt|\d+ (agents?|shells?|tasks?|monitors?)\b|↓ to manage|^\s*◯ \S";
+const BUSY_PATTERN: &str =
+    r"(?m)esc to interrupt|\d+ (agents?|shells?|tasks?|monitors?)\b|↓ to manage|^\s*◯ \S";
 const AGENT_VIEW_PILL: &str = r"←\s*\d+ agents?\b";
 const PROMPT_CHAR: &str = "❯";
 const PROMPT_HINT: &str = r#"^❯ Try "[^"]*"$"#;
@@ -66,7 +67,14 @@ fn strip_osascript_newline(text: &str) -> String {
 
 fn command_text(tty: &str, action: &str, expected: &str) -> String {
     let parts = ["osascript", "-e", ITERM_SCRIPT, tty, action, expected];
-    format!("[{}]", parts.iter().map(|part| repr_str(part)).collect::<Vec<_>>().join(", "))
+    format!(
+        "[{}]",
+        parts
+            .iter()
+            .map(|part| repr_str(part))
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
 }
 
 fn read_all(mut stream: impl Read) -> Vec<u8> {
@@ -117,7 +125,10 @@ pub fn run_iterm(tty: &str, action: &str, expected: &str) -> R<String> {
 }
 
 pub fn screen_tail(screen: &str) -> Vec<String> {
-    let mut lines: Vec<String> = split_lines(screen).into_iter().map(|line| rstrip(line).to_string()).collect();
+    let mut lines: Vec<String> = split_lines(screen)
+        .into_iter()
+        .map(|line| rstrip(line).to_string())
+        .collect();
     while lines.last().is_some_and(|line| line.is_empty()) {
         lines.pop();
     }
@@ -131,11 +142,17 @@ fn has_dialog(lines: &[String]) -> bool {
 }
 
 fn prompt_lines(lines: &[String]) -> Vec<&str> {
-    lines.iter().map(|line| strip(line)).filter(|line| line.starts_with(PROMPT_CHAR)).collect()
+    lines
+        .iter()
+        .map(|line| strip(line))
+        .filter(|line| line.starts_with(PROMPT_CHAR))
+        .collect()
 }
 
 fn prompt_is_empty(lines: &[String]) -> bool {
-    prompt_lines(lines).last().is_some_and(|last| shows_no_typed_text(last))
+    prompt_lines(lines)
+        .last()
+        .is_some_and(|last| shows_no_typed_text(last))
 }
 
 /// A fresh empty prompt shows a grey hint like `Try "how does <filepath> work?"`, which is not typed text.
@@ -159,12 +176,18 @@ fn has_background_work(lines: &[String]) -> bool {
 fn busy_match(lines: &[String]) -> String {
     Regex::new(BUSY_PATTERN)
         .ok()
-        .and_then(|pattern| pattern.find(&work_text(lines)).map(|found| found.as_str().to_string()))
+        .and_then(|pattern| {
+            pattern
+                .find(&work_text(lines))
+                .map(|found| found.as_str().to_string())
+        })
         .unwrap_or_default()
 }
 
 fn last_prompt_line(lines: &[String]) -> String {
-    prompt_lines(lines).last().map_or_else(String::new, |last| first_chars(last, PROMPT_LINE_LOG_CHARS))
+    prompt_lines(lines)
+        .last()
+        .map_or_else(String::new, |last| first_chars(last, PROMPT_LINE_LOG_CHARS))
 }
 
 fn screen_unsafe_reason(lines: &[String]) -> Option<&'static str> {
@@ -209,7 +232,10 @@ pub fn attempt_compact(tty: &str) -> R<(String, Value)> {
     let screen = run_iterm(tty, "read", "")?;
     match screen_check(&screen) {
         (None, _) => Ok((send_or_shadow(tty, &screen)?, json!({}))),
-        (Some(reason), prompt_line) => Ok(("screen-not-safe".to_string(), unsafe_details(&screen, reason, prompt_line))),
+        (Some(reason), prompt_line) => Ok((
+            "screen-not-safe".to_string(),
+            unsafe_details(&screen, reason, prompt_line),
+        )),
     }
 }
 
@@ -224,21 +250,33 @@ mod tests {
     const SAMPLES: &str = include_str!("../../../tests/fixtures/idle-compact-screens.json");
 
     fn sample_screen(sample: &Value) -> String {
-        let lines = sample["screen"].as_array().expect("screen is a list of lines");
-        lines.iter().map(|line| line.as_str().expect("line is text")).collect::<Vec<_>>().join("\n")
+        let lines = sample["screen"]
+            .as_array()
+            .expect("screen is a list of lines");
+        lines
+            .iter()
+            .map(|line| line.as_str().expect("line is text"))
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     #[test]
     fn every_shared_screen_sample_gets_its_verdict() {
         let samples: Value = serde_json::from_str(SAMPLES).expect("samples parse");
-        let wrong: Vec<String> = samples.as_array().expect("samples are a list").iter().filter_map(wrong_verdict).collect();
+        let wrong: Vec<String> = samples
+            .as_array()
+            .expect("samples are a list")
+            .iter()
+            .filter_map(wrong_verdict)
+            .collect();
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     fn wrong_verdict(sample: &Value) -> Option<String> {
         let verdict = reason(&sample_screen(sample)).unwrap_or("safe");
         let expected = sample["expected"].as_str().expect("expected is text");
-        (verdict != expected).then(|| format!("{}: got {verdict}, expected {expected}", sample["name"]))
+        (verdict != expected)
+            .then(|| format!("{}: got {verdict}, expected {expected}", sample["name"]))
     }
 
     #[test]
@@ -254,6 +292,9 @@ mod tests {
 
     #[test]
     fn osascript_output_gets_universal_newlines_and_one_newline_stripped() {
-        assert_eq!(strip_osascript_newline(&universal_newlines("a\r\nb\r\n")), "a\nb");
+        assert_eq!(
+            strip_osascript_newline(&universal_newlines("a\r\nb\r\n")),
+            "a\nb"
+        );
     }
 }

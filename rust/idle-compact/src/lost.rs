@@ -30,7 +30,11 @@ fn read_outcome_records() -> Vec<Record> {
 }
 
 fn outcome_session(record: &Record) -> Option<String> {
-    record.get("session_id").and_then(Value::as_str).filter(|id| !id.is_empty()).map(str::to_string)
+    record
+        .get("session_id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
 }
 
 fn would_compact(record: &Record) -> bool {
@@ -89,7 +93,12 @@ fn lost_outcomes() -> Vec<Record> {
 
 fn close_lost_outcome(record: &Record) {
     let tokens = record.get("tokens").cloned().unwrap_or(Value::Null);
-    record_session_outcome(&from_kwargs(record, tokens, json!(false), Some(LOST_DECISION)));
+    record_session_outcome(&from_kwargs(
+        record,
+        tokens,
+        json!(false),
+        Some(LOST_DECISION),
+    ));
 }
 
 pub fn close_lost_outcomes() {
@@ -126,14 +135,20 @@ mod tests {
 
     #[test]
     fn a_regret_record_answers_nothing() {
-        let regret = record(json!({"session_id": "a", "compacted": true, "would_compact": true, "decision": "regret"}));
+        let regret = record(
+            json!({"session_id": "a", "compacted": true, "would_compact": true, "decision": "regret"}),
+        );
         assert_eq!(unclosed_pending_indexes(&[pending("a"), regret]), vec![0]);
     }
 
     #[test]
     fn skipped_records_and_records_without_a_session_close_nothing() {
-        let skipped = record(json!({"session_id": "a", "compacted": false, "would_compact": false}));
+        let skipped =
+            record(json!({"session_id": "a", "compacted": false, "would_compact": false}));
         let anonymous = record(json!({"compacted": null, "would_compact": true}));
-        assert_eq!(unclosed_pending_indexes(&[pending("a"), skipped, anonymous]), vec![0]);
+        assert_eq!(
+            unclosed_pending_indexes(&[pending("a"), skipped, anonymous]),
+            vec![0]
+        );
     }
 }

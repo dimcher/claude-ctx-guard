@@ -31,7 +31,10 @@ pub fn parse_python_int(text: &str) -> Option<i64> {
 }
 
 fn env_int(key: &str, default: i64) -> i64 {
-    env::var(key).ok().and_then(|raw| parse_python_int(&raw)).unwrap_or(default)
+    env::var(key)
+        .ok()
+        .and_then(|raw| parse_python_int(&raw))
+        .unwrap_or(default)
 }
 
 fn configured_threshold() -> f64 {
@@ -55,7 +58,9 @@ impl Settings {
             compaction_limit: env_int("CTXWARN_COMPACTIONS", DEFAULT_COMPACTIONS),
             budget_ms: env_int("HOOK_TIME_BUDGET_MS", DEFAULT_BUDGET_MS),
             cooldown_seconds: env_int("CTXWARN_COOLDOWN", DEFAULT_COOLDOWN as i64) as f64,
-            smart_warnings: env::var("SMART_WARNINGS").map(|v| v != "off").unwrap_or(true),
+            smart_warnings: env::var("SMART_WARNINGS")
+                .map(|v| v != "off")
+                .unwrap_or(true),
             state_dir: state_dir(),
         }
     }
@@ -78,7 +83,10 @@ pub struct Budget {
 
 impl Budget {
     pub fn start(limit_ms: i64) -> Budget {
-        Budget { started: Instant::now(), limit_ms }
+        Budget {
+            started: Instant::now(),
+            limit_ms,
+        }
     }
 
     pub fn exhausted(&self) -> bool {

@@ -6,6 +6,7 @@ is written to a temp file in the same folder and renamed over the original, so a
 file or the new one, never half of one. The compiled hooks do exactly the same, byte for byte.
 Two hooks cutting at once can lose a few lines, but cannot corrupt the file.
 """
+
 import os
 
 MAX_LOG_BYTES = 1048576
@@ -16,11 +17,11 @@ NEWLINE = b"\n"
 def newest_lines(data, keep):
     """The newest complete lines of `data` that fit in `keep` bytes; an unfinished last line is dropped."""
     start = max(0, len(data) - keep)
-    if start > 0 and data[start - 1:start] != NEWLINE:
+    if start > 0 and data[start - 1 : start] != NEWLINE:
         first = data.find(NEWLINE, start)
         start = len(data) if first < 0 else first + 1
     kept = data[start:]
-    return kept[:kept.rfind(NEWLINE) + 1]
+    return kept[: kept.rfind(NEWLINE) + 1]
 
 
 def temp_path_for(path):

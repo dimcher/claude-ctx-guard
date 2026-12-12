@@ -134,3 +134,44 @@ jobs:
           python3 -c "import yaml; [yaml.safe_load(open(f)) for f in ('.github/workflows/auto-release.yml', '.github/workflows/test.yml', '.github/workflows/nightly.yml', '.github/dependabot.yml')]"
           for f in scripts/next-version.sh scripts/rust-binaries.sh scripts/rust-key.sh scripts/package-prebuilt.sh scripts/package-prebuilt-linux.sh scripts/touches-compiled.sh scripts/report-fuzz-failure.sh scripts/open-or-comment-issue.sh install.sh update.sh; do bash -n "$f"; done
           echo 'YAML and bash syntax OK'
+  lint:
+    name: Lint (Rust + Python + Dashboard TS)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Rust fmt check
+        run: cargo fmt --all -- --check
+
+      - name: Rust clippy
+        run: |
+          rustup component add clippy
+          cargo clippy --workspace --all-targets -- -D warnings -A clippy::incompatible_msrv
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Install Python lint tools
+        run: pip install ruff mypy
+
+      - name: Ruff lint
+        run: ruff check hooks/ scripts/ tests/ dashboard/server.py
+
+      - name: Ruff format check
+        run: ruff format --check hooks/ scripts/ tests/ dashboard/server.py
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Dashboard typecheck and lint
+        working-directory: dashboard
+        run: |
+          npm ci
+          npm run typecheck
+          npm run lint
+          npm run build

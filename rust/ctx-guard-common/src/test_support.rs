@@ -13,7 +13,11 @@ const CLEARED_VARS: [&str; 5] = [
 ];
 
 fn fresh_dir() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ctx-guard-test-{}-{}", std::process::id(), crate::now_millis()));
+    let dir = std::env::temp_dir().join(format!(
+        "ctx-guard-test-{}-{}",
+        std::process::id(),
+        crate::now_millis()
+    ));
     let _ = fs::create_dir_all(&dir);
     dir
 }

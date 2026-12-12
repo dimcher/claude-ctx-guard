@@ -3,9 +3,9 @@
 pub mod compact_points;
 pub mod config;
 pub mod crash;
+mod fsutil;
 pub mod logfile;
 pub mod pyjson;
-mod fsutil;
 pub use fsutil::{is_truthy, parse_lenient};
 pub mod trim_check;
 
@@ -56,7 +56,10 @@ fn event_line(hook: &str, kind: &str, detail: Value) -> String {
 
 /// Appends one JSON line to `~/.claude/context-guard/log.jsonl`, the same shape the Python hooks write.
 pub fn log_event(hook: &str, kind: &str, detail: Value) {
-    let _ = logfile::append_line(&state_dir().join("log.jsonl"), &event_line(hook, kind, detail));
+    let _ = logfile::append_line(
+        &state_dir().join("log.jsonl"),
+        &event_line(hook, kind, detail),
+    );
 }
 
 /// The last `size` bytes of a file, decoded lossily like Python's `errors="ignore"`; empty on any error.
@@ -67,7 +70,10 @@ pub fn read_tail(path: &Path, size: u64) -> String {
     let Ok(end) = file.seek(SeekFrom::End(0)) else {
         return String::new();
     };
-    if file.seek(SeekFrom::Start(end.saturating_sub(size))).is_err() {
+    if file
+        .seek(SeekFrom::Start(end.saturating_sub(size)))
+        .is_err()
+    {
         return String::new();
     }
     let mut bytes = Vec::new();
@@ -94,9 +100,16 @@ mod tests {
 
     #[test]
     fn log_lines_are_laid_out_like_the_python_hooks() {
-        let line = event_line("bash-budget", "trimmed", json!({"note": "caf\u{e9}", "chars": 12}));
+        let line = event_line(
+            "bash-budget",
+            "trimmed",
+            json!({"note": "caf\u{e9}", "chars": 12}),
+        );
         assert!(line.starts_with(r#"{"ts": "#), "{line}");
-        let expected = format!(r#", "hook": "bash-budget", "event": "trimmed", "note": "caf{}e9", "chars": 12}}"#, r"\u00");
+        let expected = format!(
+            r#", "hook": "bash-budget", "event": "trimmed", "note": "caf{}e9", "chars": 12}}"#,
+            r"\u00"
+        );
         assert!(line.ends_with(&expected), "{line}");
     }
 }
