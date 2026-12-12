@@ -703,7 +703,32 @@
  </section>
  </div>
 
- <!-- Hook activity with resolution toggle -->
+ <!-- Compaction events table -->
+	<section class="chart-card" aria-label="Compaction events">
+		<h2>Compaction Events</h2>
+		<div class="table-wrapper">
+			<table class="hook-table" id="compaction-events-table">
+				<thead>
+					<tr>
+						<th scope="col">Time</th>
+						<th scope="col">Session</th>
+						<th scope="col">Before</th>
+						<th scope="col">After</th>
+						<th scope="col">Saved</th>
+					</tr>
+				</thead>
+				<tbody id="compaction-events-body">
+					<tr><td colspan="5" style="text-align:center;color:var(--text-secondary);padding:24px;">Loading…</td></tr>
+				</tbody>
+			</table>
+		</div>
+		<div class="empty-state" id="compaction-events-empty" style="display:none;">
+			<strong>No compaction events detected</strong>
+			<p>Token drops &gt;10k within 10 minutes are shown here as implicit compactions.</p>
+		</div>
+	</section>
+
+	<!-- Hook activity with resolution toggle -->
  <section class="chart-card" aria-label="Hook activity over time">
  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
  <h2 style="margin-bottom:0;">Hook Activity</h2>
@@ -1264,7 +1289,33 @@ function updateCharts(timeline, stats) {
  });
  }
 
- // Idle-compact outcomes — detailed skip reason breakdown
+ 	// Compaction events table (implicit compactions from token drops)
+	const compactEvents = (s.compaction && s.compaction.events) || [];
+	const ceBody = document.getElementById('compaction-events-body');
+	const ceEmpty = document.getElementById('compaction-events-empty');
+	const ceTable = document.getElementById('compaction-events-table');
+	if (compactEvents.length > 0) {
+		ceTable.style.display = '';
+		ceEmpty.style.display = 'none';
+		ceBody.innerHTML = compactEvents.slice().reverse().map(e => {
+			const time = new Date(e.ts * 1000).toLocaleTimeString();
+			const savedK = (e.saved / 1000).toFixed(1) + 'k';
+			const beforeK = (e.before / 1000).toFixed(1) + 'k';
+			const afterK = (e.after / 1000).toFixed(1) + 'k';
+			return `<tr>
+				<td>${time}</td>
+				<td>${e.session_id || '-'}</td>
+				<td>${beforeK}</td>
+				<td>${afterK}</td>
+				<td style="color:var(--green,#4ade80);font-weight:600;">-${savedK}</td>
+			</tr>`;
+		}).join('');
+	} else {
+		ceTable.style.display = 'none';
+		ceEmpty.style.display = '';
+	}
+
+// Idle-compact outcomes — detailed skip reason breakdown
  if (idleChart) idleChart.destroy();
  const skipReasons = stats.idle_compact.skip_reasons || {};
  const sentUnconfirmed = Math.max(0, stats.idle_compact.sent - stats.idle_compact.confirmed);

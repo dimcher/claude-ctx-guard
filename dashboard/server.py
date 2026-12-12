@@ -127,6 +127,49 @@ def compute_stats(log_entries: list[dict], outcomes: list[dict]) -> dict:
             total_savings += saved
             savings_list.append(saved)
 
+    # Detect implicit compactions from token drops between consecutive snapshots.
+    # ctx-guard's idle-compact hook sends /compact but doesn't always record
+    # compacted=true or post_tokens. A drop > 10k tokens within 10 minutes is
+    # treated as an implicit compaction event.
+    IMPLICIT_COMPACT_MIN_DROP = 10000
+    IMPLICIT_COMPACT_MAX_GAP = 600  # seconds
+    session_points: dict[str, list[tuple[float, int]]] = {}
+    for o in outcomes:
+        sid = o.get("session_id", "")
+        ts = o.get("ts")
+        tokens = o.get("tokens", 0)
+        if not sid or not isinstance(ts, (int, float)) or not isinstance(tokens, (int, float)) or tokens <= 0:
+            continue
+        short_id = sid[:8] if len(sid) > 8 else sid
+        if short_id not in session_points:
+            session_points[short_id] = []
+        session_points[short_id].append((ts, int(tokens)))
+
+    implicit_compactions: list[dict] = []
+    for sid, points in session_points.items():
+        points.sort()
+        for i in range(1, len(points)):
+            prev_ts, prev_tokens = points[i - 1]
+            curr_ts, curr_tokens = points[i]
+            drop = prev_tokens - curr_tokens
+            gap = curr_ts - prev_ts
+            if drop >= IMPLICIT_COMPACT_MIN_DROP and gap <= IMPLICIT_COMPACT_MAX_GAP:
+                implicit_compactions.append({
+                    "ts": curr_ts,
+                    "session_id": sid,
+                    "before": prev_tokens,
+                    "after": curr_tokens,
+                    "saved": drop,
+                    "gap_seconds": round(gap),
+                })
+    implicit_compactions.sort(key=lambda x: x["ts"])
+
+    # Merge implicit compactions into savings totals
+    for ic in implicit_compactions:
+        total_savings += ic["saved"]
+        savings_list.append(ic["saved"])
+    compacted_count += len(implicit_compactions)
+
     avg_savings = total_savings / len(savings_list) if savings_list else 0
     max_savings = max(savings_list) if savings_list else 0
 
@@ -179,6 +222,7 @@ def compute_stats(log_entries: list[dict], outcomes: list[dict]) -> dict:
             "avg_savings": round(avg_savings),
             "max_savings": max_savings,
             "savings_data_points": len(savings_list),
+            "events": implicit_compactions[-20:],  # last 20 compaction events with before/after
         },
         "idle_compact": {
             "total_invocations": len(idle_entries),
