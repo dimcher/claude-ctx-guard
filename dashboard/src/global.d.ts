@@ -22,6 +22,8 @@ interface TimelineData {
   compact_events: CompactEvent[];
   session_trajectories?: Record<string, TrajectoryPoints[]>;
   session_labels?: Record<string, string>;
+  session_status?: Record<string, string>;
+  session_thresholds?: Record<string, Thresholds>;
   minute_activity: Record<string, Record<string, number>>;
   hourly_activity: Record<string, Record<string, number>>;
 }
