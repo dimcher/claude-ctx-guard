@@ -36,26 +36,47 @@ fail()  { echo -e "${RED}[FAIL]${NC} $*"; exit 1; }
 
 # Spinner: shows an animated indicator while a long-running command executes.
 # Usage: with_spinner "message" command arg1 arg2 ...
+# Features: trap save/restore, signal re-raise, ANSI line clear, UTF-8/ASCII
+# fallback, elapsed time after 10s, || true guards on cleanup.
 with_spinner() {
     local msg="$1"; shift
-    local spin_chars='⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
     local delay=0.1
     local pid=""
+    local spin_chars
+
+    # UTF-8 detection with ASCII fallback for curl|bash in non-UTF-8 locales
+    if [[ "${LANG:-}" == *UTF* ]] || [[ "${LC_ALL:-}" == *UTF* ]] || [[ "${LC_CTYPE:-}" == *UTF* ]]; then
+        spin_chars='⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
+    else
+        spin_chars='/-\|'
+    fi
 
     if [ -t 1 ]; then
-        printf "${CYAN}%s${NC} " "$msg"
+        printf "${CYAN}[INFO]${NC} %s " "$msg"
         (
-            local i=0
+            local i=0 start=$SECONDS
             local len=${#spin_chars}
             while true; do
                 local ch="${spin_chars:$((i % len)):1}"
-                printf "\r${CYAN}%s${NC} %s" "$msg" "$ch"
+                local elapsed=$(( SECONDS - start ))
+                if [ "$elapsed" -gt 10 ]; then
+                    printf "\r${CYAN}[INFO]${NC} %s %s (%ds)" "$msg" "$ch" "$elapsed"
+                else
+                    printf "\r${CYAN}[INFO]${NC} %s %s" "$msg" "$ch"
+                fi
                 sleep "$delay" 2>/dev/null || return 0
                 i=$((i + 1))
             done
-        ) &
+        ) < /dev/null &
         pid=$!
-        trap "kill $pid 2>/dev/null; wait $pid 2>/dev/null" EXIT INT TERM
+
+        # Save previous traps so we can restore them after cleanup
+        local prev_int prev_term
+        prev_int=$(trap -p INT)
+        prev_term=$(trap -p TERM)
+
+        # On INT/TERM: kill spinner, clean up, then re-raise the signal
+        trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; printf "\r\033[K"; eval "$prev_int"; eval "$prev_term"; trap - INT TERM; kill -$$ "$BASH_COMMAND" 2>/dev/null || kill -INT $$' INT TERM
     else
         info "$msg"
     fi
@@ -64,10 +85,13 @@ with_spinner() {
     "$@" || rc=$?
 
     if [ -n "$pid" ]; then
-        kill "$pid" 2>/dev/null
-        wait "$pid" 2>/dev/null
-        trap - EXIT INT TERM
-        printf "\r%*s\r" "$(tput cols 2>/dev/null || echo 80)" ""
+        kill "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+        # Restore previous traps instead of clearing them
+        eval "$prev_int" 2>/dev/null || true
+        eval "$prev_term" 2>/dev/null || true
+        # Clear spinner line using ANSI escape (no tput dependency)
+        printf "\r\033[K" || true
     fi
 
     return $rc
@@ -294,8 +318,11 @@ remove_old_mlx() {
 # ─── Clone repo ───────────────────────────────────────────────────────
 
 clone_repo() {
-    with_spinner "Cloning repository..." git clone --depth 1 "$REPO_URL" "$CLONE_DIR" 2>/dev/null \
-        || fail "Failed to clone $REPO_URL"
+    local err_file
+    err_file=$(mktemp)
+    with_spinner "Cloning repository..." git clone --depth 1 "$REPO_URL" "$CLONE_DIR" 2>"$err_file" \
+        || { cat "$err_file" >&2; rm -f "$err_file"; fail "Failed to clone $REPO_URL"; }
+    rm -f "$err_file"
     ok "Repository cloned"
 }
 
