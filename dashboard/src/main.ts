@@ -247,7 +247,10 @@ function updateCharts(timeline: TimelineData, stats: StatsData): void {
       "#ffd700", "#3fb950", "#db61a2", "#a5d6ff", "#f0883e"
     ];
     const sessionLabels = timeline.session_labels || {};
-    const sessionIds = Object.keys(trajectories).sort();
+    const sessionStatus = timeline.session_status || {};
+    const sessionIds = Object.keys(trajectories)
+      .filter((sid: string) => sessionStatus[sid] === "active")
+      .sort();
     const datasets: Array<Record<string, unknown>> = sessionIds.map((sid: string, idx: number) => {
       const points = trajectories[sid];
       const dataArr: Array<number | null> = new Array(allTsSorted.length).fill(null);
@@ -272,8 +275,8 @@ function updateCharts(timeline: TimelineData, stats: StatsData): void {
     // Filter aggregated data to active session time range only
     let activeMinTs = Infinity;
     let activeMaxTs = -Infinity;
-    Object.values(trajectories).forEach((points: TrajectoryPoints[]) => {
-      points.forEach((p: TrajectoryPoints) => {
+    sessionIds.forEach((sid: string) => {
+      trajectories[sid].forEach((p: TrajectoryPoints) => {
         if (p.ts < activeMinTs) activeMinTs = p.ts;
         if (p.ts > activeMaxTs) activeMaxTs = p.ts;
       });
