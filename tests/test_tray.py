@@ -1,4 +1,5 @@
 """Tests for the ctx-guard tray subcommand."""
+
 import os
 import types
 import unittest
@@ -134,7 +135,9 @@ class TestTrayStop(unittest.TestCase):
 
         mock_run.assert_called_once_with(
             ["pkill", "-x", "ctx-guard-desktop"],
-            capture_output=True, text=True, timeout=5,
+            capture_output=True,
+            text=True,
+            timeout=5,
         )
 
     @patch("subprocess.run")
@@ -170,7 +173,9 @@ class TestTrayInstall(unittest.TestCase):
     @patch("subprocess.check_output", return_value="/opt/homebrew\n")
     @patch("shutil.copy2")
     @patch("os.path.isfile", return_value=True)
-    def test_install_bootstrap_failure_warns(self, mock_isfile, mock_copy2, mock_check_output, mock_run):
+    def test_install_bootstrap_failure_warns(
+        self, mock_isfile, mock_copy2, mock_check_output, mock_run
+    ):
         """Plist copied but bootstrap fails — should warn, not claim success."""
         bootstrap_result = MagicMock(returncode=1, stderr="permission denied", stdout="")
         mock_run.return_value = bootstrap_result
