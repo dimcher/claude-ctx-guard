@@ -3,6 +3,31 @@ use tauri::{
     AppHandle, Manager, Wry,
 };
 
+use crate::server;
+
+/// Start a background loop that polls for active sessions and toggles
+/// tray icon visibility accordingly. Shows briefly on first launch so
+/// the user knows the app started.
+pub fn start_visibility_monitor(app: &AppHandle<Wry>) {
+    let handle = app.clone();
+    tokio::spawn(async move {
+        // Show tray icon briefly on startup so user knows app is running
+        if let Some(tray) = handle.tray_by_id("ctx-guard-tray") {
+            let _ = tray.set_visible(true);
+        }
+        tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
+
+        let mut ticker = tokio::time::interval(tokio::time::Duration::from_secs(30));
+        loop {
+            ticker.tick().await;
+            let has_sessions = server::has_active_sessions().await;
+            if let Some(tray) = handle.tray_by_id("ctx-guard-tray") {
+                let _ = tray.set_visible(has_sessions);
+            }
+        }
+    });
+}
+
 /// Shared helper: trigger /compact via iTerm2 (macOS only).
 pub async fn trigger_compact_impl() -> Result<String, String> {
     #[cfg(target_os = "macos")]
