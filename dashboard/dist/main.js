@@ -140,12 +140,12 @@
     set("stat-avg-tokens", formatNumber(s.tokens.avg));
     set("stat-max-tokens", "Max: " + formatNumber(s.tokens.max));
     set("stat-compactions", s.compaction.total_compacted);
-    set("stat-savings", "Avg: " + formatNumber(s.compaction.avg_savings) + " tokens");
+    set("stat-savings", "Avg: " + formatNumber(s.compaction.avg_savings));
     const rate = s.idle_compact.confirmation_rate;
     set("stat-idle-rate", rate + "%");
     set("stat-idle-detail", s.idle_compact.confirmed + "/" + s.idle_compact.sent + " confirmed");
-    set("stat-total-savings", formatNumber(s.compaction.total_savings) + " tokens");
-    set("stat-avg-savings", "Max: " + formatNumber(s.compaction.max_savings) + " tokens");
+    set("stat-total-savings", formatNumber(s.compaction.total_savings));
+    set("stat-avg-savings", "Max: " + formatNumber(s.compaction.max_savings));
     const rangeEl = document.getElementById("date-range-indicator");
     const rangeText = document.getElementById("date-range-text");
     const headerRange = document.getElementById("header-date-range");
@@ -170,7 +170,7 @@
       rangeEl.style.display = "none";
       if (headerRange) headerRange.textContent = "";
     }
-    if (headerSavings) headerSavings.textContent = "Total Savings: " + formatNumber(s.compaction.total_savings) + " tokens";
+    if (headerSavings) headerSavings.textContent = "Total Savings: " + formatNumber(s.compaction.total_savings);
   }
   function updateCharts(timeline, stats) {
     const c = getChartColors();
