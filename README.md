@@ -563,6 +563,17 @@ It also shows each hook's error rate, and a Compiled Hooks section: whether each
 ~/.claude/scripts/hooks/health-dashboard --json
 ```
 
+### Web dashboard
+
+A browser-based observability UI that reads the same JSONL logs and presents them in real time:
+
+```bash
+python3 dashboard/server.py              # http://127.0.0.1:8765
+python3 dashboard/server.py --port 9000  # custom port
+```
+
+The dashboard shows token usage timelines (input / output / cached) with compaction markers, per-session trajectories for active sessions, hook invocation stats with error rates, an idle-compact funnel (sent → confirmed → skipped with reasons), and a live config editor that validates thresholds before writing. Updates stream via SSE every 5 s; the server binds to localhost only and requires no authentication. See [docs/dashboard.md](docs/dashboard.md) for the full endpoint reference, security model, and development setup.
+
 ### What fills the context (`context-base`)
 
 The hooks above cap what a tool adds. Most of the context after a compact is not tool output, though: it is what Claude Code attaches again (skill list, invoked skills, deferred tool list, instructions). `context-base` reads the transcripts and shows it:
