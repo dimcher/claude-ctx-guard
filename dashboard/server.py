@@ -563,7 +563,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     # Whitelist of allowed API paths — reject everything else
     ALLOWED_PATHS = frozenset(
-        {"/", "/index.html", "/api/stats", "/api/timeline", "/api/live", "/api/config"}
+        {"/", "/index.html", "/main.js", "/api/stats", "/api/timeline", "/api/live", "/api/config"}
     )
 
     def do_GET(self):
@@ -576,6 +576,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
         if path in ("/", "/index.html"):
             self._serve_dashboard()
+        elif path == "/main.js":
+            self._serve_static("main.js", "application/javascript; charset=utf-8")
         elif path == "/api/stats":
             self._serve_json(compute_stats(read_jsonl(LOG_FILE), read_jsonl(OUTCOMES_FILE)))
         elif path == "/api/timeline":
@@ -604,6 +606,26 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def _serve_static(self, filename: str, content_type: str):
+        """Serve a static file from the dashboard dist directory with security headers."""
+        static_path = DASHBOARD_HTML.parent / "dist" / filename
+        resolved = _validate_path(static_path)
+        if resolved is None or not resolved.exists():
+            self._send_error(404, f"{filename} not found")
+            return
+        try:
+            content = resolved.read_bytes()
+        except OSError as e:
+            self._send_error(500, f"Failed to read {filename}: {e}")
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(content)))
+        self.send_header("Cache-Control", "no-cache")
+        self._add_security_headers()
+        self.end_headers()
+        self.wfile.write(content)
 
     def _serve_dashboard(self):
         if not DASHBOARD_HTML.exists():
