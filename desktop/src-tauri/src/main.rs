@@ -21,7 +21,7 @@ fn main() {
             tray::setup_tray(app.handle())?;
 
             // Start background health monitor (restarts server if unresponsive)
-            server::start_health_monitor();
+server::start_health_monitor();
 
             // Start session-aware tray visibility monitor
             tray::start_visibility_monitor(app.handle());

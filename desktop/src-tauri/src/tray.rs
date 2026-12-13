@@ -99,8 +99,17 @@ pub fn setup_tray(app: &AppHandle<Wry>) -> Result<(), Box<dyn std::error::Error>
         builder = builder.icon(icon);
     }
 
+    // Tauri v2 on macOS requires a menu (even empty) for tray click events to fire
+    let menu = tauri::menu::MenuBuilder::new(app).build()?;
+
     builder
+        .menu(&menu)
+        .on_menu_event(|app, _event| {
+            // Menu events are unused; all actions go through the monitor popover
+            let _ = app;
+        })
         .on_tray_icon_event(|tray, event| {
+            log::info!("tray icon event received: {:?}", event);
             // Left-click toggles the unified monitor popover
             if let tauri::tray::TrayIconEvent::Click {
                 button: tauri::tray::MouseButton::Left,
