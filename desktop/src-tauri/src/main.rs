@@ -21,15 +21,10 @@ fn main() {
             tray::setup_tray(app.handle())?;
 
             // Start background health monitor (restarts server if unresponsive)
-            tauri::async_runtime::spawn(async {
-                server::start_health_monitor().await;
-            });
+server::start_health_monitor();
 
             // Start session-aware tray visibility monitor
-            let vis_handle = app.handle().clone();
-            tauri::async_runtime::spawn(async move {
-                tray::start_visibility_monitor(&vis_handle).await;
-            });
+            tray::start_visibility_monitor(app.handle());
 
             Ok(())
         })
@@ -38,6 +33,7 @@ fn main() {
             cmd_trigger_compact,
             cmd_open_browser,
             tray::cmd_health_check_display,
+            tray::cmd_set_monitor_interactive,
         ])
         .run(tauri::generate_context!())
         .expect("error while running CtxGuard desktop");

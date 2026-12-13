@@ -8,22 +8,24 @@ use crate::server;
 /// Start a background loop that polls for active sessions and toggles
 /// tray icon visibility accordingly. Shows briefly on first launch so
 /// the user knows the app started.
-pub async fn start_visibility_monitor(app: &AppHandle<Wry>) {
+pub fn start_visibility_monitor(app: &AppHandle<Wry>) {
     let handle = app.clone();
-    // Show tray icon briefly on startup so user knows app is running
-    if let Some(tray) = handle.tray_by_id("ctx-guard-tray") {
-        let _ = tray.set_visible(true);
-    }
-    tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
-
-    let mut ticker = tokio::time::interval(tokio::time::Duration::from_secs(30));
-    loop {
-        ticker.tick().await;
-        let has_sessions = server::has_active_sessions().await;
+    tokio::spawn(async move {
+        // Show tray icon briefly on startup so user knows app is running
         if let Some(tray) = handle.tray_by_id("ctx-guard-tray") {
-            let _ = tray.set_visible(has_sessions);
+            let _ = tray.set_visible(true);
         }
-    }
+        tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
+
+        let mut ticker = tokio::time::interval(tokio::time::Duration::from_secs(30));
+        loop {
+            ticker.tick().await;
+            let has_sessions = server::has_active_sessions().await;
+            if let Some(tray) = handle.tray_by_id("ctx-guard-tray") {
+                let _ = tray.set_visible(has_sessions);
+            }
+        }
+    });
 }
 
 /// Shared helper: trigger /compact via iTerm2 (macOS only).
@@ -51,13 +53,38 @@ pub async fn trigger_compact_impl() -> Result<String, String> {
     }
 }
 
-/// Open the dashboard in the default browser when the tray icon is clicked.
-/// Native webview popover was unreliable in Tauri v2 production builds on macOS,
-/// so we delegate to the full browser dashboard instead.
-fn toggle_monitor(_app: &AppHandle<Wry>) {
-    log::info!("toggle_monitor called — opening dashboard in browser");
-    if let Err(e) = open::that_detached("http://localhost:8765") {
-        log::error!("Failed to open dashboard in browser: {}", e);
+/// Toggle the compact monitor overlay near the tray icon (popover style).
+fn toggle_monitor(app: &AppHandle<Wry>) {
+    if let Some(window) = app.get_webview_window("monitor") {
+        let is_visible = window.is_visible().unwrap_or(false);
+        if is_visible {
+            let _ = window.hide();
+        } else {
+            // Position below menu bar, right-aligned on macOS
+            #[cfg(target_os = "macos")]
+            {
+                if let Ok(Some(monitor)) = window.current_monitor() {
+                    let screen = monitor.size();
+                    let scale = monitor.scale_factor();
+                    let win_w = 300.0 * scale;
+                    let x = (screen.width as f64) - win_w - (20.0 * scale);
+                    let y = 30.0 * scale; // just below menu bar
+                    let _ = window.set_position(tauri::PhysicalPosition::new(
+                        x as i32,
+                        y as i32,
+                    ));
+                }
+            }
+            let _ = window.show();
+            // Do NOT call set_focus() here — on macOS, focusing a transparent
+            // always-on-top window steals input from the entire screen region
+            // it covers, making browser tabs and tray icons unclickable.
+            // The monitor is a passive overlay; it should never take focus.
+            let _ = window.set_always_on_top(true);
+            // Let clicks pass through transparent areas of the overlay so
+            // underlying windows (browser tabs, menu bar icons) remain clickable.
+            let _ = window.set_ignore_cursor_events(true);
+        }
     }
 }
 
@@ -147,5 +174,18 @@ async fn run_health_check(app: AppHandle) {
 #[tauri::command]
 pub async fn cmd_health_check_display(app: AppHandle) -> Result<(), String> {
     run_health_check(app).await;
+    Ok(())
+}
+
+/// Tauri command: toggle cursor event passthrough on the monitor window.
+/// Called from the frontend when hovering over interactive elements (buttons, links)
+/// so those elements remain clickable while transparent areas stay click-through.
+#[tauri::command]
+pub async fn cmd_set_monitor_interactive(app: AppHandle, interactive: bool) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window("monitor") {
+        // When interactive=true, disable ignore_cursor_events so clicks register.
+        // When interactive=false, re-enable ignore_cursor_events for click-through.
+        let _ = window.set_ignore_cursor_events(!interactive);
+    }
     Ok(())
 }

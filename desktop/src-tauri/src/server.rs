@@ -185,7 +185,7 @@ pub async fn has_active_sessions() -> bool {
         Err(_) => return false,
     };
 
-    let resp = match client.get("http://localhost:8765/api/timeline").send().await {
+let resp = match client.get("http://localhost:8765/api/timeline").send().await {
         Ok(r) => r,
         Err(_) => return false,
     };
@@ -195,7 +195,7 @@ pub async fn has_active_sessions() -> bool {
         Err(_) => return false,
     };
 
-    // Parse session_status from the timeline JSON response
+// Parse session_status from the timeline JSON response
     // (/api/stats does not include session_status; /api/timeline does)
     if let Ok(json) = serde_json::from_str::<serde_json::Value>(&body) {
         if let Some(statuses) = json.get("session_status").and_then(|v| v.as_object()) {
@@ -209,12 +209,13 @@ pub async fn has_active_sessions() -> bool {
 /// Start a background loop that periodically checks server health and restarts
 /// the child process if it becomes unresponsive. Also exposes session liveness
 /// for tray visibility toggling.
-pub async fn start_health_monitor() {
-    let mut ticker = interval(Duration::from_secs(POLL_INTERVAL_SECS));
-    let mut consecutive_failures: u32 = 0;
+pub fn start_health_monitor() {
+    tokio::spawn(async move {
+        let mut ticker = interval(Duration::from_secs(POLL_INTERVAL_SECS));
+        let mut consecutive_failures: u32 = 0;
 
-    loop {
-        ticker.tick().await;
+        loop {
+            ticker.tick().await;
 
             match check_server_health().await {
                 Ok(true) => {
@@ -267,6 +268,7 @@ pub async fn start_health_monitor() {
                 }
             }
         }
+    });
 }
 
 /// Stop the managed server process gracefully (SIGTERM, then SIGKILL after 3s).
