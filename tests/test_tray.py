@@ -1,0 +1,248 @@
+"""Tests for the ctx-guard tray subcommand."""
+import os
+import sys
+import types
+import unittest
+from unittest.mock import MagicMock, patch
+
+
+def _load_ctx_guard_cli():
+    """Load bin/ctx-guard as a module via exec (no .py extension)."""
+    cli_path = os.path.join(os.path.dirname(__file__), "..", "bin", "ctx-guard")
+    cli_path = os.path.abspath(cli_path)
+    with open(cli_path) as f:
+        source = f.read()
+    mod = types.ModuleType("ctx_guard_cli")
+    mod.__file__ = cli_path
+    # Prevent main() from running on import
+    source = source.replace('if __name__ == "__main__":\n    main()', "")
+    exec(compile(source, cli_path, "exec"), mod.__dict__)
+    return mod
+
+
+_cli = _load_ctx_guard_cli()
+cmd_tray = _cli.cmd_tray
+TRAY_APP_PATH = _cli.TRAY_APP_PATH
+
+
+class TestTrayStatus(unittest.TestCase):
+    """Tests for 'ctx-guard tray status'."""
+
+    @patch("subprocess.run")
+    def test_status_all_healthy(self, mock_run):
+        """All three checks pass: process running, LaunchAgent registered, dashboard up."""
+        pgrep_result = MagicMock(returncode=0, stdout="12345\n")
+        launchctl_result = MagicMock(returncode=0)
+        mock_run.side_effect = [pgrep_result, launchctl_result]
+
+        mock_resp = MagicMock(status=200)
+        mock_resp.__enter__ = lambda s: s
+        mock_resp.__exit__ = MagicMock(return_value=False)
+
+        with patch("urllib.request.urlopen", return_value=mock_resp):
+            cmd_tray(["status"])
+
+        self.assertEqual(mock_run.call_count, 2)
+        self.assertEqual(mock_run.call_args_list[0][0][0], ["pgrep", "-x", "ctx-guard-desktop"])
+        self.assertIn("launchctl", mock_run.call_args_list[1][0][0])
+
+    @patch("subprocess.run")
+    def test_status_process_not_running(self, mock_run):
+        """Process is not running but LaunchAgent is registered."""
+        pgrep_result = MagicMock(returncode=1, stdout="")
+        launchctl_result = MagicMock(returncode=0)
+        mock_run.side_effect = [pgrep_result, launchctl_result]
+
+        mock_resp = MagicMock(status=200)
+        mock_resp.__enter__ = lambda s: s
+        mock_resp.__exit__ = MagicMock(return_value=False)
+
+        with patch("urllib.request.urlopen", return_value=mock_resp):
+            cmd_tray(["status"])
+
+        self.assertEqual(mock_run.call_count, 2)
+
+    @patch("subprocess.run")
+    def test_status_pgrep_exception_exits(self, mock_run):
+        """If pgrep itself throws an exception, status exits with code 1."""
+        mock_run.side_effect = OSError("pgrep not found")
+
+        with self.assertRaises(SystemExit) as ctx:
+            cmd_tray(["status"])
+        self.assertEqual(ctx.exception.code, 1)
+
+    @patch("subprocess.run")
+    def test_status_dashboard_not_responding(self, mock_run):
+        """Dashboard server is down — should print warning, not crash."""
+        pgrep_result = MagicMock(returncode=0, stdout="999\n")
+        launchctl_result = MagicMock(returncode=0)
+        mock_run.side_effect = [pgrep_result, launchctl_result]
+
+        with patch("urllib.request.urlopen", side_effect=ConnectionRefusedError):
+            cmd_tray(["status"])
+
+        self.assertEqual(mock_run.call_count, 2)
+
+
+class TestTrayStart(unittest.TestCase):
+    """Tests for 'ctx-guard tray start'."""
+
+    @patch("subprocess.Popen")
+    @patch("subprocess.run")
+    @patch("os.path.isdir", return_value=True)
+    def test_start_launches_when_not_running(self, mock_isdir, mock_run, mock_popen):
+        """App exists and is not running — should launch it."""
+        pkill_dev = MagicMock(returncode=1)
+        pgrep_result = MagicMock(returncode=1, stdout="")
+        mock_run.side_effect = [pkill_dev, pgrep_result]
+
+        cmd_tray(["start"])
+
+        mock_popen.assert_called_once()
+        self.assertEqual(mock_popen.call_args[0][0], ["open", "-a", TRAY_APP_PATH])
+
+    @patch("subprocess.Popen")
+    @patch("subprocess.run")
+    @patch("os.path.isdir", return_value=True)
+    def test_start_skips_when_already_running(self, mock_isdir, mock_run, mock_popen):
+        """App is already running — should not launch again."""
+        pkill_dev = MagicMock(returncode=1)
+        pgrep_result = MagicMock(returncode=0, stdout="5555\n")
+        mock_run.side_effect = [pkill_dev, pgrep_result]
+
+        cmd_tray(["start"])
+
+        mock_popen.assert_not_called()
+        self.assertEqual(mock_run.call_count, 2)
+
+    @patch("os.path.isdir", return_value=False)
+    def test_start_exits_when_app_missing(self, mock_isdir):
+        """App bundle not found — should exit with error."""
+        with self.assertRaises(SystemExit) as ctx:
+            cmd_tray(["start"])
+        self.assertEqual(ctx.exception.code, 1)
+
+
+class TestTrayStop(unittest.TestCase):
+    """Tests for 'ctx-guard tray stop'."""
+
+    @patch("subprocess.run")
+    def test_stop_kills_running_process(self, mock_run):
+        """Process is running — pkill succeeds."""
+        mock_run.return_value = MagicMock(returncode=0)
+
+        cmd_tray(["stop"])
+
+        mock_run.assert_called_once_with(
+            ["pkill", "-x", "ctx-guard-desktop"],
+            capture_output=True, text=True, timeout=5,
+        )
+
+    @patch("subprocess.run")
+    def test_stop_reports_not_running(self, mock_run):
+        """Process is not running — pkill returns nonzero."""
+        mock_run.return_value = MagicMock(returncode=1)
+
+        cmd_tray(["stop"])
+
+        mock_run.assert_called_once()
+
+
+class TestTrayInstall(unittest.TestCase):
+    """Tests for 'ctx-guard tray install'."""
+
+    @patch("subprocess.run")
+    @patch("subprocess.check_output", return_value="/opt/homebrew\n")
+    @patch("shutil.copy2")
+    @patch("os.path.isfile")
+    def test_install_success(self, mock_isfile, mock_copy2, mock_check_output, mock_run):
+        """Plist found and bootstrap succeeds."""
+        mock_isfile.return_value = True
+        bootstrap_result = MagicMock(returncode=0, stderr="", stdout="")
+        mock_run.return_value = bootstrap_result
+
+        cmd_tray(["install"])
+
+        mock_copy2.assert_called_once()
+        mock_run.assert_called_once()
+        self.assertIn("bootstrap", mock_run.call_args[0][0])
+
+    @patch("subprocess.run")
+    @patch("subprocess.check_output", return_value="/opt/homebrew\n")
+    @patch("shutil.copy2")
+    @patch("os.path.isfile", return_value=True)
+    def test_install_bootstrap_failure_warns(self, mock_isfile, mock_copy2, mock_check_output, mock_run):
+        """Plist copied but bootstrap fails — should warn, not claim success."""
+        bootstrap_result = MagicMock(returncode=1, stderr="permission denied", stdout="")
+        mock_run.return_value = bootstrap_result
+
+        cmd_tray(["install"])
+
+        mock_copy2.assert_called_once()
+
+    @patch("subprocess.check_output", return_value="/opt/homebrew\n")
+    @patch("os.path.isfile", return_value=False)
+    def test_install_no_plist_found(self, mock_isfile, mock_check_output):
+        """No plist in any candidate location — should exit with error."""
+        with self.assertRaises(SystemExit) as ctx:
+            cmd_tray(["install"])
+        self.assertEqual(ctx.exception.code, 1)
+
+
+class TestTrayUninstall(unittest.TestCase):
+    """Tests for 'ctx-guard tray uninstall'."""
+
+    @patch("subprocess.run")
+    @patch("os.path.isfile", return_value=True)
+    @patch("os.remove")
+    def test_uninstall_removes_plist_and_stops_app(self, mock_remove, mock_isfile, mock_run):
+        """Should bootout, remove plist, and kill the app with exact match."""
+        mock_run.return_value = MagicMock(returncode=0)
+
+        cmd_tray(["uninstall"])
+
+        self.assertEqual(mock_run.call_count, 2)
+        pkill_call = mock_run.call_args_list[1]
+        self.assertEqual(pkill_call[0][0], ["pkill", "-x", "ctx-guard-desktop"])
+        mock_remove.assert_called_once()
+
+    @patch("subprocess.run")
+    @patch("os.path.isfile", return_value=False)
+    def test_uninstall_no_plist_present(self, mock_isfile, mock_run):
+        """Plist not installed — should report and still try to stop app."""
+        mock_run.return_value = MagicMock(returncode=1)
+
+        cmd_tray(["uninstall"])
+
+        self.assertEqual(mock_run.call_count, 2)
+
+
+class TestTrayDefaultAction(unittest.TestCase):
+    """Tests for default action when no argument is given."""
+
+    @patch("subprocess.run")
+    def test_default_action_is_status(self, mock_run):
+        """Running 'ctx-guard tray' with no args should show status, not start the app."""
+        pgrep_result = MagicMock(returncode=1, stdout="")
+        launchctl_result = MagicMock(returncode=1)
+        mock_run.side_effect = [pgrep_result, launchctl_result]
+
+        with patch("urllib.request.urlopen", side_effect=ConnectionRefusedError):
+            cmd_tray([])
+
+        for c in mock_run.call_args_list:
+            self.assertNotIn("open", c[0][0])
+
+
+class TestTrayUnknownAction(unittest.TestCase):
+    """Tests for unknown tray actions."""
+
+    def test_unknown_action_exits_with_error(self):
+        """An unrecognized action should print usage and exit 1."""
+        with self.assertRaises(SystemExit) as ctx:
+            cmd_tray(["bogus"])
+        self.assertEqual(ctx.exception.code, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
