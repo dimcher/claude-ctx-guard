@@ -172,17 +172,28 @@ rust_place_binary() {
 }
 
 rust_build_and_place() {
+    local binary="$1"
     rust_cargo_available || return 1
-    # Use spinner if available (sourced from install.sh), else plain info
+
+    # Capture cargo stderr so errors don't interleave with spinner output
+    local err_file
+    err_file=$(mktemp)
+
+    # Wrap both build + smoke test in one spinner when available
     if declare -f with_spinner >/dev/null 2>&1; then
-        with_spinner "Building $1 with cargo..." rust_build_binary "$1" \
-            || { warn "$1 did not build"; return 1; }
+        with_spinner "Building and verifying $binary..." \
+            bash -c 'CARGO_TARGET_DIR="'"$CLONE_DIR"'/target" cargo build --release --locked --quiet -p "'"$binary"'" 2>"'"$err_file"'"' \
+            || { cat "$err_file" >&2; rm -f "$err_file"; warn "$binary did not build"; return 1; }
+        rust_place_binary "$binary" "$CLONE_DIR/target/release" \
+            || { rm -f "$err_file"; warn "$binary failed its start-up check, so it was not installed"; return 1; }
     else
-        info "Building $1 with cargo..."
-        rust_build_binary "$1" || { warn "$1 did not build"; return 1; }
+        info "Building $binary with cargo..."
+        CARGO_TARGET_DIR="$CLONE_DIR/target" cargo build --release --locked --quiet -p "$binary" 2>"$err_file" \
+            || { cat "$err_file" >&2; rm -f "$err_file"; warn "$binary did not build"; return 1; }
+        rust_place_binary "$binary" "$CLONE_DIR/target/release" \
+            || { rm -f "$err_file"; warn "$binary failed its start-up check, so it was not installed"; return 1; }
     fi
-    rust_place_binary "$1" "$CLONE_DIR/target/release" \
-        || { warn "$1 failed its start-up check, so it was not installed"; return 1; }
+    rm -f "$err_file"
 }
 
 rust_place_prebuilt() {
