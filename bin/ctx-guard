@@ -33,6 +33,7 @@ SUBCOMMANDS = {
     "compact":   {"hook": None,                   "desc": "Trigger manual compaction via iTerm2"},
     "config":    {"hook": "claude-ctx-guard-config", "desc": "View or set configuration values"},
     "dashboard": {"hook": None,                   "desc": "Start web dashboard (default port 8765)"},
+    "tray":      {"hook": None,                   "desc": "Manage CtxGuard tray app (start|stop|status|install|uninstall)"},
     "help":      {"hook": None,                   "desc": "Show this help message"},
 }
 
@@ -131,7 +132,7 @@ def cmd_dashboard(args):
         pass  # Port free or not our server — proceed to start
     print(f"📊 Starting ctx-guard dashboard at {url}")
     print(f"   Server script: {server_script}")
-    print(f"   Press Ctrl+C to stop\n")
+    print("   Press Ctrl+C to stop\n")
 
     # Open browser after a short delay so the server is ready
     import threading
@@ -147,6 +148,169 @@ def cmd_dashboard(args):
     except KeyboardInterrupt:
         print("\nShutting down dashboard.")
         sys.exit(0)
+
+
+TRAY_APP_PATH = "/Applications/CtxGuard.app"
+
+
+def cmd_tray(args):
+    """Manage the CtxGuard tray app: start, stop, or check status."""
+    action = args[0] if args else "status"
+
+    if action == "status":
+        # Check if production app is running
+        try:
+            result = subprocess.run(
+                ["pgrep", "-x", "ctx-guard-desktop"],
+                capture_output=True, text=True, timeout=5,
+            )
+            if result.returncode == 0 and result.stdout.strip():
+                print(f"✅ CtxGuard tray app is running (PID: {result.stdout.strip()})")
+            else:
+                print("❌ CtxGuard tray app is not running")
+        except Exception as e:
+            print(f"Error checking status: {e}", file=sys.stderr)
+            sys.exit(1)
+
+        # Check LaunchAgent
+        uid = os.getuid()
+        try:
+            result = subprocess.run(
+                ["launchctl", "print", f"gui/{uid}/com.ctxguard.tray"],
+                capture_output=True, text=True, timeout=5,
+            )
+            if result.returncode == 0:
+                print("✅ LaunchAgent is registered")
+            else:
+                print("⚠️  LaunchAgent is not registered (run 'ctx-guard tray install')")
+        except Exception:
+            print("⚠️  Could not check LaunchAgent status")
+
+        # Check dashboard server
+        try:
+            import urllib.request
+            req = urllib.request.Request("http://localhost:8765/api/stats", method="GET")
+            with urllib.request.urlopen(req, timeout=2) as resp:
+                if resp.status == 200:
+                    print("✅ Dashboard server is running on port 8765")
+                else:
+                    print("⚠️  Dashboard server returned unexpected status")
+        except Exception:
+            print("⚠️  Dashboard server is not responding on port 8765")
+        return
+
+    if action == "start":
+        if not os.path.isdir(TRAY_APP_PATH):
+            print(f"Error: {TRAY_APP_PATH} not found.", file=sys.stderr)
+            print("Build it first: cd desktop/src-tauri && cargo tauri build --bundles app", file=sys.stderr)
+            sys.exit(1)
+
+        # Kill any stale dev builds
+        try:
+            subprocess.run(["pkill", "-f", "target/debug/ctx-guard-desktop"],
+                           capture_output=True, timeout=5)
+        except Exception:
+            pass
+
+        # Check if already running (use exact match to avoid self-matching)
+        try:
+            result = subprocess.run(["pgrep", "-x", "ctx-guard-desktop"],
+                                    capture_output=True, text=True, timeout=5)
+            if result.returncode == 0 and result.stdout.strip():
+                print("✅ CtxGuard tray app is already running")
+                return
+        except Exception:
+            pass
+
+        # Launch production app
+        try:
+            subprocess.Popen(
+                ["open", "-a", TRAY_APP_PATH],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            print("🚀 Starting CtxGuard tray app...")
+            print("   The tray icon will appear briefly, then show/hide based on active sessions.")
+        except Exception as e:
+            print(f"Error starting tray app: {e}", file=sys.stderr)
+            sys.exit(1)
+        return
+
+    if action == "stop":
+        try:
+            result = subprocess.run(["pkill", "-x", "ctx-guard-desktop"],
+                                    capture_output=True, text=True, timeout=5)
+            if result.returncode == 0:
+                print("🛑 CtxGuard tray app stopped")
+            else:
+                print("ℹ️  CtxGuard tray app was not running")
+        except Exception as e:
+            print(f"Error stopping tray app: {e}", file=sys.stderr)
+            sys.exit(1)
+        return
+
+    if action == "install":
+        plist_src = None
+        candidates = [
+            os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "desktop", "com.ctxguard.tray.plist"),
+            os.path.expanduser("~/.claude/scripts/desktop/com.ctxguard.tray.plist"),
+        ]
+        try:
+            bp = subprocess.check_output(["brew", "--prefix"], text=True).strip()
+            candidates.append(os.path.join(bp, "opt", "claude-ctx-guard", "libexec", "desktop", "com.ctxguard.tray.plist"))
+        except Exception:
+            pass
+
+        for c in candidates:
+            if os.path.isfile(c):
+                plist_src = c
+                break
+
+        if not plist_src:
+            print("Error: com.ctxguard.tray.plist not found.", file=sys.stderr)
+            sys.exit(1)
+
+        dest = os.path.expanduser("~/Library/LaunchAgents/com.ctxguard.tray.plist")
+        import shutil
+        shutil.copy2(plist_src, dest)
+        uid = os.getuid()
+        try:
+            result = subprocess.run(["launchctl", "bootstrap", f"gui/{uid}", dest],
+                           capture_output=True, text=True, timeout=10)
+            if result.returncode == 0:
+                print("✅ LaunchAgent installed and registered")
+                print("   CtxGuard will auto-start at login.")
+            else:
+                stderr_msg = result.stderr.strip() or result.stdout.strip()
+                print(f"⚠️  Plist copied but launchctl bootstrap failed: {stderr_msg}", file=sys.stderr)
+                print(f"   Try manually: launchctl bootstrap gui/{uid} {dest}", file=sys.stderr)
+        except Exception as e:
+            print(f"⚠️  Plist copied but launchctl bootstrap failed: {e}", file=sys.stderr)
+            print(f"   Try manually: launchctl bootstrap gui/{uid} {dest}", file=sys.stderr)
+        return
+
+    if action == "uninstall":
+        dest = os.path.expanduser("~/Library/LaunchAgents/com.ctxguard.tray.plist")
+        uid = os.getuid()
+        try:
+            subprocess.run(["launchctl", "bootout", f"gui/{uid}/com.ctxguard.tray"],
+                           capture_output=True, timeout=10)
+        except Exception:
+            pass
+        if os.path.isfile(dest):
+            os.remove(dest)
+            print("✅ LaunchAgent uninstalled")
+        else:
+            print("ℹ️  LaunchAgent was not installed")
+        # Also stop the app if running (use exact match to avoid killing unrelated processes)
+        try:
+            subprocess.run(["pkill", "-x", "ctx-guard-desktop"], capture_output=True, timeout=5)
+        except Exception:
+            pass
+        return
+
+    print(f"Unknown tray action: {action}", file=sys.stderr)
+    print("Usage: ctx-guard tray [start|stop|status|install|uninstall]", file=sys.stderr)
+    sys.exit(1)
 
 
 def cmd_help():
@@ -169,7 +333,7 @@ def main():
 
     if subcommand not in SUBCOMMANDS:
         print(f"Unknown subcommand: {subcommand}", file=sys.stderr)
-        print(f"Run 'ctx-guard help' for available commands.", file=sys.stderr)
+        print("Run 'ctx-guard help' for available commands.", file=sys.stderr)
         sys.exit(1)
 
     if subcommand == "help":
@@ -182,6 +346,10 @@ def main():
 
     if subcommand == "dashboard":
         cmd_dashboard(remaining)
+        return
+
+    if subcommand == "tray":
+        cmd_tray(remaining)
         return
 
     hook_name = SUBCOMMANDS[subcommand]["hook"]
