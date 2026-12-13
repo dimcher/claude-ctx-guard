@@ -20,6 +20,12 @@ fn main() {
             // Set up the system tray with action menu
             tray::setup_tray(app.handle())?;
 
+            // Start background health monitor (restarts server if unresponsive)
+            server::start_health_monitor();
+
+            // Start session-aware tray visibility monitor
+            tray::start_visibility_monitor(app.handle());
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
