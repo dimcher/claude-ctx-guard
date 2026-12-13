@@ -4,11 +4,16 @@ use tauri::AppHandle;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
-use tokio::time::{sleep, Duration};
+use tokio::time::{interval, sleep, Duration};
 
 /// Global handle to the managed dashboard server process.
 static SERVER_PROCESS: once_cell::sync::Lazy<Arc<Mutex<Option<Child>>>> =
     once_cell::sync::Lazy::new(|| Arc::new(Mutex::new(None)));
+
+/// Interval for periodic health checks and session liveness polling (seconds).
+const POLL_INTERVAL_SECS: u64 = 30;
+/// Number of consecutive failed health checks before restarting the server.
+const MAX_CONSECUTIVE_FAILURES: u32 = 3;
 
 /// Locate `dashboard/server.py` by searching known install paths.
 fn find_server_script() -> Option<String> {
@@ -156,6 +161,102 @@ pub async fn check_server_health() -> Result<bool, Box<dyn std::error::Error + S
 
     let resp = client.get("http://localhost:8765/api/stats").send().await?;
     Ok(resp.status().is_success())
+}
+
+/// Check whether any Claude Code sessions are currently active.
+/// Returns true if at least one session has status "active" in the dashboard API.
+pub async fn has_active_sessions() -> bool {
+    let client = match reqwest::Client::builder()
+        .timeout(Duration::from_secs(3))
+        .build()
+    {
+        Ok(c) => c,
+        Err(_) => return false,
+    };
+
+    let resp = match client.get("http://localhost:8765/api/stats").send().await {
+        Ok(r) => r,
+        Err(_) => return false,
+    };
+
+    let body = match resp.text().await {
+        Ok(b) => b,
+        Err(_) => return false,
+    };
+
+    // Parse session_status from the stats JSON response
+    if let Ok(json) = serde_json::from_str::<serde_json::Value>(&body) {
+        if let Some(statuses) = json.get("session_status").and_then(|v| v.as_object()) {
+            return statuses.values().any(|v| v.as_str() == Some("active"));
+        }
+    }
+
+    false
+}
+
+/// Start a background loop that periodically checks server health and restarts
+/// the child process if it becomes unresponsive. Also exposes session liveness
+/// for tray visibility toggling.
+pub fn start_health_monitor() {
+    tokio::spawn(async move {
+        let mut ticker = interval(Duration::from_secs(POLL_INTERVAL_SECS));
+        let mut consecutive_failures: u32 = 0;
+
+        loop {
+            ticker.tick().await;
+
+            match check_server_health().await {
+                Ok(true) => {
+                    consecutive_failures = 0;
+                }
+                _ => {
+                    consecutive_failures += 1;
+                    log::warn!(
+                        "Health check failed ({}/{})",
+                        consecutive_failures,
+                        MAX_CONSECUTIVE_FAILURES
+                    );
+
+                    if consecutive_failures >= MAX_CONSECUTIVE_FAILURES {
+                        log::error!("Server unresponsive after {} checks, restarting", MAX_CONSECUTIVE_FAILURES);
+                        stop_dashboard_server().await;
+                        // Attempt restart — find paths again in case install changed
+                        if let Some(script) = find_server_script() {
+                            let python = find_python();
+                            log::info!("Restarting dashboard server: {} {}", python, script);
+                            match Command::new(&python)
+                                .arg(&script)
+                                .arg("--port")
+                                .arg("8765")
+                                .stdout(Stdio::null())
+                                .stderr(Stdio::piped())
+                                .spawn()
+                            {
+                                Ok(mut child) => {
+                                    if let Some(stderr) = child.stderr.take() {
+                                        let reader = BufReader::new(stderr);
+                                        tokio::spawn(async move {
+                                            let mut lines = reader.lines();
+                                            while let Ok(Some(line)) = lines.next_line().await {
+                                                log::warn!("[dashboard-server] {}", line);
+                                            }
+                                        });
+                                    }
+                                    let mut lock = SERVER_PROCESS.lock().await;
+                                    *lock = Some(child);
+                                    consecutive_failures = 0;
+                                    log::info!("Dashboard server restarted successfully");
+                                }
+                                Err(e) => {
+                                    log::error!("Failed to restart dashboard server: {}", e);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    });
 }
 
 /// Stop the managed server process gracefully (SIGTERM, then SIGKILL after 3s).
