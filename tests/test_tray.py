@@ -1,6 +1,5 @@
 """Tests for the ctx-guard tray subcommand."""
 import os
-import sys
 import types
 import unittest
 from unittest.mock import MagicMock, patch
