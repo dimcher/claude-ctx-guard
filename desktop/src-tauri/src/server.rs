@@ -197,13 +197,12 @@ pub async fn has_active_sessions() -> bool {
 /// Start a background loop that periodically checks server health and restarts
 /// the child process if it becomes unresponsive. Also exposes session liveness
 /// for tray visibility toggling.
-pub fn start_health_monitor() {
-    tokio::spawn(async move {
-        let mut ticker = interval(Duration::from_secs(POLL_INTERVAL_SECS));
-        let mut consecutive_failures: u32 = 0;
+pub async fn start_health_monitor() {
+    let mut ticker = interval(Duration::from_secs(POLL_INTERVAL_SECS));
+    let mut consecutive_failures: u32 = 0;
 
-        loop {
-            ticker.tick().await;
+    loop {
+        ticker.tick().await;
 
             match check_server_health().await {
                 Ok(true) => {
@@ -256,7 +255,6 @@ pub fn start_health_monitor() {
                 }
             }
         }
-    });
 }
 
 /// Stop the managed server process gracefully (SIGTERM, then SIGKILL after 3s).
@@ -267,7 +265,6 @@ pub async fn stop_dashboard_server() {
 
         #[cfg(unix)]
         {
-            use tokio::signal::unix::{signal, SignalKind};
             // Try SIGTERM first
             if let Some(pid) = child.id() {
                 unsafe {
