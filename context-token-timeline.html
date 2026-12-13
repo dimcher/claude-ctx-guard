@@ -1,0 +1,445 @@
+<title>Context Token Timeline</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="claude:search" content="Interactive context token usage timeline showing input, output, and cached tokens over a Claude Code session with compaction event markers. Dark-themed developer dashboard with hover tooltips and responsive layout.">
+<style>
+/* Design plan: dev-tool monitoring aesthetic — dark charcoal surface, teal/blue/orange categorical for token types, amber dashed compaction markers. Layout: single-column chart with stat tiles above. */
+:root {
+  color-scheme: light;
+  --surface-1: #ffffff;
+  --surface-2: #f5f5f5;
+  --text-primary: #191919;
+  --text-secondary: #666666;
+  --gridline: #e7e7e7;
+  --baseline: #c2c2c2;
+  --series-input: #257de0;
+  --series-output: #f47230;
+  --series-cached: #00b894;
+  --compaction: #d28e05;
+  --compaction-bg: rgba(210, 142, 5, 0.08);
+  --tooltip-bg: #191919;
+  --tooltip-fg: #efefef;
+  --card-border: rgba(11,11,11,0.08);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --surface-1: #191919;
+    --surface-2: #222222;
+    --text-primary: #efefef;
+    --text-secondary: #9c9c9c;
+    --gridline: #303030;
+    --baseline: #474747;
+    --series-input: #338ced;
+    --series-output: #e76624;
+    --series-cached: #00a888;
+    --compaction: #d28e05;
+    --compaction-bg: rgba(210, 142, 5, 0.12);
+    --tooltip-bg: #efefef;
+    --tooltip-fg: #191919;
+    --card-border: rgba(255,255,255,0.08);
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --surface-1: #191919;
+  --surface-2: #222222;
+  --text-primary: #efefef;
+  --text-secondary: #9c9c9c;
+  --gridline: #303030;
+  --baseline: #474747;
+  --series-input: #338ced;
+  --series-output: #e76624;
+  --series-cached: #00a888;
+  --compaction: #d28e05;
+  --compaction-bg: rgba(210, 142, 5, 0.12);
+  --tooltip-bg: #efefef;
+  --tooltip-fg: #191919;
+  --card-border: rgba(255,255,255,0.08);
+}
+
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+  background: var(--surface-1);
+  color: var(--text-primary);
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+  padding-block: 2rem;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+}
+
+.page { max-width: 960px; margin: 0 auto; }
+
+h1 {
+  font-size: 1.5rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  margin-bottom: 0.25rem;
+}
+.subtitle {
+  color: var(--text-secondary);
+  font-size: 0.875rem;
+  margin-bottom: 1.5rem;
+}
+
+/* Stat tiles */
+.stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 12px;
+  margin-bottom: 2rem;
+}
+.stat {
+  background: var(--surface-2);
+  border: 1px solid var(--card-border);
+  border-radius: 8px;
+  padding: 12px 16px;
+}
+.stat-label {
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin-bottom: 4px;
+}
+.stat-value {
+  font-size: 1.5rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.stat-value.input { color: var(--series-input); }
+.stat-value.output { color: var(--series-output); }
+.stat-value.cached { color: var(--series-cached); }
+.stat-value.compact { color: var(--compaction); }
+
+/* Chart container */
+.chart-wrap {
+  position: relative;
+  width: 100%;
+  height: 360px;
+  user-select: none;
+}
+.chart-wrap svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+/* Legend */
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-top: 12px;
+  font-size: 0.8125rem;
+  color: var(--text-secondary);
+}
+.legend-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.legend-swatch {
+  width: 12px;
+  height: 3px;
+  border-radius: 2px;
+}
+.legend-swatch.dashed {
+  background: repeating-linear-gradient(
+    90deg,
+    var(--compaction) 0 6px,
+    transparent 6px 10px
+  );
+  height: 2px;
+}
+
+/* Tooltip */
+.tooltip {
+  position: absolute;
+  pointer-events: none;
+  background: var(--tooltip-bg);
+  color: var(--tooltip-fg);
+  font-size: 0.8125rem;
+  padding: 8px 12px;
+  border-radius: 6px;
+  white-space: nowrap;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+  z-index: 10;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 4px 12px rgba(0,0,0,0.15);
+}
+.tooltip.visible { opacity: 1; }
+.tooltip-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 1px 0;
+}
+.tooltip-key {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.tooltip-label { opacity: 0.7; margin-right: 8px; }
+.tooltip-val { font-weight: 600; margin-left: auto; }
+.tooltip-compaction {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(128,128,128,0.3);
+  color: var(--compaction);
+  font-weight: 600;
+  font-size: 0.75rem;
+}
+
+/* Crosshair */
+.crosshair {
+  stroke: var(--text-secondary);
+  stroke-width: 1;
+  opacity: 0;
+  transition: opacity 0.1s;
+}
+.crosshair.visible { opacity: 0.5; }
+
+@media (max-width: 600px) {
+  .chart-wrap { height: 280px; }
+  .stats { grid-template-columns: repeat(2, 1fr); }
+  h1 { font-size: 1.25rem; }
+}
+</style>
+
+<div class="page">
+  <h1>Context Token Timeline</h1>
+  <p class="subtitle">Session token usage with compaction events · dimcher · v2.1.346</p>
+
+  <div class="stats">
+    <div class="stat">
+      <div class="stat-label">Peak Input</div>
+      <div class="stat-value input" id="peakInput">—</div>
+    </div>
+    <div class="stat">
+      <div class="stat-label">Peak Output</div>
+      <div class="stat-value output" id="peakOutput">—</div>
+    </div>
+    <div class="stat">
+      <div class="stat-label">Cache Hits</div>
+      <div class="stat-value cached" id="cacheHits">—</div>
+    </div>
+    <div class="stat">
+      <div class="stat-label">Compactions</div>
+      <div class="stat-value compact" id="compactCount">—</div>
+    </div>
+  </div>
+
+  <div class="chart-wrap" id="chartWrap">
+    <svg id="chart"></svg>
+    <div class="tooltip" id="tooltip"></div>
+  </div>
+
+  <div class="legend">
+    <div class="legend-item">
+      <span class="legend-swatch" style="background:var(--series-input)"></span>
+      Input tokens
+    </div>
+    <div class="legend-item">
+      <span class="legend-swatch" style="background:var(--series-output)"></span>
+      Output tokens
+    </div>
+    <div class="legend-item">
+      <span class="legend-swatch" style="background:var(--series-cached)"></span>
+      Cached tokens
+    </div>
+    <div class="legend-item">
+      <span class="legend-swatch dashed"></span>
+      Compaction
+    </div>
+  </div>
+</div>
+
+<script>
+(function() {
+  // Simulated session data: 30 turns with realistic token patterns
+  // Compaction events at turns 8, 18, and 26
+  const DATA = [
+    { turn: 1,  input: 2400,  output: 380,   cached: 0 },
+    { turn: 2,  input: 5200,  output: 620,   cached: 2100 },
+    { turn: 3,  input: 8100,  output: 450,   cached: 4800 },
+    { turn: 4,  input: 12400, output: 1200,  cached: 7200 },
+    { turn: 5,  input: 18600, output: 890,   cached: 11000 },
+    { turn: 6,  input: 24200, output: 1540,  cached: 15800 },
+    { turn: 7,  input: 31000, output: 2100,  cached: 19400 },
+    { turn: 8,  input: 38500, output: 680,   cached: 24000, compaction: true },
+    { turn: 9,  input: 8200,  output: 920,   cached: 3100 },
+    { turn: 10, input: 14500, output: 1380,  cached: 7800 },
+    { turn: 11, input: 21000, output: 760,   cached: 13200 },
+    { turn: 12, input: 28400, output: 1900,  cached: 18600 },
+    { turn: 13, input: 35200, output: 2400,  cached: 22000 },
+    { turn: 14, input: 42800, output: 1100,  cached: 28400 },
+    { turn: 15, input: 51000, output: 3200,  cached: 33000 },
+    { turn: 16, input: 58000, output: 1800,  cached: 38200 },
+    { turn: 17, input: 65400, output: 2600,  cached: 42000 },
+    { turn: 18, input: 72000, output: 540,   cached: 48000, compaction: true },
+    { turn: 19, input: 12000, output: 1100,  cached: 5200 },
+    { turn: 20, input: 19800, output: 1600,  cached: 10400 },
+    { turn: 21, input: 27600, output: 2200,  cached: 16800 },
+    { turn: 22, input: 34000, output: 980,   cached: 22400 },
+    { turn: 23, input: 41200, output: 1400,  cached: 28000 },
+    { turn: 24, input: 48800, output: 2800,  cached: 34200 },
+    { turn: 25, input: 56000, output: 1900,  cached: 40000 },
+    { turn: 26, input: 63200, output: 480,   cached: 46000, compaction: true },
+    { turn: 27, input: 9800,  output: 1200,  cached: 4200 },
+    { turn: 28, input: 16400, output: 860,   cached: 9600 },
+    { turn: 29, input: 23000, output: 1500,  cached: 14800 },
+    { turn: 30, input: 29800, output: 2000,  cached: 20200 },
+  ];
+
+  const compactionTurns = DATA.filter(d => d.compaction).map(d => d.turn);
+
+  // Stats
+  const fmt = n => n >= 1000 ? (n / 1000).toFixed(1).replace(/\.0$/, '') + 'K' : String(n);
+  document.getElementById('peakInput').textContent = fmt(Math.max(...DATA.map(d => d.input)));
+  document.getElementById('peakOutput').textContent = fmt(Math.max(...DATA.map(d => d.output)));
+  document.getElementById('cacheHits').textContent = DATA.filter(d => d.cached > 0).length + '/' + DATA.length;
+  document.getElementById('compactCount').textContent = String(compactionTurns.length);
+
+  // Chart dimensions
+  const wrap = document.getElementById('chartWrap');
+  const svg = document.getElementById('chart');
+  const tooltip = document.getElementById('tooltip');
+  const MARGIN = { top: 24, right: 20, bottom: 36, left: 52 };
+
+  function render() {
+    const W = wrap.clientWidth;
+    const H = wrap.clientHeight;
+    const plotW = W - MARGIN.left - MARGIN.right;
+    const plotH = H - MARGIN.top - MARGIN.bottom;
+
+    const maxVal = Math.max(...DATA.map(d => Math.max(d.input, d.output, d.cached))) * 1.08;
+    const xScale = i => MARGIN.left + (i / (DATA.length - 1)) * plotW;
+    const yScale = v => MARGIN.top + plotH - (v / maxVal) * plotH;
+
+    // Build SVG content
+    let svgContent = '';
+
+    // Gridlines (5 horizontal)
+    const gridSteps = 5;
+    for (let i = 0; i <= gridSteps; i++) {
+      const val = Math.round((maxVal / gridSteps) * i);
+      const y = yScale(val);
+      svgContent += `<line x1="${MARGIN.left}" y1="${y}" x2="${W - MARGIN.right}" y2="${y}" stroke="var(--gridline)" stroke-width="1"/>`;
+      svgContent += `<text x="${MARGIN.left - 8}" y="${y + 4}" text-anchor="end" fill="var(--text-secondary)" font-size="11" font-family="system-ui,sans-serif">${fmt(val)}</text>`;
+    }
+
+    // Baseline
+    svgContent += `<line x1="${MARGIN.left}" y1="${MARGIN.top + plotH}" x2="${W - MARGIN.right}" y2="${MARGIN.top + plotH}" stroke="var(--baseline)" stroke-width="1"/>`;
+
+    // Compaction zones (shaded vertical bands)
+    DATA.forEach((d, i) => {
+      if (d.compaction) {
+        const x = xScale(i);
+        const bandW = plotW / DATA.length;
+        svgContent += `<rect x="${x - bandW / 2}" y="${MARGIN.top}" width="${bandW}" height="${plotH}" fill="var(--compaction-bg)" rx="2"/>`;
+        // Dashed vertical line
+        svgContent += `<line x1="${x}" y1="${MARGIN.top}" x2="${x}" y2="${MARGIN.top + plotH}" stroke="var(--compaction)" stroke-width="1.5" stroke-dasharray="6,4"/>`;
+        // Label
+        svgContent += `<text x="${x}" y="${MARGIN.top - 6}" text-anchor="middle" fill="var(--compaction)" font-size="10" font-weight="600" font-family="system-ui,sans-serif">COMPACT</text>`;
+      }
+    });
+
+    // X-axis labels (every 5th turn)
+    DATA.forEach((d, i) => {
+      if (i % 5 === 0 || i === DATA.length - 1) {
+        const x = xScale(i);
+        svgContent += `<text x="${x}" y="${MARGIN.top + plotH + 20}" text-anchor="middle" fill="var(--text-secondary)" font-size="11" font-family="system-ui,sans-serif">T${d.turn}</text>`;
+      }
+    });
+
+    // Line builder
+    function buildLine(key, color) {
+      const points = DATA.map((d, i) => `${xScale(i)},${yScale(d[key])}`).join(' ');
+      return `<polyline points="${points}" fill="none" stroke="${color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>`;
+    }
+
+    // Area fill for cached (subtle wash)
+    const cachedPoints = DATA.map((d, i) => `${xScale(i)},${yScale(d.cached)}`).join(' ');
+    const areaBottom = `${xScale(DATA.length - 1)},${MARGIN.top + plotH} ${xScale(0)},${MARGIN.top + plotH}`;
+    svgContent += `<polygon points="${cachedPoints} ${areaBottom}" fill="var(--series-cached)" opacity="0.08"/>`;
+
+    // Lines: cached first (back), then input, then output (front)
+    svgContent += buildLine('cached', 'var(--series-cached)');
+    svgContent += buildLine('input', 'var(--series-input)');
+    svgContent += buildLine('output', 'var(--series-output)');
+
+    // Data dots (small, 4px radius = 8px diameter per spec)
+    DATA.forEach((d, i) => {
+      const x = xScale(i);
+      ['input', 'output', 'cached'].forEach(key => {
+        const color = key === 'input' ? 'var(--series-input)' : key === 'output' ? 'var(--series-output)' : 'var(--series-cached)';
+        svgContent += `<circle cx="${x}" cy="${yScale(d[key])}" r="4" fill="${color}" stroke="var(--surface-1)" stroke-width="2"/>`;
+      });
+    });
+
+    // Crosshair (hidden by default)
+    svgContent += `<line id="crosshair" class="crosshair" x1="0" y1="${MARGIN.top}" x2="0" y2="${MARGIN.top + plotH}"/>`;
+
+    // Invisible hit targets for hover (wider than marks)
+    DATA.forEach((d, i) => {
+      const x = xScale(i);
+      const bandW = plotW / DATA.length;
+      svgContent += `<rect x="${x - bandW / 2}" y="${MARGIN.top}" width="${bandW}" height="${plotH}" fill="transparent" data-idx="${i}" class="hit-target"/>`;
+    });
+
+    svg.innerHTML = svgContent;
+
+    // Hover interaction
+    const crosshair = document.getElementById('crosshair');
+    const hitTargets = svg.querySelectorAll('.hit-target');
+
+    hitTargets.forEach(target => {
+      target.addEventListener('pointerenter', e => showTooltip(e, parseInt(target.dataset.idx)));
+      target.addEventListener('pointermove', e => showTooltip(e, parseInt(target.dataset.idx)));
+      target.addEventListener('pointerleave', hideTooltip);
+    });
+
+    function showTooltip(e, idx) {
+      const d = DATA[idx];
+      const x = xScale(idx);
+      crosshair.setAttribute('x1', x);
+      crosshair.setAttribute('x2', x);
+      crosshair.classList.add('visible');
+
+      let html = `<div style="margin-bottom:4px;font-weight:600">Turn ${d.turn}</div>`;
+      html += `<div class="tooltip-row"><span class="tooltip-key" style="background:var(--series-input)"></span><span class="tooltip-label">Input</span><span class="tooltip-val">${d.input.toLocaleString()}</span></div>`;
+      html += `<div class="tooltip-row"><span class="tooltip-key" style="background:var(--series-output)"></span><span class="tooltip-label">Output</span><span class="tooltip-val">${d.output.toLocaleString()}</span></div>`;
+      html += `<div class="tooltip-row"><span class="tooltip-key" style="background:var(--series-cached)"></span><span class="tooltip-label">Cached</span><span class="tooltip-val">${d.cached.toLocaleString()}</span></div>`;
+      if (d.compaction) {
+        html += `<div class="tooltip-compaction">⚡ Context compacted</div>`;
+      }
+
+      tooltip.innerHTML = html;
+      tooltip.classList.add('visible');
+
+      // Position tooltip, keeping it within bounds
+      const rect = wrap.getBoundingClientRect();
+      const tipW = tooltip.offsetWidth;
+      const tipH = tooltip.offsetHeight;
+      let tx = x + 12;
+      let ty = e.offsetY - tipH / 2;
+      if (tx + tipW > rect.width - 8) tx = x - tipW - 12;
+      ty = Math.max(4, Math.min(ty, rect.height - tipH - 4));
+      tooltip.style.left = tx + 'px';
+      tooltip.style.top = ty + 'px';
+    }
+
+    function hideTooltip() {
+      crosshair.classList.remove('visible');
+      tooltip.classList.remove('visible');
+    }
+  }
+
+  render();
+  window.addEventListener('resize', render);
+})();
+</script>
