@@ -8,24 +8,22 @@ use crate::server;
 /// Start a background loop that polls for active sessions and toggles
 /// tray icon visibility accordingly. Shows briefly on first launch so
 /// the user knows the app started.
-pub fn start_visibility_monitor(app: &AppHandle<Wry>) {
+pub async fn start_visibility_monitor(app: &AppHandle<Wry>) {
     let handle = app.clone();
-    tokio::spawn(async move {
-        // Show tray icon briefly on startup so user knows app is running
-        if let Some(tray) = handle.tray_by_id("ctx-guard-tray") {
-            let _ = tray.set_visible(true);
-        }
-        tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
+    // Show tray icon briefly on startup so user knows app is running
+    if let Some(tray) = handle.tray_by_id("ctx-guard-tray") {
+        let _ = tray.set_visible(true);
+    }
+    tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
 
-        let mut ticker = tokio::time::interval(tokio::time::Duration::from_secs(30));
-        loop {
-            ticker.tick().await;
-            let has_sessions = server::has_active_sessions().await;
-            if let Some(tray) = handle.tray_by_id("ctx-guard-tray") {
-                let _ = tray.set_visible(has_sessions);
-            }
+    let mut ticker = tokio::time::interval(tokio::time::Duration::from_secs(30));
+    loop {
+        ticker.tick().await;
+        let has_sessions = server::has_active_sessions().await;
+        if let Some(tray) = handle.tray_by_id("ctx-guard-tray") {
+            let _ = tray.set_visible(has_sessions);
         }
-    });
+    }
 }
 
 /// Shared helper: trigger /compact via iTerm2 (macOS only).
@@ -53,32 +51,13 @@ pub async fn trigger_compact_impl() -> Result<String, String> {
     }
 }
 
-/// Toggle the compact monitor overlay near the tray icon (popover style).
-fn toggle_monitor(app: &AppHandle<Wry>) {
-    if let Some(window) = app.get_webview_window("monitor") {
-        let is_visible = window.is_visible().unwrap_or(false);
-        if is_visible {
-            let _ = window.hide();
-        } else {
-            // Position below menu bar, right-aligned on macOS
-            #[cfg(target_os = "macos")]
-            {
-                if let Ok(Some(monitor)) = window.current_monitor() {
-                    let screen = monitor.size();
-                    let scale = monitor.scale_factor();
-                    let win_w = 300.0 * scale;
-                    let x = (screen.width as f64) - win_w - (20.0 * scale);
-                    let y = 30.0 * scale; // just below menu bar
-                    let _ = window.set_position(tauri::PhysicalPosition::new(
-                        x as i32,
-                        y as i32,
-                    ));
-                }
-            }
-            let _ = window.show();
-            let _ = window.set_focus();
-            let _ = window.set_always_on_top(true);
-        }
+/// Open the dashboard in the default browser when the tray icon is clicked.
+/// Native webview popover was unreliable in Tauri v2 production builds on macOS,
+/// so we delegate to the full browser dashboard instead.
+fn toggle_monitor(_app: &AppHandle<Wry>) {
+    log::info!("toggle_monitor called — opening dashboard in browser");
+    if let Err(e) = open::that_detached("http://localhost:8765") {
+        log::error!("Failed to open dashboard in browser: {}", e);
     }
 }
 
@@ -93,8 +72,17 @@ pub fn setup_tray(app: &AppHandle<Wry>) -> Result<(), Box<dyn std::error::Error>
         builder = builder.icon(icon);
     }
 
+    // Tauri v2 on macOS requires a menu (even empty) for tray click events to fire
+    let menu = tauri::menu::MenuBuilder::new(app).build()?;
+
     builder
+        .menu(&menu)
+        .on_menu_event(|app, _event| {
+            // Menu events are unused; all actions go through the monitor popover
+            let _ = app;
+        })
         .on_tray_icon_event(|tray, event| {
+            log::info!("tray icon event received: {:?}", event);
             // Left-click toggles the unified monitor popover
             if let tauri::tray::TrayIconEvent::Click {
                 button: tauri::tray::MouseButton::Left,

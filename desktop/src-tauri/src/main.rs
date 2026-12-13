@@ -21,10 +21,15 @@ fn main() {
             tray::setup_tray(app.handle())?;
 
             // Start background health monitor (restarts server if unresponsive)
-            server::start_health_monitor();
+            tauri::async_runtime::spawn(async {
+                server::start_health_monitor().await;
+            });
 
             // Start session-aware tray visibility monitor
-            tray::start_visibility_monitor(app.handle());
+            let vis_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                tray::start_visibility_monitor(&vis_handle).await;
+            });
 
             Ok(())
         })
