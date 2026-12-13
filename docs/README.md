@@ -12,5 +12,6 @@ Each micro-service in claude-ctx-guard explained on its own page, with its role,
 | `calibrate-thresholds` | background learner | [calibrate-thresholds.md](calibrate-thresholds.md) — turns outcome records into per-project thresholds |
 | `context-base` | report (run by hand) | [context-base.md](context-base.md) — what fills the context at session start and after a compact |
 | `ctx_guard_config.py` | shared module | [ctx_guard_config.md](ctx_guard_config.md) — one resolution chain so every hook agrees |
+| `dashboard` | HTTP server + SPA | [dashboard.md](dashboard.md) — real-time observability UI: token timeline, compaction markers, hook health, session trajectories, config editor |
 
 **The loop in one sentence:** context-guard prevents bloat → ctxwarn warns before the window fills → idle-compact compacts only when it's cheap and safe, recording outcomes → calibrate-thresholds learns from those outcomes → ctx_guard_config feeds the learned values back to everything else.

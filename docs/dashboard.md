@@ -1,0 +1,104 @@
+# Dashboard
+
+A local, real-time observability UI for claude-ctx-guard. The dashboard reads the same JSONL logs that the hooks write and presents token usage, compaction events, hook health, and per-session trajectories in a single browser tab.
+
+## Quick start
+
+```bash
+python3 dashboard/server.py              # http://127.0.0.1:8765
+python3 dashboard/server.py --port 9000  # custom port
+```
+
+The server binds to **127.0.0.1 only** — it is not reachable from other machines. Press `Ctrl+C` to stop; the server drains active SSE connections before exiting.
+
+## Architecture
+
+```
+~/.claude/context-guard/
+├── log.jsonl              ← hook events (context-guard, ctxwarn, idle-compact, …)
+└── session-outcomes.jsonl ← compact outcomes + token snapshots
+
+dashboard/
+├── server.py              ← stdlib HTTP server + JSON API + SSE
+├── index.html             ← self-contained SPA (Chart.js via CDN)
+└── src/main.ts            ← TypeScript client (esbuild → dist/main.js)
+```
+
+`server.py` has zero runtime dependencies beyond Python 3.10+. The front end bundles with esbuild; Chart.js is loaded from cdnjs at runtime.
+
+## Endpoints
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/` | Dashboard HTML. Self-contained; no build step needed to view. |
+| `GET` | `/api/stats` | Aggregated statistics: hook counts, error rates, idle-compact funnel, cache ratios, hourly/minute activity heatmaps. |
+| `GET` | `/api/timeline` | Per-event time series: token usage (input/output/cached), compaction markers, cache-ratio samples, session trajectories. |
+| `GET` | `/api/live` | Server-Sent Events stream. Pushes incremental updates every 5 s using an `IncrementalJsonlReader` that tracks byte offsets and detects log rotation. |
+| `GET` | `/api/config` | Current resolved thresholds from `ctx_guard_config`. Read-only snapshot. |
+| `POST` | `/api/config` | Update one or more numeric thresholds. Body: `{ "KEY": value, … }`. Validates type and min/max bounds before writing. Returns `{ "status": "ok", "updated": [...] }` or a 400 with per-key errors. |
+
+All JSON responses include security headers (`Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`). File reads are guarded against path traversal outside `~/.claude/context-guard/`.
+
+## What the dashboard shows
+
+### Stats cards
+Top-level KPIs computed in a single pass over both log files:
+- **Total hook invocations** and per-hook breakdown with result distribution
+- **Error count** per hook with the most recent error message and timestamp
+- **Idle-compact funnel**: sent → confirmed → skipped, with skip-reason counts (`skipped-cache`, `activity-during-wait`, `screen-not-safe`, `no-transcript`, `needs-compact`, `queued`)
+- **Cache ratio** timeline (sampled on `skipped-cache` events)
+
+### Token timeline chart
+Time-series line chart of input, output, and cached tokens across all live sessions. Compaction events appear as amber dashed vertical markers. A date-frame selector filters to 24 h, 3 d, or 7 d windows. Hover tooltips show exact values; keyboard navigation moves between points.
+
+### Session trajectories
+Per-session token-usage curves for sessions active within the last 4 hours. Sessions idle longer than 30 minutes are labelled but retained. Each trajectory is derived from the working directory basename so you can tell projects apart at a glance.
+
+### Activity heatmap
+Hourly and per-minute hook-invocation counts, useful for spotting when background hooks fire unexpectedly or when idle-compact triggers cluster.
+
+### Config panel
+Live view of the resolved threshold configuration. Editable fields validate on submit — non-numeric values, out-of-range numbers, and unknown keys are rejected with inline error messages before any write occurs.
+
+## Security model
+
+- **Localhost-only binding.** The server never listens on `0.0.0.0` or `::`. There is no authentication because there is no network exposure.
+- **Path traversal guard.** Every file read resolves the target and verifies it either lives under `STATE_DIR` or is outside it entirely (e.g. test fixtures). Symlinks that escape the state directory are rejected.
+- **Input validation.** The `--port` flag is bounds-checked (1024–65535). Config POST bodies are validated key-by-key; malformed payloads get a 400, not a 500.
+- **Graceful shutdown.** `SIGTERM` and `SIGINT` set a shutdown event that drains active SSE connections before the server socket closes. No orphaned threads.
+- **No external writes.** The dashboard reads logs and config; it never modifies log files, outcomes, or any state outside the explicit `/api/config` endpoint.
+
+## Data freshness
+
+The SSE stream uses `IncrementalJsonlReader`, which tracks a byte offset per connection and re-reads only appended lines. When the underlying file is rotated (inode change or size shrink), the reader resets to offset 0 automatically. This means the dashboard stays current without re-parsing entire log files on every tick, and survives `logrotate` or manual truncation.
+
+For non-SSE clients (direct `/api/stats` or `/api/timeline` calls), the server reads the full file on each request. These endpoints are suitable for dashboards, scripts, or CI checks that poll at low frequency.
+
+## Integration with the hook loop
+
+The dashboard is a **read-only observer** of the same data pipeline the hooks use:
+
+```
+hooks write → log.jsonl / session-outcomes.jsonl → dashboard reads → browser renders
+                                         ↑
+                              calibrate-thresholds also reads these
+```
+
+Changes made through `/api/config` take effect on the next hook invocation because `ctx_guard_config` re-resolves thresholds on every call. There is no restart required for either the hooks or the dashboard server.
+
+## Development
+
+```bash
+cd dashboard
+npm install
+npm run build      # bundle src/main.ts → dist/main.js
+npm run watch      # rebuild on source changes
+npm run lint       # eslint
+npm run typecheck  # tsc --noEmit
+```
+
+Tests live in `tests/test_dashboard.py` and cover the JSONL reader, incremental reader, stats computation, API endpoints, SSE streaming, config validation, and security guards. Run them with:
+
+```bash
+python3 -m pytest tests/test_dashboard.py -v
+```
