@@ -103,7 +103,18 @@ fn find_python() -> String {
 }
 
 /// Start the dashboard server as a managed child process.
+/// If a healthy dashboard is already running on port 8765, skip spawning
+/// a child and reuse the existing server instead.
 pub async fn start_dashboard_server(_app: &AppHandle) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    // Check if a dashboard server is already running and healthy
+    match check_server_health().await {
+        Ok(true) => {
+            log::info!("Dashboard server already running on port 8765, reusing existing instance");
+            return Ok(());
+        }
+        _ => {}
+    }
+
     let script = find_server_script()
         .ok_or("Could not locate dashboard/server.py. Searched app bundle, Homebrew, and ~/.claude/scripts/")?;
     let python = find_python();
@@ -174,7 +185,7 @@ pub async fn has_active_sessions() -> bool {
         Err(_) => return false,
     };
 
-    let resp = match client.get("http://localhost:8765/api/stats").send().await {
+let resp = match client.get("http://localhost:8765/api/timeline").send().await {
         Ok(r) => r,
         Err(_) => return false,
     };
@@ -184,7 +195,8 @@ pub async fn has_active_sessions() -> bool {
         Err(_) => return false,
     };
 
-    // Parse session_status from the stats JSON response
+// Parse session_status from the timeline JSON response
+    // (/api/stats does not include session_status; /api/timeline does)
     if let Ok(json) = serde_json::from_str::<serde_json::Value>(&body) {
         if let Some(statuses) = json.get("session_status").and_then(|v| v.as_object()) {
             return statuses.values().any(|v| v.as_str() == Some("active"));
@@ -267,7 +279,6 @@ pub async fn stop_dashboard_server() {
 
         #[cfg(unix)]
         {
-            use tokio::signal::unix::{signal, SignalKind};
             // Try SIGTERM first
             if let Some(pid) = child.id() {
                 unsafe {
