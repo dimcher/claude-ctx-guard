@@ -34,6 +34,45 @@ ok()    { echo -e "${GREEN}[OK]${NC} $*"; }
 warn()  { echo -e "${YELLOW}[WARN]${NC} $*"; }
 fail()  { echo -e "${RED}[FAIL]${NC} $*"; exit 1; }
 
+# Spinner: shows an animated indicator while a long-running command executes.
+# Usage: with_spinner "message" command arg1 arg2 ...
+with_spinner() {
+    local msg="$1"; shift
+    local spin_chars='⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
+    local delay=0.1
+    local pid=""
+
+    if [ -t 1 ]; then
+        printf "${CYAN}%s${NC} " "$msg"
+        (
+            local i=0
+            local len=${#spin_chars}
+            while true; do
+                local ch="${spin_chars:$((i % len)):1}"
+                printf "\r${CYAN}%s${NC} %s" "$msg" "$ch"
+                sleep "$delay" 2>/dev/null || return 0
+                i=$((i + 1))
+            done
+        ) &
+        pid=$!
+        trap "kill $pid 2>/dev/null; wait $pid 2>/dev/null" EXIT INT TERM
+    else
+        info "$msg"
+    fi
+
+    local rc=0
+    "$@" || rc=$?
+
+    if [ -n "$pid" ]; then
+        kill "$pid" 2>/dev/null
+        wait "$pid" 2>/dev/null
+        trap - EXIT INT TERM
+        printf "\r%*s\r" "$(tput cols 2>/dev/null || echo 80)" ""
+    fi
+
+    return $rc
+}
+
 # ─── Pre-flight checks ───────────────────────────────────────────────
 
 preflight() {
@@ -255,8 +294,8 @@ remove_old_mlx() {
 # ─── Clone repo ───────────────────────────────────────────────────────
 
 clone_repo() {
-    info "Cloning repository..."
-    git clone --depth 1 "$REPO_URL" "$CLONE_DIR" 2>/dev/null || fail "Failed to clone $REPO_URL"
+    with_spinner "Cloning repository..." git clone --depth 1 "$REPO_URL" "$CLONE_DIR" 2>/dev/null \
+        || fail "Failed to clone $REPO_URL"
     ok "Repository cloned"
 }
 
