@@ -512,7 +512,7 @@ def compute_dashboard_data(log_entries: list[dict], outcomes: list[dict]) -> dic
         "minute_activity": minute_activity,
     }
 
-    return {"stats": stats, "timeline": timeline}
+return {"stats": stats, "timeline": timeline}
 
 
 # Backward-compatible wrappers for direct API endpoints
@@ -523,7 +523,7 @@ def compute_stats(log_entries: list[dict], outcomes: list[dict]) -> dict:
 
 def compute_timeline(log_entries: list[dict], outcomes: list[dict]) -> dict:
     """Compute time-series data for charts."""
-    return compute_dashboard_data(log_entries, outcomes)["timeline"]
+return compute_dashboard_data(log_entries, outcomes)["timeline"]
 
 
 # ── HTTP handler ─────────────────────────────────────────────────────────────
