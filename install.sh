@@ -216,6 +216,9 @@ do_uninstall() {
         ok "Removed state directory ($STATE_DIR)"
     fi
 
+    # Remove tray app and LaunchAgent (macOS only)
+    remove_tray_app
+
     # Remove /ctxGuard skill
     local skill_dir="$HOME/.claude/skills/ctxGuard"
     if [ -d "$skill_dir" ]; then
@@ -355,6 +358,85 @@ create_dirs() {
     info "Creating state directories..."
     mkdir -p "$STATE_DIR/spill" "$SIGNALS_DIR" "$HOOKS_DIR/.ctxwarn-state"
     ok "State directories ready"
+}
+
+# ─── Tray app (macOS only) ───────────────────────────────────────────
+
+TRAY_APP_NAME="CtxGuard.app"
+TRAY_PLIST_NAME="com.ctxguard.tray.plist"
+TRAY_INSTALL_DIR="/Applications"
+
+remove_tray_app() {
+ # macOS only
+ if [ "$(uname)" != "Darwin" ]; then
+ return
+ fi
+
+ info "Removing CtxGuard tray app..."
+
+ # Stop running app
+ pkill -f "$TRAY_APP_NAME" 2>/dev/null || true
+
+ # Unload LaunchAgent
+ local uid
+ uid=$(id -u)
+ launchctl bootout "gui/$uid/$TRAY_PLIST_NAME" 2>/dev/null || true
+
+ # Remove plist
+ local plist_dest="$HOME/Library/LaunchAgents/$TRAY_PLIST_NAME"
+ if [ -f "$plist_dest" ]; then
+ rm -f "$plist_dest"
+ ok "Removed LaunchAgent plist"
+ fi
+
+ # Remove .app
+ if [ -d "$TRAY_INSTALL_DIR/$TRAY_APP_NAME" ]; then
+ rm -rf "$TRAY_INSTALL_DIR/$TRAY_APP_NAME"
+ ok "Removed $TRAY_APP_NAME from $TRAY_INSTALL_DIR"
+ fi
+}
+
+install_tray_app() {
+    # macOS only
+    if [ "$(uname)" != "Darwin" ]; then
+        warn "Tray app installation skipped (macOS only)"
+        return
+    fi
+
+    local plist_src="$CLONE_DIR/desktop/$TRAY_PLIST_NAME"
+    local app_src="$CLONE_DIR/desktop/src-tauri/target/release/bundle/macos/$TRAY_APP_NAME"
+
+    # Check if prebuilt .app exists in the clone; if not, skip gracefully
+    if [ ! -d "$app_src" ]; then
+        warn "Prebuilt $TRAY_APP_NAME not found in repo — skipping tray app installation"
+        warn "Build it manually: cd desktop/src-tauri && cargo tauri build --bundles app"
+        warn "Then run: ctx-guard tray install"
+        return
+    fi
+
+    info "Installing CtxGuard tray app..."
+
+    # Copy .app to /Applications
+    if [ -d "$TRAY_INSTALL_DIR/$TRAY_APP_NAME" ]; then
+        rm -rf "$TRAY_INSTALL_DIR/$TRAY_APP_NAME"
+    fi
+    cp -R "$app_src" "$TRAY_INSTALL_DIR/$TRAY_APP_NAME"
+    ok "Installed $TRAY_APP_NAME to $TRAY_INSTALL_DIR"
+
+    # Install LaunchAgent plist
+    local plist_dest="$HOME/Library/LaunchAgents/$TRAY_PLIST_NAME"
+    mkdir -p "$HOME/Library/LaunchAgents"
+    cp "$plist_src" "$plist_dest"
+
+    # Bootstrap with launchctl (unload first if already loaded)
+    local uid
+    uid=$(id -u)
+    launchctl bootout "gui/$uid/$TRAY_PLIST_NAME" 2>/dev/null || true
+    if launchctl bootstrap "gui/$uid" "$plist_dest" 2>/dev/null; then
+        ok "LaunchAgent registered (auto-starts at login)"
+    else
+        warn "launchctl bootstrap failed — register manually: launchctl bootstrap gui/$uid $plist_dest"
+    fi
 }
 
 # ─── Merge settings.json ─────────────────────────────────────────────
@@ -536,6 +618,7 @@ main() {
         install_skill
     fi
     create_dirs
+    install_tray_app
     merge_settings
     verify_install
     print_summary
