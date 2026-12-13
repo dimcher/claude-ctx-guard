@@ -173,7 +173,14 @@ rust_place_binary() {
 
 rust_build_and_place() {
     rust_cargo_available || return 1
-    rust_build_binary "$1" || { warn "$1 did not build"; return 1; }
+    # Use spinner if available (sourced from install.sh), else plain info
+    if declare -f with_spinner >/dev/null 2>&1; then
+        with_spinner "Building $1 with cargo..." rust_build_binary "$1" \
+            || { warn "$1 did not build"; return 1; }
+    else
+        info "Building $1 with cargo..."
+        rust_build_binary "$1" || { warn "$1 did not build"; return 1; }
+    fi
     rust_place_binary "$1" "$CLONE_DIR/target/release" \
         || { warn "$1 failed its start-up check, so it was not installed"; return 1; }
 }
