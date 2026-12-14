@@ -3,354 +3,352 @@
 <head>
  <meta charset="UTF-8">
  <meta name="viewport" content="width=device-width, initial-scale=1.0">
- <title>CtxGuard Monitor</title>
+ <title>CtxGuard</title>
  <style>
  :root {
- --bg: rgba(30, 34, 42, 0.88);
- --text: #e6edf3;
- --muted: #8b949e;
- --accent: #58a6ff;
- --warn: #d29922;
- --danger: #f85149;
- --ok: #3fb950;
- --divider: rgba(255,255,255,0.08);
- --card-bg: rgba(255,255,255,0.03);
+  --bg: rgba(28, 31, 38, 0.92);
+  --text: #f0f3f6;
+  --muted: #9aa4ae;
+  --faint: rgba(255,255,255,0.08);
+  --card: rgba(255,255,255,0.05);
+  --track: rgba(255,255,255,0.10);
+  --ok: #3fb950;
+  --warn: #d29922;
+  --danger: #f85149;
+  --accent: #58a6ff;
+ }
+ @media (prefers-color-scheme: light) {
+  :root {
+   --bg: rgba(246, 247, 249, 0.94);
+   --text: #1f2328;
+   --muted: #59636e;
+   --faint: rgba(0,0,0,0.08);
+   --card: rgba(0,0,0,0.035);
+   --track: rgba(0,0,0,0.08);
+   --ok: #1a7f37;
+   --warn: #9a6700;
+   --danger: #cf222e;
+   --accent: #0969da;
+  }
  }
  * { margin: 0; padding: 0; box-sizing: border-box; }
+ html, body { background: transparent; }
  body {
- background: var(--bg);
- color: var(--text);
- font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif;
- font-size: 13px;
- line-height: 1.5;
- border-radius: 12px;
- overflow: hidden;
- user-select: none;
- -webkit-user-select: none;
- backdrop-filter: blur(20px);
- -webkit-backdrop-filter: blur(20px);
+  color: var(--text);
+  font: 13px/1.4 -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: default;
  }
- .panel { padding: 14px 16px; min-width: 290px; max-width: 320px; display: flex; flex-direction: column; max-height: 500px; }
- .header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; flex-shrink: 0; }
- .header h1 { font-size: 14px; font-weight: 600; letter-spacing: 0.02em; }
- .session-count { font-size: 11px; color: var(--muted); background: var(--card-bg); padding: 2px 8px; border-radius: 10px; }
-
- /* Scrollable sessions container */
- #sessions-container {
- flex: 1;
- overflow-y: auto;
- min-height: 0;
- padding-right: 4px;
+ .panel {
+  background: var(--bg);
+  border: 1px solid var(--faint);
+  border-radius: 12px;
+  padding: 12px 14px 10px;
+  width: 300px;
+  -webkit-backdrop-filter: blur(24px) saturate(1.4);
+  backdrop-filter: blur(24px) saturate(1.4);
  }
- #sessions-container::-webkit-scrollbar { width: 4px; }
- #sessions-container::-webkit-scrollbar-track { background: transparent; }
- #sessions-container::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.1); border-radius: 2px; }
-
- /* Per-session card */
- .session-card {
- background: var(--card-bg);
- border-radius: 8px;
- padding: 10px 12px;
- margin-bottom: 8px;
- border: 1px solid var(--divider);
- transition: opacity 0.3s ease;
- }
- .session-card.idle { opacity: 0.55; }
- .session-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
- .session-name { font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 180px; }
- .idle-badge { font-size: 9px; color: var(--muted); background: rgba(255,255,255,0.06); padding: 1px 5px; border-radius: 4px; margin-left: 6px; }
- .status-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
- .status-dot.ok { background: var(--ok); }
- .status-dot.warn { background: var(--warn); }
- .status-dot.danger { background: var(--danger); }
- .status-dot.idle { background: var(--muted); }
-
- .metric-row { display: flex; justify-content: space-between; align-items: baseline; padding: 2px 0; }
- .metric-label { color: var(--muted); font-size: 11px; }
- .metric-value { font-weight: 500; font-size: 12px; font-variant-numeric: tabular-nums; }
- .metric-value.accent { color: var(--accent); }
- .metric-value.warn { color: var(--warn); }
- .metric-value.danger { color: var(--danger); }
-
- .bar-container { height: 4px; background: rgba(255,255,255,0.06); border-radius: 2px; margin-top: 6px; overflow: hidden; }
- .bar-fill { height: 100%; border-radius: 2px; transition: width 0.4s ease, background 0.3s ease; }
-
- .divider { height: 1px; background: var(--divider); margin: 8px 0; flex-shrink: 0; }
-
- .actions { display: flex; gap: 8px; margin-top: 4px; flex-shrink: 0; }
+ .header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+ .title { font-size: 13px; font-weight: 600; }
+ .server { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); }
+ .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); flex-shrink: 0; }
+ .dot.ok { background: var(--ok); }
+ .dot.warn { background: var(--warn); }
+ .dot.danger { background: var(--danger); }
+ .notice { font-size: 11px; color: var(--warn); margin: -4px 0 8px; display: none; }
+ .empty { color: var(--muted); font-size: 12px; text-align: center; padding: 18px 0; display: none; }
+ #sessions { max-height: 380px; overflow-y: auto; }
+ #sessions::-webkit-scrollbar { width: 4px; }
+ #sessions::-webkit-scrollbar-thumb { background: var(--track); border-radius: 2px; }
+ .card { background: var(--card); border-radius: 9px; padding: 9px 11px 10px; margin-bottom: 7px; }
+ .card.idle .big { opacity: 0.75; }
+ .row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+ .name { font-size: 12px; font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+ .badge { font-size: 10px; color: var(--muted); flex-shrink: 0; }
+ .badge.active { color: var(--accent); }
+ .big { font-size: 26px; font-weight: 600; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; line-height: 1.15; margin-top: 2px; }
+ .unit { font-size: 12px; font-weight: 500; color: var(--muted); margin-left: 3px; }
+ .state { font-size: 11px; font-weight: 500; text-align: right; }
+ .state.ok { color: var(--ok); }
+ .state.warn { color: var(--warn); }
+ .state.danger { color: var(--danger); }
+ .bar { position: relative; height: 5px; background: var(--track); border-radius: 3px; margin: 7px 0 6px; }
+ .fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3px; }
+ .tick { position: absolute; top: -2px; bottom: -2px; width: 1px; background: var(--muted); opacity: 0.7; }
+ .last { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+ .today { font-size: 11px; color: var(--muted); margin: 2px 0 8px; }
+ .actions { display: flex; gap: 6px; }
  .btn {
- flex: 1; padding: 6px 10px; border: 1px solid var(--divider); border-radius: 6px;
- background: rgba(255,255,255,0.04); color: var(--text); font-size: 11px; font-weight: 500;
- cursor: pointer; text-align: center; transition: background 0.15s;
+  flex: 1; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--faint);
+  background: var(--card); color: var(--text); font: 500 11px -apple-system, sans-serif; cursor: pointer;
  }
- .btn:hover { background: rgba(255,255,255,0.1); }
- .btn.primary { background: rgba(88,166,255,0.15); border-color: rgba(88,166,255,0.3); color: var(--accent); }
- .btn.primary:hover { background: rgba(88,166,255,0.25); }
-
- .footer { margin-top: 8px; text-align: center; flex-shrink: 0; }
- .footer a { color: var(--muted); font-size: 11px; text-decoration: none; cursor: pointer; }
- .footer a:hover { color: var(--text); }
-
- .error-msg { color: var(--danger); font-size: 11px; text-align: center; padding: 8px 0; display: none; }
- .no-sessions { color: var(--muted); font-size: 12px; text-align: center; padding: 16px 0; }
+ .btn:hover { background: var(--track); }
+ .btn.primary { color: var(--accent); }
+ .btn:disabled { opacity: 0.5; cursor: default; }
+ .result { font-size: 11px; color: var(--muted); margin-top: 7px; display: none; white-space: pre-wrap; max-height: 160px; overflow-y: auto; font-family: ui-monospace, Menlo, monospace; }
  </style>
 </head>
 <body>
- <div class="panel">
- <div class="header">
- <h1>CtxGuard</h1>
- <span class="session-count" id="session-count">—</span>
- </div>
-
- <div id="sessions-container"></div>
- <div class="no-sessions" id="no-sessions" style="display:none;">No active sessions</div>
- <div class="error-msg" id="error-msg">Dashboard server not responding</div>
-
- <div class="divider"></div>
-
- <div class="actions">
- <button class="btn primary" id="btn-compact">Trigger Compact</button>
- <button class="btn" id="btn-dashboard">Open Dashboard</button>
- </div>
-
- <div class="footer">
- <a id="btn-health">Run Health Check</a>
- </div>
+ <div class="panel" id="panel">
+  <div class="header">
+   <span class="title">CtxGuard</span>
+   <span class="server"><span class="dot" id="server-dot"></span><span id="server-text">Connecting…</span></span>
+  </div>
+  <div class="notice" id="notice"></div>
+  <div id="sessions"></div>
+  <div class="empty" id="empty">No Claude Code sessions right now</div>
+  <div class="today" id="today"></div>
+  <div class="actions">
+   <button class="btn primary" id="btn-compact" title="Types /compact into the current iTerm2 tab">Compact iTerm tab</button>
+   <button class="btn" id="btn-dashboard">Dashboard</button>
+   <button class="btn" id="btn-health">Health</button>
+  </div>
+  <div class="result" id="result"></div>
  </div>
 
  <script>
  const POLL_INTERVAL = 3000;
- const DEFAULT_THRESHOLD = 60000;
- // Minimum time span (seconds) across data points before showing a growth rate
- const MIN_GROWTH_RATE_SPAN = 60;
-
- async function fetchTimeline() {
- try {
- const resp = await fetch('http://localhost:8765/api/timeline?days=1');
- if (!resp.ok) throw new Error('HTTP ' + resp.status);
- return await resp.json();
- } catch (e) {
- return null;
- }
- }
-
- async function fetchStats() {
- try {
- const resp = await fetch('http://localhost:8765/api/stats?days=1');
- if (!resp.ok) throw new Error('HTTP ' + resp.status);
- return await resp.json();
- } catch (e) {
- return null;
- }
- }
-
- function formatNumber(n) {
- if (n == null) return '—';
- if (n >= 1000) return (n / 1000).toFixed(1) + 'K';
- return String(Math.round(n));
- }
-
- function computeGrowthRate(points) {
- if (!points || points.length < 2) return null;
- // Use last 5 points or fewer for recent growth rate
- const recent = points.slice(-5);
- if (recent.length < 2) return null;
- const first = recent[0];
- const last = recent[recent.length - 1];
- const timeDiff = last.ts - first.ts;
- // Only compute rate when time span exceeds minimum threshold
- if (timeDiff < MIN_GROWTH_RATE_SPAN) return null;
- const tokenDiff = last.tokens - first.tokens;
- // Extrapolate to per-minute rate
- return Math.round((tokenDiff / timeDiff) * 60);
- }
-
- function getStatusClass(pct) {
- if (pct >= 80) return 'danger';
- if (pct >= 60) return 'warn';
- return 'ok';
- }
-
- function renderSessions(timeline, stats) {
- const container = document.getElementById('sessions-container');
- const noSessions = document.getElementById('no-sessions');
- const errorMsg = document.getElementById('error-msg');
- const sessionCountEl = document.getElementById('session-count');
-
- if (!timeline) {
- errorMsg.style.display = 'block';
- noSessions.style.display = 'none';
- container.innerHTML = '';
- sessionCountEl.textContent = '—';
- return;
- }
-
- errorMsg.style.display = 'none';
-
- const trajectories = timeline.session_trajectories || {};
- const labels = timeline.session_labels || {};
- const thresholds = timeline.session_thresholds || {};
- const statuses = timeline.session_status || {};
- const sessionIds = Object.keys(trajectories);
-
- // Global threshold fallback from stats
- const globalThreshold = (stats && stats.thresholds && stats.thresholds.threshold) || null;
-
- if (sessionIds.length === 0) {
- noSessions.style.display = 'block';
- container.innerHTML = '';
- sessionCountEl.textContent = '0';
- return;
- }
-
- // Sort by most recent activity first
- sessionIds.sort((a, b) => {
- const aLast = trajectories[a][trajectories[a].length - 1];
- const bLast = trajectories[b][trajectories[b].length - 1];
- return (bLast ? bLast.ts : 0) - (aLast ? aLast.ts : 0);
- });
-
- const activeCount = sessionIds.filter(s => statuses[s] !== 'idle').length;
- sessionCountEl.textContent = activeCount + '/' + sessionIds.length + ' active';
-
- let html = '';
- for (const sid of sessionIds) {
- const points = trajectories[sid] || [];
- const label = labels[sid] || sid;
- const isIdle = statuses[sid] === 'idle';
- const lastPoint = points[points.length - 1];
- const tokens = lastPoint ? lastPoint.tokens : 0;
-
- // Per-session threshold with fallback to global, then default
- const sessionThresh = thresholds[sid];
- const threshold = (sessionThresh && sessionThresh.threshold) || globalThreshold || DEFAULT_THRESHOLD;
- const hasThreshold = !!(sessionThresh && sessionThresh.threshold) || !!globalThreshold;
-
- const pct = hasThreshold ? Math.min(100, Math.round((tokens / threshold) * 100)) : null;
- const statusClass = isIdle ? 'idle' : (pct != null ? getStatusClass(pct) : 'ok');
- const growthRate = computeGrowthRate(points);
- const valueClass = pct != null ? (pct >= 80 ? 'danger' : pct >= 60 ? 'warn' : 'accent') : '';
- const barColor = pct != null ? (pct >= 80 ? 'var(--danger)' : pct >= 60 ? 'var(--warn)' : 'var(--ok)') : 'var(--muted)';
- const cardClass = 'session-card' + (isIdle ? ' idle' : '');
-
- html += '<div class="' + cardClass + '">' +
- '<div class="session-header">' +
- '<span class="session-name" title="' + escapeHtml(label) + '">' + escapeHtml(label) +
- (isIdle ? '<span class="idle-badge">idle</span>' : '') +
- '</span>' +
- '<div class="status-dot ' + statusClass + '"></div>' +
- '</div>' +
- '<div class="metric-row">' +
- '<span class="metric-label">Tokens</span>' +
- '<span class="metric-value ' + valueClass + '">' + formatNumber(tokens) + ' / ' + formatNumber(threshold) + '</span>' +
- '</div>' +
- '<div class="metric-row">' +
- '<span class="metric-label">Usage</span>' +
- '<span class="metric-value ' + valueClass + '">' + (pct != null ? pct + '%' : '—') + '</span>' +
- '</div>' +
- '<div class="metric-row">' +
- '<span class="metric-label">Growth</span>' +
- '<span class="metric-value">' + (growthRate != null ? ((growthRate > 0 ? '+' : '') + formatNumber(growthRate) + '/min') : '—') + '</span>' +
- '</div>' +
- '<div class="metric-row">' +
- '<span class="metric-label">Data Points</span>' +
- '<span class="metric-value">' + points.length + '</span>' +
- '</div>' +
- '<div class="bar-container">' +
- '<div class="bar-fill" style="width:' + (pct != null ? pct : 0) + '%;background:' + barColor + '"></div>' +
- '</div>' +
- '</div>';
- }
-
- container.innerHTML = html;
- }
-
+ const CONTEXT_WINDOW = 200000;
+ const PANEL_WIDTH = 300;
  const HTML_ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 
+ let pollTimer = null;
+ let lastData = null;
+ let lastOkAt = 0;
+
  function escapeHtml(value) {
- return String(value).replace(/[&<>"']/g, function(ch) { return HTML_ESCAPES[ch]; });
+  return String(value).replace(/[&<>"']/g, function(ch) { return HTML_ESCAPES[ch]; });
+ }
+
+ function tauri() {
+  return window.__TAURI__;
  }
 
  function tauriInvoke(command, args) {
- return window.__TAURI__.core.invoke(command, args);
+  return window.__TAURI__.core.invoke(command, args);
+ }
+
+ function shortTokens(n) {
+  if (n == null) return '—';
+  if (n >= 1000) return Math.round(n / 1000) + 'k';
+  return String(Math.round(n));
+ }
+
+ function ago(seconds) {
+  if (seconds < 60) return 'just now';
+  if (seconds < 3600) return Math.round(seconds / 60) + ' min ago';
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.round((seconds % 3600) / 60);
+  return hours + ' h' + (minutes ? ' ' + minutes + ' min' : '') + ' ago';
+ }
+
+ function whoText(by) {
+  if (by === 'ctx-guard') return 'by ctx-guard';
+  if (by === 'auto') return 'by Claude auto';
+  if (by === 'manual') return 'by you';
+  return '';
+ }
+
+ function sessionLimits(timeline, stats, sid) {
+  const own = (timeline.session_thresholds || {})[sid] || {};
+  const global = (stats && stats.thresholds) || {};
+  return { threshold: own.threshold || global.threshold, ceiling: own.ceiling || global.ceiling };
+ }
+
+ function stateFor(tokens, limits, isIdle) {
+  if (limits.ceiling && tokens >= limits.ceiling) {
+   return { cls: 'danger', text: isIdle ? 'Over ceiling · compacting' : 'Over ceiling · compacts when idle' };
+  }
+  if (limits.threshold && tokens >= limits.threshold) return { cls: 'warn', text: 'Over threshold' };
+  return { cls: 'ok', text: 'OK' };
+ }
+
+ function liveSessions(timeline) {
+  const statuses = timeline.session_status || {};
+  const trajectories = timeline.session_trajectories || {};
+  return Object.keys(statuses)
+   .filter(function(sid) { return (trajectories[sid] || []).length > 0; })
+   .map(function(sid) {
+    const points = trajectories[sid];
+    return { sid: sid, idle: statuses[sid] === 'idle', tokens: points[points.length - 1].tokens };
+   })
+   .sort(function(a, b) { return (a.idle - b.idle) || (b.tokens - a.tokens); });
+ }
+
+ function markersBySession(timeline) {
+  const bySession = {};
+  (timeline.compaction_markers || []).forEach(function(m) {
+   const seen = bySession[m.session_id];
+   if (!seen || m.ts > seen.ts) bySession[m.session_id] = m;
+  });
+  return bySession;
+ }
+
+ function sessionName(timeline, sid) {
+  const folder = (timeline.session_labels || {})[sid] || sid;
+  return folder + ' · ' + sid.slice(0, 4);
+ }
+
+ function percentOf(value, scale) {
+  return Math.min(100, (value / scale) * 100).toFixed(1) + '%';
+ }
+
+ function barHtml(tokens, limits, cls) {
+  const scale = Math.max(CONTEXT_WINDOW, tokens);
+  const ticks = [limits.threshold, limits.ceiling].filter(Boolean).map(function(v) {
+   return '<span class="tick" style="left:' + percentOf(v, scale) + '"></span>';
+  }).join('');
+  return '<div class="bar"><span class="fill" style="width:' + percentOf(tokens, scale) +
+   ';background:var(--' + cls + ')"></span>' + ticks + '</div>';
+ }
+
+ function lastCompactionText(marker, now) {
+  if (!marker) return 'No compaction today';
+  const after = marker.after != null ? ' → ' + shortTokens(marker.after) : '';
+  return 'Last compaction ' + ago(now - marker.ts) + ' · ' + shortTokens(marker.before) + after + ' ' + whoText(marker.by);
+ }
+
+ function cardHtml(session, timeline, stats, marker, now) {
+  const limits = sessionLimits(timeline, stats, session.sid);
+  const state = stateFor(session.tokens, limits, session.idle);
+  const name = sessionName(timeline, session.sid);
+  const limitText = limits.ceiling ? 'ceiling ' + shortTokens(limits.ceiling) : '';
+  return '<div class="card' + (session.idle ? ' idle' : '') + '">' +
+   '<div class="row"><span class="name" title="' + escapeHtml(name) + '">' + escapeHtml(name) + '</span>' +
+   '<span class="badge' + (session.idle ? '' : ' active') + '">' + (session.idle ? 'idle' : 'working') + '</span></div>' +
+   '<div class="row"><span class="big">' + shortTokens(session.tokens) + '<span class="unit">tokens</span></span>' +
+   '<span class="state ' + state.cls + '">' + escapeHtml(state.text) + '<br><span class="last">' + escapeHtml(limitText) + '</span></span></div>' +
+   barHtml(session.tokens, limits, state.cls) +
+   '<div class="last">' + escapeHtml(lastCompactionText(marker, now)) + '</div>' +
+   '</div>';
+ }
+
+ function todayText(timeline) {
+  const markers = timeline.compaction_markers || [];
+  if (!markers.length) return '';
+  const byGuard = markers.filter(function(m) { return m.by === 'ctx-guard'; }).length;
+  return 'Today: ' + markers.length + ' compaction' + (markers.length === 1 ? '' : 's') + ' · ' + byGuard + ' by ctx-guard';
+ }
+
+ function renderSessions(data) {
+  const timeline = data.timeline || {};
+  const now = Date.now() / 1000;
+  const sessions = liveSessions(timeline);
+  const markers = markersBySession(timeline);
+  document.getElementById('sessions').innerHTML = sessions.map(function(s) {
+   return cardHtml(s, timeline, data.stats, markers[s.sid], now);
+  }).join('');
+  document.getElementById('empty').style.display = sessions.length ? 'none' : 'block';
+  document.getElementById('today').textContent = todayText(timeline);
+ }
+
+ function setServer(cls, text) {
+  document.getElementById('server-dot').className = 'dot ' + cls;
+  document.getElementById('server-text').textContent = text;
+ }
+
+ function setNotice(text) {
+  const notice = document.getElementById('notice');
+  notice.textContent = text;
+  notice.style.display = text ? 'block' : 'none';
+ }
+
+ function showFresh(data) {
+  lastData = data;
+  lastOkAt = Date.now();
+  setServer('ok', 'Server OK');
+  setNotice('');
+  renderSessions(data);
+ }
+
+ function showStale() {
+  setServer('danger', 'Server down');
+  if (lastData) {
+   setNotice('Showing data from ' + ago((Date.now() - lastOkAt) / 1000));
+  } else {
+   setNotice('The dashboard server is not answering on port 8765.');
+   document.getElementById('empty').style.display = 'none';
+  }
+ }
+
+ function fitWindow() {
+  const t = tauri();
+  if (!t || !t.window || !t.dpi) return;
+  const height = Math.ceil(document.getElementById('panel').getBoundingClientRect().height);
+  t.window.getCurrentWindow().setSize(new t.dpi.LogicalSize(PANEL_WIDTH, height)).catch(function() {});
  }
 
  async function poll() {
- const [timeline, stats] = await Promise.all([fetchTimeline(), fetchStats()]);
- renderSessions(timeline, stats);
+  try {
+   showFresh(await tauriInvoke('cmd_panel_data'));
+  } catch (e) {
+   showStale();
+  }
+  fitWindow();
  }
-
- document.getElementById('btn-compact').addEventListener('click', async () => {
- try {
- if (window.__TAURI__) {
- await tauriInvoke('cmd_trigger_compact');
- }
- } catch (e) { console.error(e); }
- });
-
- document.getElementById('btn-dashboard').addEventListener('click', async () => {
- try {
- if (window.__TAURI__) {
- await tauriInvoke('cmd_open_browser');
- } else {
- window.open('http://localhost:8765', '_blank');
- }
- } catch (e) { console.error(e); }
- });
-
- document.getElementById('btn-health').addEventListener('click', async () => {
- try {
- if (window.__TAURI__) {
- await tauriInvoke('cmd_health_check_display');
- }
- } catch (e) { console.error(e); }
- });
-
-	// Dynamic cursor passthrough: when hovering over interactive elements,
-	// tell Tauri to disable ignore_cursor_events so clicks register on buttons.
-	// When leaving, re-enable click-through for transparent areas.
-	function setupInteractivePassthrough() {
-		const interactives = document.querySelectorAll('button, a, [role="button"]');
-		interactives.forEach(function(el) {
-			el.addEventListener('mouseenter', function() {
-				if (window.__TAURI__) {
-					tauriInvoke('cmd_set_monitor_interactive', { interactive: true });
-				}
-			});
-			el.addEventListener('mouseleave', function() {
-				if (window.__TAURI__) {
-					tauriInvoke('cmd_set_monitor_interactive', { interactive: false });
-				}
-			});
-		});
-	}
-
-	// Re-setup passthrough after each poll re-renders session cards
-	var _origRenderSessions = renderSessions;
-	renderSessions = function(timeline, stats) {
-		_origRenderSessions(timeline, stats);
-		setupInteractivePassthrough();
-	};
-
-	setupInteractivePassthrough();
- let pollTimer = null;
 
  function startPolling() {
- if (pollTimer) return;
- poll();
- pollTimer = setInterval(poll, POLL_INTERVAL);
+  if (pollTimer) return;
+  poll();
+  pollTimer = setInterval(poll, POLL_INTERVAL);
  }
 
  function stopPolling() {
- clearInterval(pollTimer);
- pollTimer = null;
+  clearInterval(pollTimer);
+  pollTimer = null;
  }
 
- document.addEventListener('visibilitychange', function() {
- if (document.hidden) stopPolling();
- else startPolling();
- });
+ function showResult(text) {
+  const result = document.getElementById('result');
+  result.textContent = text;
+  result.style.display = text ? 'block' : 'none';
+  fitWindow();
+ }
 
+ async function runButton(button, command, doneText) {
+  button.disabled = true;
+  try {
+   const reply = await tauriInvoke(command);
+   showResult(doneText || reply || '');
+  } catch (e) {
+   showResult(String(e));
+  } finally {
+   button.disabled = false;
+  }
+ }
+
+ function wireButtons() {
+  const compact = document.getElementById('btn-compact');
+  const dashboard = document.getElementById('btn-dashboard');
+  const health = document.getElementById('btn-health');
+  compact.addEventListener('click', function() { runButton(compact, 'cmd_trigger_compact'); });
+  dashboard.addEventListener('click', function() { runButton(dashboard, 'cmd_open_browser', ''); });
+  health.addEventListener('click', function() {
+   showResult('Running health check…');
+   runButton(health, 'cmd_health_check');
+  });
+ }
+
+ function wirePanelEvents() {
+  document.addEventListener('keydown', function(e) {
+   if (e.key === 'Escape') tauriInvoke('cmd_hide_panel');
+  });
+  document.addEventListener('visibilitychange', function() {
+   if (document.hidden) stopPolling();
+   else startPolling();
+  });
+  if (tauri() && tauri().event) {
+   tauri().event.listen('panel-shown', function() {
+    showResult('');
+    stopPolling();
+    startPolling();
+   });
+  }
+ }
+
+ wireButtons();
+ wirePanelEvents();
  startPolling();
  </script>
 </body>

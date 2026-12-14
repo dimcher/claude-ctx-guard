@@ -229,13 +229,9 @@ async fn server_exit_status() -> Option<std::process::ExitStatus> {
 pub async fn start_dashboard_server(
     _app: &AppHandle,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    // Check if a dashboard server is already running and healthy
-    match check_server_health().await {
-        Ok(true) => {
-            log::info!("Dashboard server already running on port 8765, reusing existing instance");
-            return Ok(());
-        }
-        _ => {}
+    if let Ok(true) = check_server_health().await {
+        log::info!("Dashboard server already running on port 8765, reusing existing instance");
+        return Ok(());
     }
 
     let script = find_server_script()
@@ -280,6 +276,31 @@ pub async fn check_server_health() -> Result<bool, Box<dyn std::error::Error + S
 
     let resp = client.get("http://localhost:8765/api/stats").send().await?;
     Ok(resp.status().is_success())
+}
+
+/// Today's stats and timeline for the menu bar panel, fetched here so the
+/// panel's page never needs the dashboard to allow its `tauri://` origin.
+pub async fn panel_data() -> Result<serde_json::Value, String> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(3))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let stats = fetch_json(&client, "http://localhost:8765/api/stats?days=1").await?;
+    let timeline = fetch_json(&client, "http://localhost:8765/api/timeline?days=1").await?;
+    Ok(serde_json::json!({ "stats": stats, "timeline": timeline }))
+}
+
+async fn fetch_json(client: &reqwest::Client, url: &str) -> Result<serde_json::Value, String> {
+    client
+        .get(url)
+        .send()
+        .await
+        .and_then(|r| r.error_for_status())
+        .map_err(|e| e.to_string())?
+        .text()
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|body| serde_json::from_str(&body).map_err(|e| e.to_string()))
 }
 
 /// Check whether any Claude Code sessions are currently active.
@@ -436,7 +457,7 @@ mod tests {
     #[test]
     fn newest_versioned_python_beats_plain_python3() {
         let dir = dir_with(&["python3", "python3.11", "python3.13"]);
-        let picked = pick_python(None, &[dir.clone()]);
+        let picked = pick_python(None, std::slice::from_ref(&dir));
         assert_eq!(picked, dir.join("python3.13").to_string_lossy());
     }
 
