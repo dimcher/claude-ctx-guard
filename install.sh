@@ -12,6 +12,23 @@
 
 set -euo pipefail
 
+is_windows() {
+    case "$(uname -s)" in
+        MINGW*|MSYS*|CYGWIN*) return 0 ;;
+    esac
+    return 1
+}
+
+mixed_path() {
+    cygpath -m "$1" 2>/dev/null || printf '%s\n' "$1"
+}
+
+if is_windows; then
+    HOME=$(mixed_path "$HOME")
+    export HOME
+    [ -z "${CTX_GUARD_CLONE_DIR:-}" ] || CTX_GUARD_CLONE_DIR=$(mixed_path "$CTX_GUARD_CLONE_DIR")
+fi
+
 REPO_URL="https://github.com/dimcher/claude-ctx-guard.git"
 HOOKS_DIR="$HOME/.claude/scripts/hooks"
 BIN_DIR="$HOME/.claude/scripts/bin"
@@ -35,6 +52,7 @@ if [ -n "${CTX_GUARD_CLONE_DIR:-}" ]; then
     CLONE_ROOT="${CTX_GUARD_CLONE_ROOT:-}"
 else
     CLONE_ROOT=$(mktemp -d)
+    is_windows && CLONE_ROOT=$(mixed_path "$CLONE_ROOT")
     CLONE_DIR="$CLONE_ROOT/claude-ctx-guard"
 fi
 
@@ -210,22 +228,7 @@ write_config() {
 
 PYTHON_CANDIDATES=(python3.14 python3.13 python3.12 python3.11 python3.10 python3)
 
-is_windows() {
-    case "$(uname -s)" in
-        MINGW*|MSYS*|CYGWIN*) return 0 ;;
-    esac
-    return 1
-}
-
 is_windows && PYTHON_CANDIDATES+=(python)
-
-portable_path() {
-    if is_windows && command -v cygpath >/dev/null 2>&1; then
-        cygpath -m "$1"
-    else
-        printf '%s\n' "$1"
-    fi
-}
 
 windows_path() {
     if is_windows && command -v cygpath >/dev/null 2>&1; then
@@ -239,7 +242,7 @@ real_interpreter() {
     local path
     path=$("$1" -c 'import sys; print(getattr(sys, "_base_executable", "") or sys.executable)' 2>/dev/null) || return 1
     [ -n "$path" ] || return 1
-    portable_path "$path"
+    if is_windows; then mixed_path "$path"; else printf '%s\n' "$path"; fi
 }
 
 newest_python() {

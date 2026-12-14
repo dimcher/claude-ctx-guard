@@ -151,7 +151,7 @@ jobs:
 
       - name: Install into a scratch home from this checkout
         run: |
-          home="$RUNNER_TEMP/home"
+          home="$(cygpath -m "$RUNNER_TEMP")/home"
           mkdir -p "$home"
           echo "SMOKE_HOME=$home" >> "$GITHUB_ENV"
           HOME="$home" USERPROFILE="$(cygpath -w "$home")" CTX_GUARD_NO_PATH=1 \
