@@ -9,12 +9,35 @@ appended meanwhile. If the lock cannot be taken the work goes ahead without it.
 """
 
 import contextlib
-import fcntl
 import os
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+    import msvcrt
 
 MAX_LOG_BYTES = 1048576
 KEEP_LOG_BYTES = MAX_LOG_BYTES // 2
 NEWLINE = b"\n"
+
+
+def lock_exclusive(handle):
+    """Block until this process holds an exclusive lock on the open file `handle`.
+
+    flock on macOS and Linux. On Windows, msvcrt locks the first byte; LK_LOCK gives up after about
+    ten seconds, so it is retried until it holds. The lock goes when the handle is closed.
+    """
+    if fcntl:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        return
+    handle.seek(0)
+    while True:
+        try:
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+            return
+        except OSError:
+            continue
 
 
 def lock_path_for(path):
@@ -28,7 +51,7 @@ def open_lock(path):
     except OSError:
         return None
     try:
-        fcntl.flock(handle, fcntl.LOCK_EX)
+        lock_exclusive(handle)
     except OSError:
         pass
     return handle
