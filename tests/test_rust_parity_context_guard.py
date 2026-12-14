@@ -324,7 +324,6 @@ def start_blocked(command, home, lock_name, payload):
 
 
 @skip_without("context-guard")
-@skip_without("context-guard")
 class TestTailOfHugeLines(ParityCase):
     TIME_LIMIT_SECONDS = 5
 
@@ -353,9 +352,14 @@ class TestSharedStateLockIsTheSameInBothVersions(unittest.TestCase):
         yield "python", [sys.executable, str(HOOKS_DIR / "context-guard")]
         yield "rust", [str(binary_path("context-guard"))]
 
+    def skip_rust_without_a_build(self, name):
+        if name == "rust" and not binary_path("context-guard").is_file():
+            self.skipTest("context-guard binary not built")
+
     def blocked_by(self, lock_name):
         for name, command in self.commands():
             with self.subTest(side=name):
+                self.skip_rust_without_a_build(name)
                 home = Path(__import__("tempfile").mkdtemp())
                 payload = raw_transcript_payload(raw_lines([compact_boundary()]))(home)
                 waited, code = start_blocked(command, home, lock_name, payload)
