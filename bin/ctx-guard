@@ -247,7 +247,7 @@ def cmd_tray(args):
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )
             print("🚀 Starting CtxGuard tray app...")
-            print("   The tray icon will appear briefly, then show/hide based on active sessions.")
+            print("   The tray icon stays in the menu bar. To hide it while no session is active: touch ~/.claude/context-guard/tray-hide-when-idle")
         except Exception as e:
             print(f"Error starting tray app: {e}", file=sys.stderr)
             sys.exit(1)

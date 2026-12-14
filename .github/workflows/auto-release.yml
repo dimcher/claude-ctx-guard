@@ -94,12 +94,13 @@ jobs:
           TAG=${TAG:-$HEAL_TAG}
           [ -n "$TAG" ] || exit 0
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          ASSETS='["macos","linux-x86_64","linux-aarch64"]'
+          ASSETS='["macos","linux-x86_64","linux-aarch64","tray"]'
           gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
             | jq --arg t "$TAG" 'map(select(.tag_name == $t)) | first // empty | {isDraft: .draft, assets: [.assets[] | {name}]}' > release.json
           if [ -s release.json ]; then
             MISSING=$(jq -c --arg k "$KEY" --argjson p "$ASSETS" \
-              '[.assets[].name] as $have | [$p[] | select(("ctx-guard-bin-\($k)-\(.).tar.gz") as $a | $have | index($a) == null)]' release.json)
+              'def asset: if . == "tray" then "ctx-guard-tray-macos.zip" else "ctx-guard-bin-\($k)-\(.).tar.gz" end;
+               [.assets[].name] as $have | [$p[] | select(asset as $a | $have | index($a) == null)]' release.json)
             DRAFT=$(jq '.isDraft' release.json)
             [ "$DRAFT" != true ] || gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA"
           elif [ -n "$VERSION" ]; then
@@ -126,7 +127,7 @@ jobs:
   binaries:
     needs: plan
     if: contains(needs.plan.outputs.missing, '"macos"')
-    runs-on: macos-14
+    runs-on: macos-latest
     timeout-minutes: 30
     # Building runs third-party build scripts, so this job can only read; signing and upload happen in attest.
     permissions:
@@ -194,8 +195,45 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  tray:
+    needs: plan
+    if: contains(needs.plan.outputs.missing, '"tray"')
+    runs-on: macos-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+      TAURI_CLI_VERSION: "2.13.1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.version != '' && github.sha || needs.plan.outputs.tag }}
+          persist-credentials: false
+
+      - name: Install the Tauri CLI
+        run: cargo install tauri-cli --version "$TAURI_CLI_VERSION" --locked
+
+      - name: Build the universal tray app
+        working-directory: desktop/src-tauri
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          cargo metadata --locked --format-version 1 > /dev/null
+          cargo tauri build --target universal-apple-darwin --bundles app --ci
+
+      - name: Sign, check and zip the app
+        run: scripts/package-tray.sh desktop/src-tauri/target/universal-apple-darwin/release/bundle/macos/CtxGuard.app dist
+
+      - name: Hand the archive to the attest job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: prebuilt-tray-macos
+          path: dist/ctx-guard-tray-macos.zip
+          if-no-files-found: error
+          retention-days: 1
+
   attest:
-    needs: [plan, binaries, linux-binaries]
+    needs: [plan, binaries, linux-binaries, tray]
     if: always() && needs.plan.outputs.build == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -210,30 +248,34 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         continue-on-error: true
         with:
-          pattern: prebuilt-hooks-*
+          pattern: prebuilt-*
           merge-multiple: true
           path: dist
 
       - name: See which builds produced an archive
         id: found
         run: |
-          ls dist/ctx-guard-bin-"$KEY"-*.tar.gz 2>/dev/null || true
-          if ls dist/ctx-guard-bin-"$KEY"-*.tar.gz >/dev/null 2>&1; then echo any=true; else echo any=false; fi >> "$GITHUB_OUTPUT"
+          ls dist/ctx-guard-bin-"$KEY"-*.tar.gz dist/ctx-guard-tray-macos.zip 2>/dev/null || true
+          if ls dist/ctx-guard-bin-"$KEY"-*.tar.gz dist/ctx-guard-tray-macos.zip >/dev/null 2>&1; then echo any=true; else echo any=false; fi >> "$GITHUB_OUTPUT"
 
       - name: Record build provenance
         if: steps.found.outputs.any == 'true'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: dist/ctx-guard-bin-${{ needs.plan.outputs.key }}-*.tar.gz
+          subject-path: |
+            dist/ctx-guard-bin-${{ needs.plan.outputs.key }}-*.tar.gz
+            dist/ctx-guard-tray-macos.zip
 
       - name: Upload to the release
         if: steps.found.outputs.any == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "$TAG" dist/ctx-guard-bin-"$KEY"-*.tar.gz --repo "$GITHUB_REPOSITORY" --clobber
+        run: |
+          shopt -s nullglob
+          gh release upload "$TAG" dist/ctx-guard-bin-"$KEY"-*.tar.gz dist/ctx-guard-tray-macos.zip --repo "$GITHUB_REPOSITORY" --clobber
 
   publish:
-    needs: [plan, binaries, linux-binaries, attest]
+    needs: [plan, binaries, linux-binaries, tray, attest]
     if: always() && needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -242,16 +284,14 @@ jobs:
     env:
       TAG: ${{ needs.plan.outputs.tag }}
       VERSION: ${{ needs.plan.outputs.version }}
+      KEY: ${{ needs.plan.outputs.key }}
     steps:
       - name: Publish the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          BINARIES: ${{ needs.attest.result == 'success' && needs.binaries.result != 'failure' && needs.linux-binaries.result != 'failure' && 'success' || 'some failed' }}
-          BUILD: ${{ needs.plan.outputs.build }}
         run: |
-          # Published even when the binaries failed: install.sh then builds with cargo or
-          # keeps Python, and the next run of this workflow retries the binaries.
-          [ "$BUILD" != true ] || [ "$BINARIES" = success ] || echo "::warning::$TAG is published without prebuilt hooks ($BINARIES)"
+          # Published even when a build failed or was cancelled: install.sh then builds with cargo or
+          # keeps Python, and the next run of this workflow retries the missing assets.
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
 
       - name: Trigger tap update via repository_dispatch
@@ -267,3 +307,15 @@ jobs:
             -f event_type=update-formula \
             -F "client_payload[version]=$VERSION"
           echo "Dispatched update-formula for v$VERSION to dimcher/homebrew-tap"
+
+      - name: Fail when a prebuilt asset is missing
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          HAVE=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.assets[].name')
+          MISSING=""
+          for asset in ctx-guard-bin-"$KEY"-macos.tar.gz ctx-guard-bin-"$KEY"-linux-x86_64.tar.gz \
+              ctx-guard-bin-"$KEY"-linux-aarch64.tar.gz ctx-guard-tray-macos.zip; do
+            grep -qxF "$asset" <<<"$HAVE" || MISSING="$MISSING $asset"
+          done
+          [ -z "$MISSING" ] || { echo "::error::$TAG is published without:$MISSING. Re-run this workflow to add them."; exit 1; }

@@ -5,6 +5,8 @@ All notable changes to claude-ctx-guard are documented here.
 ## [Unreleased]
 
 ### Features
+- macOS: `install.sh` installs the CtxGuard menu bar app. Each release now carries a universal, ad hoc signed `ctx-guard-tray-macos.zip`, attested like the prebuilt hooks; the installer verifies it, or builds the app with `cargo tauri` when the release has none. It installs to `/Applications` (else `~/Applications`), starts it at login with a LaunchAgent that points at the real path, logs to `~/Library/Logs/ctx-guard-tray.log`, and records a checksum so upgrade and uninstall touch only the app it installed. `--no-tray` skips it.
+- Tray app: the icon stays in the menu bar instead of hiding when no session is active; the tooltip shows the state. Hiding is opt-in with `~/.claude/context-guard/tray-hide-when-idle`. Its health check finds `ctx-guard` in `~/.claude/scripts/bin` when launchd gives it a bare PATH.
 - tests: `scripts/run-tests.py` runs the fast local set and names the modules it skips. `scripts/run-tests.py --all` runs every module in parallel, one process each. CI is unchanged.
 - health-dashboard: an Idle-Compact Sends section (and `idle_compact_sends` in `--json`). It counts how each idle-compact worker ended over the window (sent, compact-confirmed, compact-missed, compact-unconfirmed, screen-not-safe split by failed check with the top busy matches, session-gone, paused, would-send, worker errors, other), the confirm rate, and the median and longest time from sent to confirmed. When nothing was sent but the screen check refused, it says so and names the biggest reason.
 - idle-compact shadow mode: `IDLE_COMPACT=shadow` runs the decision, the queue, the idle wait and the screen check as usual, but does not type `/compact`. The worker logs `would-send` and records an outcome with `compacted` false and decision `would-send`. `IDLE_COMPACT=off` works as before.
@@ -15,12 +17,15 @@ All notable changes to claude-ctx-guard are documented here.
 - `log.jsonl` and `session-outcomes.jsonl` are cut to their newest lines (about 0.5 MB) when they pass 1 MB, in the Python and the compiled hooks alike. Every hook now writes its log lines through one shared module (`ctx_guard_log.py`, and `ctx-guard-common` in Rust).
 
 ### Security
+- `curl ... install.sh | bash` now runs the `install.sh` of the release it clones, not the copy from `main`, so the installer and the files it installs always come from the same version. Prompts read from the terminal under `curl | bash`.
 - Prebuilt compiled hooks are installed only after `gh attestation verify` passes. Without a signed-in `gh` the installer skips the download, builds with cargo when it can and otherwise keeps the Python hooks, and prints one line saying why. `CTX_GUARD_ALLOW_UNVERIFIED=1` opts in to unverified binaries.
 - `install.sh` and `update.sh` clone the latest `vX.Y.Z` release tag instead of the default branch. `CTX_GUARD_REF` picks another ref; the default branch is used only when the repo has no release tag.
 - Actions in `test.yml` and `nightly.yml` are pinned to commit SHAs. The release workflow runs only for `main` and finds an existing draft release before creating one.
 - The Homebrew `post_install` replaces a hook in `~/.claude/scripts/hooks` only when it links into a claude-ctx-guard `libexec`, matches `installed-hooks.sha256` or is identical to the shipped hook. Anything else is left with a warning.
 
 ### Release
+- The macOS build jobs run on `macos-latest`; the `macos-14` label was no longer accepted, so every macOS build was cancelled at once and releases went out without macOS hooks.
+- The publish job still publishes when a build fails or is cancelled, but the run now fails and names each missing asset. Before, a cancelled build passed in silence.
 - `docs:` and `ci:` commits no longer cut a release (only `test:`, `chore:` and `style:` were skipped before; `ci:` made a minor release, `docs:` a patch).
 - `release.sh` stops on any error, downloads the tarball twice and checks the hash before it changes the tap formula, uses temporary folders it removes, pushes the tap branch by name and no longer needs BSD `sed`.
 
