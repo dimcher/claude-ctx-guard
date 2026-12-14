@@ -51,8 +51,7 @@ pub fn is_compact_marker(entry: &Entry) -> bool {
     if flag(entry, "isCompactSummary") {
         return true;
     }
-    entry.get("type").and_then(Value::as_str) == Some("system")
-        && entry.get("subtype").and_then(Value::as_str) == Some("compact_boundary")
+    is_compact_boundary(entry)
 }
 
 fn main_thread_usage(entry: &Entry) -> Option<&Entry> {
@@ -148,6 +147,35 @@ pub fn context_tokens(path: &str) -> R<i64> {
         }
         if let Some(total) = usage_total(&entry) {
             return Ok(total);
+        }
+    }
+    Ok(0)
+}
+
+fn is_compact_boundary(entry: &Entry) -> bool {
+    entry.get("type").and_then(Value::as_str) == Some("system")
+        && entry.get("subtype").and_then(Value::as_str) == Some("compact_boundary")
+}
+
+fn boundary_post_tokens(entry: &Entry) -> i64 {
+    object_at(entry, "compactMetadata")
+        .and_then(|m| m.get("postTokens"))
+        .and_then(Value::as_i64)
+        .filter(|n| *n > 0)
+        .unwrap_or(0)
+}
+
+/// Context size right after the last compact: the first usage after it, else the boundary's postTokens.
+pub fn post_compact_tokens(path: &str) -> R<i64> {
+    for line in read_tail_lines(path)?.iter().rev() {
+        let Some(entry) = parse_entry(line) else {
+            continue;
+        };
+        if let Some(total) = usage_total(&entry) {
+            return Ok(total);
+        }
+        if is_compact_boundary(&entry) {
+            return Ok(boundary_post_tokens(&entry));
         }
     }
     Ok(0)
@@ -436,5 +464,46 @@ mod tests {
             error,
             "[Errno 2] No such file or directory: '/nonexistent/idle-compact-test.jsonl'"
         );
+    }
+
+    fn boundary_with_post(post: i64) -> Value {
+        json!({"type": "system", "subtype": "compact_boundary",
+               "compactMetadata": {"trigger": "manual", "preTokens": 180000, "postTokens": post}})
+    }
+
+    #[test]
+    fn post_compact_tokens_reads_the_boundary_when_no_turn_followed() {
+        let lines = vec![
+            usage_line(180000),
+            boundary_with_post(31000),
+            json!({"type": "user", "isCompactSummary": true}),
+        ];
+        let path = transcript_with("post-boundary", &lines);
+        assert_eq!(post_compact_tokens(&path), Ok(31000));
+        assert_eq!(context_tokens(&path), Ok(0));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn post_compact_tokens_prefers_the_first_turn_after_the_compact() {
+        let lines = vec![
+            usage_line(180000),
+            boundary_with_post(31000),
+            usage_line(33000),
+        ];
+        let path = transcript_with("post-usage", &lines);
+        assert_eq!(post_compact_tokens(&path), Ok(33000));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn post_compact_tokens_is_zero_for_a_boundary_without_metadata() {
+        let lines = vec![
+            usage_line(180000),
+            json!({"type": "system", "subtype": "compact_boundary"}),
+        ];
+        let path = transcript_with("post-none", &lines);
+        assert_eq!(post_compact_tokens(&path), Ok(0));
+        std::fs::remove_file(path).unwrap();
     }
 }

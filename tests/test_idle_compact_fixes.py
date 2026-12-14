@@ -91,6 +91,46 @@ class TestEchoIsGone(unittest.TestCase):
         run_iterm.assert_not_called()
 
 
+def boundary_with_post(post):
+    return {
+        **boundary(),
+        "compactMetadata": {"trigger": "manual", "preTokens": 180000, "postTokens": post},
+    }
+
+
+class TestPostCompactTokens(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with patch.dict(os.environ, {"IDLE_COMPACT": "off"}):
+            cls.mod = load_hook("idle-compact")
+
+    def test_reads_the_boundary_when_no_turn_followed_the_compact(self):
+        path = write_lines([usage(180000), boundary_with_post(31000), summary()])
+        assert self.mod.post_compact_tokens(path) == 31000
+        assert self.mod.context_tokens(path) == 0
+
+    def test_prefers_the_first_turn_after_the_compact(self):
+        path = write_lines([usage(180000), boundary_with_post(31000), usage(33000)])
+        assert self.mod.post_compact_tokens(path) == 33000
+
+    def test_is_zero_for_a_boundary_without_metadata(self):
+        path = write_lines([usage(180000), boundary()])
+        assert self.mod.post_compact_tokens(path) == 0
+
+    def test_a_confirmed_compact_logs_the_size_it_shrank_to(self):
+        path = write_lines([usage(180000), boundary_with_post(31000), summary()])
+        with (
+            patch.object(self.mod, "notify_macos") as notify,
+            patch.object(self.mod, "reset_misses"),
+            patch.object(self.mod, "log") as log,
+            patch.object(self.mod, "_record_worker_outcome") as outcome,
+        ):
+            self.mod.record_confirmed("s1", path, "/dev/ttys001", {"tokens": 180000})
+        assert log.call_args[0][0]["post_tokens"] == 31000
+        assert outcome.call_args.kwargs["post_tokens"] == 31000
+        assert "180k → 31k" in notify.call_args[0][1]
+
+
 class TestSessionBaseTokens(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
