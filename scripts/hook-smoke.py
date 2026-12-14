@@ -8,6 +8,7 @@ home the installer used. CI runs it after installing on Windows in Git Bash.
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -62,10 +63,16 @@ def payload_for(event, matcher, transcript):
     return {**base, "prompt": "hello"}
 
 
+def bash_path():
+    """The bash found on PATH. A bare "bash" on Windows starts System32's WSL launcher before
+    PATH is searched, and Claude Code runs hooks with Git Bash, not WSL."""
+    return os.environ.get("SMOKE_BASH") or shutil.which("bash") or "bash"
+
+
 def run_bash(command, stdin_text=""):
     env = {**os.environ, "CONTEXT_GUARD_BASH_WRAP": "on"}
     return subprocess.run(
-        ["bash", "-c", command],
+        [bash_path(), "-c", command],
         input=stdin_text,
         capture_output=True,
         text=True,
@@ -103,6 +110,7 @@ def check_hook(event, matcher, command, transcript):
 
 def main(argv):
     hooks = load_hooks(argv[1])
+    print(f"bash: {bash_path()}")
     failures = []
     count = 0
     with tempfile.TemporaryDirectory() as folder:

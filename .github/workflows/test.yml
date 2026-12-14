@@ -159,7 +159,7 @@ jobs:
 
       - name: Run every installed hook through bash the way Claude Code does
         run: |
-          HOME="$SMOKE_HOME" USERPROFILE="$(cygpath -w "$SMOKE_HOME")" \
+          HOME="$SMOKE_HOME" USERPROFILE="$(cygpath -w "$SMOKE_HOME")" SMOKE_BASH="$(cygpath -m "$(command -v bash)")" \
             python scripts/hook-smoke.py "$SMOKE_HOME/.claude/settings.json"
 
       - name: Uninstall leaves no hook entries behind
