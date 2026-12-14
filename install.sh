@@ -1200,7 +1200,7 @@ assert 'Notification' in hooks, 'Missing Notification'
     # Run test suite if available
     if [ -d "$CLONE_DIR/tests" ]; then
         info "Running test suite..."
-        if "$PYTHON_BIN" -m unittest discover -s "$CLONE_DIR/tests" -v 2>&1; then
+        if env -u CTX_GUARD_REF "$PYTHON_BIN" -m unittest discover -s "$CLONE_DIR/tests" -v 2>&1; then
             ok "All tests passed"
         else
             warn "Some tests failed"
