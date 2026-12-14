@@ -94,6 +94,13 @@ def save_config(cfg):
         raise
 
 
+def update_config(updates):
+    """Merge updates into existing config.json. Only overwrites keys present in updates."""
+    existing = load_config()
+    existing.update(updates)
+    save_config(existing)
+
+
 def load_calibrated():
     """Load calibrated_thresholds.json. Returns dict or empty dict on any error."""
     try:
