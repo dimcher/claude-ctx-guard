@@ -36,6 +36,12 @@ class ClaudeCtxGuard < Formula
     (libexec/"bin").install "bin/shrink", "bin/claude-roomy"
     bin.install_symlink libexec/"bin/claude-roomy"
 
+    (libexec/"dashboard/dist").mkpath
+    %w[server.py index.html dist/main.js dist/main.js.map].each do |file|
+      (libexec/"dashboard"/file).write(File.read("dashboard/#{file}"))
+      chmod 0644, libexec/"dashboard"/file
+    end
+
     # Install utility scripts
     %w[install.sh update.sh].each do |script|
       bin.install script => "claude-ctx-guard-#{script.sub('.sh', '')}"

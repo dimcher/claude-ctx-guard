@@ -277,7 +277,10 @@ cp hooks/bash-budget hooks/output-budget ~/.claude/scripts/hooks/
 chmod +x ~/.claude/scripts/hooks/*
 cp hooks/ctx_guard_*.py ~/.claude/scripts/hooks/
 mkdir -p ~/.claude/scripts/bin
-cp bin/shrink bin/claude-roomy ~/.claude/scripts/bin/
+cp bin/shrink bin/claude-roomy bin/ctx-guard ~/.claude/scripts/bin/
+mkdir -p ~/.claude/scripts/dashboard/dist
+cp dashboard/server.py dashboard/index.html ~/.claude/scripts/dashboard/
+cp dashboard/dist/main.js dashboard/dist/main.js.map ~/.claude/scripts/dashboard/dist/
 ```
 
 Use the path of your real interpreter (`python3 -c 'import sys; print(sys.executable)'`) in the commands below. `/usr/bin/python3` on a Mac without the command line tools is a stub that opens an install dialog.
@@ -576,9 +579,12 @@ It also shows each hook's error rate, and a Compiled Hooks section: whether each
 A browser-based observability UI that reads the same JSONL logs and presents them in real time:
 
 ```bash
-python3 dashboard/server.py              # http://127.0.0.1:8765
-python3 dashboard/server.py --port 9000  # custom port
+ctx-guard dashboard              # http://127.0.0.1:8765, opens the browser
+ctx-guard dashboard --port 9000  # custom port
+python3 dashboard/server.py      # from a git checkout
 ```
+
+`install.sh` and `update.sh` put the dashboard in `~/.claude/scripts/dashboard/` and `ctx-guard` in `~/.claude/scripts/bin/`; Homebrew puts it in its `libexec`. `ctx-guard dashboard` runs the server with the Python the installer recorded. If `~/.claude/scripts/bin` is not on your PATH, the installer prints the line to add, or run `~/.claude/scripts/bin/ctx-guard dashboard`.
 
 The dashboard shows token usage timelines (input / output / cached) with compaction markers, per-session trajectories for active sessions, hook invocation stats with error rates, an idle-compact funnel (sent → confirmed → skipped with reasons), and a live config editor that validates thresholds before writing. Updates stream via SSE every 5 s; the server binds to localhost only and requires no authentication. See [docs/dashboard.md](docs/dashboard.md) for the full endpoint reference, security model, and development setup.
 

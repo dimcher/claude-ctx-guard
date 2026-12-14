@@ -13,6 +13,8 @@ set -euo pipefail
 REPO_URL="https://github.com/dimcher/claude-ctx-guard.git"
 HOOKS_DIR="$HOME/.claude/scripts/hooks"
 BIN_DIR="$HOME/.claude/scripts/bin"
+DASHBOARD_DIR="$HOME/.claude/scripts/dashboard"
+DASHBOARD_FILES=(server.py index.html dist/main.js dist/main.js.map)
 SETTINGS_FILE="$HOME/.claude/settings.json"
 STATE_DIR="$HOME/.claude/context-guard"
 HOOK_MANIFEST="$STATE_DIR/installed-hooks.sha256"
@@ -221,6 +223,19 @@ done
 
 for script in shrink claude-roomy ctx-guard; do
   sync_file "$CLONE_DIR/bin/$script" "$BIN_DIR/$script" 755 "$script"
+done
+
+sync_dashboard_file() {
+  local file=$1 target="$DASHBOARD_DIR/$1"
+  if [ -f "$target" ] && ! grep -q "ctx-guard" "$target"; then
+    warn "dashboard/$file: $target exists and is not ours; left as is"
+    return 0
+  fi
+  sync_file "$CLONE_DIR/dashboard/$file" "$target" 644 "dashboard/$file"
+}
+
+for file in "${DASHBOARD_FILES[@]}"; do
+  sync_dashboard_file "$file"
 done
 
 RUST_KEY_FILE="$HOME/.claude/context-guard/rust-binaries.key"

@@ -13,6 +13,8 @@ set -euo pipefail
 REPO_URL="https://github.com/dimcher/claude-ctx-guard.git"
 HOOKS_DIR="$HOME/.claude/scripts/hooks"
 BIN_DIR="$HOME/.claude/scripts/bin"
+DASHBOARD_DIR="$HOME/.claude/scripts/dashboard"
+DASHBOARD_FILES=(server.py index.html dist/main.js dist/main.js.map)
 CORE_HOOKS=(idle-compact context-guard context-guard-filter ctxwarn bash-budget output-budget calibrate-thresholds health-dashboard context-base)
 BIN_SCRIPTS=(shrink claude-roomy ctx-guard)
 SHARED_FILES=(ctx_guard_config.py ctx_guard_settings.py ctx_guard_trim_check.py ctx_guard_compact_points.py ctx_guard_log.py claude-ctx-guard-config)
@@ -346,6 +348,16 @@ remove_hook_scripts() {
     done
 }
 
+remove_dashboard_files() {
+    local file target
+    for file in "${DASHBOARD_FILES[@]}"; do
+        target="$DASHBOARD_DIR/$file"
+        dashboard_file_is_ours "$target" && rm -f "$target"
+    done
+    rm -rf "$DASHBOARD_DIR/__pycache__"
+    rmdir "$DASHBOARD_DIR/dist" "$DASHBOARD_DIR" 2>/dev/null || true
+}
+
 remove_bin_scripts() {
     local script
     for script in "${BIN_SCRIPTS[@]}"; do
@@ -442,6 +454,7 @@ do_uninstall() {
     fetch_uninstall_clone
     remove_hook_scripts
     remove_bin_scripts
+    remove_dashboard_files
     remove_compiled_hooks
     remove_old_mlx
     if [ -f "$SETTINGS_FILE" ]; then
@@ -522,7 +535,27 @@ install_bin_scripts() {
         cp "$CLONE_DIR/bin/$script" "$BIN_DIR/"
         chmod 755 "$BIN_DIR/$script"
     done
-    ok "Helper scripts installed to $BIN_DIR (shrink, claude-roomy)"
+    ok "Helper scripts installed to $BIN_DIR (shrink, claude-roomy, ctx-guard)"
+    install_dashboard_files
+}
+
+dashboard_file_is_ours() {
+    grep -q "ctx-guard" "$1" 2>/dev/null
+}
+
+install_dashboard_files() {
+    local file target
+    for file in "${DASHBOARD_FILES[@]}"; do
+        target="$DASHBOARD_DIR/$file"
+        if [ -f "$target" ] && ! dashboard_file_is_ours "$target"; then
+            warn "$target exists and is not ours; left as is"
+            continue
+        fi
+        mkdir -p "$(dirname "$target")"
+        cp "$CLONE_DIR/dashboard/$file" "$target"
+        chmod 644 "$target"
+    done
+    ok "Dashboard installed to $DASHBOARD_DIR (run: ctx-guard dashboard)"
 }
 
 # ─── Optional compiled Rust hooks ─────────────────────────────────────
@@ -783,6 +816,21 @@ installed_version() {
     fi
 }
 
+bin_dir_on_path() {
+    case ":$PATH:" in
+        *":$BIN_DIR:"*) return 0 ;;
+    esac
+    return 1
+}
+
+print_path_hint() {
+    bin_dir_on_path && return 0
+    echo "$BIN_DIR is not on your PATH, so ctx-guard and the commands above need their full path."
+    echo "To fix it, add this line to your shell rc file (~/.zshrc or ~/.bashrc):"
+    echo "  export PATH=\"\$HOME/.claude/scripts/bin:\$PATH\""
+    echo ""
+}
+
 print_summary() {
     local version
     version=$(installed_version)
@@ -810,7 +858,9 @@ print_summary() {
     echo "  health-dashboard          # check system health"
     echo "  context-base              # what fills the context before any work"
     echo "  calibrate-thresholds      # calibrate after 5+ sessions"
+    echo "  ctx-guard dashboard       # open the web dashboard"
     echo ""
+    print_path_hint
     echo "To uninstall:  curl -fsSL .../install.sh | bash -s -- --uninstall"
     echo "Restart Claude Code to activate hooks."
     echo ""
