@@ -12,6 +12,7 @@ misses in a row pause the hook for 24 hours. Fails open on any error.
 import contextlib
 import datetime
 import fcntl
+import glob
 import json
 import math
 import os
@@ -1492,7 +1493,122 @@ def run_worker(args):
         raise
 
 
+CLAUDE_SESSIONS_DIR = os.path.expanduser("~/.claude/sessions")
+PANEL_REPLIES = {
+    "sent": "Sent /compact",
+    "no-terminal": "This session is not open in a terminal",
+    "several-terminals": "This session is open in more than one terminal, so nothing was typed",
+    "iterm-timeout": "iTerm2 did not answer in time",
+    "no-iterm": "iTerm2 is not running",
+    "no-match": "Could not find this session's iTerm2 tab",
+    "screen-changed": "The screen changed, so nothing was typed. Try again",
+    "prompt-not-empty": "Not sent: there is text in the prompt",
+    "dialog": "Not sent: a question or dialog is open",
+    "background-work": "Not sent: the session is still working",
+}
+
+
+def read_session_file(path):
+    try:
+        with open(path) as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+CLAUDE_COMMANDS = ("claude", "node")
+START_MATCH_SECONDS = 120
+
+
+def session_files(session_id):
+    """Claude Code keeps ~/.claude/sessions/<pid>.json for each running session; a crash can leave a stale one."""
+    paths = glob.glob(os.path.join(CLAUDE_SESSIONS_DIR, "*.json"))
+    return [data for data in map(read_session_file, paths) if data and data.get("sessionId") == session_id]
+
+
+def elapsed_seconds(etime):
+    """ps etime is [[dd-]hh:]mm:ss."""
+    days, _, clock = etime.strip().rpartition("-")
+    seconds = 0
+    for part in clock.split(":"):
+        seconds = seconds * 60 + int(part)
+    return seconds + int(days or 0) * 86400
+
+
+def process_facts(pid):
+    out = subprocess.run(
+        ["ps", "-o", "tty=,etime=,comm=", "-p", str(pid)], capture_output=True, text=True
+    ).stdout.split(None, 2)
+    if len(out) < 3:
+        return None
+    try:
+        started = time.time() - elapsed_seconds(out[1])
+    except ValueError:
+        return None
+    return {"tty": out[0], "started": started, "command": os.path.basename(out[2].strip())}
+
+
+def is_same_claude(data, facts):
+    """A pid in a stale file may now belong to another process: it must be Claude, started when the file says."""
+    started_ms = data.get("startedAt")
+    return (
+        facts["command"] in CLAUDE_COMMANDS
+        and isinstance(started_ms, (int, float))
+        and abs(facts["started"] - started_ms / 1000) <= START_MATCH_SECONDS
+        and facts["tty"] not in ("??", "-")
+    )
+
+
+def live_terminal(data):
+    pid = data.get("pid")
+    facts = process_facts(pid) if isinstance(pid, int) and pid > 1 else None
+    return "/dev/" + facts["tty"] if facts and is_same_claude(data, facts) else None
+
+
+def session_terminals(session_id):
+    return sorted({tty for tty in map(live_terminal, session_files(session_id)) if tty})
+
+
+def compact_on_request(tty):
+    screen = run_iterm(tty, "read")
+    if screen in ("no-iterm", "no-match"):
+        return screen, {}
+    reason, prompt_line = screen_check(screen)
+    if reason is not None:
+        return reason, {"last_prompt_line": prompt_line}
+    return run_iterm(tty, "send", screen).strip(), {}
+
+
+def compact_in(tty, terminals):
+    if not terminals:
+        return "no-terminal", {}
+    if tty is None:
+        return "several-terminals", {"terminals": terminals}
+    try:
+        return compact_on_request(tty)
+    except subprocess.TimeoutExpired:
+        return "iterm-timeout", {}
+
+
+def compact_session_now(session_id):
+    """The panel's per-session Compact button: same screen checks as the idle path, but no wait and no pause."""
+    terminals = session_terminals(session_id)
+    tty = terminals[0] if len(terminals) == 1 else None
+    result, details = compact_in(tty, terminals)
+    log({"result": "panel-compact", "outcome": result, "tty": tty, "session_id": session_id, **details})
+    return result
+
+
+def run_compact_session(args):
+    result = compact_session_now(args[0]) if args else "no-terminal"
+    print(PANEL_REPLIES.get(result, result))
+    sys.exit(0 if result == "sent" else 1)
+
+
 def main():
+    if sys.argv[1:2] == ["--compact-session"]:
+        run_compact_session(sys.argv[2:3])
     if os.environ.get("IDLE_COMPACT") == "off":
         return
     try:

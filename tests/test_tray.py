@@ -352,6 +352,12 @@ class TestMonitorWindowLoad(unittest.TestCase):
     def setUp(self):
         self.html = (REPO_DIR / "desktop" / "src" / "monitor.html").read_text()
 
+    def test_each_session_card_has_its_own_compact_button(self):
+        main_rs = (TAURI_DIR / "src" / "main.rs").read_text()
+        assert "cmd_compact_session" in self.html
+        assert "data-session=" in self.html
+        assert "tray::cmd_compact_session" in main_rs
+
     def test_polling_stops_while_the_window_is_hidden(self):
         assert "document.hidden" in self.html
         assert "clearInterval(pollTimer)" in self.html
@@ -388,3 +394,48 @@ class TestMonitorWindowLoad(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestCompactSessionCommand(unittest.TestCase):
+    def run_cli(self, reply, code=0):
+        done = MagicMock(returncode=code, stdout=reply)
+        with (
+            patch.object(_cli, "installed_hook", return_value="/hooks/idle-compact"),
+            patch.object(_cli, "recorded_python", return_value="/py"),
+            patch.object(_cli.subprocess, "run", return_value=done) as run,
+            patch("builtins.print") as printed,
+            self.assertRaises(SystemExit) as stop,
+        ):
+            _cli.cmd_compact_session("abc")
+        return run, printed, stop.exception.code
+
+    def test_it_asks_the_hook_to_compact_that_one_session(self):
+        run, printed, code = self.run_cli("Sent /compact\n")
+        assert run.call_args[0][0] == ["/py", "/hooks/idle-compact", "--compact-session", "abc"]
+        assert run.call_args.kwargs["stdin"] is _cli.subprocess.DEVNULL
+        printed.assert_called_with("Sent /compact")
+        assert code == 0
+
+    def test_a_refusal_is_passed_on_with_a_failing_exit(self):
+        _, printed, code = self.run_cli("Not sent: there is text in the prompt\n", code=1)
+        printed.assert_called_with("Not sent: there is text in the prompt")
+        assert code == 1
+
+    def test_an_old_hook_that_says_nothing_is_reported(self):
+        _, printed, code = self.run_cli("")
+        assert "too old" in printed.call_args[0][0]
+        assert code == 1
+
+    def test_a_hook_that_times_out_is_not_called_too_old(self):
+        timeout = _cli.subprocess.TimeoutExpired("hook", 30)
+        with (
+            patch.object(_cli, "installed_hook", return_value="/hooks/idle-compact"),
+            patch.object(_cli.subprocess, "run", side_effect=timeout),
+            patch("builtins.print") as printed,
+            self.assertRaises(SystemExit),
+        ):
+            _cli.cmd_compact_session("abc")
+        assert "did not answer" in printed.call_args[0][0]
+
+    def test_it_is_a_separate_subcommand_so_an_old_cli_refuses_it(self):
+        assert "compact-session" in _cli.SUBCOMMANDS
