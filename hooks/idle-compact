@@ -7,11 +7,10 @@ waits until IDLE_COMPACT_WAIT seconds of idle have passed. The worker gives up i
 it makes one attempt per idle period. Set IDLE_COMPACT=off to disable, IDLE_COMPACT=shadow to run everything
 except the typing (the worker logs would-send instead), IDLE_COMPACT_TOKENS to change the threshold. After a send
 the worker watches the transcript for the compact boundary for IDLE_COMPACT_CONFIRM_SECONDS (default 300); three
-misses in a row pause the hook for 24 hours. Fails open on any error.
+misses in a row pause the hook for 24 hours. Fails open on any error. Does nothing on Windows, which has no iTerm2.
 """
 import contextlib
 import datetime
-import fcntl
 import glob
 import json
 import math
@@ -516,7 +515,7 @@ def transcript_mtime(path):
 def locked():
     os.makedirs(STATE_DIR, exist_ok=True)
     with open(LOCK_PATH, "w") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
+        ctx_guard_log.lock_exclusive(handle)
         yield
 
 
@@ -1609,7 +1608,7 @@ def run_compact_session(args):
 def main():
     if sys.argv[1:2] == ["--compact-session"]:
         run_compact_session(sys.argv[2:3])
-    if os.environ.get("IDLE_COMPACT") == "off":
+    if os.environ.get("IDLE_COMPACT") == "off" or os.name == "nt":
         return
     try:
         if sys.argv[1:2] == ["--worker"]:

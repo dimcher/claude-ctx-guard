@@ -87,7 +87,9 @@ def hook_command(python, hooks_dir, script):
     binary = COMPILED.get(script)
     compiled = ""
     if binary:
-        bin_path = shlex.quote(os.path.expanduser(f"~/.claude/scripts/bin/{binary}"))
+        bin_path = shlex.quote(
+            os.path.expanduser(f"~/.claude/scripts/bin/{binary}").replace(os.sep, "/")
+        )
         compiled = (
             f'[ "${{CTX_GUARD_COMPILED:-}}" != off ] && [ -x {bin_path} ] && '
             f"{{ {bin_path}; s=$?; [ $s -eq 126 ] || [ $s -eq 127 ] || exit $s; }}; "
