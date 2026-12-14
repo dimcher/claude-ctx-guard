@@ -999,7 +999,9 @@ class TestClientLoad(unittest.TestCase):
         assert "setInterval(poll" in source
 
     def test_monitor_only_asks_for_recent_sessions(self):
-        assert "api/timeline?days=1" in MONITOR_HTML.read_text()
+        server_rs = (REPO_DIR / "desktop" / "src-tauri" / "src" / "server.rs").read_text()
+        assert "api/timeline?days=1" in server_rs
+        assert "cmd_panel_data" in MONITOR_HTML.read_text()
 
     def test_monitor_uses_tauri_v2_invoke(self):
         source = MONITOR_HTML.read_text()

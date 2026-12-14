@@ -1,4 +1,8 @@
-use tauri::{tray::TrayIconBuilder, AppHandle, Manager, Wry};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, Wry};
 
 use crate::server;
 
@@ -65,6 +69,70 @@ mod tests {
         assert!(icon_visible(true, true));
     }
 
+    const SCREEN: Area = Area {
+        x: 0.0,
+        y: 0.0,
+        w: 3024.0,
+        h: 1964.0,
+    };
+
+    #[test]
+    fn the_panel_is_centred_under_the_icon() {
+        let icon = Area {
+            x: 2000.0,
+            y: 0.0,
+            w: 44.0,
+            h: 48.0,
+        };
+        assert_eq!(panel_origin(icon, SCREEN, 600.0, 2.0), (1722.0, 60.0));
+    }
+
+    #[test]
+    fn the_panel_stays_on_screen_near_the_right_edge() {
+        let icon = Area {
+            x: 2980.0,
+            y: 0.0,
+            w: 44.0,
+            h: 48.0,
+        };
+        assert_eq!(
+            panel_origin(icon, SCREEN, 600.0, 2.0).0,
+            3024.0 - 600.0 - 16.0
+        );
+    }
+
+    #[test]
+    fn the_panel_opens_on_the_screen_that_holds_the_icon() {
+        let left_screen = Area {
+            x: -1920.0,
+            y: 0.0,
+            w: 1920.0,
+            h: 1080.0,
+        };
+        let icon = Area {
+            x: -40.0,
+            y: 0.0,
+            w: 22.0,
+            h: 24.0,
+        };
+        let (x, _) = panel_origin(icon, left_screen, 300.0, 1.0);
+        assert!(x >= -1920.0 && x + 300.0 <= 0.0);
+    }
+
+    #[test]
+    fn only_the_release_of_a_left_click_toggles_the_panel() {
+        let click = |button, button_state| TrayIconEvent::Click {
+            id: tauri::tray::TrayIconId::new("t"),
+            position: tauri::PhysicalPosition::new(0.0, 0.0),
+            rect: tauri::Rect::default(),
+            button,
+            button_state,
+        };
+        assert!(is_left_click_release(&click(MouseButton::Left, MouseButtonState::Up)).is_some());
+        assert!(is_left_click_release(&click(MouseButton::Left, MouseButtonState::Down)).is_none());
+        assert!(is_left_click_release(&click(MouseButton::Right, MouseButtonState::Up)).is_none());
+    }
+
     #[test]
     fn the_tooltip_says_whether_sessions_are_active() {
         assert!(tooltip_for(true).contains("watching"));
@@ -111,74 +179,185 @@ pub async fn trigger_compact_impl() -> Result<String, String> {
     }
 }
 
-/// Toggle the compact monitor overlay near the tray icon (popover style).
-fn toggle_monitor(app: &AppHandle<Wry>) {
-    if let Some(window) = app.get_webview_window("monitor") {
-        let is_visible = window.is_visible().unwrap_or(false);
-        if is_visible {
-            let _ = window.hide();
-        } else {
-            #[cfg(target_os = "macos")]
-            {
-                if let Ok(Some(monitor)) = window.current_monitor() {
-                    let screen = monitor.size();
-                    let scale = monitor.scale_factor();
-                    let win_w = 300.0 * scale;
-                    let x = (screen.width as f64) - win_w - (20.0 * scale);
-                    let y = 30.0 * scale;
-                    let _ = window.set_position(tauri::PhysicalPosition::new(x as i32, y as i32));
-                }
-            }
-            let _ = window.show();
-            let _ = window.set_always_on_top(true);
-            let _ = window.set_ignore_cursor_events(true);
-        }
+const PANEL_LABEL: &str = "monitor";
+const PANEL_WIDTH: f64 = 300.0;
+const PANEL_GAP: f64 = 6.0;
+const PANEL_MARGIN: f64 = 8.0;
+/// A click on the icon while the panel is open first takes focus away from the
+/// panel, which hides it; the click that follows must not open it again.
+const REOPEN_GUARD: Duration = Duration::from_millis(400);
+
+static LAST_BLUR_HIDE: Mutex<Option<Instant>> = Mutex::new(None);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Area {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+/// Top-left corner for the panel: centred under the icon, kept inside the screen.
+fn panel_origin(icon: Area, screen: Area, panel_w: f64, scale: f64) -> (f64, f64) {
+    let margin = PANEL_MARGIN * scale;
+    let centred = icon.x + icon.w / 2.0 - panel_w / 2.0;
+    let left = screen.x + margin;
+    let right = (screen.x + screen.w - panel_w - margin).max(left);
+    (
+        centred.clamp(left, right),
+        icon.y + icon.h + PANEL_GAP * scale,
+    )
+}
+
+fn icon_area(rect: &tauri::Rect) -> Area {
+    let position = rect.position.to_physical::<f64>(1.0);
+    let size = rect.size.to_physical::<f64>(1.0);
+    Area {
+        x: position.x,
+        y: position.y,
+        w: size.width,
+        h: size.height,
     }
 }
 
-/// Set up the system tray icon (no native menu — all actions are in the unified popover panel).
-pub fn setup_tray(app: &AppHandle<Wry>) -> Result<(), Box<dyn std::error::Error>> {
-    let icon = app.default_window_icon().cloned();
+fn monitor_area(monitor: &tauri::Monitor) -> Area {
+    let position = monitor.position();
+    let size = monitor.size();
+    Area {
+        x: f64::from(position.x),
+        y: f64::from(position.y),
+        w: f64::from(size.width),
+        h: f64::from(size.height),
+    }
+}
 
+fn contains(area: Area, x: f64, y: f64) -> bool {
+    x >= area.x && x < area.x + area.w && y >= area.y && y < area.y + area.h
+}
+
+fn monitor_under(app: &AppHandle<Wry>, icon: Area) -> Option<tauri::Monitor> {
+    let (x, y) = (icon.x + icon.w / 2.0, icon.y + icon.h / 2.0);
+    app.available_monitors()
+        .ok()?
+        .into_iter()
+        .find(|m| contains(monitor_area(m), x, y))
+}
+
+/// Works in the pixels of the screen that holds the icon and sets a logical
+/// position, so a panel last shown on a screen with another scale lands right.
+fn place_panel(app: &AppHandle<Wry>, window: &tauri::WebviewWindow<Wry>, rect: &tauri::Rect) {
+    let icon = icon_area(rect);
+    let Some(monitor) = monitor_under(app, icon) else {
+        return;
+    };
+    let scale = monitor.scale_factor();
+    let (x, y) = panel_origin(icon, monitor_area(&monitor), PANEL_WIDTH * scale, scale);
+    let _ = window.set_position(tauri::LogicalPosition::new(x / scale, y / scale));
+}
+
+fn just_hidden_by_blur() -> bool {
+    LAST_BLUR_HIDE
+        .lock()
+        .ok()
+        .and_then(|last| *last)
+        .is_some_and(|at| at.elapsed() < REOPEN_GUARD)
+}
+
+fn show_panel(app: &AppHandle<Wry>, window: &tauri::WebviewWindow<Wry>, rect: &tauri::Rect) {
+    place_panel(app, window, rect);
+    let _ = window.show();
+    let _ = window.set_focus();
+    let _ = window.emit("panel-shown", ());
+}
+
+/// Open the panel under the icon, or close it when it is already open.
+fn toggle_panel(app: &AppHandle<Wry>, rect: &tauri::Rect) {
+    let Some(window) = app.get_webview_window(PANEL_LABEL) else {
+        return;
+    };
+    if window.is_visible().unwrap_or(false) {
+        let _ = window.hide();
+    } else if !just_hidden_by_blur() {
+        show_panel(app, &window, rect);
+    }
+}
+
+/// Close the panel when it loses focus, like a menu bar popover.
+pub fn hide_panel_on_blur(app: &AppHandle<Wry>) {
+    let Some(window) = app.get_webview_window(PANEL_LABEL) else {
+        return;
+    };
+    let panel = window.clone();
+    window.on_window_event(move |event| {
+        if let tauri::WindowEvent::Focused(false) = event {
+            if let Ok(mut last) = LAST_BLUR_HIDE.lock() {
+                *last = Some(Instant::now());
+            }
+            let _ = panel.hide();
+        }
+    });
+}
+
+fn is_left_click_release(event: &TrayIconEvent) -> Option<tauri::Rect> {
+    match event {
+        TrayIconEvent::Click {
+            button: MouseButton::Left,
+            button_state: MouseButtonState::Up,
+            rect,
+            ..
+        } => Some(*rect),
+        _ => None,
+    }
+}
+
+fn build_menu(app: &AppHandle<Wry>) -> tauri::Result<tauri::menu::Menu<Wry>> {
+    tauri::menu::MenuBuilder::new(app)
+        .text(MENU_OPEN_DASHBOARD, "Open Dashboard")
+        .separator()
+        .text(MENU_QUIT, "Quit CtxGuard")
+        .build()
+}
+
+const MENU_OPEN_DASHBOARD: &str = "open-dashboard";
+const MENU_QUIT: &str = "quit";
+
+fn on_menu(app: &AppHandle<Wry>, id: &str) {
+    match id {
+        MENU_OPEN_DASHBOARD => {
+            let _ = open::that_detached("http://localhost:8765");
+        }
+        MENU_QUIT => {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                server::stop_dashboard_server().await;
+                app.exit(0);
+            });
+        }
+        _ => {}
+    }
+}
+
+/// Left click opens the panel; right click (or Control-click) shows a short menu.
+pub fn setup_tray(app: &AppHandle<Wry>) -> Result<(), Box<dyn std::error::Error>> {
     let mut builder =
         TrayIconBuilder::with_id("ctx-guard-tray").tooltip("CtxGuard — Context Window Monitor");
-
-    if let Some(icon) = icon {
+    if let Some(icon) = app.default_window_icon().cloned() {
         builder = builder.icon(icon);
     }
-
-    let menu = tauri::menu::MenuBuilder::new(app).build()?;
-
     builder
-        .menu(&menu)
-        .on_menu_event(|app, _event| {
-            let _ = app;
-        })
+        .menu(&build_menu(app)?)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| on_menu(app, event.id().as_ref()))
         .on_tray_icon_event(|tray, event| {
-            log::info!("tray icon event received: {:?}", event);
-            if let tauri::tray::TrayIconEvent::Click {
-                button: tauri::tray::MouseButton::Left,
-                ..
-            } = event
-            {
-                let app = tray.app_handle();
-                toggle_monitor(app);
-            }
-            if let tauri::tray::TrayIconEvent::Click {
-                button: tauri::tray::MouseButton::Right,
-                ..
-            } = event
-            {
-                let app = tray.app_handle();
-                toggle_monitor(app);
+            if let Some(rect) = is_left_click_release(&event) {
+                toggle_panel(tray.app_handle(), &rect);
             }
         })
         .build(app)?;
-
+    hide_panel_on_blur(app);
     Ok(())
 }
 
-/// Run `ctx-guard health` and display result in the visible window.
 /// launchd starts the app with a bare PATH, so the installed copy is tried before PATH.
 fn ctx_guard_command() -> std::path::PathBuf {
     dirs::home_dir()
@@ -192,54 +371,37 @@ fn ctx_guard_command() -> std::path::PathBuf {
         .unwrap_or_else(|| std::path::PathBuf::from("ctx-guard"))
 }
 
-async fn run_health_check(app: AppHandle) {
+fn health_text(output: std::io::Result<std::process::Output>) -> String {
+    match output {
+        Ok(o) if !o.stdout.is_empty() => String::from_utf8_lossy(&o.stdout).to_string(),
+        Ok(o) => format!(
+            "Health check finished with warnings:\n{}",
+            String::from_utf8_lossy(&o.stderr)
+        ),
+        Err(e) => format!("Could not run the health check: {}", e),
+    }
+}
+
+/// Tauri command: run `ctx-guard health` and hand the text back to the panel.
+#[tauri::command]
+pub async fn cmd_health_check() -> Result<String, String> {
     let output = tokio::process::Command::new(ctx_guard_command())
         .arg("health")
         .output()
         .await;
-
-    let message = match output {
-        Ok(o) => {
-            let stdout = String::from_utf8_lossy(&o.stdout);
-            let stderr = String::from_utf8_lossy(&o.stderr);
-            if stdout.is_empty() {
-                format!("Health check completed with warnings:\n{}", stderr)
-            } else {
-                stdout.to_string()
-            }
-        }
-        Err(e) => format!("Failed to run health check: {}", e),
-    };
-
-    log::info!("Health check result:\n{}", message);
-
-    let target = app
-        .get_webview_window("monitor")
-        .filter(|w| w.is_visible().unwrap_or(false))
-        .or_else(|| app.get_webview_window("main"));
-
-    if let Some(window) = target {
-        let json_msg =
-            serde_json::to_string(&message).unwrap_or_else(|_| "\"(error)\"".to_string());
-        let js = format!("alert({})", json_msg);
-        let _ = window.eval(&js);
-    }
+    Ok(health_text(output))
 }
 
-/// Tauri command: display health check result in the monitor window.
+/// Tauri command: today's stats and timeline for the panel.
 #[tauri::command]
-pub async fn cmd_health_check_display(app: AppHandle) -> Result<(), String> {
-    run_health_check(app).await;
-    Ok(())
+pub async fn cmd_panel_data() -> Result<serde_json::Value, String> {
+    server::panel_data().await
 }
 
-/// Tauri command: toggle cursor event passthrough on the monitor window.
-/// Called from the frontend when hovering over interactive elements (buttons, links)
-/// so those elements remain clickable while transparent areas stay click-through.
+/// Tauri command: close the panel (Esc).
 #[tauri::command]
-pub async fn cmd_set_monitor_interactive(app: AppHandle, interactive: bool) -> Result<(), String> {
-    if let Some(window) = app.get_webview_window("monitor") {
-        let _ = window.set_ignore_cursor_events(!interactive);
+pub fn cmd_hide_panel(app: AppHandle) {
+    if let Some(window) = app.get_webview_window(PANEL_LABEL) {
+        let _ = window.hide();
     }
-    Ok(())
 }
