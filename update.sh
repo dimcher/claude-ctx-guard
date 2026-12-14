@@ -14,6 +14,8 @@ REPO_URL="https://github.com/dimcher/claude-ctx-guard.git"
 HOOKS_DIR="$HOME/.claude/scripts/hooks"
 BIN_DIR="$HOME/.claude/scripts/bin"
 SETTINGS_FILE="$HOME/.claude/settings.json"
+STATE_DIR="$HOME/.claude/context-guard"
+HOOK_MANIFEST="$STATE_DIR/installed-hooks.sha256"
 CLONE_DIR=$(mktemp -d)/claude-ctx-guard-update
 CHECK_ONLY=false
 DRY_RUN=false
@@ -39,7 +41,7 @@ git clone --depth 1 "$REPO_URL" "$CLONE_DIR" 2>/dev/null || {
 }
 
 HOOK_NAMES=(idle-compact context-guard context-guard-filter ctxwarn bash-budget output-budget calibrate-thresholds health-dashboard context-base)
-OUTDATED=0; UPDATED=0; NEW=0
+OUTDATED=0; UPDATED=0; NEW=0; LEGACY_WIRED=false
 
 sync_file() {
   local remote=$1 local=$2 mode=$3 label=$4
@@ -60,32 +62,137 @@ sync_file() {
   fi
 }
 
-for module in ctx_guard_config.py ctx_guard_settings.py ctx_guard_trim_check.py ctx_guard_compact_points.py ctx_guard_log.py; do
-  sync_file "$CLONE_DIR/hooks/$module" "$HOOKS_DIR/$module" 644 "$module"
-done
+file_sha() {
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | cut -d' ' -f1
+  else
+    sha256sum "$1" | cut -d' ' -f1
+  fi
+}
 
-for hook in "${HOOK_NAMES[@]}"; do
-  remote="$CLONE_DIR/hooks/$hook"
-  local="$HOOKS_DIR/$hook"
-  [ ! -f "$remote" ] && continue
+manifest_sha() {
+  [ -f "$HOOK_MANIFEST" ] || return 0
+  awk -v name="$1" '$2 == name {print $1}' "$HOOK_MANIFEST"
+}
 
-  if [ ! -f "$local" ]; then
+record_hook() {
+  local name=$1 staged
+  mkdir -p "$STATE_DIR"
+  staged=$(mktemp)
+  if [ -f "$HOOK_MANIFEST" ]; then
+    awk -v name="$name" '$2 != name' "$HOOK_MANIFEST" > "$staged"
+  fi
+  printf '%s  %s\n' "$(file_sha "$HOOKS_DIR/$name")" "$name" >> "$staged"
+  mv -f "$staged" "$HOOK_MANIFEST"
+}
+
+matches_manifest() {
+  local recorded
+  recorded=$(manifest_sha "$1")
+  [ -n "$recorded" ] && [ "$(file_sha "$HOOKS_DIR/$1")" = "$recorded" ]
+}
+
+manifest_complete() {
+  local name
+  [ -f "$HOOK_MANIFEST" ] || return 1
+  for name in "${HOOK_NAMES[@]}"; do
+    [ -n "$(manifest_sha "$name")" ] || return 1
+  done
+}
+
+legacy_install_wired() {
+  ! manifest_complete && [ -f "$SETTINGS_FILE" ] && grep -qF "$HOOKS_DIR/context-guard" "$SETTINGS_FILE"
+}
+
+links_into_brew_hooks() {
+  local target
+  target=$(readlink "$HOOKS_DIR/$1" 2>/dev/null) || return 1
+  case "$target" in
+    */claude-ctx-guard/*libexec/hooks/"$1") return 0 ;;
+  esac
+  return 1
+}
+
+skip_brew_hook() {
+  info "$1: managed by Homebrew; run brew upgrade claude-ctx-guard"
+}
+
+detect_legacy_install() {
+  if legacy_install_wired; then
+    LEGACY_WIRED=true
+  fi
+}
+
+hook_may_be_replaced() {
+  local name=$1
+  [ ! -e "$HOOKS_DIR/$name" ] && return 0
+  diff -q "$CLONE_DIR/hooks/$name" "$HOOKS_DIR/$name" >/dev/null 2>&1 && return 0
+  matches_manifest "$name" || $LEGACY_WIRED
+}
+
+record_when_current() {
+  local name=$1
+  $CHECK_ONLY && return 0
+  $DRY_RUN && return 0
+  if [ -f "$HOOKS_DIR/$name" ] && diff -q "$CLONE_DIR/hooks/$name" "$HOOKS_DIR/$name" >/dev/null 2>&1; then
+    record_hook "$name"
+  fi
+}
+
+skip_foreign_hook() {
+  warn "$1: $HOOKS_DIR/$1 exists and is not ours; left as is"
+}
+
+sync_module() {
+  local name=$1
+  if ! hook_may_be_replaced "$name"; then
+    skip_foreign_hook "$name"
+    return 0
+  fi
+  sync_file "$CLONE_DIR/hooks/$name" "$HOOKS_DIR/$name" 644 "$name"
+  record_when_current "$name"
+}
+
+install_core_hook() {
+  local hook=$1 verb=$2
+  cp "$CLONE_DIR/hooks/$hook" "$HOOKS_DIR/$hook"; chmod +x "$HOOKS_DIR/$hook"
+  record_hook "$hook"
+  ok "$hook: $verb"; UPDATED=$((UPDATED + 1))
+}
+
+sync_core_hook() {
+  local hook=$1
+  local remote="$CLONE_DIR/hooks/$hook" target="$HOOKS_DIR/$hook"
+  [ ! -f "$remote" ] && return 0
+  if [ ! -f "$target" ]; then
     warn "$hook: not installed locally"
     OUTDATED=$((OUTDATED + 1)); NEW=$((NEW + 1))
-    if ! $CHECK_ONLY && ! $DRY_RUN; then
-      cp "$remote" "$local"; chmod +x "$local"
-      ok "$hook: installed"; UPDATED=$((UPDATED + 1))
-    fi
-  elif ! diff -q "$remote" "$local" >/dev/null 2>&1; then
+    if ! $CHECK_ONLY && ! $DRY_RUN; then install_core_hook "$hook" installed; fi
+  elif links_into_brew_hooks "$hook"; then
+    skip_brew_hook "$hook"
+  elif diff -q "$remote" "$target" >/dev/null 2>&1; then
+    record_when_current "$hook"
+  elif ! hook_may_be_replaced "$hook"; then
+    skip_foreign_hook "$hook"
+  else
     warn "$hook: outdated"
     OUTDATED=$((OUTDATED + 1))
     if ! $CHECK_ONLY && ! $DRY_RUN; then
-      cp "$remote" "$local"; chmod +x "$local"
-      ok "$hook: updated"; UPDATED=$((UPDATED + 1))
+      install_core_hook "$hook" updated
     elif $DRY_RUN; then
-      info "  Would update: $local"
+      info "  Would update: $target"
     fi
   fi
+}
+
+detect_legacy_install
+
+for module in ctx_guard_config.py ctx_guard_settings.py ctx_guard_trim_check.py ctx_guard_compact_points.py ctx_guard_log.py; do
+  sync_module "$module"
+done
+
+for hook in "${HOOK_NAMES[@]}" claude-ctx-guard-config; do
+  sync_core_hook "$hook"
 done
 
 for script in shrink claude-roomy; do
@@ -184,7 +291,7 @@ remove_old_signal_files() {
 remove_old_mlx_collector() {
   local old="$HOOKS_DIR/mlx-signal-collector"
   remove_old_mlx_agent
-  if [ -e "$old" ] || [ -L "$old" ]; then
+  if [ -f "$old" ] && grep -qE 'claude-ctx-guard|ctx_guard|context-guard' "$old"; then
     rm -f "$old"
     ok "Removed old mlx-signal-collector (feature was removed)"
   fi

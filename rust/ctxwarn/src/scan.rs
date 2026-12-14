@@ -18,7 +18,8 @@ pub struct Scan {
 }
 
 enum Reading {
-    Compaction,
+    Boundary,
+    Summary,
     Usage(i64),
     Nothing,
 }
@@ -34,23 +35,30 @@ fn is_truthy(value: &Value) -> bool {
     }
 }
 
-fn is_compact_marker(line: &str) -> bool {
+fn is_compact_boundary(line: &str) -> bool {
     let Some(Value::Object(entry)) = parse_lenient(line) else {
         return false;
     };
-    if entry
-        .get("isCompactSummary")
-        .map(is_truthy)
-        .unwrap_or(false)
-    {
-        return true;
-    }
     entry.get("type").and_then(Value::as_str) == Some("system")
         && entry.get("subtype").and_then(Value::as_str) == Some("compact_boundary")
 }
 
+fn has_summary_flag(line: &str) -> bool {
+    let Some(Value::Object(entry)) = parse_lenient(line) else {
+        return false;
+    };
+    entry
+        .get("isCompactSummary")
+        .map(is_truthy)
+        .unwrap_or(false)
+}
+
 fn is_continuation_message(line: &str) -> bool {
     line.contains(COMPACTION_MARK) && line.replace(' ', "").contains("\"type\":\"user\"")
+}
+
+fn is_compact_summary(line: &str) -> bool {
+    has_summary_flag(line) || is_continuation_message(line)
 }
 
 fn count(usage: &serde_json::Map<String, Value>, key: &str) -> i64 {
@@ -83,8 +91,11 @@ fn usage_size(line: &str) -> Option<i64> {
 }
 
 fn read_line(line: &str) -> Reading {
-    if is_compact_marker(line) || is_continuation_message(line) {
-        return Reading::Compaction;
+    if is_compact_boundary(line) {
+        return Reading::Boundary;
+    }
+    if is_compact_summary(line) {
+        return Reading::Summary;
     }
     if line.contains("\"usage\"") {
         if let Some(size) = usage_size(line) {
@@ -143,6 +154,37 @@ struct Tally {
     compactions: i64,
     size: i64,
     saw_usage: bool,
+    awaiting_summary: bool,
+}
+
+fn apply_reading(tally: &mut Tally, reading: Reading) {
+    match reading {
+        Reading::Boundary => {
+            tally.compactions += 1;
+            tally.size = 0;
+            tally.awaiting_summary = true;
+        }
+        Reading::Summary => {
+            if !tally.awaiting_summary {
+                tally.compactions += 1;
+            }
+            tally.size = 0;
+            tally.awaiting_summary = false;
+        }
+        Reading::Usage(size) => {
+            tally.size = size;
+            tally.saw_usage = true;
+            tally.awaiting_summary = false;
+        }
+        Reading::Nothing => {}
+    }
+}
+
+fn was_awaiting_summary(state: &State) -> bool {
+    state
+        .get("awaiting_summary")
+        .map(is_truthy)
+        .unwrap_or(false)
 }
 
 fn tally_lines(chunk: &[u8], start: Tally, budget: &Budget) -> Tally {
@@ -152,17 +194,7 @@ fn tally_lines(chunk: &[u8], start: Tally, budget: &Budget) -> Tally {
             break;
         }
         tally.consumed += raw.len() as u64 + 1;
-        match read_line(&decode_ignoring_errors(raw)) {
-            Reading::Compaction => {
-                tally.compactions += 1;
-                tally.size = 0;
-            }
-            Reading::Usage(size) => {
-                tally.size = size;
-                tally.saw_usage = true;
-            }
-            Reading::Nothing => {}
-        }
+        apply_reading(&mut tally, read_line(&decode_ignoring_errors(raw)));
     }
     tally
 }
@@ -195,6 +227,7 @@ pub fn scan_incremental(state_dir: &Path, transcript: &str, budget: &Budget) -> 
         compactions: whole(&state, "compactions"),
         size: whole(&state, "tokens"),
         saw_usage: false,
+        awaiting_summary: was_awaiting_summary(&state),
     };
     let tally = tally_lines(&chunk, start, budget);
     let end = (offset + tally.consumed) as i64;
@@ -202,6 +235,7 @@ pub fn scan_incremental(state_dir: &Path, transcript: &str, budget: &Budget) -> 
     state.insert("offset".into(), json!(end));
     state.insert("size".into(), json!(end));
     state.insert("compactions".into(), json!(tally.compactions));
+    state.insert("awaiting_summary".into(), json!(tally.awaiting_summary));
     record_history(&mut state, tally.saw_usage, tally.size);
     save_state(&path, &state).map_err(|_| ())?;
     Ok(Scan {
@@ -241,11 +275,11 @@ mod tests {
     }
 
     #[test]
-    fn compact_boundary_and_summary_are_markers() {
-        assert!(is_compact_marker(
+    fn compact_boundary_and_summary_are_recognised() {
+        assert!(is_compact_boundary(
             r#"{"type":"system","subtype":"compact_boundary"}"#
         ));
-        assert!(is_compact_marker(r#"{"isCompactSummary":true}"#));
-        assert!(!is_compact_marker(r#"{"isCompactSummary":false}"#));
+        assert!(is_compact_summary(r#"{"isCompactSummary":true}"#));
+        assert!(!is_compact_summary(r#"{"isCompactSummary":false}"#));
     }
 }

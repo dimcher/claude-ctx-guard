@@ -21,6 +21,7 @@ Security:
 
 import argparse
 import json
+import math
 import os
 import signal
 import sys
@@ -544,6 +545,59 @@ SECURITY_HEADERS = {
 }
 
 
+def _is_number(value) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def _is_number_or_other(value) -> bool:
+    return not isinstance(value, (int, float)) or _is_number(value)
+
+
+def _reject_json_constant(name: str):
+    raise ValueError(f"{name} is not allowed")
+
+
+def _cast_config_value(key: str, raw_value, cfg_mod):
+    try:
+        return cfg_mod.TYPES[key](raw_value) if key in cfg_mod.TYPES else raw_value
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
+def _validate_config_value(key: str, raw_value, cfg_mod):
+    """Return (value, error) for one config key; exactly one is None."""
+    if key not in cfg_mod.DEFAULTS:
+        return None, f"Unknown config key: {key}"
+    if cfg_mod.TYPES.get(key) in (int, float) and not _is_number(raw_value):
+        return None, f"{key}: expected number, got {type(raw_value).__name__}"
+    value = _cast_config_value(key, raw_value, cfg_mod)
+    if value is None or not _is_number_or_other(value):
+        return None, f"{key}: invalid value"
+    bounds = cfg_mod.VALIDATION.get(key, {})
+    if bounds.get("min") is not None and value < bounds["min"]:
+        return None, f"{key}: {value} below minimum {bounds['min']}"
+    if bounds.get("max") is not None and value > bounds["max"]:
+        return None, f"{key}: {value} above maximum {bounds['max']}"
+    return value, None
+
+
+def _validate_config_updates(data: dict, cfg_mod):
+    validated: dict = {}
+    errors: list[str] = []
+    for key, raw_value in data.items():
+        value, error = _validate_config_value(key, raw_value, cfg_mod)
+        if error:
+            errors.append(error)
+        else:
+            validated[key] = value
+    return validated, errors
+
+
 class QuietHTTPServer(ThreadingHTTPServer):
     """HTTPServer that suppresses ConnectionResetError tracebacks from SSE reconnects."""
 
@@ -566,9 +620,57 @@ class DashboardHandler(BaseHTTPRequestHandler):
         {"/", "/index.html", "/main.js", "/api/stats", "/api/timeline", "/api/live", "/api/config"}
     )
 
+    def _allowed_hosts(self) -> frozenset:
+        port = self.server.server_address[1]
+        return frozenset({f"127.0.0.1:{port}", f"localhost:{port}"})
+
+    def _allowed_origins(self) -> frozenset:
+        port = self.server.server_address[1]
+        return frozenset({f"http://127.0.0.1:{port}", f"http://localhost:{port}"})
+
+    def _host_is_local(self) -> bool:
+        return self.headers.get("Host", "").lower() in self._allowed_hosts()
+
+    def _origin_is_local(self) -> bool:
+        origin = self.headers.get("Origin")
+        return origin is None or origin.lower() in self._allowed_origins()
+
+    def _cors_origin(self) -> str:
+        origin = self.headers.get("Origin", "")
+        return origin if origin.lower() in self._allowed_origins() else ""
+
+    def _send_cors_header(self):
+        origin = self._cors_origin()
+        if origin:
+            self.send_header("Access-Control-Allow-Origin", origin)
+
+    def _content_type_is_json(self) -> bool:
+        media_type = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
+        return media_type == "application/json"
+
+    def _read_json_body(self):
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            self._send_error(400, "Invalid Content-Length")
+            return None
+        if length <= 0:
+            self._send_error(400, "Empty request body")
+            return None
+        try:
+            return json.loads(
+                self.rfile.read(length).decode(), parse_constant=_reject_json_constant
+            )
+        except ValueError as e:
+            self._send_error(400, f"Invalid JSON: {e}")
+            return None
+
     def do_GET(self):
-        # Strip query string for routing
         path = self.path.split("?")[0]
+
+        if not self._host_is_local():
+            self._send_error(403, "Forbidden host")
+            return
 
         if path not in self.ALLOWED_PATHS:
             self._send_error(404, "Not found")
@@ -589,6 +691,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = self.path.split("?")[0]
+        if not (self._host_is_local() and self._origin_is_local()):
+            self._send_error(403, "Forbidden origin")
+            return
         if path == "/api/config":
             self._serve_config_post()
         else:
@@ -652,10 +757,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         self.send_response(200)
         self.send_header("Content-Type", "application/json; charset=utf-8")
-        # Restrict CORS to localhost to prevent any webpage from reading session data
-        _origin = self.headers.get("Origin", "")
-        if _origin.startswith("http://localhost:") or _origin.startswith("http://127.0.0.1:"):
-            self.send_header("Access-Control-Allow-Origin", _origin)
+        self._send_cors_header()
         self.send_header("Content-Length", str(len(content)))
         self.send_header("Cache-Control", "no-store")
         self._add_security_headers()
@@ -673,10 +775,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache, no-store")
-        # Restrict CORS to localhost to prevent any webpage from reading session data
-        _origin = self.headers.get("Origin", "")
-        if _origin.startswith("http://localhost:") or _origin.startswith("http://127.0.0.1:"):
-            self.send_header("Access-Control-Allow-Origin", _origin)
+        self._send_cors_header()
         self.send_header("Connection", "keep-alive")
         self.send_header("X-Accel-Buffering", "no")  # nginx proxy compat
         self._add_security_headers()
@@ -745,15 +844,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def _serve_config_post(self):
         """Update config.json with validated values from POST body."""
-        content_length = int(self.headers.get("Content-Length", 0))
-        if content_length == 0:
-            self._send_error(400, "Empty request body")
+        if not self._content_type_is_json():
+            self._send_error(415, "Content-Type must be application/json")
             return
-        try:
-            body = self.rfile.read(content_length)
-            data = json.loads(body.decode())
-        except (json.JSONDecodeError, UnicodeDecodeError) as e:
-            self._send_error(400, f"Invalid JSON: {e}")
+        data = self._read_json_body()
+        if data is None:
             return
 
         if not isinstance(data, dict):
@@ -771,33 +866,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._send_error(500, f"Failed to load config module: {e}")
             return
 
-        errors: list[str] = []
-        validated: dict = {}
-        for key, raw_value in data.items():
-            if key not in cfg_mod.DEFAULTS:
-                errors.append(f"Unknown config key: {key}")
-                continue
-            validation = cfg_mod.VALIDATION.get(key, {})
-            vtype = validation.get("type")
-            vmin = validation.get("min")
-            vmax = validation.get("max")
-            if vtype == "int":
-                if not isinstance(raw_value, (int, float)):
-                    errors.append(f"{key}: expected number, got {type(raw_value).__name__}")
-                    continue
-                raw_value = int(raw_value)
-            elif vtype == "float":
-                if not isinstance(raw_value, (int, float)):
-                    errors.append(f"{key}: expected number, got {type(raw_value).__name__}")
-                    continue
-                raw_value = float(raw_value)
-            if vmin is not None and raw_value < vmin:
-                errors.append(f"{key}: {raw_value} below minimum {vmin}")
-                continue
-            if vmax is not None and raw_value > vmax:
-                errors.append(f"{key}: {raw_value} above maximum {vmax}")
-                continue
-            validated[key] = raw_value
+        validated, errors = _validate_config_updates(data, cfg_mod)
 
         if errors:
             self._send_error(400, "; ".join(errors))
