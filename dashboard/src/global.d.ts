@@ -12,6 +12,19 @@ interface CompactEvent {
   session_id?: string;
 }
 
+interface CompactionMarker {
+  session_id: string;
+  ts: number;
+  before: number;
+  after: number | null;
+}
+
+interface TooltipItem {
+  dataIndex: number;
+  formattedValue: string;
+  dataset: { label?: string; markers?: Array<CompactionMarker | null> };
+}
+
 interface TrajectoryPoints {
   ts: number;
   tokens: number;
@@ -21,6 +34,7 @@ interface TimelineData {
   token_timeline: TimelinePoint[];
   compact_events: CompactEvent[];
   session_trajectories?: Record<string, TrajectoryPoints[]>;
+  compaction_markers?: CompactionMarker[];
   session_labels?: Record<string, string>;
   session_status?: Record<string, string>;
   session_thresholds?: Record<string, Thresholds>;

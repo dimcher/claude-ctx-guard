@@ -252,6 +252,70 @@ function updateStats(s: StatsData, timeline: TimelineData): void {
 }
 
 /* ── Charts ─────────────────────────────────────────────────── */
+function nearestIndex(sortedTs: number[], ts: number): number {
+  let best = 0;
+  sortedTs.forEach((value: number, i: number) => {
+    if (Math.abs(value - ts) < Math.abs(sortedTs[best] - ts)) best = i;
+  });
+  return best;
+}
+
+function markerText(m: CompactionMarker): string {
+  return formatNumber(m.before) + ' \u2192 ' + (m.after == null ? '?' : formatNumber(m.after));
+}
+
+/** Markers only for the session lines on the chart, so each circle sits on its own line. */
+function visibleMarkers(timeline: TimelineData, sessionIds: string[]): CompactionMarker[] {
+  const all = timeline.compaction_markers || [];
+  if (sessionIds.length === 0) return all;
+  return all.filter((m: CompactionMarker) => sessionIds.includes(m.session_id));
+}
+
+function compactionDataset(markers: CompactionMarker[], sortedTs: number[], c: ChartColors): Record<string, unknown> {
+  const data: Array<number | null> = new Array(sortedTs.length).fill(null);
+  const byIndex: Array<CompactionMarker | null> = new Array(sortedTs.length).fill(null);
+  markers.forEach((m: CompactionMarker) => {
+    const i = nearestIndex(sortedTs, m.ts);
+    data[i] = m.before;
+    byIndex[i] = m;
+  });
+  return {
+    label: 'Compaction',
+    data,
+    markers: byIndex,
+    showLine: false,
+    pointStyle: 'circle',
+    pointRadius: 7,
+    pointHoverRadius: 9,
+    pointBorderWidth: 2,
+    pointBackgroundColor: 'transparent',
+    pointBorderColor: c.red,
+    borderColor: c.red,
+    backgroundColor: 'transparent',
+  };
+}
+
+function tooltipLabel(item: TooltipItem): string {
+  const marker = item.dataset.markers?.[item.dataIndex];
+  if (marker) return 'Compaction: ' + markerText(marker);
+  return item.dataset.label + ': ' + item.formattedValue;
+}
+
+function drawMarkerLabels(chart: ChartInstance, markers: CompactionMarker[], sortedTs: number[]): void {
+  const ctx = chart.ctx;
+  const style = getComputedStyle(document.documentElement);
+  ctx.save();
+  ctx.fillStyle = style.getPropertyValue('--red').trim();
+  ctx.font = 'bold 11px ' + style.getPropertyValue('--font-mono').trim();
+  ctx.textAlign = 'center';
+  markers.forEach((m: CompactionMarker) => {
+    const x = chart.scales.x.getPixelForValue(nearestIndex(sortedTs, m.ts));
+    const y = chart.scales.y.getPixelForValue(m.before);
+    ctx.fillText(markerText(m), x, y - 12);
+  });
+  ctx.restore();
+}
+
 function updateCharts(timeline: TimelineData, stats: StatsData): void {
   const c = getChartColors();
   const commonScales = {
@@ -339,43 +403,8 @@ function updateCharts(timeline: TimelineData, stats: StatsData): void {
         fill: true, tension: 0.3, pointRadius: 2, pointHoverRadius: 5, borderWidth: 2, spanGaps: false,
       });
     }
-    // Compaction markers: rendered as a line dataset with null-filled array data
-    // so they share the same category x-axis as session lines (scatter datasets
-    // use numeric coordinates which misalign with category scales in Chart.js 4.x)
-    const compactEvents = timeline.token_timeline.filter((p: TimelinePoint) => p.compacted);
-    if (compactEvents.length > 0 && allTsSorted.length > 0) {
-      const compactData: Array<number | null> = new Array(allTsSorted.length).fill(null);
-      for (const ev of compactEvents) {
-        // Find closest timestamp in the trajectory x-axis
-        let bestIdx = 0;
-        let bestDiff = Math.abs(ev.ts - allTsSorted[0]);
-        for (let i = 1; i < allTsSorted.length; i++) {
-          const diff = Math.abs(ev.ts - allTsSorted[i]);
-          if (diff < bestDiff) {
-            bestDiff = diff;
-            bestIdx = i;
-          }
-        }
-        // Clamp y to the chart's visible ceiling so markers don't float above the data
-        const ceiling = stats.thresholds?.ceiling;
-        const clampedY = ceiling ? Math.min(ev.tokens, ceiling) : ev.tokens;
-        compactData[bestIdx] = clampedY;
-      }
-      datasets.push({
-        label: "Compaction",
-        data: compactData,
-        borderColor: "transparent",
-        backgroundColor: "transparent",
-        fill: false,
-        tension: 0,
-        pointBackgroundColor: c.red,
-        pointBorderColor: c.red,
-        pointRadius: 6,
-        pointStyle: "triangle",
-        pointHoverRadius: 8,
-        spanGaps: false,
-      });
-    }
+    const markers = visibleMarkers(timeline, sessionIds);
+    if (markers.length > 0) datasets.push(compactionDataset(markers, allTsSorted, c));
     tokenChart = new Chart(document.getElementById("tokenChart") as HTMLCanvasElement, {
       type: "line",
       data: {
@@ -387,7 +416,10 @@ function updateCharts(timeline: TimelineData, stats: StatsData): void {
         interaction: { mode: 'index', intersect: false },
         plugins: {
           legend: legendOpts,
-          tooltip: { backgroundColor: 'rgba(0,0,0,0.8)', titleFont: { size: 12 }, bodyFont: { size: 11 }, padding: 10, cornerRadius: 6 },
+          tooltip: {
+            backgroundColor: 'rgba(0,0,0,0.8)', titleFont: { size: 12 }, bodyFont: { size: 11 }, padding: 10, cornerRadius: 6,
+            callbacks: { label: tooltipLabel },
+          },
         },
         scales: {
           ...commonScales,
@@ -453,6 +485,7 @@ function updateCharts(timeline: TimelineData, stats: StatsData): void {
             ctx.fillText('Ceiling ' + formatNumber(thresholds.ceiling), xScale.left + 4, y - 4);
           }
           ctx.restore();
+          drawMarkerLabels(chart, markers, allTsSorted);
         },
       }],
     });
