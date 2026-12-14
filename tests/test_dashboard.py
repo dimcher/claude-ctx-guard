@@ -336,6 +336,29 @@ class TestComputeStats(unittest.TestCase):
         assert stats["idle_compact"]["total_invocations"] == 0
         assert "generated_at" in stats
 
+    def test_regret_records_are_not_counted_as_compactions(self):
+        outcomes = [
+            {
+                "ts": 1000,
+                "session_id": "s1",
+                "tokens": 160000,
+                "post_tokens": 30000,
+                "compacted": True,
+                "decision": "sent",
+            },
+            {
+                "ts": 2000,
+                "session_id": "s1",
+                "tokens": 90000,
+                "compacted": True,
+                "decision": "regret",
+                "regret": 0.04,
+            },
+        ]
+        data = server.compute_dashboard_data([], outcomes)
+        assert data["stats"]["compaction"]["total_compacted"] == 1
+        assert [p["ts"] for p in data["timeline"]["token_timeline"] if p["compacted"]] == [1000]
+
     def test_hook_stats_counting(self):
         log_entries = [
             {"hook": "idle-compact", "result": "sent"},
@@ -831,7 +854,9 @@ class TestDashboardHTMLStructure(unittest.TestCase):
         assert "prefers-reduced-motion" in self.html_content
 
 
-class TestLiveStream(StateDirTestCase):
+class LiveServerTestCase(StateDirTestCase):
+    """Runs the dashboard server on a free port for each test."""
+
     def setUp(self):
         super().setUp()
         self.server = server.QuietHTTPServer(("127.0.0.1", 0), server.DashboardHandler)
@@ -857,6 +882,8 @@ class TestLiveStream(StateDirTestCase):
         payload = received.split(b"data: ", 1)[1].split(b"\n\n", 1)[0]
         return json.loads(payload)
 
+
+class TestLiveStream(LiveServerTestCase):
     def test_days_query_limits_live_stream(self):
         now = time.time()
         self.write_jsonl(
@@ -981,3 +1008,64 @@ class TestClientLoad(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestChartLinesUseCurrentSettings(LiveServerTestCase):
+    """The Threshold and Ceiling lines follow the saved settings, not the last logged decision."""
+
+    def setUp(self):
+        super().setUp()
+        self.home = self.state_dir / "home"
+        (self.home / ".claude" / "context-guard").mkdir(parents=True)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("IDLE_COMPACT_")}
+        env["HOME"] = str(self.home)
+        patcher = mock.patch.dict(os.environ, env, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.write_jsonl(
+            "session-outcomes.jsonl",
+            [
+                {
+                    "ts": time.time() - 60,
+                    "session_id": "s1",
+                    "tokens": 120000,
+                    "threshold": 80000,
+                    "ceiling": 150000,
+                }
+            ],
+        )
+
+    def save_config(self, values):
+        (self.home / ".claude" / "context-guard" / "config.json").write_text(json.dumps(values))
+
+    def stats_over_http(self):
+        port = self.server.server_address[1]
+        conn = HTTPConnection("127.0.0.1", port, timeout=5)
+        self.addCleanup(conn.close)
+        conn.request("GET", "/api/stats")
+        return json.loads(conn.getresponse().read())
+
+    def test_saved_preset_replaces_logged_lines_in_live_stream(self):
+        self.save_config({"idle_compact_tokens": 40000, "idle_compact_ceiling": 80000})
+        thresholds = self.first_event("")["stats"]["thresholds"]
+        assert thresholds == {"threshold": 40000, "ceiling": 80000}
+
+    def test_saved_preset_replaces_logged_lines_in_stats_api(self):
+        self.save_config({"idle_compact_tokens": 40000, "idle_compact_ceiling": 80000})
+        assert self.stats_over_http()["thresholds"] == {"threshold": 40000, "ceiling": 80000}
+
+    def test_logged_lines_kept_when_nothing_is_saved(self):
+        assert self.stats_over_http()["thresholds"] == {"threshold": 80000, "ceiling": 150000}
+
+    def test_env_var_wins_over_config_json(self):
+        self.save_config({"idle_compact_tokens": 40000, "idle_compact_ceiling": 80000})
+        os.environ["IDLE_COMPACT_CEILING"] = "120000"
+        assert self.stats_over_http()["thresholds"] == {"threshold": 40000, "ceiling": 120000}
+
+    def test_only_saved_key_is_replaced(self):
+        self.save_config({"idle_compact_ceiling": 90000})
+        assert self.stats_over_http()["thresholds"] == {"threshold": 80000, "ceiling": 90000}
+
+    def test_broken_config_module_keeps_logged_lines(self):
+        with mock.patch.object(server, "CONFIG_MODULE_PATH", self.state_dir / "missing.py"):
+            assert self.stats_over_http()["thresholds"] == {"threshold": 80000, "ceiling": 150000}
