@@ -131,6 +131,101 @@ class TestPostCompactTokens(unittest.TestCase):
         assert "180k → 31k" in notify.call_args[0][1]
 
 
+class TestCompactSessionNow(unittest.TestCase):
+    STARTED = 1_800_000_000.0
+
+    @classmethod
+    def setUpClass(cls):
+        with patch.dict(os.environ, {"IDLE_COMPACT": "off"}):
+            cls.mod = load_hook("idle-compact")
+
+    def session(self, pid, session_id="abc", started=STARTED):
+        return {"pid": pid, "sessionId": session_id, "startedAt": started * 1000}
+
+    def sessions_dir(self, *entries):
+        folder = tempfile.mkdtemp()
+        for entry in entries:
+            Path(folder, f"{entry['pid']}.json").write_text(json.dumps(entry))
+        return folder
+
+    def facts(self, command="claude", started=STARTED):
+        def by_pid(pid):
+            return {"tty": f"ttys{pid % 100:03d}", "started": started, "command": command}
+
+        return by_pid
+
+    def run_now(self, folder, screens, facts=None):
+        with (
+            patch.object(self.mod, "CLAUDE_SESSIONS_DIR", folder),
+            patch.object(self.mod, "process_facts", side_effect=facts or self.facts()),
+            patch.object(self.mod, "run_iterm", side_effect=screens) as run_iterm,
+            patch.object(self.mod, "log") as log,
+        ):
+            result = self.mod.compact_session_now("abc")
+        return result, run_iterm, log
+
+    def test_types_compact_into_the_tab_of_that_session(self):
+        folder = self.sessions_dir(self.session(4204), self.session(99, "other"))
+        result, run_iterm, log = self.run_now(folder, ["❯ \n", "sent"])
+        assert result == "sent"
+        assert run_iterm.call_args_list[-1][0][:2] == ("/dev/ttys004", "send")
+        assert log.call_args[0][0]["outcome"] == "sent"
+
+    def test_does_not_type_over_text_in_the_prompt(self):
+        folder = self.sessions_dir(self.session(4204))
+        result, run_iterm, _ = self.run_now(folder, ["❯ half typed\n"])
+        assert result == "prompt-not-empty"
+        assert run_iterm.call_count == 1
+
+    def test_a_session_without_a_terminal_is_reported(self):
+        folder = self.sessions_dir(self.session(99, "other"))
+        result, run_iterm, _ = self.run_now(folder, [])
+        assert result == "no-terminal"
+        run_iterm.assert_not_called()
+
+    def test_a_reused_pid_that_is_not_claude_is_not_trusted(self):
+        folder = self.sessions_dir(self.session(4204))
+        result, run_iterm, _ = self.run_now(folder, [], facts=self.facts(command="zsh"))
+        assert result == "no-terminal"
+        run_iterm.assert_not_called()
+
+    def test_a_claude_started_at_another_time_is_not_trusted(self):
+        folder = self.sessions_dir(self.session(4204))
+        later = self.facts(started=self.STARTED + 3600)
+        result, run_iterm, _ = self.run_now(folder, [], facts=later)
+        assert result == "no-terminal"
+        run_iterm.assert_not_called()
+
+    def test_two_live_terminals_for_one_session_type_nothing(self):
+        folder = self.sessions_dir(self.session(4204), self.session(4205))
+        result, run_iterm, _ = self.run_now(folder, [])
+        assert result == "several-terminals"
+        run_iterm.assert_not_called()
+
+    def test_iterm_not_running_is_not_reported_as_text_in_the_prompt(self):
+        folder = self.sessions_dir(self.session(4204))
+        result, run_iterm, _ = self.run_now(folder, ["no-iterm"])
+        assert result == "no-iterm"
+        assert run_iterm.call_count == 1
+
+    def test_elapsed_time_from_ps_is_read_in_all_its_forms(self):
+        assert self.mod.elapsed_seconds("03:04") == 184
+        assert self.mod.elapsed_seconds("02:03:04") == 7384
+        assert self.mod.elapsed_seconds("5-02:03:04") == 5 * 86400 + 7384
+
+    def test_every_outcome_has_a_plain_reply(self):
+        outcomes = (
+            "sent",
+            "no-terminal",
+            "several-terminals",
+            "no-iterm",
+            "no-match",
+            "iterm-timeout",
+        )
+        for outcome in (*outcomes, "prompt-not-empty", "background-work"):
+            assert outcome in self.mod.PANEL_REPLIES
+
+
 class TestSessionBaseTokens(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

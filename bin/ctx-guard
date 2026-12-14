@@ -7,6 +7,7 @@ Usage:
     ctx-guard calibrate [--dry-run]     Re-run threshold calibration
     ctx-guard base [--days N] [--json]  What fills context at start/after compacts
     ctx-guard compact                   Trigger manual compaction via iTerm2
+    ctx-guard compact-session ID        Compact one session in its own iTerm2 tab, if its prompt is empty
     ctx-guard config [show|set|reset|preset|wizard]  View or set config
     ctx-guard dashboard [--port N]      Start web dashboard (default port 8765)
     ctx-guard help                      Show this help message
@@ -31,6 +32,7 @@ SUBCOMMANDS = {
     "calibrate": {"hook": "calibrate-thresholds", "desc": "Re-run threshold calibration from session history"},
     "base":      {"hook": "context-base",         "desc": "What fills context at start and after compacts"},
     "compact":   {"hook": None,                   "desc": "Trigger manual compaction via iTerm2"},
+    "compact-session": {"hook": None,             "desc": "Compact one session in its own iTerm2 tab, if its prompt is empty"},
     "config":    {"hook": "claude-ctx-guard-config", "desc": "View or set configuration values"},
     "dashboard": {"hook": None,                   "desc": "Start web dashboard (default port 8765)"},
     "tray":      {"hook": None,                   "desc": "Manage CtxGuard tray app (start|stop|status|install|uninstall)"},
@@ -53,6 +55,44 @@ def resolve_hook(name):
         except Exception:
             continue
     return None
+
+
+def hook_beside_cli(name):
+    return os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "hooks", name)
+
+
+def installed_hook(name):
+    """The hook script itself, never a same-named compiled binary that PATH may find first; a checkout uses its own."""
+    for resolver in [hook_beside_cli, *HOOKS_SEARCH_PATHS]:
+        try:
+            candidate = resolver(name)
+        except Exception:
+            continue
+        if os.path.isfile(candidate):
+            return candidate
+    return None
+
+
+def cmd_compact_session(session_id):
+    hook = installed_hook("idle-compact")
+    if not hook:
+        print("Error: hook 'idle-compact' not found.", file=sys.stderr)
+        sys.exit(1)
+    python = recorded_python() or sys.executable
+    try:
+        done = subprocess.run(
+            [python, hook, "--compact-session", session_id],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
+        )
+    except subprocess.TimeoutExpired:
+        print("iTerm2 did not answer in time")
+        sys.exit(1)
+    reply = done.stdout.strip()
+    if not reply:
+        print("The installed idle-compact hook is too old for this. Update ctx-guard.")
+        sys.exit(1)
+    print(reply)
+    sys.exit(done.returncode)
 
 
 def cmd_compact():
@@ -360,6 +400,10 @@ def main():
 
     if subcommand == "compact":
         cmd_compact()
+        return
+
+    if subcommand == "compact-session":
+        cmd_compact_session(remaining[0] if remaining else "")
         return
 
     if subcommand == "dashboard":
