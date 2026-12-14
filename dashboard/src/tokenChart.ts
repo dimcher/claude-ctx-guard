@@ -42,7 +42,7 @@ function shortTokens(n: number | null | undefined): string {
 
 /** Color follows the session for the life of the page; past five, sessions are gray. */
 function sessionColor(id: string): string {
-  if (!slotBySession.has(id)) {
+  if ((slotBySession.get(id) ?? -1) < 0) {
     const used = new Set(slotBySession.values());
     const free = SERIES_DARK.findIndex((_c: string, i: number) => !used.has(i));
     slotBySession.set(id, free);
@@ -215,7 +215,7 @@ function dataExtent(series: SessionSeries[]): { minX: number; maxX: number; maxY
   const xs = points.map((p: SeriesPoint) => p.x);
   const ys = points.map((p: SeriesPoint) => p.y ?? 0);
   const now = Date.now();
-  return { minX: xs.length ? Math.min(...xs) : now - 3600000, maxX: Math.max(now, ...xs), maxY: Math.max(0, ...ys) };
+  return { minX: xs.length ? xs.reduce((a, b) => Math.min(a, b)) : now - 3600000, maxX: xs.reduce((a, b) => Math.max(a, b), now), maxY: ys.reduce((a, b) => Math.max(a, b), 0) };
 }
 
 function yMax(dataMax: number, stats: StatsData): number {

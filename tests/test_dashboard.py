@@ -1172,7 +1172,7 @@ class TestTranscriptCompactions(StateDirTestCase):
 
     def test_exact_before_after_and_duration_come_from_the_transcript(self):
         self.write_transcript(
-            [{"type": "user", "message": "hi"}, self.boundary(600, "auto", 217477, 37939, 374152)]
+            [{"type": "user", "message": "hi"}, self.boundary(400, "auto", 217477, 37939, 374152)]
         )
         [marker] = self.markers(self.outcomes())
         assert (marker["before"], marker["after"], marker["by"], marker["seconds"]) == (
@@ -1219,6 +1219,32 @@ class TestTranscriptCompactions(StateDirTestCase):
         }
         [marker] = self.markers(self.outcomes(sent))
         assert (marker["before"], marker["after"]) == (160000, 30000)
+
+    def test_marker_sits_where_the_compaction_started(self):
+        self.write_transcript([self.boundary(400, "auto", 217000, 30000, 100000)])
+        [marker] = self.markers(self.outcomes())
+        assert abs(marker["ts"] - (self.now - 500)) < 1
+
+    def test_json_line_that_is_not_an_object_is_skipped(self):
+        path = self.projects / "-Users-me" / f"{self.SESSION}.jsonl"
+        path.write_text('["compact_boundary"]\n"compact_boundary"\n')
+        self.write_transcript([self.boundary(400, "auto", 217000, 30000)], mode="a")
+        assert [m["before"] for m in self.markers(self.outcomes())] == [217000]
+
+    def test_logged_ctx_guard_compaction_stays_until_the_transcript_has_it(self):
+        self.write_transcript([{"type": "user", "message": "hi"}])
+        sent = {
+            "ts": self.now - 500,
+            "session_id": self.SESSION,
+            "tokens": 160000,
+            "compacted": True,
+            "decision": "sent",
+        }
+        [marker] = self.markers(self.outcomes(sent))
+        assert (marker["before"], marker["by"]) == (160000, "ctx-guard")
+
+    def test_session_id_with_a_trailing_newline_is_refused(self):
+        assert server.transcript_compactions(self.SESSION + "\n") is None
 
     def test_session_id_that_is_not_a_uuid_never_reaches_the_file_system(self):
         assert server.transcript_compactions("../../etc/passwd") is None

@@ -745,17 +745,25 @@ def _boundary_record(line: bytes) -> dict | None:
         row = json.loads(line)
     except ValueError:
         return None
-    meta = row.get("compactMetadata") if isinstance(row, dict) else None
-    ts = _iso_seconds(row.get("timestamp")) if isinstance(meta, dict) else None
-    if row.get("subtype") != "compact_boundary" or ts is None:
+    if not isinstance(row, dict) or row.get("subtype") != "compact_boundary":
         return None
+    meta = row.get("compactMetadata")
+    end = _iso_seconds(row.get("timestamp"))
+    if not isinstance(meta, dict) or end is None:
+        return None
+    seconds = _duration_seconds(meta.get("durationMs"))
     return {
-        "ts": ts,
+        "ts": end - seconds,
         "before": meta.get("preTokens"),
         "after": meta.get("postTokens"),
         "trigger": meta.get("trigger"),
-        "seconds": round((meta.get("durationMs") or 0) / 1000),
+        "seconds": round(seconds),
     }
+
+
+def _duration_seconds(duration_ms) -> float:
+    """The boundary is written when the compaction ends; its start is that minus the duration."""
+    return duration_ms / 1000 if isinstance(duration_ms, (int, float)) and duration_ms > 0 else 0.0
 
 
 def _iso_seconds(value) -> float | None:
@@ -770,7 +778,7 @@ _transcripts_lock = threading.Lock()
 
 
 def _find_transcript(session_id: str) -> Path | None:
-    if not SESSION_UUID.match(session_id):
+    if not SESSION_UUID.fullmatch(session_id):
         return None
     return next(iter(sorted(PROJECTS_DIR.glob(f"*/{session_id}.jsonl"))), None)
 
@@ -803,6 +811,16 @@ def _session_markers(
     ]
 
 
+def _logged_not_in_transcript(own: list[dict], exact: list[dict]) -> list[dict]:
+    """A ctx-guard compaction already logged whose boundary line has not reached the transcript yet."""
+    return [
+        m
+        for m in own
+        if m.get("by") == "ctx-guard"
+        and not any(abs(m["ts"] - e["ts"]) <= CTX_GUARD_MATCH_SECONDS for e in exact)
+    ]
+
+
 def apply_transcript_compactions(timeline: dict) -> None:
     """Swap logged markers for the transcript's exact ones in every session that has a transcript."""
     logged = timeline.get("compaction_markers", [])
@@ -815,7 +833,8 @@ def apply_transcript_compactions(timeline: dict) -> None:
             continue
         points = timeline["session_trajectories"].get(short_id) or [{"ts": 0}]
         sends = [m["ts"] for m in own if m.get("by") == "ctx-guard"]
-        merged.extend(_session_markers(short_id, records, sends, points[0]["ts"]))
+        exact = _session_markers(short_id, records, sends, points[0]["ts"])
+        merged.extend(exact + _logged_not_in_transcript(own, exact))
     timeline["compaction_markers"] = sorted(merged, key=lambda m: m["ts"])
 
 
