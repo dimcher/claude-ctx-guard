@@ -229,14 +229,24 @@ rust_gh_signed_in() {
     command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1
 }
 
-rust_provenance_ok() {
-    if ! rust_gh_signed_in; then
-        info "gh is not signed in, so the build provenance check was skipped"
-        return 0
-    fi
+rust_allow_unverified() {
+    [ "${CTX_GUARD_ALLOW_UNVERIFIED:-}" = 1 ]
+}
+
+rust_attestation_verified() {
     gh attestation verify "$1" --repo "$RUST_REPO" --signer-workflow "$RUST_SIGNER_WORKFLOW" \
         --source-ref refs/heads/main --deny-self-hosted-runners >/dev/null 2>&1 \
         || { warn "The prebuilt hooks failed the build provenance check"; return 1; }
+}
+
+rust_provenance_ok() {
+    rust_gh_signed_in && { rust_attestation_verified "$1"; return; }
+    if rust_allow_unverified; then
+        info "gh is not signed in; installing unverified prebuilt hooks because CTX_GUARD_ALLOW_UNVERIFIED=1"
+        return 0
+    fi
+    warn "Prebuilt hooks skipped: their build provenance cannot be checked because gh is not signed in. Run gh auth login, or set CTX_GUARD_ALLOW_UNVERIFIED=1 to accept them unverified"
+    return 1
 }
 
 rust_unpack_prebuilt() {

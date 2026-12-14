@@ -18,6 +18,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 
 # Import shared config resolution from ctx_guard_config module.
@@ -113,18 +114,16 @@ def autocompact_trigger():
 
 
 def effective_ceiling(threshold, ceiling):
-    """Ceiling sits at least a margin above the threshold, so the cache rule stays reachable,
-    and a margin below Claude Code's own compact point, so it can still fire first.
+    """Ceiling sits at least a margin above the threshold, so the cache rule stays reachable.
 
-    Fix #4: The configured ceiling is never dragged below its own value by a learned/window
-    trigger. A trigger can only cap from above, not collapse the safety net."""
+    A learned or window compact point never lowers it: a trigger measured on short sessions must not
+    collapse the safety net of long ones. The result is max(configured, threshold + margin), so idle-compact
+    can lose the race to Claude Code's own compact when the configured ceiling is above that point."""
     raised = max(ceiling, threshold + CEILING_MARGIN_TOKENS)
     trigger = autocompact_trigger()
     if trigger is None:
         return raised
     capped = min(raised, trigger - CEILING_MARGIN_TOKENS)
-    # Floor: never go below the configured ceiling — learned triggers from short sessions
-    # must not collapse the safety net for long-running ones.
     result = max(raised, capped)
     if capped < raised and os.environ.get("IDLE_COMPACT_DEBUG"):
         log({"result": "ceiling-floor-applied", "trigger": trigger,
@@ -308,20 +307,92 @@ def context_tokens(path):
     return 0
 
 
+MARKER_NEEDLES = (b"compact_boundary", b"isCompactSummary")
+BASE_SCAN_CHUNK_BYTES = TAIL_BYTES
+
+
+def lower_hits(data, hits, limit):
+    """Per needle, the last offset in data[:limit]; a hit already below limit is kept as it is."""
+    return {
+        needle: at if at < limit else data.rfind(needle, 0, limit)
+        for needle, at in hits.items()
+    }
+
+
+def line_bounds(data, at):
+    line_start = data.rfind(b"\n", 0, at) + 1
+    newline = data.find(b"\n", at)
+    return line_start, len(data) if newline < 0 else newline + 1
+
+
+def marker_line_end(data, line_start, line_end, base):
+    """Absolute offset just past the line when it is a compact marker, else None."""
+    entry = parse_entry(data[line_start:line_end].decode("utf-8", "ignore"))
+    return base + line_end if entry and is_compact_marker(entry) else None
+
+
+def last_marker_in_chunk(data, first_complete, base):
+    """Walks keyword hits newest first, parsing each line that holds one at most once."""
+    hits = {needle: data.rfind(needle) for needle in MARKER_NEEDLES}
+    while max(hits.values()) >= first_complete:
+        line_start, line_end = line_bounds(data, max(hits.values()))
+        end = marker_line_end(data, line_start, line_end, base)
+        if end is not None:
+            return end
+        hits = lower_hits(data, hits, line_start)
+    return None
+
+
+def first_complete_line(data, start):
+    """Index of the first whole line in a chunk read from start, or None when it has no line break before its last byte."""
+    if start == 0:
+        return 0
+    newline = data.find(b"\n", 0, len(data) - 1)
+    return None if newline < 0 else newline + 1
+
+
+def last_marker_end(path):
+    """Offset just past the last compact marker line anywhere in the file, 0 when it has none.
+
+    Walks back from the end one chunk at a time, so a recent marker costs one chunk and memory stays bounded.
+    """
+    with open(path, "rb") as handle:
+        end = handle.seek(0, os.SEEK_END)
+        width = BASE_SCAN_CHUNK_BYTES
+        while end > 0:
+            start = max(0, end - width)
+            handle.seek(start)
+            data = handle.read(end - start)
+            first = first_complete_line(data, start)
+            if first is None:
+                width *= 2
+                continue
+            found = last_marker_in_chunk(data, first, start)
+            if found is not None:
+                return found
+            end = start + first
+            width = BASE_SCAN_CHUNK_BYTES
+    return 0
+
+
+def first_usage_after(path, offset):
+    with open(path, "rb") as handle:
+        handle.seek(offset)
+        for raw in handle:
+            entry = parse_entry(raw.decode("utf-8", "ignore"))
+            total = usage_total(entry) if entry else None
+            if total is not None:
+                return total
+    return None
+
+
 def session_base_tokens(path):
-    """First usage after the last compact marker in the tail, or the first usage seen when there is none."""
-    base = None
-    for line in read_tail_lines(path):
-        entry = parse_entry(line)
-        if entry is None:
-            continue
-        if is_compact_marker(entry):
-            base = None
-            continue
-        total = usage_total(entry)
-        if base is None and total is not None:
-            base = total
-    return base or 0
+    """First usage after the last compact in the whole file, or the file's first usage when there is none.
+
+    A compact is a compact_boundary line followed (attachments aside) by an isCompactSummary line; no usage
+    sits between the two, so the last marker of either kind is where the new context begins.
+    """
+    return first_usage_after(path, last_marker_end(path)) or 0
 
 
 def get_min_gain():
@@ -622,7 +693,7 @@ ITERM_SCRIPT = '''
 on run argv
   set ttyName to item 1 of argv
   set action to item 2 of argv
-  set expected to item 3 of argv
+  set expectedPath to item 3 of argv
   if application "iTerm2" is not running then return "no-iterm"
   tell application "iTerm2"
     repeat with w in windows
@@ -631,6 +702,7 @@ on run argv
           if tty of s is ttyName then
             set screenText to contents of s
             if action is "read" then return screenText
+            set expected to my readExpected(expectedPath)
             considering case, white space and punctuation
               set unchanged to (screenText is expected)
             end considering
@@ -647,19 +719,45 @@ on run argv
     return "no-match"
   end tell
 end run
+
+on readExpected(expectedPath)
+  try
+    return read (POSIX file expectedPath) as «class utf8»
+  on error
+    return ""
+  end try
+end readExpected
 '''
+
+
+@contextlib.contextmanager
+def expected_screen_file(action, expected):
+    """Path of a temporary file holding the expected screen, or "" for a read, which compares nothing."""
+    if action == "read":
+        yield ""
+        return
+    descriptor, path = tempfile.mkstemp(prefix="idle-compact-screen-")
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(expected.encode("utf-8", "replace"))
+        yield path
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(path)
 
 
 def run_iterm(tty, action, expected=""):
     """Runs one iTerm2 action (read, check or send) for the session on tty.
 
-    The tty and the expected screen go in as argv, never into the script text. check and send compare the
-    live screen with expected in the same AppleScript call, so a key pressed after the screen was judged
-    safe makes send return screen-changed instead of appending /compact to the user's prompt.
+    The tty goes in as argv, never into the script text. The expected screen goes in through a temporary
+    file whose path is argv, because a long scrollback would overflow the argument limit. check and send
+    compare the live screen with expected in the same AppleScript call, so a key pressed after the screen
+    was judged safe makes send return screen-changed instead of appending /compact to the user's prompt.
     """
-    result = subprocess.run(
-        ["osascript", "-e", ITERM_SCRIPT, tty, action, expected], capture_output=True, text=True, timeout=10
-    )
+    with expected_screen_file(action, expected) as path:
+        result = subprocess.run(
+            ["osascript", "-e", ITERM_SCRIPT, tty, action, path], capture_output=True, text=True, timeout=10
+        )
     return strip_osascript_newline(result.stdout)
 
 
@@ -940,21 +1038,10 @@ def confirm_sent(session_id, path, tty, outcome_kwargs, watch, owner=None):
 
 def record_confirmed(session_id, path, tty, outcome_kwargs):
     reset_misses()
-    # Capture post-compact token count for before/after visibility
     post_tokens = context_tokens(path)
     pre_tokens = outcome_kwargs.get("tokens")
     log({"result": "compact-confirmed", "tty": tty, "session_id": session_id,
          "pre_tokens": pre_tokens, "post_tokens": post_tokens})
-    # Terminal summary line — visible in scrollback so users see compaction live
-    if pre_tokens and post_tokens and pre_tokens > 0:
-        saved = pre_tokens - post_tokens
-        pct = int(saved / pre_tokens * 100)
-        summary = f"⚡ ctx-guard: compacted {pre_tokens // 1000}k → {post_tokens // 1000}k tokens ({pct}% saved)"
-        try:
-            run_iterm(tty, "echo", summary)
-        except Exception:
-            pass
-    # macOS notification at confirm time (not send time) with actual savings
     if pre_tokens and post_tokens:
         msg = f"Compacted: {pre_tokens // 1000}k → {post_tokens // 1000}k tokens"
     else:
@@ -1218,42 +1305,72 @@ def measure_regret(path, session_id):
 
 
 CALIBRATE_MIN_RECORDS = 5
-CALIBRATE_COOLDOWN_SECONDS = 86400  # at most once per day
+SNAPSHOT_SOURCES = frozenset({"session-snapshot", "stop-hook"})
+CALIBRATE_COOLDOWN_SECONDS = 86400
 CALIBRATE_PATH = os.path.expanduser(
     "~/.claude/context-guard/calibrated_thresholds.json")
+CALIBRATE_ATTEMPT_NAME = "calibrate-attempt"
+
+
+def calibrate_attempt_path():
+    return os.path.join(os.path.dirname(CALIBRATE_PATH), CALIBRATE_ATTEMPT_NAME)
+
+
+def mtime_or_zero(path):
+    try:
+        return os.stat(path).st_mtime
+    except OSError:
+        return 0
+
+
+def stamp_calibrate_attempt():
+    """Starts the daily cooldown even when calibrate-thresholds exits without writing, which it does on too little data."""
+    path = calibrate_attempt_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "ab"):
+        os.utime(path, None)
+
+
+def is_new_outcome(line, cutoff):
+    if not line.strip():
+        return False
+    record = json.loads(line)
+    return record.get("ts", 0) > cutoff and record.get("source") not in SNAPSHOT_SOURCES
+
+
+def count_records_since(cutoff):
+    with open(SESSION_OUTCOMES_PATH) as f:
+        return sum(1 for line in f if is_new_outcome(line, cutoff))
+
+
+def spawn_calibrate():
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "calibrate-thresholds")
+    subprocess.Popen(
+        [sys.executable, script],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL, start_new_session=True)
 
 
 def maybe_auto_calibrate():
     """Run calibrate-thresholds detached when enough new outcomes accumulated.
 
     Fires when the outcomes file has grown by CALIBRATE_MIN_RECORDS since the
-    last calibration, and at most once per day. Fails open silently.
+    last calibration, and at most once per day counted from the last attempt, written
+    or not. Fails open silently.
     IDLE_COMPACT_AUTO_CALIBRATE=off turns it off; calibrate-thresholds can still be run by hand.
     """
     if os.environ.get("IDLE_COMPACT_AUTO_CALIBRATE", "").strip().lower() == "off":
         return
     try:
-        try:
-            cal_at = os.stat(CALIBRATE_PATH).st_mtime
-        except OSError:
-            cal_at = 0
-        if time.time() - cal_at < CALIBRATE_COOLDOWN_SECONDS:
+        cal_at = mtime_or_zero(CALIBRATE_PATH)
+        last_try = max(cal_at, mtime_or_zero(calibrate_attempt_path()))
+        if time.time() - last_try < CALIBRATE_COOLDOWN_SECONDS:
             return
-        try:
-            with open(SESSION_OUTCOMES_PATH) as f:
-                recent = sum(
-                    1 for line in f
-                    if line.strip() and json.loads(line).get("ts", 0) > cal_at)
-        except (OSError, ValueError):
-            return
+        recent = count_records_since(cal_at)
         if recent < CALIBRATE_MIN_RECORDS:
             return
-        script = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                              "calibrate-thresholds")
-        subprocess.Popen(
-            [sys.executable, script],
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL, start_new_session=True)
+        stamp_calibrate_attempt()
+        spawn_calibrate()
         log({"event": "auto-calibrate", "new_records": recent})
     except Exception:
         pass

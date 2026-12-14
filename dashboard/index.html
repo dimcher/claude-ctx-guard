@@ -677,20 +677,20 @@
  </div>
  <div class="header-controls">
 		<div class="date-filter-group" role="group" aria-label="Date range filter">
-			<button class="btn date-filter-btn active" data-days="1" onclick="setDateFilter(1)">1d</button>
-			<button class="btn date-filter-btn" data-days="3" onclick="setDateFilter(3)">3d</button>
-			<button class="btn date-filter-btn" data-days="5" onclick="setDateFilter(5)">5d</button>
-			<button class="btn date-filter-btn" data-days="7" onclick="setDateFilter(7)">7d</button>
-			<button class="btn date-filter-btn" data-days="0" onclick="setDateFilter(0)">All</button>
+			<button class="btn date-filter-btn active" data-days="1" data-action="dateFilter">1d</button>
+			<button class="btn date-filter-btn" data-days="3" data-action="dateFilter">3d</button>
+			<button class="btn date-filter-btn" data-days="5" data-action="dateFilter">5d</button>
+			<button class="btn date-filter-btn" data-days="7" data-action="dateFilter">7d</button>
+			<button class="btn date-filter-btn" data-days="0" data-action="dateFilter">All</button>
 		</div>
  <span class="status" id="status" role="status" aria-live="polite">
  <span class="status-dot" id="status-dot"></span>
  <span id="status-text">Connecting…</span>
  </span>
- <button class="btn btn-icon theme-toggle" onclick="toggleTheme()" aria-label="Toggle dark/light theme" title="Toggle theme">
+ <button class="btn btn-icon theme-toggle" data-action="theme" aria-label="Toggle dark/light theme" title="Toggle theme">
  <span id="theme-icon">☀️</span>
  </button>
- <button class="btn" onclick="loadData()" aria-label="Refresh dashboard data">
+ <button class="btn" data-action="refresh" aria-label="Refresh dashboard data">
  ↻ Refresh
  </button>
  </div>
@@ -700,14 +700,14 @@
  <div class="error-banner" id="error-banner" role="alert">
  <span>⚠️</span>
  <span id="error-message">Failed to load data</span>
- <button class="btn" onclick="loadData()" style="margin-left:auto;padding:4px 10px;font-size:12px;">Retry</button>
+ <button class="btn" data-action="refresh" style="margin-left:auto;padding:4px 10px;font-size:12px;">Retry</button>
  </div>
 
 	<!-- Tab navigation -->
 	<nav class="tab-bar" role="tablist" aria-label="Dashboard views">
-		<button class="tab-btn active" role="tab" aria-selected="true" aria-controls="panel-dashboard" id="tab-dashboard" onclick="switchTab('dashboard')">📊 Dashboard</button>
-		<button class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-tech" id="tab-tech" onclick="switchTab('tech')">🔧 Technical Details</button>
-		<button class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-settings" id="tab-settings" onclick="switchTab('settings')">⚙️ Settings</button>
+		<button class="tab-btn active" role="tab" aria-selected="true" aria-controls="panel-dashboard" id="tab-dashboard" data-action="tab" data-arg="dashboard">📊 Dashboard</button>
+		<button class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-tech" id="tab-tech" data-action="tab" data-arg="tech">🔧 Technical Details</button>
+		<button class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-settings" id="tab-settings" data-action="tab" data-arg="settings">⚙️ Settings</button>
 	</nav>
 
 	<!-- Dashboard panel -->
@@ -781,8 +781,8 @@
  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
  <h2 style="margin-bottom:0;">Hook Activity</h2>
  <div style="display:flex;gap:4px;" role="radiogroup" aria-label="Time resolution">
- <button class="btn" id="res-minutes" onclick="setResolution('minutes')" aria-pressed="false" style="padding:4px 10px;font-size:11px;">Minutes</button>
- <button class="btn" id="res-hours" onclick="setResolution('hours')" aria-pressed="true" style="padding:4px 10px;font-size:11px;background:var(--accent-subtle);border-color:var(--accent);">Hours</button>
+ <button class="btn" id="res-minutes" data-action="resolution" data-arg="minutes" aria-pressed="false" style="padding:4px 10px;font-size:11px;">Minutes</button>
+ <button class="btn" id="res-hours" data-action="resolution" data-arg="hours" aria-pressed="true" style="padding:4px 10px;font-size:11px;background:var(--accent-subtle);border-color:var(--accent);">Hours</button>
  </div>
  </div>
  <canvas id="activityChart" role="img" aria-label="Stacked bar chart showing hook invocations over time"></canvas>
@@ -968,11 +968,11 @@ Dashboard Server (server.py)
 		<div class="settings-feedback" id="settings-feedback"></div>
 
 		<div class="settings-actions">
-			<button class="btn" onclick="saveSettings()" id="save-settings-btn">💾 Save Changes</button>
+			<button class="btn" data-action="save" id="save-settings-btn">💾 Save Changes</button>
 			<span style="font-size:12px;color:var(--text-tertiary);margin-left:8px;">Presets:</span>
-<button class="preset-btn" onclick="applyPreset('conservative', event)">Conservative</button>
-			<button class="preset-btn" onclick="applyPreset('balanced', event)">Balanced</button>
-			<button class="preset-btn" onclick="applyPreset('aggressive', event)">Aggressive</button>
+<button class="preset-btn" data-action="preset" data-arg="conservative">Conservative</button>
+			<button class="preset-btn" data-action="preset" data-arg="balanced">Balanced</button>
+			<button class="preset-btn" data-action="preset" data-arg="aggressive">Aggressive</button>
 		</div>
 
 		<div class="settings-grid" id="settings-grid">

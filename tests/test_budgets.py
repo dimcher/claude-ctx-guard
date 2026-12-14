@@ -104,6 +104,12 @@ class TestBashBudget(unittest.TestCase):
     def test_output_at_harness_limit_is_left_to_claude_code(self):
         assert run_hook("bash-budget", bash_payload("x" * 30000)).strip() == ""
 
+    def test_bad_bash_max_output_length_falls_back_to_the_default(self):
+        raw = run_hook(
+            "bash-budget", bash_payload(numbered_lines(2500)), {"BASH_MAX_OUTPUT_LENGTH": "abc"}
+        )
+        assert "updatedToolOutput" in raw
+
     def test_harness_limit_follows_bash_max_output_length(self):
         raw = run_hook(
             "bash-budget", bash_payload(numbered_lines(2500)), {"BASH_MAX_OUTPUT_LENGTH": "10000"}
@@ -183,6 +189,11 @@ class TestBashBudget(unittest.TestCase):
 
 
 class TestOutputBudget(unittest.TestCase):
+    def test_bad_numeric_env_values_fall_back_to_the_defaults(self):
+        env = {"OUTPUT_BUDGET_BYTES": "abc", "OUTPUT_BUDGET_HEAD": "x", "OUTPUT_BUDGET_TAIL": "?"}
+        raw = run_hook("output-budget", mcp_payload(numbered_lines(5000)), env)
+        assert len(mcp_text(raw).encode("utf-8")) < 9000
+
     def test_small_result_is_left_alone(self):
         assert run_hook("output-budget", mcp_payload("x" * 1000)).strip() == ""
 
@@ -448,8 +459,11 @@ class TestTrimSelfCheck(unittest.TestCase):
 
 
 def compiled_prefix(name, home=None):
-    binary = os.path.join(home or os.path.expanduser("~"), ".claude/scripts/bin", name)
-    return f'[ "${{CTX_GUARD_COMPILED:-}}" != off ] && [ -x {shlex.quote(binary)} ] && exec {shlex.quote(binary)}; '
+    binary = shlex.quote(os.path.join(home or os.path.expanduser("~"), ".claude/scripts/bin", name))
+    return (
+        f'[ "${{CTX_GUARD_COMPILED:-}}" != off ] && [ -x {binary} ] && '
+        f"{{ {binary}; s=$?; [ $s -eq 126 ] || [ $s -eq 127 ] || exit $s; }}; "
+    )
 
 
 class TestSettingsMerge(unittest.TestCase):
@@ -534,10 +548,7 @@ class TestSettingsMerge(unittest.TestCase):
             check=True,
         )
         entry = json.loads(self.path.read_text())["hooks"]["Notification"][0]
-        binary = shlex.quote(
-            os.path.join(os.path.expanduser("~"), ".claude/scripts/bin/idle-compact")
-        )
-        compiled = f'[ "${{CTX_GUARD_COMPILED:-}}" != off ] && [ -x {binary} ] && exec {binary}; '
+        compiled = compiled_prefix("idle-compact")
         assert (
             entry["hooks"][0]["command"]
             == f"[ -f '/My Home/hooks/idle-compact' ] || exit 0; {compiled}exec '/opt/my py/python3' '/My Home/hooks/idle-compact'"

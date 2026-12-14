@@ -2,23 +2,23 @@
 
 ## Overview
 
-The `session-snapshot` hook records a token usage snapshot to `session-outcomes.jsonl` every time a Claude Code session ends. This ensures the dashboard's **Context Token Timeline** chart shows data for *every* session, not just sessions where idle-compact triggered.
+The `session-snapshot` hook keeps one token snapshot per session in `session-outcomes.jsonl`. This ensures the dashboard's **Context Token Timeline** chart shows data for *every* session, not just sessions where idle-compact triggered.
 
 ## Why It Exists
 
-Previously, `session-outcomes.jsonl` only received entries when the `idle-compact` hook fired during idle periods. If you worked intensively without triggering auto-compaction, your sessions produced zero data points on the Token Timeline chart — even though `log.jsonl` captured hundreds of hook invocations.
+Previously, `session-outcomes.jsonl` only received entries when the `idle-compact` hook fired during idle periods. If you worked intensively without triggering auto-compaction, your sessions produced zero data points on the Token Timeline chart, even though `log.jsonl` captured hundreds of hook invocations.
 
-The `session-snapshot` hook closes this gap by recording the final token count at session teardown, giving the dashboard complete visibility into all session activity.
+The `session-snapshot` hook closes this gap by recording the latest token count of every session.
 
 ## How It Works
 
-1. **Trigger**: Claude Code fires the `Stop` hook event when a session ends (user exits, `/exit`, timeout, etc.)
+1. **Trigger**: Claude Code fires the `Stop` hook event after every assistant turn, not only at the end of a session. The hook therefore keeps one record per session and replaces it on each Stop, so the record always holds the latest count.
 2. **Payload**: The hook receives a JSON payload on stdin containing:
    - `transcript_path`: Path to the session transcript JSONL file
-   - `session_id`: Unique session identifier
-   - `cwd`: Working directory at session end
-3. **Token extraction**: Reads the last ~64KB of the transcript, parses the most recent usage entry, and sums `input_tokens + cache_creation_input_tokens + cache_read_input_tokens + output_tokens`
-4. **Recording**: Appends a record to `~/.claude/context-guard/session-outcomes.jsonl` with:
+   - `session_id`: Unique session identifier (a payload without one writes nothing)
+   - `cwd`: Working directory
+3. **Token extraction**: Reads the last ~2 MB of the transcript and takes the latest main-thread usage entry (sidechain and synthetic entries are skipped). The total is `input_tokens + cache_creation_input_tokens + cache_read_input_tokens`, the same formula as every other hook; `output_tokens` is not counted. If a compact marker (`compact_boundary` or `isCompactSummary`) comes after the last usage, the count is `0`.
+4. **Recording**: The first Stop of a session appends a record to `~/.claude/context-guard/session-outcomes.jsonl`; later Stops of the same session rewrite the file with that record replaced (other records are kept as they are):
    ```json
    {
      "ts": 1797017505.92,
@@ -26,10 +26,10 @@ The `session-snapshot` hook closes this gap by recording the final token count a
      "compacted": false,
      "cwd": "/Users/dimcher/GitHub/my-project",
      "session_id": "abc123",
-     "source": "stop-hook"
+     "source": "session-snapshot"
    }
    ```
-5. **Logging**: Also appends to `log.jsonl` for observability:
+5. **Logging**: Only the first Stop of a session appends to `log.jsonl`:
    ```json
    {
      "ts": 1797017505.92,
@@ -49,15 +49,14 @@ The hook **fails open** — any error is silently ignored so session teardown is
 | No transcript path in payload | Skips recording | `result: "no-transcript"` |
 | Transcript file doesn't exist | Skips recording | `result: "no-transcript"` |
 | Transcript unreadable (permissions) | Skips recording | Silently ignored |
+| No session id in payload | Skips recording | `result: "no-session-id"` |
 | No usage data in transcript tail | Records `tokens: 0` | `result: "recorded", tokens: 0` |
 | JSON parse error on stdin | Exits immediately | Nothing logged |
 | `ctx_guard_log` module missing | Falls back to direct file append | Still works |
 
 ## Installation
 
-### Automatic (via install.sh)
-
-Future versions of `install.sh` will register this hook automatically. For now, add it manually.
+This hook is **not wired by `install.sh`**: it is not in `HOOK_SPECS`, so installing, updating or uninstalling never touches it. Add it by hand.
 
 ### Manual Registration
 
@@ -92,14 +91,14 @@ Both hooks write to `session-outcomes.jsonl`, but serve different purposes:
 
 | Aspect | session-snapshot | idle-compact |
 |--------|-----------------|--------------|
-| **Trigger** | Every session end (`Stop` event) | Idle period detection (`Notification` event) |
-| **Purpose** | Record final token count for dashboard | Decide whether to auto-compact |
+| **Trigger** | Every assistant turn (`Stop` event) | Idle period detection (`Notification` event) |
+| **Purpose** | Record latest token count for dashboard | Decide whether to auto-compact |
 | **`compacted` field** | Always `false` | `true`, `false`, or `null` (pending) |
-| **`source` field** | `"stop-hook"` | Not set (implicit) |
+| **`source` field** | `"session-snapshot"` | Not set (implicit) |
 | **Decision metadata** | None | threshold, ceiling, would_compact, decision, regret |
-| **Frequency** | Once per session | Multiple times per session (each idle period) |
+| **Frequency** | One record per session, replaced on each Stop | Multiple times per session (each idle period) |
 
-Records from both hooks coexist in `session-outcomes.jsonl`. The dashboard distinguishes them by the `source` field when present. Calibration (`calibrate-thresholds`) ignores `source: "stop-hook"` records since they lack decision context.
+Records from both hooks coexist in `session-outcomes.jsonl`. The dashboard distinguishes them by the `source` field when present. Calibration (`calibrate-thresholds`) ignores records with `source` `"session-snapshot"` (and the older `"stop-hook"`), and any record without a numeric `tokens` field, since snapshots lack decision context and would skew its percentile and fallback pool.
 
 ## Dashboard Integration
 

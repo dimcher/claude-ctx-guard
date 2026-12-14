@@ -9,13 +9,16 @@
 //! Reads hook JSON on stdin, writes hook JSON on stdout. Fails open on any error.
 use ctx_guard_common::compact_points;
 use ctx_guard_common::crash::guard;
+use ctx_guard_common::decode_ignoring_errors;
+use ctx_guard_common::pyjson::{dumps, from_serde};
 use ctx_guard_common::trim_check::wrapper_needed;
 use ctx_guard_common::{is_truthy, parse_lenient};
 use regex::Regex;
 use serde_json::{json, Map, Value};
 use std::env;
 use std::fs;
-use std::io::{self, Read as _};
+use std::io::{self, Read as _, Seek, SeekFrom};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -123,7 +126,7 @@ fn shell_quote(s: &str) -> String {
     }
     let safe = s
         .chars()
-        .all(|c| c.is_ascii_alphanumeric() || "_%+=:,./-".contains(c));
+        .all(|c| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c));
     if safe {
         s.into()
     } else {
@@ -151,37 +154,63 @@ fn bash_should_skip(tool_input: &Map<String, Value>, re: &Regex) -> bool {
     command.trim().is_empty()
 }
 
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(c_path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    path.is_file() && unsafe { libc::access(c_path.as_ptr(), libc::X_OK) } == 0
+}
+
+fn recorded_python() -> Option<PathBuf> {
+    let text = fs::read_to_string(state_dir().join("python")).ok()?;
+    let path = PathBuf::from(text.trim());
+    is_executable_file(&path).then_some(path)
+}
+
+fn python_command() -> String {
+    recorded_python().map_or_else(
+        || "python3".to_string(),
+        |path| shell_quote(&path.to_string_lossy()),
+    )
+}
+
+fn filter_launch(spill: &str, marker: &str) -> String {
+    if is_executable_file(&filter_bin()) {
+        return format!(
+            "{} {} {}",
+            shell_quote(&filter_bin().to_string_lossy()),
+            spill,
+            marker
+        );
+    }
+    format!(
+        "{} -I {} {} {}",
+        python_command(),
+        shell_quote(&filter_hook().to_string_lossy()),
+        spill,
+        marker
+    )
+}
+
 fn bash_wrapper(command: &str, path: &Path) -> String {
     let spill = shell_quote(&path.to_string_lossy());
     let marker = shell_quote(&format!("{}.done", path.to_string_lossy()));
     let wait = format!(
         concat!(
             "__cg_wait() {{ __cg_ec=$?; [ -n \"$__cg_done\" ] && return $__cg_ec; __cg_done=1; ",
-            "exec 1>&8 2>&9; __cg_i=0; ",
+            "exec 1>&8 2>&9 7>&-; __cg_i=0; ",
             "while [ ! -e {marker} ] && [ $__cg_i -lt {ticks} ]; do sleep 0.05; __cg_i=$((__cg_i + 1)); done; ",
             "rm -f {marker}; return $__cg_ec; }}"
         ),
         marker = marker,
         ticks = WAIT_TICKS
     );
-    let stream = if filter_bin().is_file() {
-        format!(
-            "{} {} {}",
-            shell_quote(&filter_bin().to_string_lossy()),
-            spill,
-            marker
-        )
-    } else {
-        // Python fallback filter stays available.
-        format!(
-            "{} {} {}",
-            shell_quote(&filter_hook().to_string_lossy()),
-            spill,
-            marker
-        )
-    };
+    let stream = format!(
+        "{} || {{ cat; : > {marker}; }}",
+        filter_launch(&spill, &marker)
+    );
     format!(
-        "__cg_f={spill}\nexec 8>&1 9>&2\n{wait}\ntrap __cg_wait EXIT\ntrap '__cg_wait; exit 143' TERM HUP INT\n{{\n{command}\n}} > >({stream}) 2>&1\n__cg_wait"
+        "__cg_f={spill}\nexec 8>&1 9>&2\nexec 7> >({stream})\n{wait}\ntrap __cg_wait EXIT\ntrap '__cg_wait; exit 143' TERM HUP INT\n{{\n{command}\n}} >&7 2>&1\n__cg_wait"
     )
 }
 
@@ -313,28 +342,63 @@ fn guard_read(payload: &Value) -> Option<Value> {
     guard_text_read(payload, &tool_input, path, size)
 }
 
+const TAIL_BLOCK_BYTES: u64 = 65536;
+
+fn read_blocks_from_end(
+    file: &mut fs::File,
+    wanted_newlines: usize,
+) -> io::Result<(Vec<u8>, bool)> {
+    let mut position = file.seek(SeekFrom::End(0))?;
+    let mut blocks: Vec<Vec<u8>> = Vec::new();
+    let mut newlines = 0usize;
+    while position > 0 && newlines < wanted_newlines {
+        let size = TAIL_BLOCK_BYTES.min(position);
+        position -= size;
+        file.seek(SeekFrom::Start(position))?;
+        let mut block = vec![0u8; size as usize];
+        file.read_exact(&mut block)?;
+        newlines += block.iter().filter(|byte| **byte == b'\n').count();
+        blocks.push(block);
+    }
+    blocks.reverse();
+    Ok((blocks.concat(), position == 0))
+}
+
+fn last_lines_of(data: &[u8], count: usize, whole_file: bool) -> Vec<String> {
+    let mut pieces: Vec<&[u8]> = data.split(|byte| *byte == b'\n').collect();
+    if pieces.last().is_some_and(|piece| piece.is_empty()) {
+        pieces.pop();
+    }
+    if !whole_file && !pieces.is_empty() {
+        pieces.remove(0);
+    }
+    let start = pieces.len().saturating_sub(count);
+    pieces[start..]
+        .iter()
+        .map(|piece| decode_ignoring_errors(piece))
+        .collect()
+}
+
 fn tail_lines(path: &Path, count: usize) -> Vec<String> {
-    // Read as bytes and lossy-convert: a single non-UTF8 byte must not
-    // silently disable the post-compact note (Python uses errors="ignore").
-    let Ok(bytes) = fs::read(path) else {
+    let Ok(mut file) = fs::File::open(path) else {
         return Vec::new();
     };
-    let content = String::from_utf8_lossy(&bytes);
-    let lines: Vec<&str> = content.lines().collect();
-    let start = lines.len().saturating_sub(count);
-    lines[start..].iter().map(|l| l.to_string()).collect()
+    match read_blocks_from_end(&mut file, count + 2) {
+        Ok((data, whole_file)) => last_lines_of(&data, count, whole_file),
+        Err(_) => Vec::new(),
+    }
 }
 
 fn block_size(block: &Value) -> usize {
     if block.get("type") == Some(&json!("image")) {
         return 6000;
     }
-    block.to_string().len()
+    dumps(&from_serde(block), false).chars().count()
 }
 
 fn content_size(content: &Value) -> usize {
     match content {
-        Value::String(s) => s.len(),
+        Value::String(s) => s.chars().count(),
         Value::Array(items) => items.iter().map(block_size).sum(),
         other => block_size(other),
     }
@@ -369,7 +433,7 @@ fn tool_uses_and_results(
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .to_string();
-                    let size = block.get("content").map(content_size).unwrap_or(0);
+                    let size = content_size(block.get("content").unwrap_or(&Value::Null));
                     results.push((id, size));
                 }
                 _ => {}
@@ -385,11 +449,11 @@ fn describe_use(use_block: Option<&Value>) -> String {
     };
     let hint = u
         .get("input")
-        .map(|i| {
-            let s = i.to_string();
-            s.chars().take(120).collect::<String>()
-        })
-        .unwrap_or_default();
+        .map(|input| dumps(&from_serde(input), false))
+        .unwrap_or_else(|| "{}".to_string())
+        .chars()
+        .take(120)
+        .collect::<String>();
     format!(
         "{} {}",
         u.get("name").and_then(Value::as_str).unwrap_or("unknown"),
@@ -477,5 +541,90 @@ fn run_hook() {
     let result = parse_lenient(&input).and_then(|payload| decide(&payload, &re));
     if let Some(out) = result {
         println!("{}", out);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write_file(dir: &Path, name: &str, body: &[u8]) -> PathBuf {
+        let path = dir.join(name);
+        fs::write(&path, body).unwrap();
+        path
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = env::temp_dir().join(format!("cg-main-{}-{}", std::process::id(), name));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn shell_quote_treats_the_same_characters_as_safe_as_python_shlex() {
+        assert_eq!(shell_quote("a@b"), "a@b");
+        assert_eq!(shell_quote("a_%+=:,./-b9"), "a_%+=:,./-b9");
+        assert_eq!(shell_quote("a b"), "'a b'");
+        assert_eq!(shell_quote("it's"), "'it'\\''s'");
+        assert_eq!(shell_quote(""), "''");
+    }
+
+    #[test]
+    fn text_is_counted_in_characters() {
+        assert_eq!(content_size(&json!("\u{e9}".repeat(10))), 10);
+    }
+
+    #[test]
+    fn blocks_are_counted_as_python_json_text() {
+        let block = json!({"type": "text", "text": "\u{e9}"});
+        assert_eq!(
+            content_size(&json!([block])),
+            "{\"type\": \"text\", \"text\": \"\u{e9}\"}".chars().count()
+        );
+    }
+
+    #[test]
+    fn a_missing_content_counts_like_python_none() {
+        assert_eq!(content_size(&Value::Null), 4);
+    }
+
+    #[test]
+    fn the_last_lines_come_back_in_order_from_a_big_file() {
+        let dir = scratch("tail");
+        let body: String = (0..30000)
+            .map(|n| format!("line {n} \u{e9}\u{20ac}\n"))
+            .collect();
+        let path = write_file(&dir, "t.jsonl", body.as_bytes());
+        let lines = tail_lines(&path, 400);
+        assert_eq!(lines.len(), 400);
+        assert_eq!(lines[0], "line 29600 \u{e9}\u{20ac}");
+        assert_eq!(lines[399], "line 29999 \u{e9}\u{20ac}");
+    }
+
+    #[test]
+    fn a_short_file_returns_every_line_and_drops_invalid_bytes() {
+        let dir = scratch("short");
+        let path = write_file(&dir, "t.jsonl", b"ok\xffgood\nnext");
+        assert_eq!(tail_lines(&path, 400), vec!["okgood", "next"]);
+    }
+
+    #[test]
+    fn a_missing_file_gives_no_lines() {
+        assert!(tail_lines(Path::new("/no/such/file"), 5).is_empty());
+    }
+
+    #[test]
+    fn the_filter_is_chosen_by_the_exec_bit_and_falls_back_to_python() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = scratch("home");
+        let bin_dir = home.join(".claude/scripts/bin");
+        fs::create_dir_all(&bin_dir).unwrap();
+        env::set_var("HOME", &home);
+        let bin = write_file(&bin_dir, "context-guard-filter", b"#!/bin/sh\ncat\n");
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(filter_launch("S", "M").starts_with("python3 -I "));
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(filter_launch("S", "M").starts_with(&bin.to_string_lossy().into_owned()));
     }
 }

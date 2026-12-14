@@ -14,7 +14,7 @@
 <body>
  <div class="loading">
  <div class="spinner"></div>
- <p id="status-text">Starting ctx-guard dashboard server…</p>
+ <p id="status-text" data-start-text="Starting ctx-guard dashboard server…">Starting ctx-guard dashboard server…</p>
  </div>
  <script>
  // The Tauri backend starts the Python server; once ready it navigates this window.
@@ -35,7 +35,10 @@
  } catch (_) {}
  await new Promise(function(r) { setTimeout(r, 500); });
  }
- document.getElementById('status-text').textContent = 'Failed to start dashboard server. Check logs.';
+ var status = document.getElementById('status-text');
+ if (status.dataset.startText === status.textContent) {
+ status.textContent = 'Failed to start dashboard server. Check logs.';
+ }
  }
  waitForServer();
  </script>

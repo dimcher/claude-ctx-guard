@@ -11,7 +11,6 @@
     "core:window:allow-set-always-on-top",
     "core:window:allow-set-position",
     "core:window:allow-is-visible",
-    "core:window:allow-current-monitor",
-    "shell:allow-open"
+    "core:window:allow-current-monitor"
   ]
 }

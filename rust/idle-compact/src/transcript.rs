@@ -2,7 +2,8 @@
 use crate::pyfmt::{io_text, truthy, R};
 use serde_json::{Map, Value};
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::sync::OnceLock;
 
 pub const TAIL_BYTES: u64 = 2_000_000;
 const CACHE_TTL_SCAN_USAGES: usize = 20;
@@ -19,7 +20,7 @@ fn tail_bytes(path: &str) -> std::io::Result<Vec<u8>> {
 }
 
 pub fn decode_ignoring_errors(raw: &[u8]) -> String {
-    String::from_utf8_lossy(raw).replace('\u{FFFD}', "")
+    ctx_guard_common::decode_ignoring_errors(raw)
 }
 
 pub fn read_tail_lines(path: &str) -> R<Vec<String>> {
@@ -152,21 +153,116 @@ pub fn context_tokens(path: &str) -> R<i64> {
     Ok(0)
 }
 
+/// First usage after the last compact in the whole file, or the file's first usage when there is none.
+///
+/// A compact is a compact_boundary line followed (attachments aside) by an isCompactSummary line; no usage
+/// sits between the two, so the last marker of either kind is where the new context begins.
 pub fn session_base_tokens(path: &str) -> R<i64> {
-    let mut base: Option<i64> = None;
-    for line in read_tail_lines(path)? {
-        let Some(entry) = parse_entry(&line) else {
-            continue;
-        };
-        if is_compact_marker(&entry) {
-            base = None;
+    let offset = last_marker_end(path).map_err(|error| io_text(&error, path))?;
+    let usage = first_usage_after(path, offset).map_err(|error| io_text(&error, path))?;
+    Ok(usage.unwrap_or(0))
+}
+
+fn marker_needles() -> &'static regex::bytes::Regex {
+    static NEEDLES: OnceLock<regex::bytes::Regex> = OnceLock::new();
+    NEEDLES.get_or_init(|| {
+        regex::bytes::Regex::new("compact_boundary|isCompactSummary").expect("valid pattern")
+    })
+}
+
+fn line_bounds(data: &[u8], at: usize) -> (usize, usize) {
+    let line_start = data[..at]
+        .iter()
+        .rposition(|byte| *byte == b'\n')
+        .map_or(0, |index| index + 1);
+    let line_end = data[at..]
+        .iter()
+        .position(|byte| *byte == b'\n')
+        .map_or(data.len(), |index| at + index + 1);
+    (line_start, line_end)
+}
+
+fn marker_line_end(data: &[u8], line_start: usize, line_end: usize, base: u64) -> Option<u64> {
+    let entry = parse_entry(&decode_ignoring_errors(&data[line_start..line_end]))?;
+    is_compact_marker(&entry).then_some(base + line_end as u64)
+}
+
+fn last_marker_in_chunk(data: &[u8], first_complete: usize, base: u64) -> Option<u64> {
+    let positions: Vec<usize> = marker_needles()
+        .find_iter(data)
+        .map(|found| found.start())
+        .filter(|at| *at >= first_complete)
+        .collect();
+    let mut parsed_from = usize::MAX;
+    for at in positions.into_iter().rev() {
+        if at >= parsed_from {
             continue;
         }
-        if base.is_none() {
-            base = usage_total(&entry);
+        let (line_start, line_end) = line_bounds(data, at);
+        parsed_from = line_start;
+        if let Some(found) = marker_line_end(data, line_start, line_end, base) {
+            return Some(found);
         }
     }
-    Ok(base.unwrap_or(0))
+    None
+}
+
+fn first_complete_line(data: &[u8], start: u64) -> Option<usize> {
+    if start == 0 {
+        return Some(0);
+    }
+    let searchable = &data[..data.len().saturating_sub(1)];
+    searchable
+        .iter()
+        .position(|byte| *byte == b'\n')
+        .map(|index| index + 1)
+}
+
+fn read_range(file: &mut File, start: u64, end: u64) -> std::io::Result<Vec<u8>> {
+    file.seek(SeekFrom::Start(start))?;
+    let mut data = vec![0; (end - start) as usize];
+    file.read_exact(&mut data)?;
+    Ok(data)
+}
+
+/// Offset just past the last compact marker line anywhere in the file, 0 when it has none. Walks back from
+/// the end one chunk at a time, so a recent marker costs one chunk and memory stays bounded.
+fn last_marker_end(path: &str) -> std::io::Result<u64> {
+    last_marker_end_in_chunks(path, TAIL_BYTES)
+}
+
+fn last_marker_end_in_chunks(path: &str, chunk: u64) -> std::io::Result<u64> {
+    let mut file = File::open(path)?;
+    let mut end = file.seek(SeekFrom::End(0))?;
+    let mut width = chunk;
+    while end > 0 {
+        let start = end.saturating_sub(width);
+        let data = read_range(&mut file, start, end)?;
+        let Some(first) = first_complete_line(&data, start) else {
+            width *= 2;
+            continue;
+        };
+        if let Some(found) = last_marker_in_chunk(&data, first, start) {
+            return Ok(found);
+        }
+        end = start + first as u64;
+        width = chunk;
+    }
+    Ok(0)
+}
+
+fn first_usage_after(path: &str, offset: u64) -> std::io::Result<Option<i64>> {
+    let mut file = File::open(path)?;
+    file.seek(SeekFrom::Start(offset))?;
+    for raw in BufReader::new(file).split(b'\n') {
+        let raw = raw?;
+        let total =
+            parse_entry(&decode_ignoring_errors(&raw)).and_then(|entry| usage_total(&entry));
+        if total.is_some() {
+            return Ok(total);
+        }
+    }
+    Ok(None)
 }
 
 pub fn latest_cache_ratio(path: &str) -> R<f64> {
@@ -213,6 +309,83 @@ mod tests {
     fn usage(input: i64, create: i64, read: i64) -> Entry {
         entry(json!({"message": {"usage": {
             "input_tokens": input, "cache_creation_input_tokens": create, "cache_read_input_tokens": read}}}))
+    }
+
+    fn transcript_with(name: &str, lines: &[Value]) -> String {
+        let path = std::env::temp_dir().join(format!(
+            "idle-compact-base-{}-{}.jsonl",
+            std::process::id(),
+            name
+        ));
+        let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        std::fs::write(&path, text).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    fn usage_line(tokens: i64) -> Value {
+        json!({"type": "assistant", "message": {"usage": {"input_tokens": tokens}}})
+    }
+
+    fn marker_lines() -> Vec<Value> {
+        vec![
+            usage_line(50000),
+            json!({"type": "system", "subtype": "compact_boundary"}),
+            json!({"type": "attachment"}),
+            json!({"type": "user", "isCompactSummary": true}),
+            usage_line(20000),
+        ]
+    }
+
+    #[test]
+    fn base_is_the_usage_after_the_last_compact_pair() {
+        let mut lines = marker_lines();
+        lines.push(json!({"type": "ai-title", "title": "y".repeat(5000)}));
+        lines.push(usage_line(90000));
+        let path = transcript_with("pair", &lines);
+        assert_eq!(session_base_tokens(&path), Ok(20000));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_line_longer_than_one_chunk_does_not_stall_the_scan() {
+        let mut lines = marker_lines();
+        lines.push(json!({"type": "ai-title", "title": "y".repeat(5000)}));
+        lines.push(usage_line(90000));
+        let path = transcript_with("long-line", &lines);
+        let end = last_marker_end_in_chunks(&path, 700).unwrap();
+        let whole = last_marker_end(&path).unwrap();
+        assert_eq!(end, whole);
+        assert!(end > 0);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn no_marker_means_the_first_usage_of_the_file() {
+        let path = transcript_with(
+            "no-marker",
+            &[usage_line(20000), usage_line(90000), json!({"a": 1})],
+        );
+        assert_eq!(session_base_tokens(&path), Ok(20000));
+        assert_eq!(last_marker_end(&path).unwrap(), 0);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn marker_words_in_ordinary_text_are_not_markers() {
+        let text =
+            json!({"type": "user", "message": {"content": "compact_boundary isCompactSummary"}});
+        let path = transcript_with(
+            "words",
+            &[
+                usage_line(20000),
+                text,
+                usage_line(30000),
+                json!(1),
+                json!(2),
+            ],
+        );
+        assert_eq!(session_base_tokens(&path), Ok(20000));
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

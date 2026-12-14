@@ -7,6 +7,7 @@ at the end and the spill file is removed. Otherwise the middle is replaced by a 
 error-looking lines from it, and the last TAIL bytes. The done marker is written last so the
 shell can wait for the final print before it exits.
 """
+
 import os
 import re
 import sys
@@ -17,7 +18,42 @@ TAIL = 2000
 CHUNK = 65536
 MAX_HITS = 20
 HIT_LINE_BYTES = 300
-ALERT = re.compile(rb"(?i)\b(error|errors|fail|failed|failure|exception|traceback|fatal|denied|panic|not found|warning)\b")
+ALERT = re.compile(
+    rb"(?i)\b(error|errors|fail|failed|failure|exception|traceback|fatal|denied|panic|not found|warning)\b"
+)
+
+
+def utf8_length(byte):
+    if 0xC0 <= byte < 0xE0:
+        return 2
+    if 0xE0 <= byte < 0xF0:
+        return 3
+    if 0xF0 <= byte < 0xF8:
+        return 4
+    return 1
+
+
+def is_continuation(byte):
+    return byte & 0xC0 == 0x80
+
+
+def char_start_before(data, at):
+    """The largest cut at or before `at` that does not split a UTF-8 character, judged from the bytes before `at`."""
+    for back in (1, 2, 3):
+        index = at - back
+        if index < 0:
+            return at
+        if not is_continuation(data[index]):
+            return index if utf8_length(data[index]) > back else at
+    return at
+
+
+def char_start_after(data, at):
+    """The smallest cut at or after `at` that does not start inside a UTF-8 character."""
+    for _ in range(3):
+        if at < len(data) and is_continuation(data[at]):
+            at += 1
+    return at
 
 
 class Capped:
@@ -26,16 +62,19 @@ class Capped:
     def __init__(self, out):
         self.out = out
         self.total = 0
+        self.head_bytes = 0
+        self.head_open = True
+        self.held = b""
         self.pending = bytearray()
         self.tail = bytearray()
         self.partial = b""
         self.hits = []
 
     def feed(self, data):
+        self.total += len(data)
         data = self.pass_head(data)
         if not data:
             return
-        self.total += len(data)
         if self.overflowed():
             self.keep_tail(bytes(self.pending) + data)
             self.pending.clear()
@@ -43,13 +82,25 @@ class Capped:
             self.pending.extend(data)
 
     def pass_head(self, data):
-        room = HEAD - self.total
-        if room <= 0:
+        if not self.head_open:
             return data
-        self.out.write(data[:room])
+        data = self.held + data
+        room = HEAD - self.head_bytes
+        if len(data) < room:
+            cut = char_start_before(data, len(data))
+            self.write_head(data[:cut])
+            self.held = data[cut:]
+            return b""
+        cut = char_start_before(data, room)
+        self.write_head(data[:cut])
+        self.head_open = False
+        self.held = b""
+        return data[cut:]
+
+    def write_head(self, data):
+        self.out.write(data)
         self.out.flush()
-        self.total += min(room, len(data))
-        return data[room:]
+        self.head_bytes += len(data)
 
     def overflowed(self):
         return self.total > BUDGET
@@ -57,12 +108,13 @@ class Capped:
     def keep_tail(self, data):
         self.tail.extend(data)
         if len(self.tail) > TAIL:
-            self.scan_middle(bytes(self.tail[:-TAIL]))
-            del self.tail[:-TAIL]
+            cut = char_start_after(self.tail, len(self.tail) - TAIL)
+            self.scan_middle(bytes(self.tail[:cut]))
+            del self.tail[:cut]
 
     def scan_middle(self, dropped):
         lines = (self.partial + dropped).split(b"\n")
-        self.partial = lines.pop()[-HIT_LINE_BYTES:]
+        self.partial = lines.pop()[:HIT_LINE_BYTES]
         for line in lines:
             if len(self.hits) < MAX_HITS and ALERT.search(line):
                 self.hits.append(line[:HIT_LINE_BYTES])
@@ -74,7 +126,7 @@ class Capped:
 
     def finish(self, spill):
         if not self.overflowed():
-            self.out.write(bytes(self.pending))
+            self.out.write(self.held + bytes(self.pending))
             return False
         self.scan_partial()
         self.out.write(self.note(spill))

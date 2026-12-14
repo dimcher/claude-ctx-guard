@@ -5,8 +5,10 @@ Reads existing signal files and reports context size, version, compaction
 count, hook health, signal staleness, and confidence. Does nothing on any
 other prompt. Supports /ctx-status --verbose for multi-dimensional detail.
 """
+import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -45,9 +47,35 @@ def read_version():
     return 'unknown'
 
 
-def read_signals():
+def session_key(event):
+    """The key ctxwarn files this session's signal under, or None when the event names no session."""
+    session_id = event.get('session_id')
+    if isinstance(session_id, str) and session_id:
+        return re.sub(r'[^A-Za-z0-9_-]', '_', session_id)[:64]
+    transcript = event.get('transcript_path')
+    if isinstance(transcript, str) and transcript:
+        return hashlib.md5(transcript.encode()).hexdigest()
+    return None
+
+
+def shared_signal_path():
+    return os.path.join(SIGNALS_DIR, 'ctxwarn.json')
+
+
+def session_signal_path(key):
+    return os.path.join(SIGNALS_DIR, 'sessions', key + '.json')
+
+
+def signal_path(key):
+    """This session's signal file, or the shared one when the session has none yet."""
+    if key is not None and os.path.isfile(session_signal_path(key)):
+        return session_signal_path(key)
+    return shared_signal_path()
+
+
+def read_signals(key=None):
     """Read ctxwarn signals for current token count, compaction count, and timestamp."""
-    path = os.path.join(SIGNALS_DIR, 'ctxwarn.json')
+    path = signal_path(key)
     try:
         with open(path) as f:
             data = json.load(f)
@@ -303,7 +331,7 @@ def main():
     if not prompt.startswith(COMMAND):
         return
     verbose = VERBOSE_FLAG in prompt
-    tokens, compactions, rate, ts = read_signals()
+    tokens, compactions, rate, ts = read_signals(session_key(event))
     version = read_version()
     health = recent_hook_health()
     staleness_secs = signal_staleness(ts)
