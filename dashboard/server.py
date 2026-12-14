@@ -345,6 +345,7 @@ def compute_dashboard_data(log_entries: list[dict], outcomes: list[dict]) -> dic
     explicit_ts_by_session: dict[str, set[float]] = {}
     explicit_marks: list[dict] = []
     session_full_ids: dict[str, str] = {}
+    logged_compactions: list[dict] = []
 
     for o in outcomes:
         ts = o.get("ts")
@@ -403,6 +404,12 @@ def compute_dashboard_data(log_entries: list[dict], outcomes: list[dict]) -> dic
         # ── Stats: compaction tracking ───────────────────────────────────────
         if is_compacted:
             compacted_count += 1
+            logged_compactions.append(
+                {
+                    "session_id": _short_session_id(session_id) if session_id else None,
+                    "saved": _saved(tokens, post_tokens),
+                }
+            )
             if (
                 isinstance(tokens, (int, float))
                 and isinstance(post_tokens, (int, float))
@@ -476,6 +483,9 @@ def compute_dashboard_data(log_entries: list[dict], outcomes: list[dict]) -> dic
         total_savings += ic["saved"]
         savings_list.append(ic["saved"])
     compacted_count += len(deduped_compactions)
+    logged_compactions += [
+        {"session_id": ic["session_id"], "saved": ic["saved"]} for ic in deduped_compactions
+    ]
 
     avg_savings = total_savings / len(savings_list) if savings_list else 0
     max_savings = max(savings_list) if savings_list else 0
@@ -644,7 +654,17 @@ def compute_dashboard_data(log_entries: list[dict], outcomes: list[dict]) -> dic
         "minute_activity": minute_activity,
     }
 
-    return {"stats": stats, "timeline": timeline}
+    sessions = {
+        sid: {"id": session_full_ids[sid], "since": points[0]["ts"]}
+        for sid, points in session_trajectories.items()
+        if points and sid in session_full_ids
+    }
+    return {
+        "stats": stats,
+        "timeline": timeline,
+        "_sessions": sessions,
+        "_logged_compactions": logged_compactions,
+    }
 
 
 # Backward-compatible wrappers for direct API endpoints
@@ -696,7 +716,45 @@ def live_dashboard_data(log_entries: list[dict], outcomes: list[dict]) -> dict:
     data = compute_dashboard_data(log_entries, outcomes)
     apply_configured_thresholds(data["stats"])
     apply_transcript_compactions(data["timeline"])
+    saved = compaction_savings(data.pop("_sessions"), data.pop("_logged_compactions"))
+    apply_compaction_totals(data["stats"], saved)
     return data
+
+
+def _saved(before, after) -> int | None:
+    numbers = all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (before, after))
+    return int(before - after) if numbers and before > after > 0 else None
+
+
+def _session_savings(short_id: str, session: dict, logged: list[dict]) -> list[int | None]:
+    records = transcript_compactions(session["id"])
+    if records is None:
+        return [c["saved"] for c in logged if c["session_id"] == short_id]
+    return [_saved(r["before"], r["after"]) for r in records if r["ts"] >= session["since"]]
+
+
+def compaction_savings(sessions: dict, logged: list[dict]) -> list[int | None]:
+    """One entry per compaction in the window, with what it saved (None when unknown).
+
+    A session with a transcript counts its compact_boundary records; the hook log only fills in the rest.
+    """
+    found = [
+        saved
+        for sid, session in sessions.items()
+        for saved in _session_savings(sid, session, logged)
+    ]
+    return found + [c["saved"] for c in logged if c["session_id"] not in sessions]
+
+
+def apply_compaction_totals(stats: dict, saved: list[int | None]) -> None:
+    known = [s for s in saved if s]
+    stats["compaction"].update(
+        total_compacted=len(saved),
+        total_savings=sum(known),
+        avg_savings=round(sum(known) / len(known)) if known else 0,
+        max_savings=max(known, default=0),
+        savings_data_points=len(known),
+    )
 
 
 SESSION_UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
