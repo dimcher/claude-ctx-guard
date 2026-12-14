@@ -8,6 +8,7 @@
 #   ./install.sh --uninstall        # remove hooks and hook config; state is moved aside
 #   ./install.sh --uninstall --purge  # same, and delete the state directory
 #   ./install.sh --no-path          # do not add ~/.claude/scripts/bin to PATH in the shell rc file
+#   ./install.sh --no-tray          # do not install the CtxGuard menu bar app (macOS)
 
 set -euo pipefail
 
@@ -29,7 +30,13 @@ SMART_COMPACT_LINE='^[[:space:]]*(export[[:space:]]+)?SMART_COMPACT[A-Za-z0-9_]*
 CLONE_FETCHED=false
 LEGACY_WIRED=false
 LAUNCHD_PLIST="$HOME/Library/LaunchAgents/com.claude.mlx-signal-collector.plist"
-CLONE_DIR=$(mktemp -d)/claude-ctx-guard
+if [ -n "${CTX_GUARD_CLONE_DIR:-}" ]; then
+    CLONE_DIR="$CTX_GUARD_CLONE_DIR"
+    CLONE_ROOT="${CTX_GUARD_CLONE_ROOT:-}"
+else
+    CLONE_ROOT=$(mktemp -d)
+    CLONE_DIR="$CLONE_ROOT/claude-ctx-guard"
+fi
 
 # Colors
 RED='\033[0;31m'
@@ -136,6 +143,7 @@ UNINSTALL=false
 PURGE=false
 WITH_SKILL=false
 ADD_PATH=true
+WITH_TRAY=true
 [ "${CTX_GUARD_NO_PATH:-}" = 1 ] && ADD_PATH=false
 PATH_RC=""
 PATH_LINE='if [ -d "$HOME/.claude/scripts/bin" ]; then export PATH="$HOME/.claude/scripts/bin:$PATH"; fi'
@@ -151,6 +159,7 @@ parse_args() {
             --uninstall)       UNINSTALL=true ;;
             --purge)           PURGE=true ;;
             --no-path)         ADD_PATH=false ;;
+            --no-tray)         WITH_TRAY=false ;;
             *)                 warn "Unknown argument: $arg" ;;
         esac
     done
@@ -403,7 +412,7 @@ clone_release() {
 }
 
 fetch_uninstall_clone() {
-    if clone_release "$CLONE_DIR" 2>/dev/null; then
+    if clone_present || clone_release "$CLONE_DIR" 2>/dev/null; then
         CLONE_FETCHED=true
     fi
 }
@@ -564,12 +573,12 @@ do_uninstall() {
         remove_settings_entries
     fi
     remove_shared_files
-    retire_state_dir
     remove_tray_app
+    retire_state_dir
     remove_skill
     clean_shell_profiles
     remove_path_lines
-    rm -rf "$(dirname "$CLONE_DIR")"
+    remove_clone_root
     echo ""
     ok "Uninstall complete. Restart Claude Code to apply."
     exit 0
@@ -590,8 +599,21 @@ remove_old_mlx() {
 
 # ─── Clone repo ───────────────────────────────────────────────────────
 
+remove_clone_root() {
+    [ -n "$CLONE_ROOT" ] && [ -d "$CLONE_ROOT" ] || return 0
+    rm -rf -- "${CLONE_ROOT:?}"
+}
+
+clone_present() {
+    [ -n "${CTX_GUARD_CLONE_DIR:-}" ] && [ -f "$CLONE_DIR/install.sh" ]
+}
+
 clone_repo() {
     local err_file
+    if clone_present; then
+        ok "Using the release cloned at $CLONE_DIR"
+        return 0
+    fi
     err_file=$(mktemp)
     with_spinner "Cloning repository..." clone_release "$CLONE_DIR" 2>"$err_file" \
         || { cat "$err_file" >&2; rm -f "$err_file"; fail "Failed to clone $REPO_URL"; }
@@ -764,80 +786,329 @@ create_dirs() {
 # ─── Tray app (macOS only) ───────────────────────────────────────────
 
 TRAY_APP_NAME="CtxGuard.app"
-TRAY_PLIST_NAME="com.ctxguard.tray.plist"
-TRAY_INSTALL_DIR="/Applications"
+TRAY_LABEL="com.ctxguard.tray"
+TRAY_PLIST_NAME="$TRAY_LABEL.plist"
+TRAY_PLIST_DEST="$HOME/Library/LaunchAgents/$TRAY_PLIST_NAME"
+TRAY_BUNDLE_ID="com.dimcher.ctx-guard"
+TRAY_BINARY="Contents/MacOS/ctx-guard-desktop"
+TRAY_ASSET="ctx-guard-tray-macos.zip"
+TRAY_REPO="dimcher/claude-ctx-guard"
+TRAY_MANIFEST="$STATE_DIR/installed-tray.sha256"
+TRAY_LOG="$HOME/Library/Logs/ctx-guard-tray.log"
+TRAY_SYSTEM_APPS="/Applications"
+TRAY_USER_APPS="$HOME/Applications"
+TRAY_SOURCE_APP=""
 
-remove_tray_app() {
- # macOS only
- if [ "$(uname)" != "Darwin" ]; then
- return
- fi
+tray_supported() {
+    [ "$(uname)" = "Darwin" ]
+}
 
- info "Removing CtxGuard tray app..."
+tray_wanted() {
+    $WITH_TRAY && [ "${CTX_GUARD_NO_TRAY:-}" != 1 ]
+}
 
- # Stop running app
- pkill -f "$TRAY_APP_NAME" 2>/dev/null || true
+tray_app_sha() {
+    file_sha "$1/$TRAY_BINARY"
+}
 
- # Unload LaunchAgent
- local uid
- uid=$(id -u)
- launchctl bootout "gui/$uid/$TRAY_PLIST_NAME" 2>/dev/null || true
+tray_recorded_sha() {
+    [ -f "$TRAY_MANIFEST" ] && head -n 1 "$TRAY_MANIFEST" | cut -d' ' -f1
+}
 
- # Remove plist
- local plist_dest="$HOME/Library/LaunchAgents/$TRAY_PLIST_NAME"
- if [ -f "$plist_dest" ]; then
- rm -f "$plist_dest"
- ok "Removed LaunchAgent plist"
- fi
+tray_recorded_path() {
+    [ -f "$TRAY_MANIFEST" ] && head -n 1 "$TRAY_MANIFEST" | sed 's/^[^ ]*  //'
+}
 
- # Remove .app
- if [ -d "$TRAY_INSTALL_DIR/$TRAY_APP_NAME" ]; then
- rm -rf "${TRAY_INSTALL_DIR:?}/${TRAY_APP_NAME:?}"
- ok "Removed $TRAY_APP_NAME from $TRAY_INSTALL_DIR"
- fi
+tray_is_ours() {
+    local app="$1" sha
+    [ -f "$app/$TRAY_BINARY" ] && [ ! -L "$app" ] || return 1
+    sha=$(tray_recorded_sha) || return 1
+    [ "$(tray_recorded_path)" = "$app" ] && [ -n "$sha" ] && [ "$sha" = "$(tray_app_sha "$app")" ]
+}
+
+tray_record() {
+    local staged
+    mkdir -p "$STATE_DIR"
+    staged=$(mktemp "$TRAY_MANIFEST.XXXXXX") || return 1
+    printf '%s  %s\n' "$(tray_app_sha "$1")" "$1" > "$staged"
+    mv -f "$staged" "$TRAY_MANIFEST"
+}
+
+tray_pick_install_dir() {
+    local recorded
+    recorded=$(tray_recorded_path || true)
+    if [ -n "$recorded" ] && [ -w "$(dirname "$recorded")" ]; then
+        dirname "$recorded"
+    elif [ -w "$TRAY_SYSTEM_APPS" ]; then
+        echo "$TRAY_SYSTEM_APPS"
+    else
+        echo "$TRAY_USER_APPS"
+    fi
+}
+
+tray_release_tag() {
+    git -C "$CLONE_DIR" describe --tags --exact-match HEAD 2>/dev/null | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$'
+}
+
+tray_gh_signed_in() {
+    command -v gh >/dev/null 2>&1 && gh auth status --hostname github.com >/dev/null 2>&1
+}
+
+tray_attestation_verified() {
+    gh attestation verify "$1" --repo "$TRAY_REPO" --signer-workflow "$TRAY_REPO/.github/workflows/auto-release.yml" \
+        --source-ref refs/heads/main --deny-self-hosted-runners >/dev/null 2>&1 \
+        || { warn "The tray app download failed the build provenance check"; return 1; }
+}
+
+tray_provenance_ok() {
+    tray_gh_signed_in && { tray_attestation_verified "$1"; return; }
+    if [ "${CTX_GUARD_ALLOW_UNVERIFIED:-}" = 1 ]; then
+        info "gh is not signed in to github.com; installing the unverified tray app because CTX_GUARD_ALLOW_UNVERIFIED=1"
+        return 0
+    fi
+    warn "Tray app download skipped: its build provenance cannot be checked because gh is not signed in to github.com. Run gh auth login, or set CTX_GUARD_ALLOW_UNVERIFIED=1 to accept it unverified"
+    return 1
+}
+
+tray_bundle_id() {
+    /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$1/Contents/Info.plist" 2>/dev/null
+}
+
+tray_app_is_valid() {
+    local app="$1"
+    [ -d "$app" ] && [ ! -L "$app" ] && [ -x "$app/$TRAY_BINARY" ] \
+        && [ "$(tray_bundle_id "$app")" = "$TRAY_BUNDLE_ID" ] \
+        && codesign --verify --deep --strict "$app" >/dev/null 2>&1
+}
+
+tray_unpack() {
+    local zip="$1" dest="$2"
+    mkdir -p "$dest"
+    ditto -x -k "$zip" "$dest" 2>/dev/null || { warn "The tray app archive could not be unpacked"; return 1; }
+    if [ "$(ls -A "$dest")" != "$TRAY_APP_NAME" ] || ! tray_app_is_valid "$dest/$TRAY_APP_NAME"; then
+        warn "The tray app archive was rejected"
+        return 1
+    fi
+}
+
+tray_download() {
+    local tag="$1" work="$2"
+    curl -fsSL --proto =https --max-time 300 -o "$work/$TRAY_ASSET" \
+        "https://github.com/$TRAY_REPO/releases/download/$tag/$TRAY_ASSET" 2>/dev/null \
+        || { info "Release $tag has no prebuilt tray app"; return 1; }
+    tray_provenance_ok "$work/$TRAY_ASSET" || return 1
+    tray_unpack "$work/$TRAY_ASSET" "$work/unpacked" || return 1
+    TRAY_SOURCE_APP="$work/unpacked/$TRAY_APP_NAME"
+}
+
+tray_cargo_tauri_available() {
+    command -v cargo >/dev/null 2>&1 && cargo tauri --version >/dev/null 2>&1
+}
+
+tray_build_allowed() {
+    case "${CTX_GUARD_BUILD:-auto}" in auto|source) return 0 ;; *) return 1 ;; esac
+}
+
+tray_cargo_build() {
+    (cd "$1" && CARGO_TARGET_DIR="$1/target" cargo tauri build --bundles app --ci) >"$2" 2>&1
+}
+
+tray_build_locally() {
+    local src="$CLONE_DIR/desktop/src-tauri" log="$1/tray-build.log" app
+    app="$src/target/release/bundle/macos/$TRAY_APP_NAME"
+    tray_build_allowed && tray_cargo_tauri_available || return 1
+    with_spinner "Building the tray app with cargo tauri (takes a few minutes)..." tray_cargo_build "$src" "$log" \
+        || { warn "The tray app build failed; see $log"; tail -n 20 "$log" >&2; return 1; }
+    codesign --force --deep --sign - "$app" >/dev/null 2>&1 || true
+    tray_app_is_valid "$app" || { warn "The tray app build did not produce a valid $TRAY_APP_NAME"; return 1; }
+    TRAY_SOURCE_APP="$app"
+}
+
+tray_obtain() {
+    local work="$1" tag
+    tag=$(tray_release_tag || true)
+    if [ -n "$tag" ] && tray_download "$tag" "$work"; then
+        return 0
+    fi
+    tray_build_locally "$work"
+}
+
+tray_domain() {
+    echo "gui/$(id -u)"
+}
+
+tray_unload() {
+    launchctl bootout "$(tray_domain)/$TRAY_LABEL" >/dev/null 2>&1 || true
+}
+
+tray_stop_app() {
+    pkill -f "^$1/$TRAY_BINARY" 2>/dev/null || true
+}
+
+tray_delete_app() {
+    case "$1" in
+        */"$TRAY_APP_NAME") rm -rf -- "${1:?}" ;;
+        *) return 1 ;;
+    esac
+}
+
+tray_move_aside() {
+    local stale="$STATE_DIR/.stale"
+    mkdir -p "$stale" || return 1
+    mv "$1" "$stale/$TRAY_APP_NAME.$(date +%Y%m%d%H%M%S)" || return 1
+    warn "$1 was not installed by this installer; moved it to $stale"
+}
+
+tray_clear_dest() {
+    local dest="$1"
+    [ -e "$dest" ] || [ -L "$dest" ] || return 0
+    tray_stop_app "$dest"
+    if tray_is_ours "$dest"; then
+        tray_delete_app "$dest"
+    else
+        tray_move_aside "$dest"
+    fi
+}
+
+tray_clear_quarantine() {
+    if xattr -p com.apple.quarantine "$1" >/dev/null 2>&1; then
+        xattr -dr com.apple.quarantine "$1" 2>/dev/null || true
+    fi
+}
+
+tray_stage_copy() {
+    local src="$1" staged="$2"
+    rm -rf -- "${staged:?}"
+    ditto "$src" "$staged" || { rm -rf -- "${staged:?}"; return 1; }
+}
+
+tray_place() {
+    local src="$1" dest="$2/$TRAY_APP_NAME" staged="$2/.$TRAY_APP_NAME.new"
+    mkdir -p "$2" || return 1
+    tray_stage_copy "$src" "$staged" || return 1
+    tray_clear_dest "$dest" || { rm -rf -- "${staged:?}"; return 1; }
+    mv "$staged" "$dest" || return 1
+    tray_clear_quarantine "$dest"
+    tray_record "$dest"
+}
+
+tray_plist_is_ours() {
+    [ ! -e "$TRAY_PLIST_DEST" ] || grep -q "<string>$TRAY_LABEL</string>" "$TRAY_PLIST_DEST"
+}
+
+sed_replacement_escape() {
+    printf '%s' "$1" | sed -e 's/[\\&#]/\\&/g'
+}
+
+xml_escape() {
+    printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
+}
+
+tray_render_plist() {
+    local app="$1" src="$CLONE_DIR/desktop/$TRAY_PLIST_NAME" staged
+    [ -f "$src" ] && tray_plist_is_ours || return 1
+    mkdir -p "$(dirname "$TRAY_PLIST_DEST")" "$(dirname "$TRAY_LOG")"
+    staged=$(mktemp "$TRAY_PLIST_DEST.XXXXXX") || return 1
+    local app_text log_text
+    app_text=$(sed_replacement_escape "$(xml_escape "$app")")
+    log_text=$(sed_replacement_escape "$(xml_escape "$TRAY_LOG")")
+    sed -e "s#/Applications/$TRAY_APP_NAME#$app_text#" -e "s#/tmp/ctxguard-tray.log#$log_text#g" "$src" > "$staged"
+    mv -f "$staged" "$TRAY_PLIST_DEST"
+}
+
+tray_loaded() {
+    launchctl print "$(tray_domain)/$TRAY_LABEL" >/dev/null 2>&1
+}
+
+tray_wait_unloaded() {
+    local tries=0
+    while tray_loaded && [ "$tries" -lt 10 ]; do
+        sleep 1
+        tries=$((tries + 1))
+    done
+}
+
+tray_bootstrap() {
+    launchctl bootstrap "$(tray_domain)" "$TRAY_PLIST_DEST" >/dev/null 2>&1 || tray_loaded
+}
+
+tray_start() {
+    local app="$1"
+    tray_unload
+    tray_wait_unloaded
+    tray_stop_app "$app"
+    if tray_bootstrap; then
+        ok "Tray app started; it starts again at login (log: $TRAY_LOG)"
+    else
+        warn "Could not register the tray app with launchd. Run: launchctl bootstrap $(tray_domain) $TRAY_PLIST_DEST"
+    fi
+}
+
+tray_install_from() {
+    local dir
+    dir=$(tray_pick_install_dir)
+    tray_unload
+    tray_place "$1" "$dir" || { warn "Could not install $TRAY_APP_NAME into $dir"; return 0; }
+    ok "Installed $TRAY_APP_NAME to $dir"
+    if tray_render_plist "$dir/$TRAY_APP_NAME"; then
+        tray_start "$dir/$TRAY_APP_NAME"
+    else
+        warn "$TRAY_PLIST_DEST was not written by this installer; left as is, so the tray app does not start at login"
+    fi
+}
+
+tray_explain_skip() {
+    warn "Tray app not installed: this release has no prebuilt app and cargo tauri is not available"
+    warn "To build it here: cargo install tauri-cli --locked, then run the installer again"
 }
 
 install_tray_app() {
-    # macOS only
-    if [ "$(uname)" != "Darwin" ]; then
-        warn "Tray app installation skipped (macOS only)"
-        return
-    fi
-
-    local plist_src="$CLONE_DIR/desktop/$TRAY_PLIST_NAME"
-    local app_src="$CLONE_DIR/desktop/src-tauri/target/release/bundle/macos/$TRAY_APP_NAME"
-
-    # Check if prebuilt .app exists in the clone; if not, skip gracefully
-    if [ ! -d "$app_src" ]; then
-        warn "Prebuilt $TRAY_APP_NAME not found in repo — skipping tray app installation"
-        warn "Build it manually: cd desktop/src-tauri && cargo tauri build --bundles app"
-        warn "Then run: ctx-guard tray install"
-        return
-    fi
-
-    info "Installing CtxGuard tray app..."
-
-    # Copy .app to /Applications
-    if [ -d "$TRAY_INSTALL_DIR/$TRAY_APP_NAME" ]; then
-        rm -rf "${TRAY_INSTALL_DIR:?}/${TRAY_APP_NAME:?}"
-    fi
-    cp -R "$app_src" "$TRAY_INSTALL_DIR/$TRAY_APP_NAME"
-    ok "Installed $TRAY_APP_NAME to $TRAY_INSTALL_DIR"
-
-    # Install LaunchAgent plist
-    local plist_dest="$HOME/Library/LaunchAgents/$TRAY_PLIST_NAME"
-    mkdir -p "$HOME/Library/LaunchAgents"
-    cp "$plist_src" "$plist_dest"
-
-    # Bootstrap with launchctl (unload first if already loaded)
-    local uid
-    uid=$(id -u)
-    launchctl bootout "gui/$uid/$TRAY_PLIST_NAME" 2>/dev/null || true
-    if launchctl bootstrap "gui/$uid" "$plist_dest" 2>/dev/null; then
-        ok "LaunchAgent registered (auto-starts at login)"
+    tray_supported || { info "Tray app skipped (macOS only)"; return 0; }
+    tray_wanted || { info "Tray app skipped (--no-tray)"; return 0; }
+    local work
+    work=$(mktemp -d)
+    if tray_obtain "$work"; then
+        tray_install_from "$TRAY_SOURCE_APP"
     else
-        warn "launchctl bootstrap failed — register manually: launchctl bootstrap gui/$uid $plist_dest"
+        tray_explain_skip
     fi
+    rm -rf -- "${work:?}"
+}
+
+tray_remove_plist() {
+    [ -f "$TRAY_PLIST_DEST" ] || return 0
+    if tray_plist_is_ours; then
+        rm -f "$TRAY_PLIST_DEST"
+        ok "Removed the tray app LaunchAgent"
+    fi
+}
+
+tray_remove_recorded_app() {
+    local app
+    app=$(tray_recorded_path || true)
+    [ -n "$app" ] && [ -e "$app" ] || return 0
+    if tray_is_ours "$app"; then
+        tray_stop_app "$app"
+        tray_delete_app "$app" && ok "Removed $app"
+    else
+        warn "$app changed since it was installed; left as is"
+    fi
+}
+
+tray_warn_unrecorded_app() {
+    local app="$TRAY_SYSTEM_APPS/$TRAY_APP_NAME"
+    [ -e "$app" ] && [ "$(tray_recorded_path || true)" != "$app" ] || return 0
+    warn "$app was not installed by this installer; left as is. Delete it by hand if you no longer want it"
+}
+
+remove_tray_app() {
+    tray_supported || return 0
+    info "Removing the CtxGuard tray app..."
+    tray_unload
+    tray_remove_plist
+    tray_warn_unrecorded_app
+    tray_remove_recorded_app
+    rm -f "$TRAY_MANIFEST"
 }
 
 # ─── Merge settings.json ─────────────────────────────────────────────
@@ -1019,10 +1290,49 @@ print_summary() {
     echo ""
 }
 
+# ─── Run the installer of the cloned release ─────────────────────────
+
+reexec_wanted() {
+    [ "${CTX_GUARD_REEXEC:-}" != 1 ]
+}
+
+script_is_piped() {
+    [ ! -t 0 ] && [ ! -f "$0" ]
+}
+
+tty_readable() {
+    { : </dev/tty; } 2>/dev/null
+}
+
+# The script piped from main can be newer or older than the release it clones, so the
+# cloned release's own install.sh does the work. Under curl | bash stdin is the pipe,
+# so prompts read from the terminal instead.
+run_cloned_installer() {
+    if script_is_piped && tty_readable; then
+        exec env CTX_GUARD_REEXEC=1 CTX_GUARD_CLONE_DIR="$CLONE_DIR" CTX_GUARD_CLONE_ROOT="$CLONE_ROOT" \
+            bash "$CLONE_DIR/install.sh" "$@" </dev/tty
+    fi
+    exec env CTX_GUARD_REEXEC=1 CTX_GUARD_CLONE_DIR="$CLONE_DIR" CTX_GUARD_CLONE_ROOT="$CLONE_ROOT" \
+        bash "$CLONE_DIR/install.sh" "$@"
+}
+
+hand_over_to_release() {
+    reexec_wanted || return 0
+    if $UNINSTALL; then
+        fetch_uninstall_clone
+        $CLONE_FETCHED || return 0
+    else
+        clone_repo
+    fi
+    [ -f "$CLONE_DIR/install.sh" ] || return 0
+    run_cloned_installer "$@"
+}
+
 # ─── Main ─────────────────────────────────────────────────────────────
 
 main() {
     parse_args "$@"
+    hand_over_to_release "$@"
 
     if $UNINSTALL; then
         do_uninstall
@@ -1054,7 +1364,7 @@ main() {
     print_summary
 
     # Cleanup
-    rm -rf "$(dirname "$CLONE_DIR")"
+    remove_clone_root
 }
 
 main "$@"
