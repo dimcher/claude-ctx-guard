@@ -1,7 +1,365 @@
 "use strict";
 (() => {
+  // src/tokenChart.ts
+  var SERIES_DARK = ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b"];
+  var SERIES_LIGHT = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac"];
+  var MIN_GAP_MS = 10 * 60 * 1e3;
+  var GAP_FACTOR = 3;
+  var LABEL_LINE_PX = 14;
+  var END_LABEL_ROOM_PX = 170;
+  var NICE_STEPS_MIN = [5, 10, 15, 30, 60, 120, 180, 360, 720, 1440, 2880, 10080];
+  var chart = null;
+  var chartKey = "";
+  var drawn = null;
+  var slotBySession = /* @__PURE__ */ new Map();
+  var hiddenBySession = /* @__PURE__ */ new Map();
+  function isDarkTheme() {
+    return document.documentElement.getAttribute("data-theme") !== "light";
+  }
+  function cssVar(name) {
+    return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  }
+  function shortTokens(n) {
+    if (n == null) return "?";
+    return n >= 1e3 ? Math.round(n / 1e3).toString() + "k" : Math.round(n).toString();
+  }
+  function sessionColor(id) {
+    if (!slotBySession.has(id)) {
+      const used = new Set(slotBySession.values());
+      const free = SERIES_DARK.findIndex((_c, i) => !used.has(i));
+      slotBySession.set(id, free);
+    }
+    const slot = slotBySession.get(id) ?? -1;
+    const palette = isDarkTheme() ? SERIES_DARK : SERIES_LIGHT;
+    return slot >= 0 ? palette[slot] : cssVar("--text-secondary");
+  }
+  function releaseSlots(liveIds) {
+    [...slotBySession.keys()].filter((id) => !liveIds.includes(id)).forEach((id) => slotBySession.delete(id));
+  }
+  function sessionName(timeline, id) {
+    const folder = timeline.session_labels?.[id] ?? id;
+    return folder + " \xB7 " + id.slice(0, 4);
+  }
+  function whoText(by) {
+    if (by === "auto") return "Claude auto";
+    if (by === "ctx-guard") return "ctx-guard";
+    if (by === "manual") return "you (/compact)";
+    return "detected drop";
+  }
+  function markerSummary(m) {
+    return shortTokens(m.before) + " \u2192 " + shortTokens(m.after);
+  }
+  function markerDetail(m) {
+    const took = m.seconds ? ", took " + String(m.seconds) + " s" : "";
+    const waited = m.by === "auto" && m.seconds ? " (you waited)" : "";
+    return "Compaction by " + whoText(m.by) + ": " + markerSummary(m) + took + waited;
+  }
+  function readingPoints(points) {
+    return points.map((p) => ({ x: p.ts * 1e3, y: p.tokens, role: "reading" }));
+  }
+  function compactionPoints(m) {
+    const top = { x: m.ts * 1e3, y: m.before, marker: m, role: "before" };
+    if (m.after == null) return [top];
+    return [top, { x: m.ts * 1e3 + 1, y: m.after, marker: m, role: "after" }];
+  }
+  function withoutRepeats(points) {
+    return points.filter((p, i) => {
+      const prev = points[i - 1];
+      return i === 0 || p.role !== "reading" || prev.x !== p.x || prev.y !== p.y;
+    });
+  }
+  function medianGap(points) {
+    const gaps = points.slice(1).map((p, i) => p.x - points[i].x).sort((a, b) => a - b);
+    return gaps.length ? gaps[Math.floor(gaps.length / 2)] : 0;
+  }
+  function withGapBreaks(points) {
+    const limit = Math.max(MIN_GAP_MS, GAP_FACTOR * medianGap(points));
+    return points.flatMap((p, i) => {
+      const prev = points[i - 1];
+      const brokenOff = i > 0 && p.x - prev.x > limit;
+      return brokenOff ? [{ x: (prev.x + p.x) / 2, y: null }, p] : [p];
+    });
+  }
+  function seriesPoints(readings, markers) {
+    const merged = [...readingPoints(readings), ...markers.flatMap(compactionPoints)];
+    merged.sort((a, b) => a.x - b.x);
+    return withGapBreaks(withoutRepeats(merged));
+  }
+  function shownSessionIds(timeline) {
+    const status = timeline.session_status ?? {};
+    return Object.keys(timeline.session_trajectories ?? {}).filter((id) => status[id] === "active" || status[id] === "idle").sort();
+  }
+  function buildSeries(timeline) {
+    const ids = shownSessionIds(timeline);
+    releaseSlots(ids);
+    const markers = timeline.compaction_markers ?? [];
+    return ids.map((id) => {
+      const own = markers.filter((m) => m.session_id === id);
+      return {
+        id,
+        name: sessionName(timeline, id),
+        color: sessionColor(id),
+        points: seriesPoints(timeline.session_trajectories?.[id] ?? [], own),
+        markers: own
+      };
+    });
+  }
+  function fallbackSeries(timeline) {
+    const points = timeline.token_timeline.map((p) => ({ x: p.ts * 1e3, y: p.tokens, role: "reading" }));
+    return [{ id: "all", name: "Context tokens", color: sessionColor("all"), points: withGapBreaks(points), markers: [] }];
+  }
+  function pointRadius(p) {
+    if (p.role === "before") return 6;
+    if (p.role === "after") return 0;
+    return 2.5;
+  }
+  function pointStyle(p) {
+    return p.marker?.by === "manual" && p.role === "before" ? "rectRot" : "circle";
+  }
+  function pointFill(p, color, surface) {
+    return p.role === "before" && p.marker?.by === "auto" ? surface : color;
+  }
+  function pointBorder(p, color, surface) {
+    return p.role === "before" && p.marker?.by !== "auto" ? surface : color;
+  }
+  function datasetFor(s, surface) {
+    return {
+      label: s.name,
+      sessionId: s.id,
+      data: s.points,
+      parsing: false,
+      borderColor: s.color,
+      backgroundColor: s.color,
+      borderWidth: 2,
+      tension: 0,
+      spanGaps: false,
+      hidden: hiddenBySession.get(s.id) ?? false,
+      pointRadius: s.points.map(pointRadius),
+      pointHoverRadius: s.points.map((p) => pointRadius(p) + 2),
+      pointHitRadius: 10,
+      pointStyle: s.points.map(pointStyle),
+      pointBackgroundColor: s.points.map((p) => pointFill(p, s.color, surface)),
+      pointBorderColor: s.points.map((p) => pointBorder(p, s.color, surface)),
+      pointBorderWidth: s.points.map((p) => p.role === "before" ? 2.5 : 1)
+    };
+  }
+  function niceStepMs(rangeMs, maxTicks) {
+    const minutes = NICE_STEPS_MIN.find((m) => rangeMs / (m * 6e4) <= maxTicks) ?? 10080;
+    return minutes * 6e4;
+  }
+  function niceTicks(min, max) {
+    const step = niceStepMs(max - min, 8);
+    const offset = new Date(min).getTimezoneOffset() * 6e4;
+    const first = Math.ceil((min - offset) / step) * step + offset;
+    const ticks = [];
+    for (let t = first; t <= max; t += step) ticks.push(t);
+    return ticks;
+  }
+  function tickLabel(value, index, ticks) {
+    const d = new Date(value);
+    const time = d.toLocaleTimeString(void 0, { hour: "2-digit", minute: "2-digit" });
+    const prev = index > 0 ? new Date(ticks[index - 1].value) : null;
+    const newDay = !prev || prev.toDateString() !== d.toDateString();
+    return newDay ? d.toLocaleDateString(void 0, { month: "short", day: "numeric" }) + " " + time : time;
+  }
+  function dataExtent(series) {
+    const points = series.flatMap((s) => s.points).filter((p) => p.y != null);
+    const xs = points.map((p) => p.x);
+    const ys = points.map((p) => p.y ?? 0);
+    const now = Date.now();
+    return { minX: xs.length ? Math.min(...xs) : now - 36e5, maxX: Math.max(now, ...xs), maxY: Math.max(0, ...ys) };
+  }
+  function yMax(dataMax, stats) {
+    const ceiling = stats.thresholds?.ceiling ?? 0;
+    return Math.ceil(Math.max(dataMax, ceiling) * 1.08 / 1e4) * 1e4;
+  }
+  function tooltipTitle(items) {
+    const raw = items[0]?.raw;
+    return raw ? new Date(raw.x).toLocaleString(void 0, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
+  }
+  function tooltipLabel(item) {
+    const raw = item.raw;
+    if (raw.marker) return item.dataset.label + " \u2014 " + markerDetail(raw.marker);
+    return item.dataset.label + ": " + shortTokens(raw.y);
+  }
+  function visibleSeries(c, series) {
+    return series.filter((_s, i) => c.isDatasetVisible(i));
+  }
+  function drawReferenceLine(c, value, name) {
+    if (!value) return;
+    const { ctx, chartArea } = c;
+    const y = c.scales.y.getPixelForValue(value);
+    if (y < chartArea.top || y > chartArea.bottom) return;
+    ctx.save();
+    ctx.strokeStyle = cssVar("--text-secondary");
+    ctx.globalAlpha = 0.6;
+    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    ctx.moveTo(chartArea.left, y);
+    ctx.lineTo(chartArea.right, y);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = cssVar("--text-secondary");
+    ctx.font = "11px " + cssVar("--font-mono");
+    ctx.textAlign = "right";
+    ctx.fillText(name + " " + shortTokens(value), chartArea.right - 4, y - 4);
+    ctx.restore();
+  }
+  function latestMarker(s) {
+    return s.markers.length ? s.markers[s.markers.length - 1] : void 0;
+  }
+  function drawLatestCompactionLabels(c, series) {
+    const { ctx, chartArea } = c;
+    const taken = [];
+    ctx.save();
+    ctx.fillStyle = cssVar("--text-primary");
+    ctx.font = "600 11px " + cssVar("--font-mono");
+    ctx.textAlign = "center";
+    visibleSeries(c, series).forEach((s) => {
+      const m = latestMarker(s);
+      if (!m) return;
+      const x = c.scales.x.getPixelForValue(m.ts * 1e3);
+      const y = Math.max(chartArea.top + 10, c.scales.y.getPixelForValue(m.before) - 12);
+      const clash = taken.some((t) => Math.abs(t.x - x) < 70 && Math.abs(t.y - y) < LABEL_LINE_PX);
+      if (clash || x < chartArea.left || x > chartArea.right) return;
+      ctx.fillText(markerSummary(m), x, y);
+      taken.push({ x, y });
+    });
+    ctx.restore();
+  }
+  function lastReading(s) {
+    return [...s.points].reverse().find((p) => p.y != null);
+  }
+  function spreadLabels(ys, top, bottom) {
+    const order = ys.map((y, i) => ({ y, i })).sort((a, b) => a.y - b.y);
+    order.forEach((o, k) => {
+      if (k > 0) o.y = Math.max(o.y, order[k - 1].y + LABEL_LINE_PX);
+    });
+    const overflow = order.length ? Math.max(0, order[order.length - 1].y - bottom) : 0;
+    const placed = new Array(ys.length);
+    order.forEach((o) => {
+      placed[o.i] = Math.max(top, o.y - overflow);
+    });
+    return placed;
+  }
+  function drawEndLabels(c, series) {
+    const { ctx, chartArea } = c;
+    const shown = visibleSeries(c, series).map((s) => ({ s, last: lastReading(s) })).filter((e) => e.last !== void 0);
+    const ys = spreadLabels(shown.map((e) => c.scales.y.getPixelForValue(e.last.y ?? 0)), chartArea.top + 6, chartArea.bottom);
+    ctx.save();
+    ctx.font = "11px " + cssVar("--font-mono");
+    ctx.textBaseline = "middle";
+    shown.forEach((e, i) => {
+      const x = chartArea.right + 8;
+      ctx.fillStyle = e.s.color;
+      ctx.fillRect(x, ys[i] - 1, 10, 2);
+      ctx.fillStyle = cssVar("--text-primary");
+      ctx.fillText(e.s.name + "  " + shortTokens(e.last.y), x + 14, ys[i]);
+    });
+    ctx.restore();
+  }
+  var overlayPlugin = {
+    id: "tokenOverlay",
+    afterDatasetsDraw(c) {
+      if (!drawn) return;
+      drawReferenceLine(c, drawn.stats.thresholds?.threshold, "Threshold");
+      drawReferenceLine(c, drawn.stats.thresholds?.ceiling, "Ceiling");
+      drawLatestCompactionLabels(c, drawn.series);
+      drawEndLabels(c, drawn.series);
+    }
+  };
+  function rememberHidden() {
+    chart?.data.datasets.forEach((d, i) => {
+      hiddenBySession.set(d.sessionId, !(chart?.isDatasetVisible(i) ?? true));
+    });
+  }
+  function chartOptions(series, stats, c) {
+    const extent = dataExtent(series);
+    return {
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: false,
+      layout: { padding: { right: END_LABEL_ROOM_PX } },
+      interaction: { mode: "nearest", axis: "xy", intersect: false },
+      plugins: {
+        legend: { labels: { color: c.text, font: { size: 11 }, usePointStyle: true, pointStyle: "line", padding: 16 } },
+        tooltip: {
+          backgroundColor: "rgba(0,0,0,0.85)",
+          padding: 10,
+          cornerRadius: 6,
+          titleFont: { size: 12 },
+          bodyFont: { size: 11 },
+          callbacks: { title: tooltipTitle, label: tooltipLabel }
+        }
+      },
+      scales: {
+        x: {
+          type: "linear",
+          min: extent.minX,
+          max: extent.maxX,
+          afterBuildTicks: (axis) => {
+            axis.ticks = niceTicks(axis.min, axis.max).map((value) => ({ value }));
+          },
+          ticks: { color: c.text, font: { size: 11 }, maxRotation: 0, callback: tickLabel },
+          grid: { color: c.grid }
+        },
+        y: {
+          min: 0,
+          max: yMax(extent.maxY, stats),
+          ticks: { color: c.text, font: { size: 11 }, callback: (v) => shortTokens(Number(v)) },
+          grid: { color: c.grid }
+        }
+      }
+    };
+  }
+  function seriesFor(timeline) {
+    const series = buildSeries(timeline);
+    return series.length ? series : fallbackSeries(timeline);
+  }
+  function keyFor(series) {
+    return (isDarkTheme() ? "dark|" : "light|") + series.map((s) => s.id).join(",");
+  }
+  function surfaceColor() {
+    return cssVar("--surface") || "#161b22";
+  }
+  function createChart(canvas, series, stats, c) {
+    chart = new Chart(canvas, {
+      type: "line",
+      data: { datasets: series.map((s) => datasetFor(s, surfaceColor())) },
+      options: chartOptions(series, stats, c),
+      plugins: [overlayPlugin]
+    });
+  }
+  function updateInPlace(live, series, stats) {
+    series.forEach((s, i) => {
+      Object.assign(live.data.datasets[i], datasetFor(s, surfaceColor()), { hidden: !live.isDatasetVisible(i) });
+    });
+    const extent = dataExtent(series);
+    Object.assign(live.options.scales.x, { min: extent.minX, max: extent.maxX });
+    Object.assign(live.options.scales.y, { max: yMax(extent.maxY, stats) });
+    live.update("none");
+  }
+  function renderTokenChart(canvas, timeline, stats, c) {
+    const series = seriesFor(timeline);
+    const key = keyFor(series);
+    drawn = { series, stats };
+    if (chart && key === chartKey) {
+      updateInPlace(chart, series, stats);
+      return;
+    }
+    resetTokenChart();
+    chartKey = key;
+    createChart(canvas, series, stats, c);
+  }
+  function resetTokenChart() {
+    rememberHidden();
+    chart?.destroy();
+    chart = null;
+    chartKey = "";
+  }
+
   // src/main.ts
-  var tokenChart = null;
   var savingsChart = null;
   var idleChart = null;
   var activityChart = null;
@@ -39,7 +397,8 @@
     document.documentElement.setAttribute("data-theme", theme);
     document.getElementById("theme-icon").textContent = theme === "dark" ? "\u2600\uFE0F" : "\u{1F319}";
     localStorage.setItem("ctx-guard-theme", theme);
-    if (tokenChart) updateCharts(window.__lastTimeline, window.__lastStats);
+    resetTokenChart();
+    if (window.__lastTimeline && window.__lastStats) updateCharts(window.__lastTimeline, window.__lastStats);
   }
   function toggleTheme() {
     const current = document.documentElement.getAttribute("data-theme") || "dark";
@@ -206,63 +565,6 @@
     }
     if (headerSavings) headerSavings.textContent = "Total Savings: " + formatNumber(s.compaction.total_savings);
   }
-  function nearestIndex(sortedTs, ts) {
-    let best = 0;
-    sortedTs.forEach((value, i) => {
-      if (Math.abs(value - ts) < Math.abs(sortedTs[best] - ts)) best = i;
-    });
-    return best;
-  }
-  function markerText(m) {
-    return formatNumber(m.before) + " \u2192 " + (m.after == null ? "?" : formatNumber(m.after));
-  }
-  function visibleMarkers(timeline, sessionIds) {
-    const all = timeline.compaction_markers || [];
-    if (sessionIds.length === 0) return all;
-    return all.filter((m) => sessionIds.includes(m.session_id));
-  }
-  function compactionDataset(markers, sortedTs, c) {
-    const data = new Array(sortedTs.length).fill(null);
-    const byIndex = new Array(sortedTs.length).fill(null);
-    markers.forEach((m) => {
-      const i = nearestIndex(sortedTs, m.ts);
-      data[i] = m.before;
-      byIndex[i] = m;
-    });
-    return {
-      label: "Compaction",
-      data,
-      markers: byIndex,
-      showLine: false,
-      pointStyle: "circle",
-      pointRadius: 7,
-      pointHoverRadius: 9,
-      pointBorderWidth: 2,
-      pointBackgroundColor: "transparent",
-      pointBorderColor: c.red,
-      borderColor: c.red,
-      backgroundColor: "transparent"
-    };
-  }
-  function tooltipLabel(item) {
-    const marker = item.dataset.markers?.[item.dataIndex];
-    if (marker) return "Compaction: " + markerText(marker);
-    return item.dataset.label + ": " + item.formattedValue;
-  }
-  function drawMarkerLabels(chart, markers, sortedTs) {
-    const ctx = chart.ctx;
-    const style = getComputedStyle(document.documentElement);
-    ctx.save();
-    ctx.fillStyle = style.getPropertyValue("--red").trim();
-    ctx.font = "bold 11px " + style.getPropertyValue("--font-mono").trim();
-    ctx.textAlign = "center";
-    markers.forEach((m) => {
-      const x = chart.scales.x.getPixelForValue(nearestIndex(sortedTs, m.ts));
-      const y = chart.scales.y.getPixelForValue(m.before);
-      ctx.fillText(markerText(m), x, y - 12);
-    });
-    ctx.restore();
-  }
   function updateCharts(timeline, stats) {
     const c = getChartColors();
     const commonScales = {
@@ -271,182 +573,9 @@
     };
     const legendOpts = { labels: { color: c.text, font: { size: 11 }, usePointStyle: true, pointStyleWidth: 8, padding: 16 } };
     const hasTokens = timeline.token_timeline.length > 0;
-    document.getElementById("tokenChart").style.display = hasTokens ? "" : "none";
+    document.getElementById("token-chart-wrap").style.display = hasTokens ? "" : "none";
     document.getElementById("token-empty").style.display = hasTokens ? "none" : "";
-    if (hasTokens) {
-      if (tokenChart) tokenChart.destroy();
-      const allTsSet = /* @__PURE__ */ new Set();
-      const trajectories = timeline.session_trajectories || {};
-      const hasTrajectories = Object.keys(trajectories).length > 0;
-      if (hasTrajectories) {
-        Object.values(trajectories).forEach((points) => {
-          points.forEach((p) => allTsSet.add(p.ts));
-        });
-      } else {
-        timeline.token_timeline.forEach((p) => allTsSet.add(p.ts));
-      }
-      const allTsSorted = [...allTsSet].sort((a, b) => a - b);
-      const labels = allTsSorted.map((ts) => formatTime(ts));
-      const tsToIndex = {};
-      allTsSorted.forEach((ts, i) => {
-        tsToIndex[ts] = i;
-      });
-      const sessionColors = [
-        "#f97583",
-        "#56d364",
-        "#e3b341",
-        "#d2a8ff",
-        "#ffab70",
-        "#f778ba",
-        "#79c0ff",
-        "#ffa198",
-        "#8957e5",
-        "#7ee787",
-        "#ffd700",
-        "#3fb950",
-        "#db61a2",
-        "#a5d6ff",
-        "#f0883e"
-      ];
-      const sessionLabels = timeline.session_labels || {};
-      const sessionStatus = timeline.session_status || {};
-      const sessionIds = Object.keys(trajectories).filter((sid) => sessionStatus[sid] === "active").sort();
-      const datasets = sessionIds.map((sid, idx) => {
-        const points = trajectories[sid];
-        const dataArr = new Array(allTsSorted.length).fill(null);
-        points.forEach((p) => {
-          const idx2 = tsToIndex[p.ts];
-          if (idx2 !== void 0) dataArr[idx2] = p.tokens;
-        });
-        const color = sessionColors[idx % sessionColors.length];
-        return {
-          label: sessionLabels[sid] || sid,
-          data: dataArr,
-          borderColor: color,
-          backgroundColor: color + "18",
-          fill: false,
-          tension: 0.3,
-          pointRadius: 2,
-          pointHoverRadius: 5,
-          borderWidth: 2,
-          spanGaps: true
-        };
-      });
-      let activeMinTs = Infinity;
-      let activeMaxTs = -Infinity;
-      sessionIds.forEach((sid) => {
-        trajectories[sid].forEach((p) => {
-          if (p.ts < activeMinTs) activeMinTs = p.ts;
-          if (p.ts > activeMaxTs) activeMaxTs = p.ts;
-        });
-      });
-      const hasActiveSessions = activeMinTs !== Infinity;
-      if (datasets.length === 0) {
-        const aggData = timeline.token_timeline.map((p) => {
-          if (!hasActiveSessions || p.ts >= activeMinTs && p.ts <= activeMaxTs) {
-            return p.tokens;
-          }
-          return null;
-        });
-        datasets.push({
-          label: "Context Tokens",
-          data: aggData,
-          borderColor: c.accent,
-          backgroundColor: c.accent + "18",
-          fill: true,
-          tension: 0.3,
-          pointRadius: 2,
-          pointHoverRadius: 5,
-          borderWidth: 2,
-          spanGaps: false
-        });
-      }
-      const markers = visibleMarkers(timeline, sessionIds);
-      if (markers.length > 0) datasets.push(compactionDataset(markers, allTsSorted, c));
-      tokenChart = new Chart(document.getElementById("tokenChart"), {
-        type: "line",
-        data: {
-          labels,
-          datasets
-        },
-        options: {
-          responsive: true,
-          maintainAspectRatio: false,
-          interaction: { mode: "index", intersect: false },
-          plugins: {
-            legend: legendOpts,
-            tooltip: {
-              backgroundColor: "rgba(0,0,0,0.8)",
-              titleFont: { size: 12 },
-              bodyFont: { size: 11 },
-              padding: 10,
-              cornerRadius: 6,
-              callbacks: { label: tooltipLabel }
-            }
-          },
-          scales: {
-            ...commonScales,
-            y: {
-              ...commonScales.y,
-              suggestedMin: (() => {
-                const allTokens = timeline.token_timeline.filter((p) => !p.compacted).map((p) => p.tokens);
-                if (!allTokens.length) return 0;
-                const dataMin = Math.min(...allTokens);
-                const threshold = stats.thresholds?.threshold;
-                const anchorMin = threshold && threshold < dataMin * 2 ? Math.min(dataMin - 5e3, threshold - 5e3) : dataMin - 5e3;
-                return Math.max(0, anchorMin);
-              })(),
-              suggestedMax: (() => {
-                const allTokens = timeline.token_timeline.filter((p) => !p.compacted).map((p) => p.tokens);
-                if (!allTokens.length) return 1e5;
-                const dataMax = Math.max(...allTokens);
-                const ceiling = stats.thresholds?.ceiling;
-                return ceiling ? Math.max(dataMax + 5e3, ceiling + 5e3) : dataMax + 1e4;
-              })()
-            }
-          }
-        },
-        plugins: [{
-          id: "thresholdLines",
-          afterDraw(chart) {
-            const thresholds = window.__lastStats?.thresholds;
-            if (!thresholds) return;
-            const ctx = chart.ctx;
-            const yScale = chart.scales.y;
-            const xScale = chart.scales.x;
-            ctx.save();
-            if (thresholds.threshold) {
-              const y = yScale.getPixelForValue(thresholds.threshold);
-              ctx.beginPath();
-              ctx.setLineDash([6, 4]);
-              ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue("--orange").trim();
-              ctx.lineWidth = 1.5;
-              ctx.moveTo(xScale.left, y);
-              ctx.lineTo(xScale.right, y);
-              ctx.stroke();
-              ctx.fillStyle = ctx.strokeStyle;
-              ctx.font = "11px " + getComputedStyle(document.documentElement).getPropertyValue("--font-mono").trim();
-              ctx.fillText("Threshold " + formatNumber(thresholds.threshold), xScale.left + 4, y - 4);
-            }
-            if (thresholds.ceiling) {
-              const y = yScale.getPixelForValue(thresholds.ceiling);
-              ctx.beginPath();
-              ctx.setLineDash([6, 4]);
-              ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue("--red").trim();
-              ctx.lineWidth = 1.5;
-              ctx.moveTo(xScale.left, y);
-              ctx.lineTo(xScale.right, y);
-              ctx.stroke();
-              ctx.fillStyle = ctx.strokeStyle;
-              ctx.font = "11px " + getComputedStyle(document.documentElement).getPropertyValue("--font-mono").trim();
-              ctx.fillText("Ceiling " + formatNumber(thresholds.ceiling), xScale.left + 4, y - 4);
-            }
-            ctx.restore();
-            drawMarkerLabels(chart, markers, allTsSorted);
-          }
-        }]
-      });
-    }
+    if (hasTokens) renderTokenChart(document.getElementById("tokenChart"), timeline, stats, c);
     const hasSavings = timeline.compact_events.length > 0;
     document.getElementById("savingsChart").style.display = hasSavings ? "" : "none";
     document.getElementById("savings-empty").style.display = hasSavings ? "none" : "";
