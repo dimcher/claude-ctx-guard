@@ -93,13 +93,20 @@ def bash_should_skip(tool_input):
     return not command.strip()
 
 
+def shell_path(path):
+    """A path bash can use as is. On Windows the Bash tool runs in Git Bash, which reads C:/x/y
+    the same as Windows Python does, while backslashes are easy to lose in quoting."""
+    return path.replace("\\", "/") if os.name == "nt" else path
+
+
 def filter_launch(spill, marker):
     if os.path.isfile(FILTER_BIN) and os.access(FILTER_BIN, os.X_OK):
-        return f"{shlex.quote(FILTER_BIN)} {spill} {marker}"
-    return f"{shlex.quote(sys.executable)} -I {shlex.quote(FILTER)} {spill} {marker}"
+        return f"{shlex.quote(shell_path(FILTER_BIN))} {spill} {marker}"
+    return f"{shlex.quote(shell_path(sys.executable))} -I {shlex.quote(shell_path(FILTER))} {spill} {marker}"
 
 
 def bash_wrapper(command, path):
+    path = shell_path(path)
     spill, marker = shlex.quote(path), shlex.quote(path + ".done")
     wait = (
         "__cg_wait() { __cg_ec=$?; [ -n \"$__cg_done\" ] && return $__cg_ec; __cg_done=1; "

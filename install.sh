@@ -12,6 +12,23 @@
 
 set -euo pipefail
 
+is_windows() {
+    case "$(uname -s)" in
+        MINGW*|MSYS*|CYGWIN*) return 0 ;;
+    esac
+    return 1
+}
+
+mixed_path() {
+    cygpath -m "$1" 2>/dev/null || printf '%s\n' "$1"
+}
+
+if is_windows; then
+    HOME=$(mixed_path "$HOME")
+    export HOME
+    [ -z "${CTX_GUARD_CLONE_DIR:-}" ] || CTX_GUARD_CLONE_DIR=$(mixed_path "$CTX_GUARD_CLONE_DIR")
+fi
+
 REPO_URL="https://github.com/dimcher/claude-ctx-guard.git"
 HOOKS_DIR="$HOME/.claude/scripts/hooks"
 BIN_DIR="$HOME/.claude/scripts/bin"
@@ -35,6 +52,7 @@ if [ -n "${CTX_GUARD_CLONE_DIR:-}" ]; then
     CLONE_ROOT="${CTX_GUARD_CLONE_ROOT:-}"
 else
     CLONE_ROOT=$(mktemp -d)
+    is_windows && CLONE_ROOT=$(mixed_path "$CLONE_ROOT")
     CLONE_DIR="$CLONE_ROOT/claude-ctx-guard"
 fi
 
@@ -118,8 +136,12 @@ with_spinner() {
 preflight() {
     info "Running pre-flight checks..."
 
-    command -v python3 >/dev/null 2>&1 || fail "Python 3 is required but not found. Install via: brew install python3"
-    ok "Python 3 found: $(python3 --version)"
+    if is_windows; then
+        ok "Windows (Git Bash) detected"
+    else
+        command -v python3 >/dev/null 2>&1 || fail "Python 3 is required but not found. Install via: brew install python3"
+        ok "Python 3 found: $(python3 --version)"
+    fi
     resolve_python
 
     if ! command -v git >/dev/null 2>&1; then
@@ -127,8 +149,9 @@ preflight() {
     fi
     ok "git found"
 
-    # iTerm2 check (optional — hooks work without it, just can't auto-type /compact)
-    if [ -d "/Applications/iTerm.app" ]; then
+    if is_windows; then
+        info "Auto-compaction types into iTerm2 on macOS only; on Windows, Claude Code's own idle compaction does it"
+    elif [ -d "/Applications/iTerm.app" ]; then
         ok "iTerm2 detected (auto-compact typing enabled)"
     else
         warn "iTerm2 not found — idle-compact will log 'no-tty' instead of typing /compact"
@@ -205,8 +228,21 @@ write_config() {
 
 PYTHON_CANDIDATES=(python3.14 python3.13 python3.12 python3.11 python3.10 python3)
 
+is_windows && PYTHON_CANDIDATES+=(python)
+
+windows_path() {
+    if is_windows && command -v cygpath >/dev/null 2>&1; then
+        cygpath -w "$1"
+    else
+        printf '%s\n' "$1"
+    fi
+}
+
 real_interpreter() {
-    "$1" -c 'import sys; print(getattr(sys, "_base_executable", "") or sys.executable)' 2>/dev/null
+    local path
+    path=$("$1" -c 'import sys; print(getattr(sys, "_base_executable", "") or sys.executable)' 2>/dev/null) || return 1
+    [ -n "$path" ] || return 1
+    if is_windows; then mixed_path "$path"; else printf '%s\n' "$path"; fi
 }
 
 newest_python() {
@@ -219,13 +255,17 @@ newest_python() {
     return 1
 }
 
+python_install_hint() {
+    is_windows && printf '. Install Python 3 from https://www.python.org/downloads/windows/ and tick "Add python.exe to PATH"'
+}
+
 resolve_python() {
     if [ -n "${CTX_GUARD_PYTHON:-}" ]; then
         PYTHON_BIN=$(real_interpreter "$CTX_GUARD_PYTHON") || PYTHON_BIN=""
     else
         PYTHON_BIN=$(newest_python) || PYTHON_BIN=""
     fi
-    [ -x "$PYTHON_BIN" ] || fail "Could not resolve a python3 interpreter path (got '$PYTHON_BIN')"
+    [ -x "$PYTHON_BIN" ] || fail "Could not resolve a python3 interpreter path (got '$PYTHON_BIN')$(python_install_hint)"
     mkdir -p "$STATE_DIR"
     printf '%s\n' "$PYTHON_BIN" > "$STATE_DIR/python"
     if [ -n "${VIRTUAL_ENV:-}" ]; then
@@ -737,6 +777,10 @@ load_rust_helpers() {
 }
 
 install_rust_filter() {
+    if is_windows; then
+        info "Compiled hooks are not built for Windows; the Python hooks run"
+        return 0
+    fi
     if ! load_rust_helpers; then
         info "No compiled hook sources in this checkout — skipping"
         return 0
@@ -1140,9 +1184,9 @@ dry_run_hooks() {
     local scratch
     scratch=$(mktemp -d)
     echo '{"notification_type":"idle_prompt","transcript_path":"/dev/null","session_id":"test"}' | \
-        HOME="$scratch" "$PYTHON_BIN" "$HOOKS_DIR/idle-compact" 2>/dev/null || true
+        HOME="$scratch" USERPROFILE="$(windows_path "$scratch")" "$PYTHON_BIN" "$HOOKS_DIR/idle-compact" 2>/dev/null || true
     echo '{"transcript_path":"/dev/null"}' | \
-        HOME="$scratch" "$PYTHON_BIN" "$HOOKS_DIR/ctxwarn" 2>/dev/null || true
+        HOME="$scratch" USERPROFILE="$(windows_path "$scratch")" "$PYTHON_BIN" "$HOOKS_DIR/ctxwarn" 2>/dev/null || true
     rm -r "$scratch"
 }
 
@@ -1197,8 +1241,9 @@ assert 'Notification' in hooks, 'Missing Notification'
 
     dry_run_hooks
 
-    # Run test suite if available
-    if [ -d "$CLONE_DIR/tests" ]; then
+    if is_windows; then
+        info "Test suite skipped on Windows: it targets macOS and Linux"
+    elif [ -d "$CLONE_DIR/tests" ]; then
         info "Running test suite..."
         if env -u CTX_GUARD_REF "$PYTHON_BIN" -m unittest discover -s "$CLONE_DIR/tests" -v 2>&1; then
             ok "All tests passed"
