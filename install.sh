@@ -24,6 +24,7 @@ STATE_DIR="$HOME/.claude/context-guard"
 SIGNALS_DIR="$STATE_DIR/signals"
 SETTINGS_FILE="$HOME/.claude/settings.json"
 HOOK_MANIFEST="$STATE_DIR/installed-hooks.sha256"
+DASHBOARD_MANIFEST="$STATE_DIR/installed-dashboard.sha256"
 SMART_COMPACT_LINE='^[[:space:]]*(export[[:space:]]+)?SMART_COMPACT[A-Za-z0-9_]*([[:space:]]*=|[[:space:]]*$)'
 CLONE_FETCHED=false
 LEGACY_WIRED=false
@@ -137,7 +138,7 @@ WITH_SKILL=false
 ADD_PATH=true
 [ "${CTX_GUARD_NO_PATH:-}" = 1 ] && ADD_PATH=false
 PATH_RC=""
-PATH_LINE='[ -d "$HOME/.claude/scripts/bin" ] && export PATH="$HOME/.claude/scripts/bin:$PATH"'
+PATH_LINE='if [ -d "$HOME/.claude/scripts/bin" ]; then export PATH="$HOME/.claude/scripts/bin:$PATH"; fi'
 
 parse_args() {
     for arg in "$@"; do
@@ -358,7 +359,10 @@ remove_dashboard_files() {
     local file target
     for file in "${DASHBOARD_FILES[@]}"; do
         target="$DASHBOARD_DIR/$file"
-        dashboard_file_is_ours "$target" && rm -f "$target"
+        if dashboard_file_is_ours "$file"; then
+            rm -f "$target"
+            forget_dashboard_file "$file"
+        fi
     done
     rm -rf "$DASHBOARD_DIR/__pycache__"
     rmdir "$DASHBOARD_DIR/dist" "$DASHBOARD_DIR" 2>/dev/null || true
@@ -428,10 +432,16 @@ retire_state_dir() {
     ok "Moved state directory (config, logs, learned data) to $backup; delete it by hand or use --purge"
 }
 
+backup_file() {
+    local file="$1" backup
+    backup=$(mktemp "$file.bak.$(date +%s).XXXXXX") || return 1
+    cp -p "$file" "$backup"
+}
+
 clean_rc_file() {
     local rc="$1" kept
     [ -f "$rc" ] && grep -Eq "$SMART_COMPACT_LINE" "$rc" || return 0
-    cp -p "$rc" "$rc.bak.$(date +%s)"
+    backup_file "$rc"
     kept=$(mktemp)
     grep -Ev "$SMART_COMPACT_LINE" "$rc" > "$kept" || true
     cat "$kept" > "$rc"
@@ -444,13 +454,39 @@ shell_rc_file() {
         zsh) echo "${ZDOTDIR:-$HOME}/.zshrc" ;;
         bash)
             if [ "$(uname)" = Darwin ]; then
-                echo "$HOME/.bash_profile"
+                bash_login_file
             else
                 echo "$HOME/.bashrc"
             fi
             ;;
         *) return 1 ;;
     esac
+}
+
+bash_login_file() {
+    local file
+    for file in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
+        if [ -f "$file" ]; then
+            echo "$file"
+            return 0
+        fi
+    done
+    echo "$HOME/.bash_profile"
+}
+
+ends_without_newline() {
+    [ -s "$1" ] && [ -n "$(tail -c 1 "$1")" ]
+}
+
+append_path_line() {
+    local rc="$1"
+    if [ -f "$rc" ]; then
+        backup_file "$rc" || return 1
+    fi
+    if ends_without_newline "$rc"; then
+        printf '\n' >> "$rc" || return 1
+    fi
+    printf '%s\n' "$PATH_LINE" >> "$rc"
 }
 
 rc_has_path_line() {
@@ -462,27 +498,40 @@ add_bin_dir_to_path() {
     $ADD_PATH || return 0
     bin_dir_on_path && return 0
     rc=$(shell_rc_file) || return 0
+    if rc_has_path_line "$rc"; then
+        PATH_RC="$rc"
+        return 0
+    fi
+    if ! append_path_line "$rc" 2>/dev/null; then
+        warn "Could not add $BIN_DIR to PATH in $rc; add the line below yourself"
+        return 0
+    fi
     PATH_RC="$rc"
-    rc_has_path_line "$rc" && return 0
-    [ -f "$rc" ] && cp -p "$rc" "$rc.bak.$(date +%s)"
-    printf '\n%s\n' "$PATH_LINE" >> "$rc"
     ok "Added $BIN_DIR to PATH in $rc (backup saved next to it)"
 }
 
-remove_path_line() {
+strip_path_line() {
     local rc="$1" kept
-    rc_has_path_line "$rc" || return 0
-    cp -p "$rc" "$rc.bak.$(date +%s)"
-    kept=$(mktemp)
-    grep -vxF "$PATH_LINE" "$rc" > "$kept" || true
-    cat "$kept" > "$rc"
+    backup_file "$rc" || return 1
+    kept=$(mktemp) || return 1
+    grep -vxF "$PATH_LINE" "$rc" > "$kept"
+    cat "$kept" > "$rc" || { rm -f "$kept"; return 1; }
     rm -f "$kept"
+}
+
+remove_path_line() {
+    local rc="$1"
+    rc_has_path_line "$rc" || return 0
+    if ! strip_path_line "$rc" 2>/dev/null; then
+        warn "Could not remove the ctx-guard PATH line from $rc; remove it yourself"
+        return 0
+    fi
     ok "Removed the ctx-guard PATH line from $rc (backup saved next to it)"
 }
 
 remove_path_lines() {
     local rc
-    for rc in "${ZDOTDIR:-$HOME}/.zshrc" "$HOME/.zshrc" "$HOME/.bashrc" "$HOME/.bash_profile"; do
+    for rc in "${ZDOTDIR:-$HOME}/.zshrc" "$HOME/.zshrc" "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
         remove_path_line "$rc"
     done
 }
@@ -594,21 +643,65 @@ install_bin_scripts() {
     install_dashboard_files
 }
 
+dashboard_manifest_sha() {
+    [ -f "$DASHBOARD_MANIFEST" ] || return 0
+    awk -v name="$1" '$2 == name {print $1}' "$DASHBOARD_MANIFEST"
+}
+
+write_dashboard_manifest_entry() {
+    local name="$1" sha="$2" staged
+    mkdir -p "$(dirname "$DASHBOARD_MANIFEST")"
+    staged=$(mktemp)
+    if [ -f "$DASHBOARD_MANIFEST" ]; then
+        awk -v name="$name" '$2 != name' "$DASHBOARD_MANIFEST" > "$staged"
+    fi
+    [ -n "$sha" ] && printf '%s  %s\n' "$sha" "$name" >> "$staged"
+    if [ -s "$staged" ]; then
+        mv -f "$staged" "$DASHBOARD_MANIFEST"
+    else
+        rm -f "$staged" "$DASHBOARD_MANIFEST"
+    fi
+}
+
+record_dashboard_file() {
+    write_dashboard_manifest_entry "$1" "$(file_sha "$DASHBOARD_DIR/$1")"
+}
+
+forget_dashboard_file() {
+    write_dashboard_manifest_entry "$1" ""
+}
+
 dashboard_file_is_ours() {
-    grep -q "ctx-guard" "$1" 2>/dev/null
+    local name="$1" target="$DASHBOARD_DIR/$1" recorded
+    [ -f "$target" ] || return 1
+    recorded=$(dashboard_manifest_sha "$name")
+    if [ -n "$recorded" ] && [ "$(file_sha "$target")" = "$recorded" ]; then
+        return 0
+    fi
+    [ -f "$CLONE_DIR/dashboard/$name" ] && cmp -s "$target" "$CLONE_DIR/dashboard/$name"
+}
+
+install_dashboard_file() {
+    local name="$1" source="$CLONE_DIR/dashboard/$1" target="$DASHBOARD_DIR/$1"
+    if [ ! -f "$source" ]; then
+        warn "dashboard/$name is missing from the download; the dashboard may not load"
+        return 0
+    fi
+    if [ -f "$target" ] && ! dashboard_file_is_ours "$name"; then
+        warn "$target exists and is not ours; left as is"
+        return 0
+    fi
+    if ! { mkdir -p "$(dirname "$target")" && cp "$source" "$target" && chmod 644 "$target"; }; then
+        warn "Could not install $target; the dashboard may not load"
+        return 0
+    fi
+    record_dashboard_file "$name"
 }
 
 install_dashboard_files() {
-    local file target
+    local file
     for file in "${DASHBOARD_FILES[@]}"; do
-        target="$DASHBOARD_DIR/$file"
-        if [ -f "$target" ] && ! dashboard_file_is_ours "$target"; then
-            warn "$target exists and is not ours; left as is"
-            continue
-        fi
-        mkdir -p "$(dirname "$target")"
-        cp "$CLONE_DIR/dashboard/$file" "$target"
-        chmod 644 "$target"
+        install_dashboard_file "$file"
     done
     ok "Dashboard installed to $DASHBOARD_DIR (run: ctx-guard dashboard)"
 }

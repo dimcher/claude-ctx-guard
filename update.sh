@@ -18,6 +18,7 @@ DASHBOARD_FILES=(server.py index.html dist/main.js dist/main.js.map)
 SETTINGS_FILE="$HOME/.claude/settings.json"
 STATE_DIR="$HOME/.claude/context-guard"
 HOOK_MANIFEST="$STATE_DIR/installed-hooks.sha256"
+DASHBOARD_MANIFEST="$STATE_DIR/installed-dashboard.sha256"
 CLONE_DIR=$(mktemp -d)/claude-ctx-guard-update
 CHECK_ONLY=false
 DRY_RUN=false
@@ -225,13 +226,42 @@ for script in shrink claude-roomy ctx-guard; do
   sync_file "$CLONE_DIR/bin/$script" "$BIN_DIR/$script" 755 "$script"
 done
 
+dashboard_manifest_sha() {
+  [ -f "$DASHBOARD_MANIFEST" ] || return 0
+  awk -v name="$1" '$2 == name {print $1}' "$DASHBOARD_MANIFEST"
+}
+
+record_dashboard_file() {
+  local name=$1 staged
+  mkdir -p "$(dirname "$DASHBOARD_MANIFEST")"
+  staged=$(mktemp)
+  if [ -f "$DASHBOARD_MANIFEST" ]; then
+    awk -v name="$name" '$2 != name' "$DASHBOARD_MANIFEST" > "$staged"
+  fi
+  printf '%s  %s\n' "$(file_sha "$DASHBOARD_DIR/$name")" "$name" >> "$staged"
+  mv -f "$staged" "$DASHBOARD_MANIFEST"
+}
+
+dashboard_file_is_ours() {
+  local name=$1 target="$DASHBOARD_DIR/$1" recorded
+  [ -f "$target" ] || return 1
+  recorded=$(dashboard_manifest_sha "$name")
+  if [ -n "$recorded" ] && [ "$(file_sha "$target")" = "$recorded" ]; then
+    return 0
+  fi
+  [ -f "$CLONE_DIR/dashboard/$name" ] && cmp -s "$target" "$CLONE_DIR/dashboard/$name"
+}
+
 sync_dashboard_file() {
   local file=$1 target="$DASHBOARD_DIR/$1"
-  if [ -f "$target" ] && ! grep -q "ctx-guard" "$target"; then
+  if [ -f "$target" ] && ! dashboard_file_is_ours "$file"; then
     warn "dashboard/$file: $target exists and is not ours; left as is"
     return 0
   fi
   sync_file "$CLONE_DIR/dashboard/$file" "$target" 644 "dashboard/$file"
+  if ! $CHECK_ONLY && ! $DRY_RUN && [ -f "$target" ]; then
+    record_dashboard_file "$file"
+  fi
 }
 
 for file in "${DASHBOARD_FILES[@]}"; do

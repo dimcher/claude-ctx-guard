@@ -56,20 +56,43 @@ class InstalledHome(unittest.TestCase):
         self.scripts = self.home / ".claude" / "scripts"
         self.dashboard = self.scripts / "dashboard"
         self.bin = self.scripts / "bin"
+        self.manifest = self.home / ".claude" / "context-guard" / "installed-dashboard.sha256"
+        self.clone = ROOT
+
+    def manifest_names(self):
+        if not self.manifest.exists():
+            return []
+        return [line.split()[1] for line in self.manifest.read_text().splitlines()]
+
+    def fake_clone(self):
+        clone = self.home / "clone"
+        shutil.copytree(
+            ROOT / "dashboard", clone / "dashboard", ignore=shutil.ignore_patterns("node_modules")
+        )
+        self.clone = clone
+        return clone / "dashboard"
 
     def run_install_function(self, *calls):
         functions = shell_functions(
             "install.sh",
+            "file_sha",
+            "dashboard_manifest_sha",
+            "write_dashboard_manifest_entry",
+            "record_dashboard_file",
+            "forget_dashboard_file",
             "dashboard_file_is_ours",
+            "install_dashboard_file",
             "install_dashboard_files",
             "remove_dashboard_files",
         )
         files = " ".join(shell_array("install.sh", "DASHBOARD_FILES"))
         script = "\n".join(
             [
+                "set -euo pipefail",
                 INSTALL_PREAMBLE,
                 f'DASHBOARD_DIR="{self.dashboard}"',
-                f'CLONE_DIR="{ROOT}"',
+                f'DASHBOARD_MANIFEST="{self.manifest}"',
+                f'CLONE_DIR="{self.clone}"',
                 f"DASHBOARD_FILES=({files})",
                 functions,
                 *calls,
@@ -127,16 +150,62 @@ class TestInstallDashboardFiles(InstalledHome):
         self.run_install_function("install_dashboard_files", "remove_dashboard_files")
         assert not self.dashboard.exists()
 
+    def test_install_records_a_checksum_for_every_file(self):
+        self.run_install_function("install_dashboard_files")
+        assert sorted(self.manifest_names()) == sorted(shell_array("install.sh", "DASHBOARD_FILES"))
+
+    def test_remove_clears_the_checksum_list(self):
+        self.run_install_function("install_dashboard_files", "remove_dashboard_files")
+        assert not self.manifest.exists()
+
+    def test_remove_keeps_a_file_edited_after_install(self):
+        self.run_install_function("install_dashboard_files")
+        (self.dashboard / "index.html").write_text("<!-- ctx-guard --> my edit")
+        self.run_install_function("remove_dashboard_files")
+        assert (self.dashboard / "index.html").read_text() == "<!-- ctx-guard --> my edit"
+
+    def test_a_foreign_file_that_mentions_ctx_guard_is_still_foreign(self):
+        self.dashboard.mkdir(parents=True)
+        (self.dashboard / "server.py").write_text("# my ctx-guard notes\n")
+        self.run_install_function("install_dashboard_files", "remove_dashboard_files")
+        assert (self.dashboard / "server.py").read_text() == "# my ctx-guard notes\n"
+
+    def test_install_upgrades_a_file_from_an_older_install(self):
+        source = self.fake_clone()
+        (source / "index.html").write_text("old page")
+        self.run_install_function("install_dashboard_files")
+        (source / "index.html").write_text("new page")
+        self.run_install_function("install_dashboard_files")
+        assert (self.dashboard / "index.html").read_text() == "new page"
+
+    def test_a_missing_source_file_warns_and_installs_the_rest(self):
+        source = self.fake_clone()
+        (source / "dist" / "main.js").unlink()
+        result = self.run_install_function("install_dashboard_files")
+        assert "missing" in result.stdout
+        assert (self.dashboard / "server.py").is_file()
+        assert not (self.dashboard / "dist" / "main.js").exists()
+
 
 class TestUpdateSyncsDashboard(InstalledHome):
     def run_update_sync(self):
-        functions = shell_functions("update.sh", "sync_file", "sync_dashboard_file")
+        functions = shell_functions(
+            "update.sh",
+            "sync_file",
+            "file_sha",
+            "dashboard_manifest_sha",
+            "record_dashboard_file",
+            "dashboard_file_is_ours",
+            "sync_dashboard_file",
+        )
         script = "\n".join(
             [
+                "set -euo pipefail",
                 INSTALL_PREAMBLE,
                 "OUTDATED=0; UPDATED=0; CHECK_ONLY=false; DRY_RUN=false",
                 f'DASHBOARD_DIR="{self.dashboard}"',
-                f'CLONE_DIR="{ROOT}"',
+                f'DASHBOARD_MANIFEST="{self.manifest}"',
+                f'CLONE_DIR="{self.clone}"',
                 functions,
                 *(
                     f"sync_dashboard_file {name}"
@@ -157,6 +226,26 @@ class TestUpdateSyncsDashboard(InstalledHome):
         self.run_update_sync()
         assert (self.dashboard / "server.py").read_text() == "print('mine')\n"
 
+    def test_update_records_checksums(self):
+        self.run_update_sync()
+        assert sorted(self.manifest_names()) == sorted(shell_array("update.sh", "DASHBOARD_FILES"))
+
+    def test_update_replaces_a_file_it_installed_earlier(self):
+        source = self.fake_clone()
+        (source / "index.html").write_text("old page")
+        self.run_update_sync()
+        (source / "index.html").write_text("new page")
+        self.run_update_sync()
+        assert (self.dashboard / "index.html").read_text() == "new page"
+
+    def test_update_keeps_a_file_edited_after_install(self):
+        source = self.fake_clone()
+        self.run_update_sync()
+        (self.dashboard / "index.html").write_text("my edit")
+        (source / "index.html").write_text("new page")
+        self.run_update_sync()
+        assert (self.dashboard / "index.html").read_text() == "my edit"
+
 
 class TestPathHint(unittest.TestCase):
     def hint(self, path):
@@ -176,6 +265,12 @@ class TestPathHint(unittest.TestCase):
 
 PATH_FUNCTIONS = (
     "bin_dir_on_path",
+    "backup_file",
+    "bash_login_file",
+    "ends_without_newline",
+    "append_path_line",
+    "strip_path_line",
+    "clean_rc_file",
     "shell_rc_file",
     "rc_has_path_line",
     "add_bin_dir_to_path",
@@ -185,8 +280,16 @@ PATH_FUNCTIONS = (
 )
 
 
+def install_sh_value(name):
+    return re.search(rf"^{name}='(.*)'$", (ROOT / "install.sh").read_text(), re.M).group(1)
+
+
 def path_line():
-    return re.search(r"^PATH_LINE='(.*)'$", (ROOT / "install.sh").read_text(), re.M).group(1)
+    return install_sh_value("PATH_LINE")
+
+
+def smart_compact_line():
+    return install_sh_value("SMART_COMPACT_LINE")
 
 
 class TestAddBinDirToPath(unittest.TestCase):
@@ -196,14 +299,19 @@ class TestAddBinDirToPath(unittest.TestCase):
         self.bin = self.home / ".claude" / "scripts" / "bin"
         self.bin.mkdir(parents=True)
 
-    def run_path(self, *calls, shell="/bin/zsh", path="/usr/bin:/bin", add_path="true"):
+    def run_path(
+        self, *calls, shell="/bin/zsh", path="/usr/bin:/bin", add_path="true", zdotdir=None
+    ):
         functions = shell_functions("install.sh", *PATH_FUNCTIONS)
         line = path_line().replace("'", "'\\''")
+        smart = smart_compact_line().replace("'", "'\\''")
         script = "\n".join(
             [
+                "set -euo pipefail",
                 INSTALL_PREAMBLE,
                 f'HOME="{self.home}"',
-                "unset ZDOTDIR",
+                f'ZDOTDIR="{zdotdir}"' if zdotdir else "unset ZDOTDIR",
+                f"SMART_COMPACT_LINE='{smart}'",
                 f'SHELL="{shell}"',
                 f'PATH="{path}"',
                 f'BIN_DIR="{self.bin}"',
@@ -280,6 +388,82 @@ class TestAddBinDirToPath(unittest.TestCase):
         (self.home / ".zshrc").write_text("alias ll='ls -l'\n")
         self.run_path("remove_path_lines")
         assert list(self.home.glob(".zshrc.bak.*")) == []
+
+    def test_install_then_uninstall_leaves_the_rc_file_unchanged(self):
+        original = "alias ll='ls -l'\nexport EDITOR=vim\n"
+        (self.home / ".zshrc").write_text(original)
+        self.run_path("add_bin_dir_to_path", "remove_path_lines")
+        assert (self.home / ".zshrc").read_text() == original
+
+    def test_a_file_without_a_final_newline_gets_the_line_on_its_own(self):
+        (self.home / ".zshrc").write_text("alias ll='ls -l'")
+        self.run_path("add_bin_dir_to_path")
+        assert self.rc_lines() == ["alias ll='ls -l'", path_line()]
+
+    def test_two_backups_in_the_same_second_both_survive(self):
+        rc = self.home / ".zshrc"
+        rc.write_text("first\n")
+        self.run_path(f'backup_file "{rc}"', f'echo second > "{rc}"', f'backup_file "{rc}"')
+        backups = sorted(b.read_text() for b in self.home.glob(".zshrc.bak.*"))
+        assert backups == ["first\n", "second\n"]
+
+    def test_uninstall_keeps_the_original_when_smart_compact_and_path_lines_share_a_file(self):
+        original = f"export SMART_COMPACT=1\n{path_line()}\n"
+        (self.home / ".zshrc").write_text(original)
+        self.run_path(f'clean_rc_file "{self.home}/.zshrc"', "remove_path_lines")
+        assert self.rc_lines() == []
+        assert original in [b.read_text() for b in self.home.glob(".zshrc.bak.*")]
+
+    def test_a_bash_user_with_only_profile_keeps_using_profile(self):
+        (self.home / ".profile").write_text("export A=1\n")
+        out = self.run_path("bash_login_file")
+        assert out.strip() == str(self.home / ".profile")
+        assert not (self.home / ".bash_profile").exists()
+
+    def test_a_bash_user_with_bash_login_keeps_using_it(self):
+        (self.home / ".bash_login").write_text("export A=1\n")
+        (self.home / ".profile").write_text("export B=1\n")
+        assert self.run_path("bash_login_file").strip() == str(self.home / ".bash_login")
+
+    def test_a_bash_user_with_no_login_file_gets_bash_profile(self):
+        assert self.run_path("bash_login_file").strip() == str(self.home / ".bash_profile")
+
+    def test_uninstall_removes_the_line_from_profile(self):
+        (self.home / ".profile").write_text(f"export A=1\n{path_line()}\n")
+        self.run_path("remove_path_lines")
+        assert self.rc_lines(".profile") == ["export A=1"]
+
+    @unittest.skipIf(os.geteuid() == 0, "root can write a read-only file")
+    def test_a_read_only_rc_file_warns_and_does_not_stop_the_install(self):
+        rc = self.home / ".zshrc"
+        rc.write_text("alias ll='ls -l'\n")
+        rc.chmod(0o444)
+        self.home.chmod(0o555)
+        self.addCleanup(self.home.chmod, 0o755)
+        out = self.run_path("add_bin_dir_to_path", "print_path_hint", "echo finished")
+        assert "Could not add" in out
+        assert 'export PATH="$HOME/.claude/scripts/bin:$PATH"' in out
+        assert out.rstrip().endswith("finished")
+        assert rc.read_text() == "alias ll='ls -l'\n"
+
+    def test_a_missing_zdotdir_folder_warns_and_does_not_stop_the_install(self):
+        out = self.run_path("add_bin_dir_to_path", "echo finished", zdotdir=self.home / "nope")
+        assert "Could not add" in out
+        assert out.rstrip().endswith("finished")
+
+    def test_a_symlinked_rc_file_stays_a_symlink(self):
+        managed = self.home / "dotfiles" / "zshrc"
+        managed.parent.mkdir()
+        managed.write_text("alias ll='ls -l'\n")
+        (self.home / ".zshrc").symlink_to(managed)
+        self.run_path("add_bin_dir_to_path", "remove_path_lines")
+        assert (self.home / ".zshrc").is_symlink()
+        assert managed.read_text() == "alias ll='ls -l'\n"
+
+    def test_the_line_returns_success_when_the_bin_folder_is_missing(self):
+        shutil.rmtree(self.bin)
+        result = subprocess.run(["/bin/bash", "-c", path_line()], capture_output=True)
+        assert result.returncode == 0
 
 
 class TestCtxGuardDashboardFromInstall(InstalledHome):

@@ -106,7 +106,7 @@ def cmd_dashboard(args):
             i += 1
 
     # Locate dashboard/server.py relative to this script or via Homebrew
-    script_dir = os.path.dirname(os.path.abspath(__file__))
+    script_dir = os.path.dirname(os.path.realpath(__file__))
     candidates = [
         os.path.join(script_dir, "..", "dashboard", "server.py"),  # repo layout
         os.path.join(script_dir, "dashboard", "server.py"),        # if installed alongside bin

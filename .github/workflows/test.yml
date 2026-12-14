@@ -175,3 +175,10 @@ jobs:
           npm run typecheck
           npm run lint
           npm run build
+
+      - name: Dashboard bundle is up to date
+        run: |
+          if ! git diff --exit-code --stat -- dashboard/dist; then
+            echo "::error::dashboard/dist does not match src/. Run 'npm run build' in dashboard/ and commit dist/."
+            exit 1
+          fi

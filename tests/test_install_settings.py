@@ -693,7 +693,7 @@ class TestUninstallStateDir(UninstallSandbox):
         assert marker.exists()
 
 
-RC_FUNCTIONS = ("clean_rc_file",)
+RC_FUNCTIONS = ("backup_file", "clean_rc_file")
 
 
 class TestUninstallShellProfile(UninstallSandbox):
