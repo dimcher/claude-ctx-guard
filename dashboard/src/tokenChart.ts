@@ -219,7 +219,7 @@ function dataExtent(series: SessionSeries[]): { minX: number; maxX: number; maxY
 }
 
 function yMax(dataMax: number, stats: StatsData): number {
-  const ceiling = stats.thresholds.ceiling ?? 0;
+  const ceiling = stats.thresholds?.ceiling ?? 0;
   return Math.ceil((Math.max(dataMax, ceiling) * 1.08) / 10000) * 10000;
 }
 
@@ -324,8 +324,8 @@ const overlayPlugin = {
   id: 'tokenOverlay',
   afterDatasetsDraw(c: ChartInstance): void {
     if (!drawn) return;
-    drawReferenceLine(c, drawn.stats.thresholds.threshold, 'Threshold');
-    drawReferenceLine(c, drawn.stats.thresholds.ceiling, 'Ceiling');
+    drawReferenceLine(c, drawn.stats.thresholds?.threshold, 'Threshold');
+    drawReferenceLine(c, drawn.stats.thresholds?.ceiling, 'Ceiling');
     drawLatestCompactionLabels(c, drawn.series);
     drawEndLabels(c, drawn.series);
   },
