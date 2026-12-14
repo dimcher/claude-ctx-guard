@@ -658,7 +658,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._send_error(400, "Empty request body")
             return None
         try:
-            return json.loads(self.rfile.read(length).decode(), parse_constant=_reject_json_constant)
+            return json.loads(
+                self.rfile.read(length).decode(), parse_constant=_reject_json_constant
+            )
         except ValueError as e:
             self._send_error(400, f"Invalid JSON: {e}")
             return None

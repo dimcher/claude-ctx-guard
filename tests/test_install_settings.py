@@ -103,7 +103,10 @@ class TestInstallMergeSettings(unittest.TestCase):
                     {
                         "matcher": "Bash|Read",
                         "hooks": [
-                            {"type": "command", "command": "/usr/bin/python3 /home/u/.claude/scripts/hooks/context-guard"}
+                            {
+                                "type": "command",
+                                "command": "/usr/bin/python3 /home/u/.claude/scripts/hooks/context-guard",
+                            }
                         ],
                     },
                     {"matcher": "Edit", "hooks": [{"type": "command", "command": "/bin/other"}]},
@@ -331,12 +334,18 @@ class TestUninstallSettings(unittest.TestCase):
 
     def test_unrelated_hook_with_marker_in_path_survives_uninstall(self):
         other = {"type": "command", "command": "/opt/context-guard-tools/audit.sh"}
-        ours = {"type": "command", "command": "/usr/bin/python3 /home/u/.claude/scripts/hooks/context-guard"}
+        ours = {
+            "type": "command",
+            "command": "/usr/bin/python3 /home/u/.claude/scripts/hooks/context-guard",
+        }
         result = self.run_uninstall_removal({"hooks": {"PreToolUse": [{"hooks": [other, ours]}]}})
         assert result["hooks"]["PreToolUse"] == [{"hooks": [other]}]
 
     def test_our_hooks_and_empty_events_are_removed(self):
-        ours = {"type": "command", "command": "/usr/bin/python3 /home/u/.claude/scripts/hooks/idle-compact"}
+        ours = {
+            "type": "command",
+            "command": "/usr/bin/python3 /home/u/.claude/scripts/hooks/idle-compact",
+        }
         result = self.run_uninstall_removal({"hooks": {"Notification": [{"hooks": [ours]}]}})
         assert result["hooks"] == {}
 
@@ -528,8 +537,8 @@ class UninstallSandbox(unittest.TestCase):
         script = "\n".join(
             [
                 "set -euo pipefail",
-                "ok() { echo \"OK $*\"; }",
-                "warn() { echo \"WARN $*\"; }",
+                'ok() { echo "OK $*"; }',
+                'warn() { echo "WARN $*"; }',
                 f'HOME="{self.home}"',
                 f'HOOKS_DIR="{self.hooks}"',
                 f'STATE_DIR="{self.state}"',
@@ -664,7 +673,7 @@ class TestUninstallShellProfile(UninstallSandbox):
             "# SMART_COMPACT was a smart score idea\nalias ll='ls -l'\n"
         )
         assert rc.read_text() == (
-            'export PATH="$HOME/bin:$PATH"\n# SMART_COMPACT was a smart score idea\nalias ll=\'ls -l\'\n'
+            "export PATH=\"$HOME/bin:$PATH\"\n# SMART_COMPACT was a smart score idea\nalias ll='ls -l'\n"
         )
 
     def test_a_bare_assignment_is_removed_too(self):
@@ -777,7 +786,9 @@ class TestLegacyUpgradeAndUninstall(TestUpdateKeepsForeignHooks):
         for name in names:
             (self.clone / "hooks" / name).write_text(f"new {name}\n")
             (self.hooks / name).write_text(f"old {name}\n")
-        (self.home / "settings.json").write_text(f'{{"command": "python3 {self.hooks}/context-guard"}}')
+        (self.home / "settings.json").write_text(
+            f'{{"command": "python3 {self.hooks}/context-guard"}}'
+        )
 
     def manifest_names(self):
         manifest = self.state / "installed-hooks.sha256"
@@ -786,7 +797,9 @@ class TestLegacyUpgradeAndUninstall(TestUpdateKeepsForeignHooks):
     def test_update_replaces_every_hook_of_a_pre_manifest_install(self):
         self.make_legacy_install()
         self.run_update(*LEGACY_HOOKS)
-        assert [(self.hooks / n).read_text() for n in LEGACY_HOOKS] == [f"new {n}\n" for n in LEGACY_HOOKS]
+        assert [(self.hooks / n).read_text() for n in LEGACY_HOOKS] == [
+            f"new {n}\n" for n in LEGACY_HOOKS
+        ]
         assert sorted(self.manifest_names()) == sorted(LEGACY_HOOKS)
 
     def test_install_replaces_every_hook_of_a_pre_manifest_install(self):
