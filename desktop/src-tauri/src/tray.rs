@@ -180,6 +180,7 @@ pub async fn trigger_compact_impl() -> Result<String, String> {
 }
 
 const PANEL_LABEL: &str = "monitor";
+const PANEL_WIDTH: f64 = 300.0;
 const PANEL_GAP: f64 = 6.0;
 const PANEL_MARGIN: f64 = 8.0;
 /// A click on the icon while the panel is open first takes focus away from the
@@ -242,25 +243,16 @@ fn monitor_under(app: &AppHandle<Wry>, icon: Area) -> Option<tauri::Monitor> {
         .find(|m| contains(monitor_area(m), x, y))
 }
 
+/// Works in the pixels of the screen that holds the icon and sets a logical
+/// position, so a panel last shown on a screen with another scale lands right.
 fn place_panel(app: &AppHandle<Wry>, window: &tauri::WebviewWindow<Wry>, rect: &tauri::Rect) {
     let icon = icon_area(rect);
     let Some(monitor) = monitor_under(app, icon) else {
         return;
     };
-    let panel_w = window
-        .outer_size()
-        .map(|s| f64::from(s.width))
-        .unwrap_or(300.0);
-    let (x, y) = panel_origin(
-        icon,
-        monitor_area(&monitor),
-        panel_w,
-        monitor.scale_factor(),
-    );
-    let _ = window.set_position(tauri::PhysicalPosition::new(
-        x.round() as i32,
-        y.round() as i32,
-    ));
+    let scale = monitor.scale_factor();
+    let (x, y) = panel_origin(icon, monitor_area(&monitor), PANEL_WIDTH * scale, scale);
+    let _ = window.set_position(tauri::LogicalPosition::new(x / scale, y / scale));
 }
 
 fn just_hidden_by_blur() -> bool {
