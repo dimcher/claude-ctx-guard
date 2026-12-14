@@ -7,6 +7,44 @@
   var activityChart = null;
   var eventSource = null;
   var activityResolution = "hours";
+  var currentDateFilterDays = 1;
+  function filterByDateRange(stats, timeline) {
+    if (currentDateFilterDays === 0) return { stats, timeline };
+    const cutoffMs = Date.now() - currentDateFilterDays * 24 * 60 * 60 * 1e3;
+    const cutoffSec = Math.floor(cutoffMs / 1e3);
+    const filteredTimeline = { ...timeline };
+    if (timeline.token_timeline) {
+      filteredTimeline.token_timeline = timeline.token_timeline.filter(
+        (p) => p.ts >= cutoffSec
+      );
+    }
+    const filteredStats = { ...stats };
+    if (filteredTimeline.token_timeline && filteredTimeline.token_timeline.length > 0) {
+      const tokens = filteredTimeline.token_timeline.map((p) => p.tokens);
+      filteredStats.log_entries = filteredTimeline.token_timeline.length;
+      filteredStats.tokens.avg = Math.round(tokens.reduce((a, b) => a + b, 0) / tokens.length);
+      filteredStats.tokens.max = Math.max(...tokens);
+    } else {
+      filteredStats.log_entries = 0;
+      filteredStats.session_outcomes = 0;
+      filteredStats.tokens.avg = 0;
+      filteredStats.tokens.max = 0;
+      filteredStats.compaction.total_compacted = 0;
+      filteredStats.compaction.avg_savings = 0;
+      filteredStats.compaction.total_savings = 0;
+      filteredStats.compaction.max_savings = 0;
+      filteredStats.idle_compact.confirmation_rate = 0;
+      filteredStats.idle_compact.confirmed = 0;
+      filteredStats.idle_compact.sent = 0;
+    }
+    return { stats: filteredStats, timeline: filteredTimeline };
+  }
+  function applyDateFilter(rawStats, rawTimeline) {
+    const { stats, timeline } = filterByDateRange(rawStats, rawTimeline);
+    updateStats(stats, timeline);
+    updateCharts(timeline, stats);
+    if (stats.hooks) updateHookTable(stats.hooks);
+  }
   function getPreferredTheme() {
     const stored = localStorage.getItem("ctx-guard-theme");
     if (stored) return stored;
@@ -76,9 +114,9 @@
         const data = JSON.parse(event.data);
         window.__lastStats = data.stats;
         window.__lastTimeline = data.timeline;
-        updateStats(data.stats, data.timeline);
-        updateCharts(data.timeline, data.stats);
-        updateHookTable(data.stats.hooks);
+        window.__lastStats = data.stats;
+        window.__lastTimeline = data.timeline;
+        applyDateFilter(data.stats, data.timeline);
         statusText.textContent = "Live \xB7 " + (/* @__PURE__ */ new Date()).toLocaleTimeString();
       } catch (e) {
         console.error("SSE parse error:", e);
@@ -111,9 +149,7 @@
       const timeline = await timelineRes.json();
       window.__lastStats = stats;
       window.__lastTimeline = timeline;
-      updateStats(stats, timeline);
-      updateCharts(timeline, stats);
-      updateHookTable(stats.hooks);
+      applyDateFilter(stats, timeline);
       statusDot.className = "status-dot live";
       statusText.textContent = "Live \xB7 " + (/* @__PURE__ */ new Date()).toLocaleTimeString();
       errorBanner.classList.remove("visible");
@@ -618,9 +654,16 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(updates)
       });
-      const result = await resp.json();
+      const contentType = resp.headers.get("content-type") || "";
+      let result = null;
+      if (contentType.includes("application/json")) {
+        result = await resp.json();
+      }
       if (!resp.ok) {
-        showFeedback(result.message || "Save failed", "error");
+        const errorMsg = result?.error || result?.message || "Server returned HTTP " + resp.status;
+        showFeedback(errorMsg, "error");
+      } else if (!result) {
+        showFeedback("Save failed: server returned non-JSON response", "error");
       } else {
         _settingsData = result;
         renderSettings(result);

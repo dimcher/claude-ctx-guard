@@ -5,6 +5,66 @@ let idleChart: ChartInstance | null = null;
 let activityChart: ChartInstance | null = null;
 let eventSource: EventSource | null = null;
 let activityResolution: string = 'hours'; // 'minutes' or 'hours'
+let currentDateFilterDays: number = 1; // 0 = All, otherwise days back from now
+
+/* ── Date Filter ─────────────────────────────────────────────── */
+function setDateFilter(days: number): void {
+  currentDateFilterDays = days;
+  // Update active button styling
+  document.querySelectorAll('.date-filter-btn').forEach((btn) => {
+    btn.classList.toggle('active', Number((btn as HTMLElement).dataset.days) === days);
+  });
+  // Re-render with filtered data if we have cached data
+  if (window.__lastStats && window.__lastTimeline) {
+    applyDateFilter(window.__lastStats, window.__lastTimeline);
+  }
+}
+
+function filterByDateRange(stats: StatsData, timeline: TimelineData): { stats: StatsData; timeline: TimelineData } {
+  if (currentDateFilterDays === 0) return { stats, timeline };
+
+  const cutoffMs = Date.now() - currentDateFilterDays * 24 * 60 * 60 * 1000;
+  const cutoffSec = Math.floor(cutoffMs / 1000);
+
+  // Filter timeline points
+  const filteredTimeline: TimelineData = { ...timeline };
+  if (timeline.token_timeline) {
+    filteredTimeline.token_timeline = timeline.token_timeline.filter(
+      (p: TimelinePoint) => p.ts >= cutoffSec
+    );
+  }
+
+  // Recompute stats from filtered timeline when possible
+  const filteredStats: StatsData = { ...stats };
+  if (filteredTimeline.token_timeline && filteredTimeline.token_timeline.length > 0) {
+    const tokens = filteredTimeline.token_timeline.map((p: TimelinePoint) => p.tokens);
+    filteredStats.log_entries = filteredTimeline.token_timeline.length;
+    filteredStats.tokens.avg = Math.round(tokens.reduce((a: number, b: number) => a + b, 0) / tokens.length);
+    filteredStats.tokens.max = Math.max(...tokens);
+  } else {
+    // No data in range — zero out numeric stats but keep structure
+    filteredStats.log_entries = 0;
+    filteredStats.session_outcomes = 0;
+    filteredStats.tokens.avg = 0;
+    filteredStats.tokens.max = 0;
+    filteredStats.compaction.total_compacted = 0;
+    filteredStats.compaction.avg_savings = 0;
+    filteredStats.compaction.total_savings = 0;
+    filteredStats.compaction.max_savings = 0;
+    filteredStats.idle_compact.confirmation_rate = 0;
+    filteredStats.idle_compact.confirmed = 0;
+    filteredStats.idle_compact.sent = 0;
+  }
+
+  return { stats: filteredStats, timeline: filteredTimeline };
+}
+
+function applyDateFilter(rawStats: StatsData, rawTimeline: TimelineData): void {
+  const { stats, timeline } = filterByDateRange(rawStats, rawTimeline);
+  updateStats(stats, timeline);
+  updateCharts(timeline, stats);
+  if (stats.hooks) updateHookTable(stats.hooks);
+}
 
 /* ── Theme ──────────────────────────────────────────────────── */
 function getPreferredTheme(): string {
@@ -95,9 +155,9 @@ function connectSSE(): void {
       const data = JSON.parse(event.data) as { stats: StatsData; timeline: TimelineData };
       window.__lastStats = data.stats;
       window.__lastTimeline = data.timeline;
-      updateStats(data.stats, data.timeline);
-      updateCharts(data.timeline, data.stats);
-      updateHookTable(data.stats.hooks);
+      window.__lastStats = data.stats;
+      window.__lastTimeline = data.timeline;
+      applyDateFilter(data.stats, data.timeline);
       statusText.textContent = 'Live · ' + new Date().toLocaleTimeString();
     } catch (e) {
       console.error('SSE parse error:', e);
@@ -140,9 +200,7 @@ async function loadData(): Promise<void> {
     window.__lastStats = stats;
     window.__lastTimeline = timeline;
 
-    updateStats(stats, timeline);
-    updateCharts(timeline, stats);
-    updateHookTable(stats.hooks);
+    applyDateFilter(stats, timeline);
 
     statusDot.className = 'status-dot live';
     statusText.textContent = 'Live · ' + new Date().toLocaleTimeString();
@@ -690,9 +748,16 @@ async function saveSettings(): Promise<void> {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(updates),
     });
-    const result = await resp.json() as SettingsData & { message?: string };
+    const contentType = resp.headers.get('content-type') || '';
+    let result: (SettingsData & { error?: string; message?: string }) | null = null;
+    if (contentType.includes('application/json')) {
+      result = await resp.json() as SettingsData & { error?: string; message?: string };
+    }
     if (!resp.ok) {
-      showFeedback(result.message || 'Save failed', 'error');
+      const errorMsg = result?.error || result?.message || ('Server returned HTTP ' + resp.status);
+      showFeedback(errorMsg, 'error');
+    } else if (!result) {
+      showFeedback('Save failed: server returned non-JSON response', 'error');
     } else {
       _settingsData = result;
       renderSettings(result);
