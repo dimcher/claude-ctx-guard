@@ -30,6 +30,7 @@ The installer will:
 | `--interactive` | Ask for a threshold preset |
 | `--verify` | Run test suite against installed copy without reinstalling |
 | `--no-path` | Do not add `~/.claude/scripts/bin` to PATH in your shell rc file (same as `CTX_GUARD_NO_PATH=1`) |
+| `--no-tray` | Do not install the CtxGuard menu bar app on macOS (same as `CTX_GUARD_NO_TRAY=1`) |
 | `--uninstall` | Remove the hooks and settings entries that are ours. A hook file you wrote yourself is left in place with a warning. `settings.json` and shell profiles are backed up first, and the state directory (config, logs, learned data) is moved to `~/.claude/context-guard.removed-<timestamp>` |
 | `--uninstall --purge` | Same, but delete the state directory instead of moving it aside |
 
@@ -588,6 +589,12 @@ python3 dashboard/server.py      # from a git checkout
 `install.sh` and `update.sh` put the dashboard in `~/.claude/scripts/dashboard/` and `ctx-guard` in `~/.claude/scripts/bin/`; Homebrew puts it in its `libexec`. `ctx-guard dashboard` runs the server with the Python the installer recorded. If `~/.claude/scripts/bin` is not on your PATH, `install.sh` adds one line to `~/.zshrc` (bash on macOS: the first of `~/.bash_profile`, `~/.bash_login`, `~/.profile` that exists, else `~/.bash_profile`; bash elsewhere: `~/.bashrc`), backs the file up first, and removes the line again on uninstall. If the file cannot be written, the install goes on and prints the line to add. Open a new terminal after installing. Pass `--no-path` to skip this; for other shells it prints the line to add. You can always run `~/.claude/scripts/bin/ctx-guard dashboard`.
 
 The dashboard shows token usage timelines (input / output / cached) with compaction markers, per-session trajectories for active sessions, hook invocation stats with error rates, an idle-compact funnel (sent → confirmed → skipped with reasons), and a live config editor that validates thresholds before writing. Updates stream via SSE every 5 s; the server binds to localhost only and requires no authentication. See [docs/dashboard.md](docs/dashboard.md) for the full endpoint reference, security model, and development setup.
+
+### Menu bar app (macOS)
+
+On macOS, `install.sh` also installs `CtxGuard.app`, a menu bar icon that opens the dashboard. It takes the prebuilt app from the release it installs and checks it with `gh attestation verify`, like the prebuilt hooks (without a signed-in `gh`, set `CTX_GUARD_ALLOW_UNVERIFIED=1` to accept it unverified). When the release has no app and `cargo tauri` is installed (`cargo install tauri-cli --locked`), it builds the app instead. The app goes to `/Applications`, or to `~/Applications` when `/Applications` cannot be written, and a LaunchAgent starts it at login. Its log is `~/Library/Logs/ctx-guard-tray.log`.
+
+The installer records the app's checksum in `~/.claude/context-guard/installed-tray.sha256`. An upgrade replaces only that app; a `CtxGuard.app` it did not install is moved to `~/.claude/context-guard/.stale/`, and uninstall leaves it in place. The icon stays in the menu bar and its tooltip says whether a session is active. To hide it while no session is active, create `~/.claude/context-guard/tray-hide-when-idle`. `ctx-guard tray status|start|stop` manages the running app.
 
 ### What fills the context (`context-base`)
 

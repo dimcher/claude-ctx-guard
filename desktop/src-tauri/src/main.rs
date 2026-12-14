@@ -22,7 +22,7 @@ fn main() {
             tray::setup_tray(app.handle())?;
 
             // Start background health monitor (restarts server if unresponsive)
-server::start_health_monitor();
+            server::start_health_monitor();
 
             // Start session-aware tray visibility monitor
             tray::start_visibility_monitor(app.handle());
@@ -43,7 +43,9 @@ server::start_health_monitor();
 /// Returns whether the dashboard server is responding.
 #[tauri::command]
 async fn cmd_get_server_status() -> Result<bool, String> {
-    server::check_server_health().await.map_err(|e| e.to_string())
+    server::check_server_health()
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// Sends /compact to the active iTerm2 session (macOS only).
@@ -57,10 +59,8 @@ async fn cmd_trigger_compact() -> Result<String, String> {
 #[tauri::command]
 async fn cmd_open_browser() -> Result<(), String> {
     // Use spawn_blocking to avoid blocking the async executor thread
-    tokio::task::spawn_blocking(|| {
-        open::that_detached("http://localhost:8765")
-    })
-    .await
-    .map_err(|e| format!("Task join error: {}", e))?
-    .map_err(|e| format!("Failed to open browser: {}", e))
+    tokio::task::spawn_blocking(|| open::that_detached("http://localhost:8765"))
+        .await
+        .map_err(|e| format!("Task join error: {}", e))?
+        .map_err(|e| format!("Failed to open browser: {}", e))
 }
