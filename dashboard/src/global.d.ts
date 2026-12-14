@@ -17,12 +17,20 @@ interface CompactionMarker {
   ts: number;
   before: number;
   after: number | null;
+  by: 'auto' | 'ctx-guard' | 'manual' | null;
+  seconds?: number;
 }
 
 interface TooltipItem {
-  dataIndex: number;
-  formattedValue: string;
-  dataset: { label?: string; markers?: Array<CompactionMarker | null> };
+  raw: unknown;
+  dataset: { label: string };
+}
+
+interface ChartDataset {
+  label: string;
+  sessionId: string;
+  hidden: boolean;
+  [option: string]: unknown;
 }
 
 interface TrajectoryPoints {
@@ -35,6 +43,7 @@ interface TimelineData {
   compact_events: CompactEvent[];
   session_trajectories?: Record<string, TrajectoryPoints[]>;
   compaction_markers?: CompactionMarker[];
+  session_ids?: Record<string, string>;
   session_labels?: Record<string, string>;
   session_status?: Record<string, string>;
   session_thresholds?: Record<string, Thresholds>;
@@ -122,7 +131,13 @@ declare const Chart: {
 
 interface ChartInstance {
   destroy(): void;
+  update(mode?: string): void;
+  isDatasetVisible(index: number): boolean;
+  width: number;
   ctx: CanvasRenderingContext2D;
+  chartArea: { left: number; right: number; top: number; bottom: number };
+  data: { datasets: ChartDataset[] };
+  options: { scales: { x: Record<string, unknown>; y: Record<string, unknown> } };
   scales: {
     x: { left: number; right: number; getPixelForValue(value: number): number };
     y: { getPixelForValue(value: number): number };
