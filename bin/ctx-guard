@@ -214,6 +214,9 @@ TRAY_APP_PATH = "/Applications/CtxGuard.app"
 def cmd_tray(args):
     """Manage the CtxGuard tray app: start, stop, or check status."""
     action = args[0] if args else "status"
+    if sys.platform != "darwin":
+        print("The CtxGuard tray app is macOS only.", file=sys.stderr)
+        sys.exit(1)
 
     if action == "status":
         # Check if production app is running
