@@ -261,6 +261,55 @@ def _is_sorted_by_ts(records: list[dict]) -> bool:
     return True
 
 
+def is_real_compaction(outcome: dict) -> bool:
+    """A regret record also carries compacted=True, but it is a later quality check
+    on a compaction already logged, so counting it would count that compaction twice."""
+    return bool(outcome.get("compacted")) and outcome.get("decision") != "regret"
+
+
+def _next_lower_reading(points: list[dict], ts: float, before: float):
+    """Tokens at the session's first reading after ts, if it shows a real drop."""
+    later = next((p["tokens"] for p in points if p["ts"] > ts), None)
+    if later is None or before - later < IMPLICIT_COMPACT_MIN_DROP:
+        return None
+    return later
+
+
+def _explicit_marker(mark: dict, points: list[dict]) -> dict:
+    post = mark["post"]
+    known = isinstance(post, (int, float)) and 0 < post < mark["before"]
+    after = post if known else _next_lower_reading(points, mark["ts"], mark["before"])
+    return {
+        "session_id": mark["session_id"],
+        "ts": mark["ts"],
+        "before": mark["before"],
+        "after": after,
+    }
+
+
+def _implicit_marker(compaction: dict) -> dict:
+    return {
+        "session_id": compaction["session_id"],
+        "ts": compaction["start_ts"],
+        "before": compaction["before"],
+        "after": compaction["after"],
+    }
+
+
+def compaction_markers(
+    explicit_marks: list[dict], implicit: list[dict], trajectories: dict[str, list[dict]]
+) -> list[dict]:
+    """One marker per compaction of a session on the chart: where it started, and the
+    tokens before and after (after is None when no later reading shows the drop)."""
+    explicit = [
+        _explicit_marker(m, trajectories[m["session_id"]])
+        for m in explicit_marks
+        if m["session_id"] in trajectories
+    ]
+    found = [_implicit_marker(c) for c in implicit if c["session_id"] in trajectories]
+    return sorted(explicit + found, key=lambda m: m["ts"])
+
+
 def compute_dashboard_data(log_entries: list[dict], outcomes: list[dict]) -> dict:
     """Compute both stats and timeline in a single pass over outcomes.
 
@@ -290,13 +339,14 @@ def compute_dashboard_data(log_entries: list[dict], outcomes: list[dict]) -> dic
     session_points: dict[str, list[tuple[float, int]]] = {}
     # Explicit compaction timestamps per session (for dedup)
     explicit_ts_by_session: dict[str, set[float]] = {}
+    explicit_marks: list[dict] = []
 
     for o in outcomes:
         ts = o.get("ts")
         tokens = o.get("tokens", 0)
         session_id = o.get("session_id", "")
         cwd = o.get("cwd", "")
-        is_compacted = bool(o.get("compacted"))
+        is_compacted = is_real_compaction(o)
         post_tokens = o.get("post_tokens")
 
         # ── Token timeline + session trajectories ────────────────────────────
@@ -319,6 +369,11 @@ def compute_dashboard_data(log_entries: list[dict], outcomes: list[dict]) -> dic
                 if is_compacted and isinstance(post_tokens, (int, float)) and post_tokens > 0:
                     session_trajectories[short_id].append(
                         {"ts": ts + 0.001, "tokens": post_tokens, "post_compact": True}
+                    )
+
+                if is_compacted:
+                    explicit_marks.append(
+                        {"session_id": short_id, "ts": ts, "before": tokens, "post": post_tokens}
                     )
 
                 # Track latest cwd for label derivation
@@ -397,6 +452,7 @@ def compute_dashboard_data(log_entries: list[dict], outcomes: list[dict]) -> dic
                 implicit_compactions.append(
                     {
                         "ts": curr_ts,
+                        "start_ts": prev_ts,
                         "session_id": sid,
                         "before": prev_tokens,
                         "after": curr_tokens,
@@ -576,6 +632,9 @@ def compute_dashboard_data(log_entries: list[dict], outcomes: list[dict]) -> dic
         "compact_events": compact_events,
         "cache_ratio_timeline": cache_ratio_timeline,
         "session_trajectories": live_trajectories,
+        "compaction_markers": compaction_markers(
+            explicit_marks, deduped_compactions, live_trajectories
+        ),
         "session_labels": session_labels,
         "session_thresholds": live_thresholds,
         "session_status": session_status,
@@ -590,6 +649,51 @@ def compute_dashboard_data(log_entries: list[dict], outcomes: list[dict]) -> dic
 def compute_stats(log_entries: list[dict], outcomes: list[dict]) -> dict:
     """Compute aggregate statistics from log and outcome records."""
     return compute_dashboard_data(log_entries, outcomes)["stats"]
+
+
+CONFIG_MODULE_PATH = Path(__file__).resolve().parent.parent / "hooks" / "ctx_guard_config.py"
+CHART_LINE_KEYS = {"threshold": "idle_compact_tokens", "ceiling": "idle_compact_ceiling"}
+
+
+def _load_config_module():
+    """Load hooks/ctx_guard_config.py fresh, so edits to config.json are seen at once."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("ctx_guard_config", CONFIG_MODULE_PATH)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _user_set_value(cfg_mod, key):
+    found = cfg_mod.from_env(key) or cfg_mod.from_config_json(key)
+    return found[0] if found else None
+
+
+def configured_thresholds() -> dict:
+    """Threshold and ceiling the user set by env var or config.json.
+
+    Calibrated and default values are left out: they are per project, so the
+    values logged with each decision stay the better guide for those.
+    """
+    try:
+        cfg_mod = _load_config_module()
+        return {name: _user_set_value(cfg_mod, key) for name, key in CHART_LINE_KEYS.items()}
+    except Exception:
+        return {}
+
+
+def apply_configured_thresholds(stats: dict) -> dict:
+    """Draw the chart lines at the current settings instead of the last logged ones."""
+    current = {name: value for name, value in configured_thresholds().items() if value}
+    stats["thresholds"] = {**stats.get("thresholds", {}), **current}
+    return stats
+
+
+def live_dashboard_data(log_entries: list[dict], outcomes: list[dict]) -> dict:
+    data = compute_dashboard_data(log_entries, outcomes)
+    apply_configured_thresholds(data["stats"])
+    return data
 
 
 def compute_timeline(log_entries: list[dict], outcomes: list[dict]) -> dict:
@@ -762,7 +866,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         elif path in ("/main.js", "/dist/main.js"):
             self._serve_static("main.js", "application/javascript; charset=utf-8")
         elif path == "/api/stats":
-            self._serve_json(compute_stats(*load_window(days)))
+            self._serve_json(live_dashboard_data(*load_window(days))["stats"])
         elif path == "/api/timeline":
             self._serve_json(compute_timeline(*load_window(days)))
         elif path == "/api/config":
@@ -862,7 +966,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
         try:
             while not _shutdown_event.is_set():
-                payload = json.dumps(compute_dashboard_data(*load_window(days)), default=str)
+                payload = json.dumps(live_dashboard_data(*load_window(days)), default=str)
                 self.wfile.write(f"data: {payload}\n\n".encode())
                 self.wfile.flush()
                 _shutdown_event.wait(timeout=SSE_INTERVAL)
@@ -871,14 +975,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def _serve_config_get(self):
         """Return current config values with source labels, defaults, validation bounds, and presets."""
-        # Import here to avoid circular deps; config module lives in hooks/
-        import importlib.util
-
-        config_path = Path(__file__).resolve().parent.parent / "hooks" / "ctx_guard_config.py"
         try:
-            spec = importlib.util.spec_from_file_location("ctx_guard_config", config_path)
-            cfg_mod = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(cfg_mod)
+            cfg_mod = _load_config_module()
         except Exception as e:
             self._send_json(500, {"error": f"Failed to load config module: {e}"})
             return
@@ -913,13 +1011,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._send_error(400, "Request body must be a JSON object")
             return
 
-        import importlib.util
-
-        config_path = Path(__file__).resolve().parent.parent / "hooks" / "ctx_guard_config.py"
         try:
-            spec = importlib.util.spec_from_file_location("ctx_guard_config", config_path)
-            cfg_mod = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(cfg_mod)
+            cfg_mod = _load_config_module()
         except Exception as e:
             self._send_error(500, f"Failed to load config module: {e}")
             return
