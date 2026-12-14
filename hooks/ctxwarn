@@ -5,7 +5,6 @@ Warnings are grouped (growth, size, compaction), each with its own
 cooldown to avoid noise. SMART_WARNINGS=off keeps only the fixed size and
 compaction warnings, with no cooldowns.
 """
-import fcntl
 import hashlib
 import json
 import math
@@ -13,6 +12,10 @@ import os
 import re
 import sys
 import time
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
+import ctx_guard_log
 
 
 def env_int(name, default):
@@ -256,7 +259,7 @@ def signal_payload(size, compactions, state):
 def publish_signal(sig_path, signal_data):
     os.makedirs(os.path.dirname(sig_path), exist_ok=True)
     with open(sig_path + ".lock", "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        ctx_guard_log.lock_exclusive(lock)
         tmp = sig_path + ".tmp"
         with open(tmp, "w") as f:
             json.dump(signal_data, f)

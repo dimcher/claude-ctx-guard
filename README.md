@@ -24,17 +24,20 @@ The installer will:
 
 ### Windows
 
-Windows is not supported natively. In CMD or PowerShell, `bash` starts WSL, so the command above fails with "Windows Subsystem for Linux has no installed distributions" when no Linux is installed.
-
-To use it on Windows, run both Claude Code and the installer inside WSL:
+Install [Git for Windows](https://git-scm.com/download/win) and [Python 3](https://www.python.org/downloads/windows/) (tick "Add python.exe to PATH"), then run the install command in **Git Bash**, not in CMD or PowerShell:
 
 ```bash
-wsl --install -d Ubuntu
-sudo apt install -y python3 git curl
 curl -fsSL https://raw.githubusercontent.com/dimcher/claude-ctx-guard/main/install.sh | bash
 ```
 
-Inside WSL you get the context warnings, output budgets, stats and the web dashboard. Auto-compaction, the Compact buttons and the menu bar app are macOS only: they read and type into an iTerm2 tab through AppleScript, and start at login through launchd. The installer skips the menu bar app on Linux by itself. If Claude Code runs as the native Windows app instead of inside WSL, the hooks installed in WSL do not apply to it.
+In CMD or PowerShell, `bash` starts WSL instead, so the command fails with "Windows Subsystem for Linux has no installed distributions" when no Linux is installed. Claude Code needs Git Bash too: without it, it runs PowerShell in place of the Bash tool and the Bash hooks never fire.
+
+On Windows you get the context warnings, Read and output budgets, stats and the web dashboard. These parts stay macOS only:
+
+- **Auto-compaction and the Compact buttons**: they read and type into an iTerm2 tab. On Windows the idle-compact hook does nothing; Claude Code's own idle compaction runs instead. To make it compact earlier than its default of 200k tokens, set `CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS` in the `env` block of `~/.claude/settings.json`.
+- **The menu bar app**, and the compiled hooks (the Python hooks run instead).
+
+Inside WSL it works the same way, as long as Claude Code also runs inside WSL. The native Windows app does not read hooks installed in WSL.
 
 ### Install Options
 
