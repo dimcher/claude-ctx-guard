@@ -121,6 +121,35 @@
  }
 
  /* ── Buttons ───────────────────────────────────────────────── */
+	/* ── Date filter buttons ─────────────────────────────────────── */
+	.date-filter-group {
+		display: flex;
+		gap: 2px;
+		background: var(--surface);
+		border: 1px solid var(--border);
+		border-radius: var(--radius-md);
+		padding: 2px;
+	}
+	.date-filter-btn {
+		padding: 4px 10px !important;
+		font-size: 12px !important;
+		min-width: auto !important;
+		border: none !important;
+		background: transparent !important;
+		color: var(--text-secondary) !important;
+		border-radius: var(--radius-sm) !important;
+		transition: all var(--transition);
+	}
+	.date-filter-btn:hover {
+		color: var(--text-primary) !important;
+		background: var(--surface-hover) !important;
+	}
+	.date-filter-btn.active {
+		background: var(--accent-subtle) !important;
+		color: var(--accent) !important;
+		font-weight: 600;
+	}
+
  .btn {
  display: inline-flex;
  align-items: center;
@@ -647,6 +676,13 @@
  <p class="subtitle">Context window management statistics · <span id="header-date-range" style="font-family:var(--font-mono);color:var(--text-tertiary);"></span> · <span id="header-total-savings" style="font-family:var(--font-mono);color:var(--green);"></span></p>
  </div>
  <div class="header-controls">
+		<div class="date-filter-group" role="group" aria-label="Date range filter">
+			<button class="btn date-filter-btn active" data-days="1" onclick="setDateFilter(1)">1d</button>
+			<button class="btn date-filter-btn" data-days="3" onclick="setDateFilter(3)">3d</button>
+			<button class="btn date-filter-btn" data-days="5" onclick="setDateFilter(5)">5d</button>
+			<button class="btn date-filter-btn" data-days="7" onclick="setDateFilter(7)">7d</button>
+			<button class="btn date-filter-btn" data-days="0" onclick="setDateFilter(0)">All</button>
+		</div>
  <span class="status" id="status" role="status" aria-live="polite">
  <span class="status-dot" id="status-dot"></span>
  <span id="status-text">Connecting…</span>
