@@ -2,7 +2,10 @@
 use crate::pyfmt::{first_chars, io_text, repr_str, rstrip, split_lines, strip, R};
 use regex::Regex;
 use serde_json::{json, Value};
-use std::io::Read;
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -30,7 +33,7 @@ const ITERM_SCRIPT: &str = r#"
 on run argv
   set ttyName to item 1 of argv
   set action to item 2 of argv
-  set expected to item 3 of argv
+  set expectedPath to item 3 of argv
   if application "iTerm2" is not running then return "no-iterm"
   tell application "iTerm2"
     repeat with w in windows
@@ -39,6 +42,7 @@ on run argv
           if tty of s is ttyName then
             set screenText to contents of s
             if action is "read" then return screenText
+            set expected to my readExpected(expectedPath)
             considering case, white space and punctuation
               set unchanged to (screenText is expected)
             end considering
@@ -55,6 +59,14 @@ on run argv
     return "no-match"
   end tell
 end run
+
+on readExpected(expectedPath)
+  try
+    return read (POSIX file expectedPath) as «class utf8»
+  on error
+    return ""
+  end try
+end readExpected
 "#;
 
 fn universal_newlines(text: &str) -> String {
@@ -83,9 +95,63 @@ fn read_all(mut stream: impl Read) -> Vec<u8> {
     data
 }
 
+/// The expected screen handed to osascript as a temporary file, since a long scrollback would overflow the
+/// argument limit. A read compares nothing and gets an empty path. The file goes away when this drops.
+struct ExpectedScreen {
+    path: Option<PathBuf>,
+}
+
+impl ExpectedScreen {
+    fn create(action: &str, expected: &str) -> R<Self> {
+        if action == "read" {
+            return Ok(Self { path: None });
+        }
+        let path = unique_screen_path();
+        write_private(&path, expected.as_bytes())
+            .map_err(|error| io_text(&error, &path.to_string_lossy()))?;
+        Ok(Self { path: Some(path) })
+    }
+
+    fn arg(&self) -> String {
+        self.path
+            .as_ref()
+            .map_or_else(String::new, |path| path.to_string_lossy().into_owned())
+    }
+}
+
+impl Drop for ExpectedScreen {
+    fn drop(&mut self) {
+        if let Some(path) = &self.path {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+fn unique_screen_path() -> PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    std::env::temp_dir().join(format!(
+        "idle-compact-screen-{}-{}",
+        std::process::id(),
+        nanos
+    ))
+}
+
+fn write_private(path: &PathBuf, bytes: &[u8]) -> std::io::Result<()> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(bytes)
+}
+
 fn collect_output(tty: &str, action: &str, expected: &str) -> R<String> {
+    let screen = ExpectedScreen::create(action, expected)?;
+    let path_arg = screen.arg();
     let mut child = Command::new("osascript")
-        .args(["-e", ITERM_SCRIPT, tty, action, expected])
+        .args(["-e", ITERM_SCRIPT, tty, action, &path_arg])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -93,7 +159,7 @@ fn collect_output(tty: &str, action: &str, expected: &str) -> R<String> {
         .map_err(|error| io_text(&error, "osascript"))?;
     let stdout = child.stdout.take();
     let reader = thread::spawn(move || stdout.map(read_all).unwrap_or_default());
-    wait_or_kill(&mut child, tty, action, expected)?;
+    wait_or_kill(&mut child, tty, action, &path_arg)?;
     let bytes = reader.join().unwrap_or_default();
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
@@ -117,8 +183,9 @@ fn wait_or_kill(child: &mut std::process::Child, tty: &str, action: &str, expect
     }
 }
 
-/// Runs one iTerm2 action (read, check or send). The tty and expected screen travel as argv, never in the
-/// script text, and check and send compare the live screen with `expected` inside the same AppleScript call.
+/// Runs one iTerm2 action (read, check or send). The tty travels as argv and the expected screen as a temporary
+/// file named in argv, never in the script text, and check and send compare the live screen with `expected`
+/// inside the same AppleScript call.
 pub fn run_iterm(tty: &str, action: &str, expected: &str) -> R<String> {
     let text = universal_newlines(&collect_output(tty, action, expected)?);
     Ok(strip_osascript_newline(&text))

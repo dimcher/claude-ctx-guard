@@ -1,9 +1,15 @@
 """Tests for the ctx-guard tray subcommand."""
 
+import json
 import os
+import re
 import types
 import unittest
+from pathlib import Path
 from unittest.mock import MagicMock, patch
+
+REPO_DIR = Path(__file__).resolve().parent.parent
+TAURI_DIR = REPO_DIR / "desktop" / "src-tauri"
 
 
 def _load_ctx_guard_cli():
@@ -246,6 +252,113 @@ class TestTrayUnknownAction(unittest.TestCase):
         with self.assertRaises(SystemExit) as ctx:
             cmd_tray(["bogus"])
         self.assertEqual(ctx.exception.code, 1)
+
+
+class TestDesktopPythonChoice(unittest.TestCase):
+    """The tray must start the dashboard with an interpreter new enough for it."""
+
+    def setUp(self):
+        self.source = (TAURI_DIR / "src" / "server.rs").read_text()
+
+    def function_body(self, name):
+        start = self.source.index(f"fn {name}(")
+        return self.source[start : self.source.index("\n}\n", start)]
+
+    def test_reads_the_interpreter_recorded_by_the_installer(self):
+        body = self.function_body("recorded_python")
+        assert '".claude"' in body and '"context-guard"' in body and '"python"' in body
+
+    def test_recorded_interpreter_is_tried_before_anything_else(self):
+        body = self.function_body("pick_python")
+        assert body.index("recorded") < body.index("PYTHON_NAMES")
+
+    def test_system_python_is_only_the_last_resort(self):
+        body = self.function_body("pick_python")
+        assert body.index("PYTHON_NAMES") < body.index("SYSTEM_PYTHON")
+        assert "retain" in self.function_body("python_search_dirs")
+
+    def test_versioned_interpreters_are_listed_newest_first(self):
+        names = re.findall(
+            r'"(python3(?:\.\d+)?)"', self.source[: self.source.index("type StderrTail")]
+        )
+        versions = [n for n in names if n != "python3"]
+        assert versions == sorted(versions, reverse=True)
+        assert names[-1] == "python3"
+
+
+class TestDesktopStartFailureIsSurfaced(unittest.TestCase):
+    def setUp(self):
+        self.server_rs = (TAURI_DIR / "src" / "server.rs").read_text()
+        self.main_rs = (TAURI_DIR / "src" / "main.rs").read_text()
+        self.tray_rs = (TAURI_DIR / "src" / "tray.rs").read_text()
+
+    def test_early_exit_is_reported_with_stderr(self):
+        assert "server_exit_status" in self.server_rs
+        assert "exited immediately" in self.server_rs
+        assert "tail_text" in self.server_rs
+
+    def test_unhealthy_server_after_retries_is_an_error_not_ok(self):
+        start = self.server_rs.index("pub async fn start_dashboard_server")
+        body = self.server_rs[
+            start : self.server_rs.index("/// Check whether the dashboard server", start)
+        ]
+        assert "did not become healthy" in body
+        assert "may not be ready" not in body
+
+    def test_failure_is_shown_in_the_main_window(self):
+        assert "tray::show_startup_error" in self.main_rs
+        assert "pub fn show_startup_error" in self.tray_rs
+
+    def test_restart_uses_the_same_spawn_path(self):
+        assert self.server_rs.count("Command::new(&python)") == 0
+        assert self.server_rs.count("spawn_server(") >= 3
+
+
+class TestDesktopSecurityConfig(unittest.TestCase):
+    def setUp(self):
+        self.config = json.loads((TAURI_DIR / "tauri.conf.json").read_text())
+        self.capabilities = json.loads((TAURI_DIR / "capabilities" / "default.json").read_text())
+
+    def test_csp_is_set(self):
+        csp = self.config["app"]["security"]["csp"]
+        assert isinstance(csp, str) and csp
+
+    def test_csp_blocks_inline_and_remote_scripts_and_plugins(self):
+        csp = self.config["app"]["security"]["csp"]
+        directives = {d.split()[0]: d.split()[1:] for d in csp.split(";") if d.strip()}
+        assert directives["script-src"] == ["'self'"]
+        assert directives["object-src"] == ["'none'"]
+        assert "'unsafe-eval'" not in csp
+
+    def test_csp_lets_windows_reach_the_dashboard_and_ipc(self):
+        directives = {
+            d.split()[0]: d.split()[1:]
+            for d in self.config["app"]["security"]["csp"].split(";")
+            if d.strip()
+        }
+        connect = directives["connect-src"]
+        assert "http://localhost:8765" in connect
+        assert "ipc:" in connect
+
+    def test_shell_open_permission_is_not_granted(self):
+        assert "shell:allow-open" not in self.capabilities["permissions"]
+
+    def test_browser_is_opened_by_the_rust_command(self):
+        main_rs = (TAURI_DIR / "src" / "main.rs").read_text()
+        assert "open::that_detached" in main_rs
+
+
+class TestMonitorWindowLoad(unittest.TestCase):
+    def setUp(self):
+        self.html = (REPO_DIR / "desktop" / "src" / "monitor.html").read_text()
+
+    def test_polling_stops_while_the_window_is_hidden(self):
+        assert "document.hidden" in self.html
+        assert "clearInterval(pollTimer)" in self.html
+
+    def test_session_names_cannot_break_out_of_attributes(self):
+        assert "createTextNode" not in self.html
+        assert "&quot;" in self.html
 
 
 if __name__ == "__main__":

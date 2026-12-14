@@ -1,3 +1,5 @@
+#[cfg(not(target_os = "windows"))]
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use tauri::AppHandle;
@@ -14,6 +16,22 @@ static SERVER_PROCESS: once_cell::sync::Lazy<Arc<Mutex<Option<Child>>>> =
 const POLL_INTERVAL_SECS: u64 = 30;
 /// Number of consecutive failed health checks before restarting the server.
 const MAX_CONSECUTIVE_FAILURES: u32 = 3;
+/// Number of dashboard stderr lines kept to explain a failed start.
+const STDERR_TAIL_LINES: usize = 10;
+/// Interpreter names tried newest first, before the system `python3`.
+#[cfg(not(target_os = "windows"))]
+const PYTHON_NAMES: [&str; 6] = [
+    "python3.14",
+    "python3.13",
+    "python3.12",
+    "python3.11",
+    "python3.10",
+    "python3",
+];
+#[cfg(not(target_os = "windows"))]
+const SYSTEM_PYTHON: &str = "/usr/bin/python3";
+
+type StderrTail = Arc<std::sync::Mutex<Vec<String>>>;
 
 /// Locate `dashboard/server.py` by searching known install paths.
 fn find_server_script() -> Option<String> {
@@ -88,18 +106,101 @@ fn find_python() -> String {
 
     #[cfg(not(target_os = "windows"))]
     {
-        let candidates = [
-            "/opt/homebrew/bin/python3",
-            "/usr/local/bin/python3",
-            "/usr/bin/python3",
-        ];
-        for p in &candidates {
-            if std::path::Path::new(p).is_file() {
-                return p.to_string();
-            }
-        }
-        "python3".to_string()
+        pick_python(recorded_python(), &python_search_dirs())
     }
+}
+
+/// The interpreter the installer recorded in `~/.claude/context-guard/python`.
+#[cfg(not(target_os = "windows"))]
+fn recorded_python() -> Option<String> {
+    let file = dirs::home_dir()?.join(".claude").join("context-guard").join("python");
+    let recorded = std::fs::read_to_string(file).ok()?;
+    let recorded = recorded.trim();
+    Path::new(recorded).is_file().then(|| recorded.to_string())
+}
+
+/// Homebrew locations first, then PATH. The system `/usr/bin` is left for last
+/// resort because it is often too old for the dashboard.
+#[cfg(not(target_os = "windows"))]
+fn python_search_dirs() -> Vec<PathBuf> {
+    let mut dirs = vec![PathBuf::from("/opt/homebrew/bin"), PathBuf::from("/usr/local/bin")];
+    if let Some(path) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&path));
+    }
+    dirs.retain(|dir| dir != Path::new("/usr/bin"));
+    dirs
+}
+
+/// Recorded interpreter, else the newest python3 found in `dirs`, else the system one.
+#[cfg(not(target_os = "windows"))]
+fn pick_python(recorded: Option<String>, dirs: &[PathBuf]) -> String {
+    if let Some(recorded) = recorded {
+        return recorded;
+    }
+    for name in PYTHON_NAMES {
+        if let Some(found) = dirs.iter().map(|dir| dir.join(name)).find(|p| p.is_file()) {
+            return found.to_string_lossy().to_string();
+        }
+    }
+    if Path::new(SYSTEM_PYTHON).is_file() {
+        return SYSTEM_PYTHON.to_string();
+    }
+    "python3".to_string()
+}
+
+fn spawn_server(python: &str, script: &str) -> std::io::Result<(Child, StderrTail)> {
+    let mut child = Command::new(python)
+        .arg(script)
+        .arg("--port")
+        .arg("8765")
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let tail = forward_stderr(&mut child);
+    Ok((child, tail))
+}
+
+fn forward_stderr(child: &mut Child) -> StderrTail {
+    let tail: StderrTail = Arc::default();
+    if let Some(stderr) = child.stderr.take() {
+        let sink = Arc::clone(&tail);
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(stderr).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                log::warn!("[dashboard-server] {}", line);
+                push_tail_line(&sink, line);
+            }
+        });
+    }
+    tail
+}
+
+fn push_tail_line(tail: &StderrTail, line: String) {
+    if let Ok(mut lines) = tail.lock() {
+        if lines.len() >= STDERR_TAIL_LINES {
+            lines.remove(0);
+        }
+        lines.push(line);
+    }
+}
+
+fn tail_text(tail: &StderrTail) -> String {
+    tail.lock().map(|lines| lines.join("\n")).unwrap_or_default()
+}
+
+fn start_failure_message(python: &str, script: &str, reason: &str, tail: &StderrTail) -> String {
+    format!(
+        "Dashboard server {} (python: {}, script: {}). {}",
+        reason,
+        python,
+        script,
+        tail_text(tail)
+    )
+}
+
+async fn server_exit_status() -> Option<std::process::ExitStatus> {
+    let mut lock = SERVER_PROCESS.lock().await;
+    lock.as_mut()?.try_wait().ok().flatten()
 }
 
 /// Start the dashboard server as a managed child process.
@@ -121,47 +222,26 @@ pub async fn start_dashboard_server(_app: &AppHandle) -> Result<(), Box<dyn std:
 
     log::info!("Starting dashboard server: {} {}", python, script);
 
-    let mut child = Command::new(&python)
-        .arg(&script)
-        .arg("--port")
-        .arg("8765")
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()?;
-
-    // Forward stderr to log so startup failures are visible
-    if let Some(stderr) = child.stderr.take() {
-        let reader = BufReader::new(stderr);
-        tokio::spawn(async move {
-            let mut lines = reader.lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                log::warn!("[dashboard-server] {}", line);
-            }
-        });
-    }
-
+    let (child, tail) = spawn_server(&python, &script)?;
     let pid = child.id();
-    {
-        let mut lock = SERVER_PROCESS.lock().await;
-        *lock = Some(child);
-    }
+    *SERVER_PROCESS.lock().await = Some(child);
 
     log::info!("Dashboard server started (PID {:?})", pid);
 
-    // Retry health check up to 5 times with 1s intervals
     for attempt in 1..=5 {
         sleep(Duration::from_secs(1)).await;
-        match check_server_health().await {
-            Ok(true) => {
-                log::info!("Dashboard server is healthy (attempt {})", attempt);
-                return Ok(());
-            }
-            _ => log::debug!("Health check attempt {}/5 failed, retrying…", attempt),
+        if let Some(status) = server_exit_status().await {
+            let reason = format!("exited immediately ({})", status);
+            return Err(start_failure_message(&python, &script, &reason, &tail).into());
         }
+        if let Ok(true) = check_server_health().await {
+            log::info!("Dashboard server is healthy (attempt {})", attempt);
+            return Ok(());
+        }
+        log::debug!("Health check attempt {}/5 failed, retrying…", attempt);
     }
 
-    log::warn!("Dashboard server may not be ready after 5 health check attempts");
-    Ok(())
+    Err(start_failure_message(&python, &script, "did not become healthy after 5 checks", &tail).into())
 }
 
 /// Check whether the dashboard server is responding on port 8765.
@@ -232,43 +312,28 @@ pub fn start_health_monitor() {
                     if consecutive_failures >= MAX_CONSECUTIVE_FAILURES {
                         log::error!("Server unresponsive after {} checks, restarting", MAX_CONSECUTIVE_FAILURES);
                         stop_dashboard_server().await;
-                        // Attempt restart — find paths again in case install changed
-                        if let Some(script) = find_server_script() {
-                            let python = find_python();
-                            log::info!("Restarting dashboard server: {} {}", python, script);
-                            match Command::new(&python)
-                                .arg(&script)
-                                .arg("--port")
-                                .arg("8765")
-                                .stdout(Stdio::null())
-                                .stderr(Stdio::piped())
-                                .spawn()
-                            {
-                                Ok(mut child) => {
-                                    if let Some(stderr) = child.stderr.take() {
-                                        let reader = BufReader::new(stderr);
-                                        tokio::spawn(async move {
-                                            let mut lines = reader.lines();
-                                            while let Ok(Some(line)) = lines.next_line().await {
-                                                log::warn!("[dashboard-server] {}", line);
-                                            }
-                                        });
-                                    }
-                                    let mut lock = SERVER_PROCESS.lock().await;
-                                    *lock = Some(child);
-                                    consecutive_failures = 0;
-                                    log::info!("Dashboard server restarted successfully");
-                                }
-                                Err(e) => {
-                                    log::error!("Failed to restart dashboard server: {}", e);
-                                }
-                            }
-                        }
+                        restart_server(&mut consecutive_failures).await;
                     }
                 }
             }
         }
     });
+}
+
+async fn restart_server(consecutive_failures: &mut u32) {
+    let Some(script) = find_server_script() else {
+        return;
+    };
+    let python = find_python();
+    log::info!("Restarting dashboard server: {} {}", python, script);
+    match spawn_server(&python, &script) {
+        Ok((child, _tail)) => {
+            *SERVER_PROCESS.lock().await = Some(child);
+            *consecutive_failures = 0;
+            log::info!("Dashboard server restarted successfully");
+        }
+        Err(e) => log::error!("Failed to restart dashboard server: {}", e),
+    }
 }
 
 /// Stop the managed server process gracefully (SIGTERM, then SIGKILL after 3s).
@@ -307,5 +372,43 @@ pub async fn stop_dashboard_server() {
         {
             let _ = child.kill().await;
         }
+    }
+}
+#[cfg(all(test, not(target_os = "windows")))]
+mod tests {
+    use super::*;
+
+    fn dir_with(names: &[&str]) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ctxguard-py-{}-{}", std::process::id(), names.join("-")));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in names {
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn recorded_python_wins() {
+        let dir = dir_with(&["python3.13"]);
+        let picked = pick_python(Some("/recorded/python".to_string()), &[dir]);
+        assert_eq!(picked, "/recorded/python");
+    }
+
+    #[test]
+    fn newest_versioned_python_beats_plain_python3() {
+        let dir = dir_with(&["python3", "python3.11", "python3.13"]);
+        let picked = pick_python(None, &[dir.clone()]);
+        assert_eq!(picked, dir.join("python3.13").to_string_lossy());
+    }
+
+    #[test]
+    fn tail_keeps_only_last_lines() {
+        let tail: StderrTail = Arc::default();
+        for i in 0..(STDERR_TAIL_LINES + 3) {
+            push_tail_line(&tail, format!("line {}", i));
+        }
+        let text = tail_text(&tail);
+        assert!(!text.contains("line 0\n"));
+        assert!(text.ends_with(&format!("line {}", STDERR_TAIL_LINES + 2)));
     }
 }

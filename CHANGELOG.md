@@ -14,11 +14,27 @@ All notable changes to claude-ctx-guard are documented here.
 
 - `log.jsonl` and `session-outcomes.jsonl` are cut to their newest lines (about 0.5 MB) when they pass 1 MB, in the Python and the compiled hooks alike. Every hook now writes its log lines through one shared module (`ctx_guard_log.py`, and `ctx-guard-common` in Rust).
 
+### Security
+- Prebuilt compiled hooks are installed only after `gh attestation verify` passes. Without a signed-in `gh` the installer skips the download, builds with cargo when it can and otherwise keeps the Python hooks, and prints one line saying why. `CTX_GUARD_ALLOW_UNVERIFIED=1` opts in to unverified binaries.
+- `install.sh` and `update.sh` clone the latest `vX.Y.Z` release tag instead of the default branch. `CTX_GUARD_REF` picks another ref; the default branch is used only when the repo has no release tag.
+- Actions in `test.yml` and `nightly.yml` are pinned to commit SHAs. The release workflow runs only for `main` and finds an existing draft release before creating one.
+- The Homebrew `post_install` replaces a hook in `~/.claude/scripts/hooks` only when it links into a claude-ctx-guard `libexec`, matches `installed-hooks.sha256` or is identical to the shipped hook. Anything else is left with a warning.
+
+### Release
+- `docs:` and `ci:` commits no longer cut a release (only `test:`, `chore:` and `style:` were skipped before; `ci:` made a minor release, `docs:` a patch).
+- `release.sh` stops on any error, downloads the tarball twice and checks the hash before it changes the tap formula, uses temporary folders it removes, pushes the tap branch by name and no longer needs BSD `sed`.
+
 ### Removed
 - The "smart score" and MLX feature: the `mlx-signal-collector` hook, `SMART_COMPACT`, `install.sh --with-mlx` and `--smart-observe`, the score fields in logs and session outcomes, and the score parts of health-dashboard. It only watched and never changed a compact decision. `install.sh --uninstall` still removes an old collector, its launchd agent and `SMART_COMPACT` lines from earlier installs, and `update.sh` removes the old collector file. Running `install.sh` or `update.sh` again, or `brew upgrade`, also unloads and deletes the old launchd agent and collector, and deletes the stale `signals/mlx.json` and `signals/idle_compact.json`.
 - ctxwarn's cache-drop and slow-response warnings. They read a signal file that only the smart score wrote, so they could not fire. The growth, size and compaction warnings stay. `CTXWARN_SMART_THRESHOLD` is gone.
 
 ### Fixes
+- `ctx-guard dashboard` works after `install.sh`, `update.sh` and Homebrew installs. The dashboard files (`server.py`, `index.html`, `dist/`) are now installed to `~/.claude/scripts/dashboard/` (Homebrew: `libexec/dashboard`) and removed on uninstall; before, the command only worked from a git checkout. It runs the server with the Python the installer recorded, and `install.sh` adds `~/.claude/scripts/bin` to PATH in the zsh or bash rc file when it is not there yet (backed up first, removed on uninstall, skipped with `--no-path`). A bash user on macOS with only `~/.profile` or `~/.bash_login` gets the line there, so no new `~/.bash_profile` hides it. A read-only rc file or a missing dashboard file only warns; the install still finishes. Installed dashboard files are tracked by checksum in `~/.claude/context-guard/installed-dashboard.sha256`, so an edited file is never overwritten or removed. rc backups get a unique name, so two backups in the same second no longer overwrite each other. CI now fails when `dashboard/dist` does not match `src/`.
+- context-guard: under bash 5 every wrapped Bash command waited 5 s for the output filter, because bash kept the filter pipe open. The wrapper now closes it before waiting.
+- settings.json merge: a symlinked file stays a symlink, non-ASCII text is no longer turned into `\uXXXX`, hook entries keep their position in each event, unusable `hooks` values print a warning, and backups get unique names and are pruned to the newest five. `install.sh`, `update.sh` and the formula no longer make their own backups.
+- A compiled hook that cannot start (wrong architecture, blocked by Gatekeeper, missing library) now falls back to the Python hook. A binary that runs keeps its exit status.
+- `update.sh` also refreshes `bin/ctx-guard`.
+- `install.sh`: shellcheck warnings fixed, and the tray `rm -rf` lines refuse an empty variable.
 - Tests: the idle-compact screen check is tested against one shared file of screen samples (`tests/fixtures/idle-compact-screens.json`) that both the Python and the Rust tests read.
 - context-guard no longer wraps Bash calls made by subagents. A rewritten command can be refused in auto mode (no verdict, the agent is told to retry it), and a subagent in a git worktree then reported that the shell hook rewrote its commands and went off track. The Python hook and the Rust port behave the same.
 - Tests now run the wrapped Bash command in bash and check that `cd`, exported variables and the exit status carry over.

@@ -51,7 +51,7 @@ Signal age is shown as:
 
 | File | Purpose |
 |------|---------|
-| `~/.claude/context-guard/signals/ctxwarn.json` | Token count, compactions, growth, timestamp |
+| `~/.claude/context-guard/signals/sessions/<session_id>.json` | Token count, compactions, growth, timestamp for this session (falls back to `signals/ctxwarn.json` when the session has none yet) |
 | `~/.claude/context-guard/log.jsonl` | Hook health (last 200 lines) |
 | `~/.claude/context-guard/session-outcomes.jsonl` | Idle-compact decisions (last 50 lines) |
 

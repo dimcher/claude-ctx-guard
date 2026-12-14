@@ -3,6 +3,7 @@
 //! Each trim is recorded as pending with the spill file name (only in the trimmed text) and a probe
 //! slice of the hidden middle (only in the full text). A later call reads the transcript tail and
 //! stores a verdict per Claude Code version in `trim-check.json`.
+use crate::filelock::locked;
 use crate::fsutil::{read_json_object, write_json_atomic};
 use crate::{log_event, now_secs, read_tail, state_dir};
 use regex::Regex;
@@ -141,12 +142,14 @@ pub fn record_trim(transcript: &str, spill_path: &str, hidden: &str, shown: &str
     if transcript.is_empty() {
         return;
     }
+    let entry = new_entry(transcript, spill_path, hidden, shown, &version);
+    locked(&state_path(), || add_pending(entry));
+}
+
+fn add_pending(entry: Value) {
     let mut state = load_state();
     let mut pending = take_pending(&mut state);
-    push_pending(
-        &mut pending,
-        new_entry(transcript, spill_path, hidden, shown, &version),
-    );
+    push_pending(&mut pending, entry);
     state.insert("pending".into(), Value::Array(pending));
     save_state(&state);
 }
@@ -273,6 +276,14 @@ fn settle(entry: &Value, verdicts: &mut Map<String, Value>) -> bool {
 
 /// Settle pending trims whose results are now in a transcript. Returns the verdicts.
 pub fn check_pending() -> Map<String, Value> {
+    let mut quick = load_state();
+    if take_pending(&mut quick).is_empty() {
+        return take_verdicts(&mut quick);
+    }
+    locked(&state_path(), settle_pending)
+}
+
+fn settle_pending() -> Map<String, Value> {
     let mut state = load_state();
     let pending = take_pending(&mut state);
     let mut verdicts = take_verdicts(&mut state);
@@ -351,6 +362,24 @@ mod tests {
             "short shown text",
         );
         probe_from(&hidden, "short shown text").unwrap()
+    }
+
+    #[test]
+    fn recording_waits_while_another_session_holds_the_state_lock() {
+        with_home(|dir| {
+            let transcript = write_transcript(dir, "2.1.400", None);
+            let holder = std::thread::spawn(|| {
+                locked(&state_path(), || {
+                    std::thread::sleep(std::time::Duration::from_millis(400))
+                })
+            });
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let started = std::time::Instant::now();
+            record_for(&transcript);
+            assert!(started.elapsed() >= std::time::Duration::from_millis(200));
+            holder.join().unwrap();
+            assert_eq!(load_state()["pending"].as_array().map(Vec::len), Some(1));
+        });
     }
 
     #[test]

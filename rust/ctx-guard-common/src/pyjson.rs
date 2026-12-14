@@ -2,6 +2,8 @@
 //! order, big ints kept as digits, `NaN`/`Infinity` accepted, float text like `repr`.
 //! Positions are counted in code points, as Python counts them.
 
+use std::collections::HashMap;
+
 const MAX_DEPTH: usize = 9998;
 
 #[derive(Clone)]
@@ -319,6 +321,7 @@ impl<'a> Parser<'a> {
 
     fn object(&mut self, start: usize) -> Scan {
         let mut pairs: Vec<(String, Value)> = Vec::new();
+        let mut positions: HashMap<String, usize> = HashMap::new();
         let mut pos = self.skip_space(start);
         if self.at(pos) == Some('}') {
             return Ok((Value::Dict(pairs), pos + 1));
@@ -334,7 +337,7 @@ impl<'a> Parser<'a> {
             }
             pos = self.skip_space(pos + 1);
             let (item, end) = self.value(pos)?;
-            store_pair(&mut pairs, key, item);
+            store_pair(&mut pairs, &mut positions, key, item);
             pos = self.skip_space(end);
             match self.at(pos) {
                 Some('}') => return Ok((Value::Dict(pairs), pos + 1)),
@@ -440,10 +443,18 @@ fn simple_escape(c: char) -> Option<char> {
     }
 }
 
-fn store_pair(pairs: &mut Vec<(String, Value)>, key: String, value: Value) {
-    match pairs.iter_mut().find(|(existing, _)| *existing == key) {
-        Some(slot) => slot.1 = value,
-        None => pairs.push((key, value)),
+fn store_pair(
+    pairs: &mut Vec<(String, Value)>,
+    positions: &mut HashMap<String, usize>,
+    key: String,
+    value: Value,
+) {
+    match positions.get(&key) {
+        Some(&slot) => pairs[slot].1 = value,
+        None => {
+            positions.insert(key.clone(), pairs.len());
+            pairs.push((key, value));
+        }
     }
 }
 
@@ -578,6 +589,32 @@ mod tests {
             Err(ParseError::Syntax(message)) => message,
             _ => panic!("expected a syntax error for {text:?}"),
         }
+    }
+
+    fn dumped(text: &str) -> String {
+        match parse(text) {
+            Ok(value) => super::dumps(&value, true),
+            Err(_) => panic!("expected {text:?} to parse"),
+        }
+    }
+
+    #[test]
+    fn a_repeated_key_keeps_its_first_position_and_its_last_value() {
+        assert_eq!(
+            dumped(r#"{"a": 1, "b": 2, "a": 3, "c": 4, "b": 5}"#),
+            r#"{"a": 3, "b": 5, "c": 4}"#
+        );
+    }
+
+    #[test]
+    fn an_object_with_very_many_keys_parses_in_linear_time() {
+        let body: Vec<String> = (0..60000).map(|n| format!("\"k{n}\": {n}")).collect();
+        let text = format!("{{{}, \"k7\": 0}}", body.join(", "));
+        let started = std::time::Instant::now();
+        let parsed = dumped(&text);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        assert!(parsed.starts_with(r#"{"k0": 0, "k1": 1"#));
+        assert!(parsed.contains(r#""k7": 0, "k8": 8"#));
     }
 
     fn escape(hex: &str) -> String {

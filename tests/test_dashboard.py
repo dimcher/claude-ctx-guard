@@ -1,7 +1,12 @@
 """Tests for the ctx-guard dashboard server and API endpoints."""
 
+import ast
 import json
 import os
+import re
+import signal
+import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -9,6 +14,7 @@ import time
 import unittest
 from http.client import HTTPConnection
 from pathlib import Path
+from unittest import mock
 
 # Add dashboard directory to path so we can import server module
 DASHBOARD_DIR = Path(__file__).resolve().parent.parent / "dashboard"
@@ -16,49 +22,306 @@ sys.path.insert(0, str(DASHBOARD_DIR))
 
 import server
 
+REPO_DIR = DASHBOARD_DIR.parent
+MAIN_TS = DASHBOARD_DIR / "src" / "main.ts"
+MONITOR_HTML = REPO_DIR / "desktop" / "src" / "monitor.html"
 
-class TestReadJsonl(unittest.TestCase):
+
+class StateDirTestCase(unittest.TestCase):
+    """Points the server at an empty temporary state directory for each test."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.state_dir = Path(self._tmp.name).resolve()
+        for name, value in {
+            "STATE_DIR": self.state_dir,
+            "LOG_FILE": self.state_dir / "log.jsonl",
+            "OUTCOMES_FILE": self.state_dir / "session-outcomes.jsonl",
+        }.items():
+            patcher = mock.patch.object(server, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        server._caches.clear()
+        self.addCleanup(server._caches.clear)
+
+    def write_jsonl(self, name, rows, mode="w"):
+        path = self.state_dir / name
+        with open(path, mode) as f:
+            for row in rows:
+                f.write(json.dumps(row) + "\n")
+        return path
+
+
+class TestReadJsonl(StateDirTestCase):
     """Test JSONL file reading with various edge cases."""
 
+    def write_raw(self, text):
+        path = self.state_dir / "x.jsonl"
+        path.write_text(text)
+        return path
+
     def test_reads_valid_jsonl(self):
-        with tempfile.NamedTemporaryFile(mode="w", suffix=".jsonl", delete=False) as f:
-            f.write('{"a": 1}\n{"b": 2}\n')
-            f.flush()
-            result = server.read_jsonl(Path(f.name))
-        os.unlink(f.name)
+        result = server.read_jsonl(self.write_raw('{"a": 1}\n{"b": 2}\n'))
         assert len(result) == 2
         assert result[0] == {"a": 1}
         assert result[1] == {"b": 2}
 
     def test_skips_malformed_lines(self):
-        with tempfile.NamedTemporaryFile(mode="w", suffix=".jsonl", delete=False) as f:
-            f.write('{"valid": true}\n{bad json\n{"also_valid": 42}\n')
-            f.flush()
-            result = server.read_jsonl(Path(f.name))
-        os.unlink(f.name)
+        result = server.read_jsonl(
+            self.write_raw('{"valid": true}\n{bad json\n{"also_valid": 42}\n')
+        )
         assert len(result) == 2
         assert result[0]["valid"]
         assert result[1]["also_valid"] == 42
 
     def test_skips_empty_lines(self):
-        with tempfile.NamedTemporaryFile(mode="w", suffix=".jsonl", delete=False) as f:
-            f.write('\n{"x": 1}\n\n{"y": 2}\n\n')
-            f.flush()
-            result = server.read_jsonl(Path(f.name))
-        os.unlink(f.name)
+        result = server.read_jsonl(self.write_raw('\n{"x": 1}\n\n{"y": 2}\n\n'))
         assert len(result) == 2
 
     def test_returns_empty_for_missing_file(self):
-        result = server.read_jsonl(Path("/nonexistent/path/file.jsonl"))
+        result = server.read_jsonl(self.state_dir / "missing.jsonl")
         assert result == []
 
     def test_returns_empty_for_empty_file(self):
-        with tempfile.NamedTemporaryFile(mode="w", suffix=".jsonl", delete=False) as f:
-            f.write("")
-            f.flush()
-            result = server.read_jsonl(Path(f.name))
-        os.unlink(f.name)
-        assert result == []
+        assert server.read_jsonl(self.write_raw("")) == []
+
+
+class TestPython38Compat(unittest.TestCase):
+    """server.py must import on Python 3.8 and 3.9, which the tray falls back to."""
+
+    def setUp(self):
+        self.source = (DASHBOARD_DIR / "server.py").read_text()
+
+    def test_parses_with_python_38_grammar(self):
+        ast.parse(self.source, feature_version=(3, 8))
+
+    def test_defers_annotation_evaluation(self):
+        tree = ast.parse(self.source)
+        body = [n for n in tree.body if not isinstance(n, ast.Expr)]
+        first = body[0]
+        assert isinstance(first, ast.ImportFrom)
+        assert first.module == "__future__"
+        assert [a.name for a in first.names] == ["annotations"]
+
+
+class TestValidatePath(StateDirTestCase):
+    def test_allows_file_inside_state_dir(self):
+        path = self.write_jsonl("log.jsonl", [{"a": 1}])
+        assert server._validate_path(path) == path
+
+    def test_rejects_file_outside_state_dir(self):
+        with tempfile.NamedTemporaryFile(suffix=".jsonl") as outside:
+            assert server._validate_path(Path(outside.name)) is None
+
+    def test_rejects_symlink_escaping_state_dir(self):
+        with tempfile.NamedTemporaryFile(suffix=".jsonl") as outside:
+            link = self.state_dir / "link.jsonl"
+            link.symlink_to(outside.name)
+            assert server._validate_path(link) is None
+
+    def test_read_jsonl_ignores_file_outside_state_dir(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as outside:
+            outside.write('{"a": 1}\n')
+        self.addCleanup(os.unlink, outside.name)
+        assert server.read_jsonl(Path(outside.name)) == []
+
+    def test_static_root_is_checked_against_its_own_root(self):
+        bundle = server.DASHBOARD_DIST / "main.js"
+        assert server._validate_path(bundle, server.DASHBOARD_DIST) == bundle.resolve()
+        assert server._validate_path(bundle) is None
+
+
+class TestCachedJsonl(StateDirTestCase):
+    def parsed_lines(self, path, action):
+        real_loads = json.loads
+        with mock.patch.object(server.json, "loads", side_effect=real_loads) as spy:
+            action()
+        return spy.call_count
+
+    def test_unchanged_file_is_not_parsed_again(self):
+        path = self.write_jsonl("log.jsonl", [{"i": 1}, {"i": 2}])
+        assert len(server.cached_records(path)) == 2
+        calls = self.parsed_lines(path, lambda: server.cached_records(path))
+        assert calls == 0
+
+    def test_only_appended_lines_are_parsed(self):
+        path = self.write_jsonl("log.jsonl", [{"i": 1}, {"i": 2}])
+        server.cached_records(path)
+        self.write_jsonl("log.jsonl", [{"i": 3}], mode="a")
+        calls = self.parsed_lines(path, lambda: server.cached_records(path))
+        assert calls == 1
+        assert [r["i"] for r in server.cached_records(path)] == [1, 2, 3]
+
+    def test_partial_trailing_line_waits_for_newline(self):
+        path = self.write_jsonl("log.jsonl", [{"i": 1}])
+        with open(path, "a") as f:
+            f.write('{"i": ')
+        assert len(server.cached_records(path)) == 1
+        with open(path, "a") as f:
+            f.write("2}\n")
+        assert [r["i"] for r in server.cached_records(path)] == [1, 2]
+
+    def test_truncated_file_is_reread_from_start(self):
+        path = self.write_jsonl("log.jsonl", [{"i": 1}, {"i": 2}, {"i": 3}])
+        server.cached_records(path)
+        self.write_jsonl("log.jsonl", [{"i": 9}])
+        assert [r["i"] for r in server.cached_records(path)] == [9]
+
+    def test_missing_file_gives_empty_list(self):
+        assert server.cached_records(self.state_dir / "log.jsonl") == []
+
+    def test_deleted_file_drops_its_records(self):
+        path = self.write_jsonl("log.jsonl", [{"i": 1}])
+        assert len(server.cached_records(path)) == 1
+        path.unlink()
+        assert server.cached_records(path) == []
+
+
+class TestDaysFilter(StateDirTestCase):
+    NOW = 1_800_000_000
+
+    def test_parse_days(self):
+        assert server.parse_days("days=3") == 3
+        assert server.parse_days("") == 0
+        assert server.parse_days("days=abc") == 0
+        assert server.parse_days("days=-1") == 0
+        assert server.parse_days("days=%C2%B2") == 0
+        assert server.parse_days("days=99999999") == server.MAX_FILTER_DAYS
+
+    def test_filter_recent_drops_old_and_untimed_records(self):
+        rows = [
+            {"ts": self.NOW - 3600},
+            {"ts": self.NOW - 3 * 86400},
+            {"hook": "no-ts"},
+        ]
+        kept = server.filter_recent(rows, 1, now=self.NOW)
+        assert kept == [rows[0]]
+
+    def test_zero_days_keeps_everything(self):
+        rows = [{"ts": 1}, {"hook": "no-ts"}]
+        assert server.filter_recent(rows, 0, now=self.NOW) == rows
+
+    def test_window_filters_every_section_not_only_timeline(self):
+        now = time.time()
+        old, fresh = now - 5 * 86400, now - 60
+        self.write_jsonl(
+            "log.jsonl",
+            [
+                {"ts": old, "hook": "old-hook", "result": "error", "error": "boom"},
+                {"ts": fresh, "hook": "new-hook", "result": "sent"},
+                {"ts": old, "hook": "idle-compact", "result": "sent"},
+                {"ts": fresh, "hook": "idle-compact", "result": "compact-confirmed"},
+            ],
+        )
+        self.write_jsonl(
+            "session-outcomes.jsonl",
+            [
+                {
+                    "ts": old,
+                    "tokens": 100000,
+                    "session_id": "a",
+                    "compacted": True,
+                    "post_tokens": 40000,
+                },
+                {"ts": fresh, "tokens": 50000, "session_id": "b"},
+            ],
+        )
+        stats = server.compute_stats(*server.load_window(1))
+        assert set(stats["hooks"]) == {"new-hook", "idle-compact"}
+        assert stats["log_entries"] == 2
+        assert stats["session_outcomes"] == 1
+        assert stats["compaction"]["total_compacted"] == 0
+        assert stats["idle_compact"]["sent"] == 0
+        assert stats["idle_compact"]["confirmed"] == 1
+        timeline = server.compute_timeline(*server.load_window(1))
+        assert len(timeline["token_timeline"]) == 1
+        everything = server.compute_stats(*server.load_window(0))
+        assert everything["log_entries"] == 4
+        assert everything["compaction"]["total_compacted"] == 1
+
+
+class TestLocalTimeBuckets(unittest.TestCase):
+    """Hour and minute buckets use the machine's local time, as the browser does."""
+
+    def setUp(self):
+        self._old_tz = os.environ.get("TZ")
+        os.environ["TZ"] = "Asia/Kolkata"
+        time.tzset()
+        self.addCleanup(self._restore_tz)
+
+    def _restore_tz(self):
+        if self._old_tz is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = self._old_tz
+        time.tzset()
+
+    def test_hour_bucket_follows_local_timezone(self):
+        utc_midnight = 1_700_006_400
+        timeline = server.compute_timeline([{"ts": utc_midnight, "hook": "h"}], [])
+        assert list(timeline["hourly_activity"]) == ["2023-11-15 05:00"]
+        assert list(timeline["minute_activity"]) == ["2023-11-15 05:30"]
+
+
+class TestShutdown(unittest.TestCase):
+    def free_port(self):
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            return sock.getsockname()[1]
+
+    def wait_until_serving(self, port, proc):
+        for _ in range(50):
+            if proc.poll() is not None:
+                self.fail(f"server exited early: {proc.stderr.read()!r}")
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
+                return
+            except OSError:
+                time.sleep(0.1)
+        self.fail("server never started")
+
+    def start_server(self):
+        port = self.free_port()
+        home = tempfile.mkdtemp()
+        env = {**os.environ, "HOME": home}
+        proc = subprocess.Popen(
+            [sys.executable, str(DASHBOARD_DIR / "server.py"), "--port", str(port)],
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        self.addCleanup(proc.kill)
+        self.addCleanup(proc.stderr.close)
+        self.wait_until_serving(port, proc)
+        return proc, port
+
+    def assert_exits_on(self, sig):
+        proc, _ = self.start_server()
+        proc.send_signal(sig)
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            self.fail(f"server ignored {sig.name} for 5 seconds")
+        assert proc.returncode == 0
+
+    def test_sigterm_stops_the_server(self):
+        self.assert_exits_on(signal.SIGTERM)
+
+    def test_sigint_stops_the_server(self):
+        self.assert_exits_on(signal.SIGINT)
+
+    def test_sigterm_stops_server_with_open_sse_connection(self):
+        proc, port = self.start_server()
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+            sock.sendall(f"GET /api/live HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\n\r\n".encode())
+            sock.recv(65536)
+            proc.send_signal(signal.SIGTERM)
+            try:
+                proc.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                self.fail("server ignored SIGTERM with an SSE client connected")
 
 
 class TestComputeStats(unittest.TestCase):
@@ -296,6 +559,21 @@ class TestDashboardServer(unittest.TestCase):
     def tearDownClass(cls):
         cls.server.shutdown()
 
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        state_dir = Path(self._tmp.name).resolve()
+        for name, value in {
+            "STATE_DIR": state_dir,
+            "LOG_FILE": state_dir / "log.jsonl",
+            "OUTCOMES_FILE": state_dir / "session-outcomes.jsonl",
+        }.items():
+            patcher = mock.patch.object(server, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        server._caches.clear()
+        self.addCleanup(server._caches.clear)
+
     def _get(self, path):
         conn = HTTPConnection("127.0.0.1", self.port, timeout=5)
         conn.request("GET", path)
@@ -347,6 +625,45 @@ class TestDashboardServer(unittest.TestCase):
         status, _, _ = self._get("/nonexistent/path")
         # SimpleHTTPRequestHandler returns 404 for unknown paths
         assert status in [404, 200]  # 200 if directory listing enabled
+
+    def test_bundle_is_served_at_the_path_index_html_references(self):
+        referenced = re.search(
+            r'<script src="(dist/[^"?]+)', (DASHBOARD_DIR / "index.html").read_text()
+        )
+        status, content_type, body = self._get("/" + referenced.group(1))
+        assert status == 200
+        assert "javascript" in content_type
+        assert body == (DASHBOARD_DIR / "dist" / "main.js").read_bytes()
+
+    def test_bundle_is_also_served_at_main_js(self):
+        status, _, _ = self._get("/main.js")
+        assert status == 200
+
+    def test_days_query_limits_stats_and_timeline(self):
+        now = time.time()
+        log = server.LOG_FILE
+        log.write_text(
+            json.dumps({"ts": now - 5 * 86400, "hook": "old-hook", "result": "sent"})
+            + "\n"
+            + json.dumps({"ts": now - 60, "hook": "new-hook", "result": "sent"})
+            + "\n"
+        )
+        _, _, body = self._get("/api/stats?days=1")
+        assert set(json.loads(body)["hooks"]) == {"new-hook"}
+        _, _, body = self._get("/api/stats")
+        assert set(json.loads(body)["hooks"]) == {"new-hook", "old-hook"}
+        _, _, body = self._get("/api/timeline?days=1")
+        assert sum(sum(v.values()) for v in json.loads(body)["hourly_activity"].values()) == 1
+
+    def test_csp_does_not_allow_inline_scripts(self):
+        conn = HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn.request("GET", "/")
+        resp = conn.getresponse()
+        csp = resp.getheader("Content-Security-Policy")
+        resp.read()
+        conn.close()
+        script_src = next(p for p in csp.split(";") if p.strip().startswith("script-src"))
+        assert "'unsafe-inline'" not in script_src
 
     def test_index_html_alias(self):
         status_root, _, body_root = self._get("/")
@@ -485,7 +802,7 @@ class TestDashboardHTMLStructure(unittest.TestCase):
 
     def test_has_theme_support(self):
         assert "data-theme" in self.html_content
-        assert "toggleTheme" in self.html_content
+        assert 'data-action="theme"' in self.html_content
 
     def test_has_accessibility_attributes(self):
         assert 'role="status"' in self.html_content
@@ -512,6 +829,154 @@ class TestDashboardHTMLStructure(unittest.TestCase):
 
     def test_has_reduced_motion_support(self):
         assert "prefers-reduced-motion" in self.html_content
+
+
+class TestLiveStream(StateDirTestCase):
+    def setUp(self):
+        super().setUp()
+        self.server = server.QuietHTTPServer(("127.0.0.1", 0), server.DashboardHandler)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(server._shutdown_event.clear)
+        self.addCleanup(self.stop_server)
+
+    def stop_server(self):
+        server._shutdown_event.set()
+        self.server.shutdown()
+
+    def first_event(self, query):
+        port = self.server.server_address[1]
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+            sock.sendall(
+                f"GET /api/live{query} HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\n\r\n".encode()
+            )
+            received = b""
+            while b"\n\n" not in received.split(b"data: ", 1)[-1]:
+                received += sock.recv(65536)
+        payload = received.split(b"data: ", 1)[1].split(b"\n\n", 1)[0]
+        return json.loads(payload)
+
+    def test_days_query_limits_live_stream(self):
+        now = time.time()
+        self.write_jsonl(
+            "log.jsonl",
+            [
+                {"ts": now - 5 * 86400, "hook": "old-hook", "result": "sent"},
+                {"ts": now - 60, "hook": "new-hook", "result": "sent"},
+            ],
+        )
+        assert set(self.first_event("?days=1")["stats"]["hooks"]) == {"new-hook"}
+        assert set(self.first_event("")["stats"]["hooks"]) == {"new-hook", "old-hook"}
+
+
+class TestBuiltBundleIsTracked(unittest.TestCase):
+    def test_gitignore_does_not_hide_the_served_bundle(self):
+        lines = (REPO_DIR / ".gitignore").read_text().splitlines()
+        assert "dashboard/dist/" not in [line.strip() for line in lines]
+
+    def test_bundle_files_exist(self):
+        assert (DASHBOARD_DIR / "dist" / "main.js").is_file()
+        assert (DASHBOARD_DIR / "dist" / "main.js.map").is_file()
+
+
+class TestInlineHandlersRemoved(unittest.TestCase):
+    def test_index_html_has_no_inline_event_handlers(self):
+        html = (DASHBOARD_DIR / "index.html").read_text()
+        assert not re.search(r"\son[a-z]+\s*=", html)
+
+    def test_main_ts_builds_no_inline_event_handlers(self):
+        assert not re.search(r"\son[a-z]+=\\?[\"']", MAIN_TS.read_text())
+
+
+SAFE_INTERPOLATION = re.compile(r"^escapeHtml\(.*\)$", re.S)
+NON_USER_INTERPOLATIONS = {
+    "statsRes.status",
+    "timelineRes.status",
+    "errorTooltip",
+    "errorCell",
+    "statusText",
+    "badgeClass",
+    "errorRate.toFixed(1)",
+}
+TEMPLATE_INTERPOLATION = re.compile(r"\$\{([^{}]*(?:\([^()]*\))?[^{}]*)\}")
+
+
+class TestHtmlEscaping(unittest.TestCase):
+    def interpolations_in_html_templates(self, source):
+        return [m.group(1).strip() for m in TEMPLATE_INTERPOLATION.finditer(source)]
+
+    def test_main_ts_escapes_every_value_placed_in_markup(self):
+        source = MAIN_TS.read_text()
+        unescaped = [
+            expr
+            for expr in self.interpolations_in_html_templates(source)
+            if not SAFE_INTERPOLATION.match(expr) and expr not in NON_USER_INTERPOLATIONS
+        ]
+        assert unescaped == []
+
+    def test_main_ts_defines_escape_helper_with_quote_handling(self):
+        source = MAIN_TS.read_text()
+        assert "function escapeHtml" in source
+        assert "&quot;" in source and "&#39;" in source
+
+    def test_hook_name_and_last_error_are_escaped(self):
+        source = MAIN_TS.read_text()
+        assert "escapeHtml(name)" in source
+        assert "escapeHtml(info.last_error)" in source
+        assert "escapeHtml(e.session_id" in source
+        assert "info.last_error.replace" not in source
+
+    def test_settings_card_values_are_escaped(self):
+        source = MAIN_TS.read_text()
+        card = source[
+            source.index("function settingCardHtml") : source.index("function renderSettings")
+        ]
+        for raw in ("info.value +", "info.source +", "label +", "desc +", "info.default !="):
+            assert raw not in card.replace("escapeHtml(" + raw, "")
+
+    def test_load_settings_error_message_is_escaped(self):
+        source = MAIN_TS.read_text()
+        assert "escapeHtml(e instanceof Error ? e.message : String(e))" in source
+
+    def test_built_bundle_contains_escape_helper(self):
+        bundle = (DASHBOARD_DIR / "dist" / "main.js").read_text()
+        assert "function escapeHtml" in bundle
+        assert "info.last_error.replace" not in bundle
+
+    def test_monitor_escape_helper_escapes_quotes(self):
+        source = MONITOR_HTML.read_text()
+        assert "createTextNode" not in source
+        assert "&quot;" in source
+
+
+class TestClientLoad(unittest.TestCase):
+    def test_main_ts_asks_the_server_for_the_date_range(self):
+        source = MAIN_TS.read_text()
+        assert "?days=" in source
+        assert "filterByDateRange" not in source
+
+    def test_fallback_polling_stops_when_stream_opens_or_tab_hides(self):
+        source = MAIN_TS.read_text()
+        assert "function stopPolling" in source
+        opened = source[source.index("eventSource.onopen") : source.index("eventSource.onmessage")]
+        assert "stopPolling()" in opened
+        hidden = source[source.index("visibilitychange") :]
+        assert "stopPolling()" in hidden
+
+    def test_monitor_pauses_polling_while_hidden(self):
+        source = MONITOR_HTML.read_text()
+        assert "visibilitychange" in source
+        assert "clearInterval" in source
+        assert "setInterval(poll" in source
+
+    def test_monitor_only_asks_for_recent_sessions(self):
+        assert "api/timeline?days=1" in MONITOR_HTML.read_text()
+
+    def test_monitor_uses_tauri_v2_invoke(self):
+        source = MONITOR_HTML.read_text()
+        assert "__TAURI__.invoke(" not in source
+        assert "__TAURI__.core.invoke(" in source
 
 
 if __name__ == "__main__":

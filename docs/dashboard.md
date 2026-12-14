@@ -31,9 +31,9 @@ dashboard/
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/` | Dashboard HTML. Self-contained; no build step needed to view. |
-| `GET` | `/api/stats` | Aggregated statistics: hook counts, error rates, idle-compact funnel, cache ratios, hourly/minute activity heatmaps. |
-| `GET` | `/api/timeline` | Per-event time series: token usage (input/output/cached), compaction markers, cache-ratio samples, session trajectories. |
-| `GET` | `/api/live` | Server-Sent Events stream. Pushes incremental updates every 5 s using an `IncrementalJsonlReader` that tracks byte offsets and detects log rotation. |
+| `GET` | `/api/stats` | Aggregated statistics: hook counts, error rates, idle-compact funnel, cache ratios, hourly/minute activity heatmaps. Accepts `?days=N` to limit every section to the last N days (0 or missing means all time). |
+| `GET` | `/api/timeline` | Per-event time series: token usage (input/output/cached), compaction markers, cache-ratio samples, session trajectories. Accepts `?days=N` like `/api/stats`. Hour and minute buckets use the local time of the machine running the server. |
+| `GET` | `/api/live` | Server-Sent Events stream. Pushes an update every 5 s from the shared incremental cache. Accepts `?days=N`. |
 | `GET` | `/api/config` | Current resolved thresholds from `ctx_guard_config`. Read-only snapshot. |
 | `POST` | `/api/config` | Update one or more numeric thresholds. Body: `{ "KEY": value, … }`. Validates type and min/max bounds before writing. Returns `{ "status": "ok", "updated": [...] }` or a 400 with per-key errors. |
 
@@ -63,16 +63,16 @@ Live view of the resolved threshold configuration. Editable fields validate on s
 ## Security model
 
 - **Localhost-only binding.** The server never listens on `0.0.0.0` or `::`. There is no authentication because there is no network exposure.
-- **Path traversal guard.** Every file read resolves the target and verifies it either lives under `STATE_DIR` or is outside it entirely (e.g. test fixtures). Symlinks that escape the state directory are rejected.
+- **Path traversal guard.** Every log read resolves the target and verifies it lives under `STATE_DIR`; anything else is ignored. The built bundle is served only from `dashboard/dist/`. Symlinks that escape the state directory are rejected.
 - **Input validation.** The `--port` flag is bounds-checked (1024–65535). Config POST bodies are validated key-by-key; malformed payloads get a 400, not a 500.
-- **Graceful shutdown.** `SIGTERM` and `SIGINT` set a shutdown event that drains active SSE connections before the server socket closes. No orphaned threads.
+- **Graceful shutdown.** `SIGTERM` and `SIGINT` set a shutdown event and stop the accept loop from a helper thread (calling `shutdown()` from the signal handler would deadlock the main thread). Active SSE connections are drained before the server socket closes. No orphaned threads.
 - **No external writes.** The dashboard reads logs and config; it never modifies log files, outcomes, or any state outside the explicit `/api/config` endpoint.
 
 ## Data freshness
 
-The SSE stream uses `IncrementalJsonlReader`, which tracks a byte offset per connection and re-reads only appended lines. When the underlying file is rotated (inode change or size shrink), the reader resets to offset 0 automatically. This means the dashboard stays current without re-parsing entire log files on every tick, and survives `logrotate` or manual truncation.
+Every endpoint reads through one shared cache per file (`CachedJsonl`). It remembers the byte offset and inode, parses only the lines appended since the last call, leaves a half-written last line for the next call, and starts over when the file is truncated or replaced (for example by log rotation). Repeated `/api/stats`, `/api/timeline` and SSE ticks therefore cost one `stat` call when nothing changed, and no connection keeps its own copy of the log in memory.
 
-For non-SSE clients (direct `/api/stats` or `/api/timeline` calls), the server reads the full file on each request. These endpoints are suitable for dashboards, scripts, or CI checks that poll at low frequency.
+The browser pauses its fallback polling while the stream is open or the tab is hidden. The tray monitor window stops polling while it is hidden and only asks for the last day (`?days=1`).
 
 ## Integration with the hook loop
 

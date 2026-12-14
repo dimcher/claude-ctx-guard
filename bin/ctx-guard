@@ -71,6 +71,23 @@ def cmd_compact():
         print("Type `/compact` manually to trigger compaction.")
 
 
+RECORDED_PYTHON = os.path.expanduser("~/.claude/context-guard/python")
+
+
+def recorded_python():
+    """The interpreter install.sh recorded, if it still exists and runs."""
+    try:
+        with open(RECORDED_PYTHON) as f:
+            path = f.read().strip()
+    except OSError:
+        return None
+    return path if path and os.access(path, os.X_OK) else None
+
+
+def dashboard_python():
+    return recorded_python() or sys.executable
+
+
 def cmd_dashboard(args):
     """Start the web dashboard server and open it in the default browser."""
     import webbrowser
@@ -89,10 +106,11 @@ def cmd_dashboard(args):
             i += 1
 
     # Locate dashboard/server.py relative to this script or via Homebrew
-    script_dir = os.path.dirname(os.path.abspath(__file__))
+    script_dir = os.path.dirname(os.path.realpath(__file__))
     candidates = [
         os.path.join(script_dir, "..", "dashboard", "server.py"),  # repo layout
         os.path.join(script_dir, "dashboard", "server.py"),        # if installed alongside bin
+        os.path.join(script_dir, "..", "libexec", "dashboard", "server.py"),
     ]
     # Also check Homebrew libexec
     try:
@@ -143,7 +161,7 @@ def cmd_dashboard(args):
     threading.Thread(target=open_browser, daemon=True).start()
 
     try:
-        result = subprocess.run([sys.executable, server_script, "--port", str(port)])
+        result = subprocess.run([dashboard_python(), server_script, "--port", str(port)])
         sys.exit(result.returncode)
     except KeyboardInterrupt:
         print("\nShutting down dashboard.")
