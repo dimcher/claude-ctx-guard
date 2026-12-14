@@ -22,6 +22,20 @@ The installer will:
 5. Create state directories (`~/.claude/context-guard/signals/`)
 6. Verify the installation (syntax checks, dry-run hooks, test suite)
 
+### Windows
+
+Windows is not supported natively. In CMD or PowerShell, `bash` starts WSL, so the command above fails with "Windows Subsystem for Linux has no installed distributions" when no Linux is installed.
+
+To use it on Windows, run both Claude Code and the installer inside WSL:
+
+```bash
+wsl --install -d Ubuntu
+sudo apt install -y python3 git curl
+curl -fsSL https://raw.githubusercontent.com/dimcher/claude-ctx-guard/main/install.sh | bash
+```
+
+Inside WSL you get the context warnings, output budgets, stats and the web dashboard. Auto-compaction, the Compact buttons and the menu bar app are macOS only: they read and type into an iTerm2 tab through AppleScript, and start at login through launchd. The installer skips the menu bar app on Linux by itself. If Claude Code runs as the native Windows app instead of inside WSL, the hooks installed in WSL do not apply to it.
+
 ### Install Options
 
 | Flag | Description |
