@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 import unittest
+from datetime import datetime, timezone
 from http.client import HTTPConnection
 from pathlib import Path
 from unittest import mock
@@ -572,8 +573,8 @@ class TestDashboardServer(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         """Start a test server on a random port."""
-        cls.port = 18765
-        cls.server = server.HTTPServer(("127.0.0.1", cls.port), server.DashboardHandler)
+        cls.server = server.HTTPServer(("127.0.0.1", 0), server.DashboardHandler)
+        cls.port = cls.server.server_address[1]
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
         cls.thread.start()
         time.sleep(0.3)  # Wait for server to start
@@ -1119,3 +1120,131 @@ class TestCompactionMarkers(unittest.TestCase):
     def test_regret_record_gets_no_marker(self):
         outcomes = [self.reading(300, 90000, compacted=True, decision="regret", regret=0.04)]
         assert self.markers(outcomes) == []
+
+
+class TestTranscriptCompactions(StateDirTestCase):
+    """Compaction markers come from each charted session's transcript when it exists."""
+
+    SESSION = "1c487300-2099-4b15-a85b-ce4a320b933a"
+
+    def setUp(self):
+        super().setUp()
+        self.projects = self.state_dir / "projects"
+        (self.projects / "-Users-me").mkdir(parents=True)
+        patcher = mock.patch.object(server, "PROJECTS_DIR", self.projects)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        server._transcripts.clear()
+        self.addCleanup(server._transcripts.clear)
+        self.now = time.time()
+
+    def iso(self, ago):
+        return datetime.fromtimestamp(self.now - ago, tz=timezone.utc).isoformat()
+
+    def boundary(self, ago, trigger, pre, post, ms=40000):
+        return {
+            "type": "system",
+            "subtype": "compact_boundary",
+            "timestamp": self.iso(ago),
+            "compactMetadata": {
+                "trigger": trigger,
+                "preTokens": pre,
+                "postTokens": post,
+                "durationMs": ms,
+            },
+        }
+
+    def write_transcript(self, rows, mode="w"):
+        path = self.projects / "-Users-me" / f"{self.SESSION}.jsonl"
+        with open(path, mode) as f:
+            for row in rows:
+                f.write(json.dumps(row) + "\n")
+
+    def outcomes(self, *extra):
+        readings = [
+            {"ts": self.now - 900, "session_id": self.SESSION, "tokens": 200000},
+            {"ts": self.now - 60, "session_id": self.SESSION, "tokens": 50000},
+        ]
+        return readings + list(extra)
+
+    def markers(self, outcomes):
+        return server.live_dashboard_data([], outcomes)["timeline"]["compaction_markers"]
+
+    def test_exact_before_after_and_duration_come_from_the_transcript(self):
+        self.write_transcript(
+            [{"type": "user", "message": "hi"}, self.boundary(400, "auto", 217477, 37939, 374152)]
+        )
+        [marker] = self.markers(self.outcomes())
+        assert (marker["before"], marker["after"], marker["by"], marker["seconds"]) == (
+            217477,
+            37939,
+            "auto",
+            374,
+        )
+
+    def test_manual_compaction_near_a_ctx_guard_send_is_credited_to_ctx_guard(self):
+        self.write_transcript([self.boundary(600, "manual", 160000, 34000)])
+        sent = {
+            "ts": self.now - 560,
+            "session_id": self.SESSION,
+            "tokens": 160000,
+            "compacted": True,
+            "decision": "sent",
+        }
+        [marker] = self.markers(self.outcomes(sent))
+        assert marker["by"] == "ctx-guard"
+
+    def test_manual_compaction_without_a_send_is_the_user(self):
+        self.write_transcript([self.boundary(600, "manual", 160000, 34000)])
+        assert self.markers(self.outcomes())[0]["by"] == "manual"
+
+    def test_appended_compactions_are_picked_up(self):
+        self.write_transcript([self.boundary(600, "auto", 217000, 30000)])
+        assert len(self.markers(self.outcomes())) == 1
+        self.write_transcript([self.boundary(300, "auto", 218000, 31000)], mode="a")
+        assert [m["before"] for m in self.markers(self.outcomes())] == [217000, 218000]
+
+    def test_compactions_before_the_first_reading_are_left_out(self):
+        self.write_transcript([self.boundary(5000, "auto", 217000, 30000)])
+        assert self.markers(self.outcomes()) == []
+
+    def test_logged_markers_stay_when_there_is_no_transcript(self):
+        sent = {
+            "ts": self.now - 500,
+            "session_id": self.SESSION,
+            "tokens": 160000,
+            "compacted": True,
+            "decision": "sent",
+            "post_tokens": 30000,
+        }
+        [marker] = self.markers(self.outcomes(sent))
+        assert (marker["before"], marker["after"]) == (160000, 30000)
+
+    def test_marker_sits_where_the_compaction_started(self):
+        self.write_transcript([self.boundary(400, "auto", 217000, 30000, 100000)])
+        [marker] = self.markers(self.outcomes())
+        assert abs(marker["ts"] - (self.now - 500)) < 1
+
+    def test_json_line_that_is_not_an_object_is_skipped(self):
+        path = self.projects / "-Users-me" / f"{self.SESSION}.jsonl"
+        path.write_text('["compact_boundary"]\n"compact_boundary"\n')
+        self.write_transcript([self.boundary(400, "auto", 217000, 30000)], mode="a")
+        assert [m["before"] for m in self.markers(self.outcomes())] == [217000]
+
+    def test_logged_ctx_guard_compaction_stays_until_the_transcript_has_it(self):
+        self.write_transcript([{"type": "user", "message": "hi"}])
+        sent = {
+            "ts": self.now - 500,
+            "session_id": self.SESSION,
+            "tokens": 160000,
+            "compacted": True,
+            "decision": "sent",
+        }
+        [marker] = self.markers(self.outcomes(sent))
+        assert (marker["before"], marker["by"]) == (160000, "ctx-guard")
+
+    def test_session_id_with_a_trailing_newline_is_refused(self):
+        assert server.transcript_compactions(self.SESSION + "\n") is None
+
+    def test_session_id_that_is_not_a_uuid_never_reaches_the_file_system(self):
+        assert server.transcript_compactions("../../etc/passwd") is None

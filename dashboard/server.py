@@ -26,6 +26,7 @@ import argparse
 import json
 import math
 import os
+import re
 import signal
 import sys
 import threading
@@ -40,6 +41,7 @@ from urllib.parse import parse_qs, urlsplit
 STATE_DIR = Path.home() / ".claude" / "context-guard"
 LOG_FILE = STATE_DIR / "log.jsonl"
 OUTCOMES_FILE = STATE_DIR / "session-outcomes.jsonl"
+PROJECTS_DIR = Path.home() / ".claude" / "projects"
 DASHBOARD_HTML = Path(__file__).resolve().parent / "index.html"
 DASHBOARD_DIST = DASHBOARD_HTML.parent / "dist"
 
@@ -284,6 +286,7 @@ def _explicit_marker(mark: dict, points: list[dict]) -> dict:
         "ts": mark["ts"],
         "before": mark["before"],
         "after": after,
+        "by": "ctx-guard",
     }
 
 
@@ -293,6 +296,7 @@ def _implicit_marker(compaction: dict) -> dict:
         "ts": compaction["start_ts"],
         "before": compaction["before"],
         "after": compaction["after"],
+        "by": None,
     }
 
 
@@ -340,6 +344,7 @@ def compute_dashboard_data(log_entries: list[dict], outcomes: list[dict]) -> dic
     # Explicit compaction timestamps per session (for dedup)
     explicit_ts_by_session: dict[str, set[float]] = {}
     explicit_marks: list[dict] = []
+    session_full_ids: dict[str, str] = {}
 
     for o in outcomes:
         ts = o.get("ts")
@@ -365,11 +370,7 @@ def compute_dashboard_data(log_entries: list[dict], outcomes: list[dict]) -> dic
                     session_trajectories[short_id] = []
                 session_trajectories[short_id].append({"ts": ts, "tokens": tokens})
 
-                # Post-compaction trajectory point so the drop is visible on charts
-                if is_compacted and isinstance(post_tokens, (int, float)) and post_tokens > 0:
-                    session_trajectories[short_id].append(
-                        {"ts": ts + 0.001, "tokens": post_tokens, "post_compact": True}
-                    )
+                session_full_ids[short_id] = session_id
 
                 if is_compacted:
                     explicit_marks.append(
@@ -632,6 +633,7 @@ def compute_dashboard_data(log_entries: list[dict], outcomes: list[dict]) -> dic
         "compact_events": compact_events,
         "cache_ratio_timeline": cache_ratio_timeline,
         "session_trajectories": live_trajectories,
+        "session_ids": {sid: session_full_ids[sid] for sid in live_trajectories},
         "compaction_markers": compaction_markers(
             explicit_marks, deduped_compactions, live_trajectories
         ),
@@ -693,7 +695,147 @@ def apply_configured_thresholds(stats: dict) -> dict:
 def live_dashboard_data(log_entries: list[dict], outcomes: list[dict]) -> dict:
     data = compute_dashboard_data(log_entries, outcomes)
     apply_configured_thresholds(data["stats"])
+    apply_transcript_compactions(data["timeline"])
     return data
+
+
+SESSION_UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+CTX_GUARD_MATCH_SECONDS = 600
+
+
+class TranscriptCompactions:
+    """Compaction records of one Claude Code transcript, read incrementally.
+
+    Transcripts grow to tens of MB, so only lines that mention compact_boundary
+    are parsed, and only bytes appended since the last call are read.
+    """
+
+    def __init__(self, path: Path):
+        self._path = path
+        self._offset = 0
+        self._found: list[dict] = []
+        self._lock = threading.Lock()
+
+    def records(self) -> list[dict]:
+        with self._lock:
+            try:
+                self._read_new()
+            except OSError:
+                pass
+            return self._found
+
+    def _read_new(self) -> None:
+        size = self._path.stat().st_size
+        if size < self._offset:
+            self._offset, self._found = 0, []
+        with open(self._path, "rb") as f:
+            f.seek(self._offset)
+            chunk = f.read()
+        complete = chunk[: chunk.rfind(b"\n") + 1]
+        self._offset += len(complete)
+        fresh = [r for r in map(_boundary_record, complete.splitlines()) if r]
+        if fresh:
+            self._found = self._found + fresh
+
+
+def _boundary_record(line: bytes) -> dict | None:
+    if b"compact_boundary" not in line:
+        return None
+    try:
+        row = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(row, dict) or row.get("subtype") != "compact_boundary":
+        return None
+    meta = row.get("compactMetadata")
+    end = _iso_seconds(row.get("timestamp"))
+    if not isinstance(meta, dict) or end is None:
+        return None
+    seconds = _duration_seconds(meta.get("durationMs"))
+    return {
+        "ts": end - seconds,
+        "before": meta.get("preTokens"),
+        "after": meta.get("postTokens"),
+        "trigger": meta.get("trigger"),
+        "seconds": round(seconds),
+    }
+
+
+def _duration_seconds(duration_ms) -> float:
+    """The boundary is written when the compaction ends; its start is that minus the duration."""
+    return duration_ms / 1000 if isinstance(duration_ms, (int, float)) and duration_ms > 0 else 0.0
+
+
+def _iso_seconds(value) -> float | None:
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+_transcripts: dict[str, TranscriptCompactions | None] = {}
+_transcripts_lock = threading.Lock()
+
+
+def _find_transcript(session_id: str) -> Path | None:
+    if not SESSION_UUID.fullmatch(session_id):
+        return None
+    return next(iter(sorted(PROJECTS_DIR.glob(f"*/{session_id}.jsonl"))), None)
+
+
+def transcript_compactions(session_id: str) -> list[dict] | None:
+    """Exact compactions from the session's transcript; None when it cannot be found."""
+    with _transcripts_lock:
+        if _transcripts.get(session_id) is None:
+            path = _find_transcript(session_id)
+            _transcripts[session_id] = TranscriptCompactions(path) if path else None
+        reader = _transcripts[session_id]
+    return reader.records() if reader else None
+
+
+def _who_compacted(record: dict, sends: list[float]) -> str:
+    """auto = Claude Code near its limit; ctx-guard when one of its sends is close by; else the user."""
+    if record["trigger"] == "auto":
+        return "auto"
+    near = any(abs(record["ts"] - ts) <= CTX_GUARD_MATCH_SECONDS for ts in sends)
+    return "ctx-guard" if near else "manual"
+
+
+def _session_markers(
+    short_id: str, records: list[dict], sends: list[float], since: float
+) -> list[dict]:
+    return [
+        {**r, "session_id": short_id, "by": _who_compacted(r, sends)}
+        for r in records
+        if r["ts"] >= since and isinstance(r["before"], (int, float))
+    ]
+
+
+def _logged_not_in_transcript(own: list[dict], exact: list[dict]) -> list[dict]:
+    """A ctx-guard compaction already logged whose boundary line has not reached the transcript yet."""
+    return [
+        m
+        for m in own
+        if m.get("by") == "ctx-guard"
+        and not any(abs(m["ts"] - e["ts"]) <= CTX_GUARD_MATCH_SECONDS for e in exact)
+    ]
+
+
+def apply_transcript_compactions(timeline: dict) -> None:
+    """Swap logged markers for the transcript's exact ones in every session that has a transcript."""
+    logged = timeline.get("compaction_markers", [])
+    merged = []
+    for short_id, full_id in timeline.get("session_ids", {}).items():
+        own = [m for m in logged if m["session_id"] == short_id]
+        records = transcript_compactions(full_id)
+        if records is None:
+            merged.extend(own)
+            continue
+        points = timeline["session_trajectories"].get(short_id) or [{"ts": 0}]
+        sends = [m["ts"] for m in own if m.get("by") == "ctx-guard"]
+        exact = _session_markers(short_id, records, sends, points[0]["ts"])
+        merged.extend(exact + _logged_not_in_transcript(own, exact))
+    timeline["compaction_markers"] = sorted(merged, key=lambda m: m["ts"])
 
 
 def compute_timeline(log_entries: list[dict], outcomes: list[dict]) -> dict:
@@ -868,7 +1010,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         elif path == "/api/stats":
             self._serve_json(live_dashboard_data(*load_window(days))["stats"])
         elif path == "/api/timeline":
-            self._serve_json(compute_timeline(*load_window(days)))
+            self._serve_json(live_dashboard_data(*load_window(days))["timeline"])
         elif path == "/api/config":
             self._serve_config_get()
         elif path == "/api/live":
