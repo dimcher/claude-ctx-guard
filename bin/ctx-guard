@@ -110,6 +110,7 @@ def cmd_dashboard(args):
     candidates = [
         os.path.join(script_dir, "..", "dashboard", "server.py"),  # repo layout
         os.path.join(script_dir, "dashboard", "server.py"),        # if installed alongside bin
+        os.path.join(script_dir, "..", "libexec", "dashboard", "server.py"),
     ]
     # Also check Homebrew libexec
     try:

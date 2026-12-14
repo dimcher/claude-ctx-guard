@@ -467,7 +467,8 @@ class TestAddBinDirToPath(unittest.TestCase):
 
 
 class TestCtxGuardDashboardFromInstall(InstalledHome):
-    def start_ctx_guard_dashboard(self, port):
+    def start_ctx_guard_dashboard(self, port, launcher=None):
+        launcher = launcher or self.bin / "ctx-guard"
         env = {
             **os.environ,
             "HOME": str(self.home),
@@ -475,7 +476,7 @@ class TestCtxGuardDashboardFromInstall(InstalledHome):
             "PATH": "/usr/bin:/bin",
         }
         proc = subprocess.Popen(
-            [sys.executable, str(self.bin / "ctx-guard"), "dashboard", "--port", str(port)],
+            [sys.executable, str(launcher), "dashboard", "--port", str(port)],
             env=env,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
@@ -513,6 +514,26 @@ class TestCtxGuardDashboardFromInstall(InstalledHome):
         self.wait_until_serving(port, proc)
         status, page = fetch(port, "/")
         assert status == 200 and b"<html" in page.lower()
+        status, script = fetch(port, "/dist/main.js")
+        assert status == 200 and len(script) > 0
+
+    def homebrew_layout(self):
+        keg = self.home / "brew" / "Cellar" / "claude-ctx-guard" / "1.0.0"
+        (keg / "bin").mkdir(parents=True)
+        shutil.copy(ROOT / "bin" / "ctx-guard", keg / "bin")
+        for name in formula_dashboard_files():
+            target = keg / "libexec" / "dashboard" / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(ROOT / "dashboard" / name, target)
+        linked = self.home / "brew" / "bin" / "ctx-guard"
+        linked.parent.mkdir()
+        linked.symlink_to(keg / "bin" / "ctx-guard")
+        return linked
+
+    def test_homebrew_ctx_guard_finds_its_dashboard_without_brew_on_path(self):
+        port = free_port()
+        proc = self.start_ctx_guard_dashboard(port, self.homebrew_layout())
+        self.wait_until_serving(port, proc)
         status, script = fetch(port, "/dist/main.js")
         assert status == 200 and len(script) > 0
 
