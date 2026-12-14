@@ -307,6 +307,26 @@ def context_tokens(path):
     return 0
 
 
+def boundary_post_tokens(entry):
+    metadata = entry.get("compactMetadata") or {}
+    value = metadata.get("postTokens") if isinstance(metadata, dict) else None
+    return value if isinstance(value, int) and value > 0 else 0
+
+
+def post_compact_tokens(path):
+    """Context size right after the last compact: the first usage after it, else the boundary's postTokens."""
+    for line in reversed(read_tail_lines(path)):
+        entry = parse_entry(line)
+        if entry is None:
+            continue
+        total = usage_total(entry)
+        if total is not None:
+            return total
+        if entry.get("type") == "system" and entry.get("subtype") == "compact_boundary":
+            return boundary_post_tokens(entry)
+    return 0
+
+
 MARKER_NEEDLES = (b"compact_boundary", b"isCompactSummary")
 BASE_SCAN_CHUNK_BYTES = TAIL_BYTES
 
@@ -1038,7 +1058,7 @@ def confirm_sent(session_id, path, tty, outcome_kwargs, watch, owner=None):
 
 def record_confirmed(session_id, path, tty, outcome_kwargs):
     reset_misses()
-    post_tokens = context_tokens(path)
+    post_tokens = post_compact_tokens(path)
     pre_tokens = outcome_kwargs.get("tokens")
     log({"result": "compact-confirmed", "tty": tty, "session_id": session_id,
          "pre_tokens": pre_tokens, "post_tokens": post_tokens})
