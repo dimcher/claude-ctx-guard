@@ -9,7 +9,9 @@ appended meanwhile. If the lock cannot be taken the work goes ahead without it.
 """
 
 import contextlib
+import errno
 import os
+import time
 
 try:
     import fcntl
@@ -22,22 +24,60 @@ KEEP_LOG_BYTES = MAX_LOG_BYTES // 2
 NEWLINE = b"\n"
 
 
+WINDOWS_LOCK_WAIT_SECONDS = 3.0
+"""How long a Windows hook waits for the lock before it goes ahead without it, well inside the hook timeout."""
+WINDOWS_LOCK_RETRY_SECONDS = 0.02
+LOCK_HELD_ERRNOS = (errno.EACCES, errno.EDEADLK)
+
+
+def lock_held_elsewhere(error):
+    return error.errno in LOCK_HELD_ERRNOS
+
+
+def lock_first_byte_windows(handle):
+    """msvcrt locks byte 0 without blocking, retried while another process holds it.
+
+    Raises OSError on any other error, or when the lock is still held after WINDOWS_LOCK_WAIT_SECONDS.
+    """
+    handle.seek(0)
+    deadline = time.monotonic() + WINDOWS_LOCK_WAIT_SECONDS
+    while True:
+        try:
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            return
+        except OSError as error:
+            if not lock_held_elsewhere(error) or time.monotonic() >= deadline:
+                raise
+        time.sleep(WINDOWS_LOCK_RETRY_SECONDS)
+
+
 def lock_exclusive(handle):
     """Block until this process holds an exclusive lock on the open file `handle`.
 
-    flock on macOS and Linux. On Windows, msvcrt locks the first byte; LK_LOCK gives up after about
-    ten seconds, so it is retried until it holds. The lock goes when the handle is closed.
+    flock on macOS and Linux, msvcrt on Windows (which gives up after a few seconds by raising
+    OSError). The lock goes when the handle is closed.
     """
     if fcntl:
         fcntl.flock(handle, fcntl.LOCK_EX)
-        return
-    handle.seek(0)
-    while True:
+    else:
+        lock_first_byte_windows(handle)
+
+
+REPLACE_TRIES_WINDOWS = 5
+REPLACE_RETRY_SECONDS = 0.05
+
+
+def replace_file(source, target):
+    """os.replace, retried a few times on Windows, where it fails while another process has `target` open."""
+    tries = REPLACE_TRIES_WINDOWS if os.name == "nt" else 1
+    for attempt in range(tries):
         try:
-            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+            os.replace(source, target)
             return
-        except OSError:
-            continue
+        except PermissionError:
+            if attempt == tries - 1:
+                raise
+            time.sleep(REPLACE_RETRY_SECONDS)
 
 
 def lock_path_for(path):
@@ -88,7 +128,7 @@ def write_replacing(path, data):
     try:
         with open(temp, "wb") as handle:
             handle.write(data)
-        os.replace(temp, path)
+        replace_file(temp, path)
     except OSError:
         try:
             os.unlink(temp)

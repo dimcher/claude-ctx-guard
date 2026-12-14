@@ -426,9 +426,9 @@ def main():
         print("Install via: brew install dimcher/tap/claude-ctx-guard", file=sys.stderr)
         sys.exit(1)
 
-    # Determine interpreter: Python hooks need python3, shell scripts run directly
+    # Python hooks run with this interpreter, shell scripts run directly
     if hook_path.endswith(".py") or not os.access(hook_path, os.X_OK):
-        cmd = ["python3", hook_path] + remaining
+        cmd = [sys.executable, hook_path] + remaining
     else:
         cmd = [hook_path] + remaining
 

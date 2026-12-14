@@ -23,8 +23,12 @@ mixed_path() {
     cygpath -m "$1" 2>/dev/null || printf '%s\n' "$1"
 }
 
+windows_home() {
+    if [ -n "${USERPROFILE:-}" ]; then mixed_path "$USERPROFILE"; else mixed_path "$HOME"; fi
+}
+
 if is_windows; then
-    HOME=$(mixed_path "$HOME")
+    HOME=$(windows_home)
     export HOME
     [ -z "${CTX_GUARD_CLONE_DIR:-}" ] || CTX_GUARD_CLONE_DIR=$(mixed_path "$CTX_GUARD_CLONE_DIR")
 fi
@@ -34,7 +38,7 @@ HOOKS_DIR="$HOME/.claude/scripts/hooks"
 BIN_DIR="$HOME/.claude/scripts/bin"
 DASHBOARD_DIR="$HOME/.claude/scripts/dashboard"
 DASHBOARD_FILES=(server.py index.html dist/main.js dist/main.js.map)
-CORE_HOOKS=(idle-compact context-guard context-guard-filter ctxwarn bash-budget output-budget calibrate-thresholds health-dashboard context-base)
+CORE_HOOKS=(idle-compact context-guard context-guard-filter ctxwarn bash-budget output-budget calibrate-thresholds health-dashboard context-base ctx-status)
 BIN_SCRIPTS=(shrink claude-roomy ctx-guard)
 SHARED_FILES=(ctx_guard_config.py ctx_guard_settings.py ctx_guard_trim_check.py ctx_guard_compact_points.py ctx_guard_log.py claude-ctx-guard-config)
 PYTHON_BIN=""
@@ -222,7 +226,7 @@ interactive_setup() {
 
 write_config() {
     mkdir -p "$STATE_DIR"
-    echo "$1" | python3 -c "import json,sys; d=json.load(sys.stdin); json.dump(d,open('$STATE_DIR/config.json','w'),indent=2)"
+    echo "$1" | "$PYTHON_BIN" -c 'import json,sys; d=json.load(sys.stdin); json.dump(d,open(sys.argv[1],"w"),indent=2)' "$STATE_DIR/config.json"
     ok "Wrote threshold config to $STATE_DIR/config.json"
 }
 
@@ -371,10 +375,25 @@ settings_module() {
     return 1
 }
 
+recorded_python() {
+    local recorded
+    recorded=$(head -n 1 "$STATE_DIR/python" 2>/dev/null) || return 1
+    [ -n "$recorded" ] && [ -x "$recorded" ] && echo "$recorded"
+}
+
+uninstall_python() {
+    if [ -n "${CTX_GUARD_PYTHON:-}" ]; then
+        real_interpreter "$CTX_GUARD_PYTHON"
+    else
+        recorded_python || newest_python
+    fi
+}
+
 remove_settings_entries() {
-    local module
+    local module python_bin
+    python_bin=$(uninstall_python) || python_bin=python3
     if module=$(settings_module); then
-        if python3 "$module" --remove "$SETTINGS_FILE" "$HOOKS_DIR"; then
+        if "$python_bin" "$module" --remove "$SETTINGS_FILE" "$HOOKS_DIR"; then
             ok "Removed hook entries from settings.json (backup saved next to it)"
         else
             warn "settings.json does not parse, so it was left as is; remove the claude-ctx-guard hook entries by hand"
@@ -690,6 +709,18 @@ install_hooks() {
     install_bin_scripts
 }
 
+python3_works() {
+    python3 -c '' >/dev/null 2>&1
+}
+
+use_windows_shebang() {
+    is_windows && ! python3_works || return 0
+    head -n 1 "$1" | grep -q '^#!/usr/bin/env python3' || return 0
+    { echo '#!/usr/bin/env python'; tail -n +2 "$1"; } > "$1.tmp"
+    mv "$1.tmp" "$1"
+    chmod 755 "$1"
+}
+
 install_bin_scripts() {
     mkdir -p "$BIN_DIR"
     local script
@@ -700,6 +731,7 @@ install_bin_scripts() {
         fi
         cp "$CLONE_DIR/bin/$script" "$BIN_DIR/"
         chmod 755 "$BIN_DIR/$script"
+        use_windows_shebang "$BIN_DIR/$script"
     done
     ok "Helper scripts installed to $BIN_DIR (shrink, claude-roomy, ctx-guard)"
     install_dashboard_files

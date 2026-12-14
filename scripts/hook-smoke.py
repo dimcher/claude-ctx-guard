@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
 """Runs every hook command the installer wrote into settings.json through bash, the way Claude Code
-does, and fails if one exits with an error or if the wrapped Bash command loses its output.
+does. Fails when a hook file is missing, a hook is wired twice, a hook exits with an error or prints a
+traceback, the wrapped Bash command loses its output, or ctxwarn writes no signal file.
+
+The payloads carry non-ASCII text, which a hook reading stdin in the Windows code page fails on.
 
 Usage: hook-smoke.py <settings.json>. Run it with HOME (and USERPROFILE on Windows) pointing at the
-home the installer used. CI runs it after installing on Windows in Git Bash.
+home the installer used. CI runs it after installing and after updating on Windows in Git Bash.
 """
 
 import json
 import os
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -15,10 +20,13 @@ import tempfile
 
 MARKER = "ctx-guard-smoke-output"
 ALLOWED_EXIT_CODES = (0,)
+NON_ASCII = "caf\u00e9 \u2014 \u65e5\u672c\u8a9e \U0001f642 \u043f\u0440\u0438\u0432\u0435\u0442"
+HOOK_FILE_TEST = re.compile(r"\[ -f (\S+) \]")
+CTXWARN_SIGNAL = os.path.join("~", ".claude", "context-guard", "signals", "ctxwarn.json")
 
 
 def load_hooks(settings_path):
-    with open(settings_path) as handle:
+    with open(settings_path, encoding="utf-8") as handle:
         return json.load(handle).get("hooks", {})
 
 
@@ -33,9 +41,15 @@ def our_commands(hooks):
 
 def write_transcript(folder):
     path = os.path.join(folder, "transcript.jsonl")
-    line = {"type": "assistant", "message": {"usage": {"input_tokens": 1000, "output_tokens": 10}}}
-    with open(path, "w") as handle:
-        handle.write(json.dumps(line) + "\n")
+    line = {
+        "type": "assistant",
+        "message": {
+            "content": [{"type": "text", "text": NON_ASCII}],
+            "usage": {"input_tokens": 1000, "output_tokens": 10},
+        },
+    }
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(json.dumps(line, ensure_ascii=False) + "\n")
     return path
 
 
@@ -54,13 +68,13 @@ def payload_for(event, matcher, transcript):
             **base,
             "tool_name": tool,
             "tool_input": {"command": "true"},
-            "tool_response": {"stdout": "ok"},
+            "tool_response": {"stdout": NON_ASCII},
         }
     if event == "SessionStart":
         return {**base, "source": "compact"}
     if event == "Notification":
         return {**base, "notification_type": "idle_prompt"}
-    return {**base, "prompt": "hello"}
+    return {**base, "prompt": NON_ASCII}
 
 
 def bash_path():
@@ -76,9 +90,41 @@ def run_bash(command, stdin_text=""):
         input=stdin_text,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         env=env,
         timeout=60,
     )
+
+
+def hook_file(command):
+    found = HOOK_FILE_TEST.search(command)
+    return shlex.split(found.group(1))[0] if found else ""
+
+
+def missing_hook_file(command):
+    path = hook_file(command)
+    if not path:
+        return f"no hook file test in: {command[:200]}"
+    if not os.path.isfile(path):
+        return f"hook file does not exist: {path}"
+    return None
+
+
+def duplicate_hooks(commands):
+    seen = set()
+    duplicates = []
+    for event, matcher, command in commands:
+        key = (event, matcher, os.path.basename(hook_file(command)))
+        if key in seen:
+            duplicates.append(f"{event} {matcher or ''} {key[2]} is wired more than once")
+        seen.add(key)
+    return duplicates
+
+
+def missing_ctxwarn_signal():
+    path = os.path.expanduser(CTXWARN_SIGNAL)
+    return None if os.path.isfile(path) else f"ctxwarn wrote no signal file at {path}"
 
 
 def wrapped_command(stdout):
@@ -100,32 +146,43 @@ def check_wrapper(stdout):
 
 
 def check_hook(event, matcher, command, transcript):
-    result = run_bash(command, json.dumps(payload_for(event, matcher, transcript)))
+    missing = missing_hook_file(command)
+    if missing:
+        return missing
+    payload = json.dumps(payload_for(event, matcher, transcript), ensure_ascii=False)
+    result = run_bash(command, payload)
     if result.returncode not in ALLOWED_EXIT_CODES:
         return f"{event} exited {result.returncode}: {result.stderr.strip()[:300]}"
+    if "Traceback" in result.stderr:
+        return f"{event} printed a traceback: {result.stderr.strip()[-300:]}"
     if event == "PreToolUse":
         return check_wrapper(result.stdout)
     return None
 
 
-def main(argv):
-    hooks = load_hooks(argv[1])
-    print(f"bash: {bash_path()}")
+def run_all(commands):
     failures = []
-    count = 0
     with tempfile.TemporaryDirectory() as folder:
         transcript = write_transcript(folder)
-        for event, matcher, command in our_commands(hooks):
-            count += 1
+        for event, matcher, command in commands:
             problem = check_hook(event, matcher, command, transcript)
             print(f"{'FAIL' if problem else 'ok  '} {event} {matcher or ''}")
             if problem:
                 failures.append(problem)
-    for problem in failures:
-        print(problem, file=sys.stderr)
-    if count == 0:
+    return failures
+
+
+def main(argv):
+    commands = list(our_commands(load_hooks(argv[1])))
+    print(f"bash: {bash_path()}")
+    if not commands:
         print("no ctx-guard hook commands found in settings.json", file=sys.stderr)
         return 1
+    failures = duplicate_hooks(commands) + run_all(commands)
+    signal = missing_ctxwarn_signal() if any("ctxwarn" in c for _, _, c in commands) else None
+    failures += [signal] if signal else []
+    for problem in failures:
+        print(problem, file=sys.stderr)
     return 1 if failures else 0
 
 
