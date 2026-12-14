@@ -7,9 +7,10 @@
 ```
 tokens < threshold?            ──► skip (nothing to gain)
 tokens ≥ absolute ceiling?     ──► compact regardless of cache
-  (ceiling kept 20K below Claude Code's own compact point: learned
-   from this machine's automatic compacts, else window − ~32K when
-   CLAUDE_CODE_AUTO_COMPACT_WINDOW is set)
+  (ceiling = max(configured, threshold + 20K). Claude Code's own
+   compact point, learned from this machine's automatic compacts or
+   window − ~32K when CLAUDE_CODE_AUTO_COMPACT_WINDOW is set, never
+   lowers it, so with a high ceiling Claude Code can compact first)
 cache hit ratio ≥ 85%?         ──► skip (cache makes the next turn cheap — compacting would PAY to rebuild it)
 otherwise                      ──► queue a background compact worker
   └─ wait for continued idle (scaled by recent compacts — backoff)
@@ -22,6 +23,22 @@ otherwise                      ──► queue a background compact worker
 ```
 
 The cache-ratio skip is the money-saver: prompt caching means a heavy-but-hot context is *cheap to keep* and *expensive to compact*, since a compact invalidates the cache. Of 432 recorded decisions on one machine, 123 were skipped purely for this reason.
+
+## Ceiling versus Claude Code's own compact point
+
+The effective ceiling is `max(configured ceiling, threshold + 20K)`. A learned or window compact point never lowers it: a point measured on short sessions would otherwise collapse the safety net of long ones (commit 11c58e7, "Floor added to effective_ceiling"). The cost is that a configured ceiling above Claude Code's own compact point is never reached first. Lower `IDLE_COMPACT_CEILING` to about 20K under that point if you want idle-compact to win the race.
+
+## The session base and the gain check
+
+Before it compacts below the ceiling, idle-compact checks that the session grew enough since its base. The base is the first main-thread usage after the last compact anywhere in the transcript (a `compact_boundary` line, then optional attachments, then an `isCompactSummary` line, counted as one compact), or the first usage of the file when there was none. The hook finds it by scanning back from the end of the file in 2 MB chunks and then reading forward from the marker, so a long session is not mistaken for a fresh one.
+
+## How the screen is checked and typed
+
+The worker reads the iTerm2 screen, judges it, and sends `/compact` only if the live screen is still identical to the one it judged. The tty goes to `osascript` as an argument; the screen text goes through a temporary file (mode 0600, removed right after the call) whose path is the argument, so a long scrollback cannot overflow the argument limit. The terminal is never written to except for the single `/compact`; the before and after token counts appear in the confirm-time macOS notification and in `log.jsonl`.
+
+## Automatic calibration
+
+At most once a day idle-compact starts `calibrate-thresholds` in the background when 5 or more outcomes are new since the last calibration. The day is counted from a `calibrate-attempt` stamp file next to `calibrated_thresholds.json`, written when the run starts, so a calibration that finds too little data and writes nothing does not make every later idle event start another one.
 
 ## Outcome records (learning loop)
 

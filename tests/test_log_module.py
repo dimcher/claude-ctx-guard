@@ -3,8 +3,10 @@
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -117,7 +119,7 @@ class TestRotation(LogModuleCase):
     def test_no_temp_file_is_left_behind(self):
         self.oversized()
         ctx_guard_log.append_line(self.path, "new")
-        assert os.listdir(os.path.dirname(self.path)) == ["log.jsonl"]
+        assert sorted(os.listdir(os.path.dirname(self.path))) == ["log.jsonl", "log.jsonl.lock"]
 
     def test_a_failed_cut_still_appends_and_cleans_up(self):
         data, _ = self.oversized()
@@ -126,7 +128,61 @@ class TestRotation(LogModuleCase):
         ctx_guard_log.append_line(self.path, "new")
         assert self.read() == data + b"new\n"
         os.rmdir(ctx_guard_log.temp_path_for(self.path))
-        assert os.listdir(folder) == ["log.jsonl"]
+        assert sorted(os.listdir(folder)) == ["log.jsonl", "log.jsonl.lock"]
+
+
+HOOKS_DIR = Path(__file__).parent.parent / "hooks"
+
+SLOW_CUT_APPENDER = """
+import sys, time
+sys.path.insert(0, sys.argv[1])
+import ctx_guard_log
+path, ready = sys.argv[2], sys.argv[3]
+cut = ctx_guard_log.newest_lines
+def slow_cut(data, keep):
+    open(ready, "w").close()
+    time.sleep(0.6)
+    return cut(data, keep)
+ctx_guard_log.newest_lines = slow_cut
+ctx_guard_log.append_line(path, "cutter")
+"""
+
+QUICK_APPENDER = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import ctx_guard_log
+for index in range(30):
+    ctx_guard_log.append_line(sys.argv[2], "other-%d" % index)
+"""
+
+
+class TestConcurrentCutAndAppend(LogModuleCase):
+    def spawn(self, script, *args):
+        return subprocess.Popen([sys.executable, "-c", script, str(HOOKS_DIR), self.path, *args])
+
+    def wait_for(self, marker):
+        deadline = time.time() + 10
+        while not os.path.exists(marker) and time.time() < deadline:
+            time.sleep(0.01)
+        assert os.path.exists(marker)
+
+    def test_lines_appended_while_another_hook_cuts_the_file_survive(self):
+        self.seed(numbered_lines(ctx_guard_log.MAX_LOG_BYTES // 80 + 100))
+        ready = os.path.join(self.folder, "cut-started")
+        cutter = self.spawn(SLOW_CUT_APPENDER, ready)
+        self.wait_for(ready)
+        other = self.spawn(QUICK_APPENDER)
+        assert cutter.wait(30) == 0 and other.wait(30) == 0
+        lines = self.read().split(b"\n")
+        for index in range(30):
+            assert f"other-{index}".encode() in lines
+
+
+class TestLockFailureIsHarmless(LogModuleCase):
+    def test_an_unopenable_lock_file_still_lets_the_line_through(self):
+        os.makedirs(self.path + ".lock")
+        ctx_guard_log.append_line(self.path, "kept")
+        assert self.read() == b"kept\n"
 
 
 if __name__ == "__main__":

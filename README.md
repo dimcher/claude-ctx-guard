@@ -53,7 +53,9 @@ To update later:
 brew update && brew upgrade claude-ctx-guard
 ```
 
-Upgrading refreshes symlinks and reconciles `settings.json` automatically.
+Upgrading refreshes symlinks and reconciles `settings.json` automatically. A file in `~/.claude/scripts/hooks` that is not a link into the formula and does not match `installed-hooks.sha256` is left alone with a warning.
+
+`Formula/claude-ctx-guard.rb` in this repo is a template (`vVERSION` and a placeholder hash). The tap's own update workflow publishes the real formula for each release.
 
 ### Manual Installation
 
@@ -230,7 +232,7 @@ Type /compact into iTerm2 tab
 
 **Cache-timed wait (opt-in)**: With `IDLE_COMPACT_CACHE_WAIT=on`, no `IDLE_COMPACT_WAIT` set, and a session that writes to the 1-hour prompt cache (`cache_creation.ephemeral_1h_input_tokens` in the transcript), the wait is 3000s instead of 300s, with no backoff. Compacting a warm cache rewrites the whole context and pays back only after many calls; just before the cache would expire anyway is the cheap moment. The default, `log`, keeps the 300s wait and logs `cache-wait-candidate` with `would_wait: 3000`, so you can see how often it would apply before turning it on. It only matters above the ceiling: below it, a warm cache is skipped by the cache-ratio rule anyway.
 
-**Claude Code's own compact point**: The effective ceiling is kept 20K below the point where Claude Code compacts by itself, so a high configured or calibrated ceiling cannot sit where idle-compact never gets a turn. That point is learned: after each automatic compact, context-guard records its `preTokens` per window setting, and after 3 compacts idle-compact uses the low 10th percentile of the last 20 (compacts sometimes fire late, so the low end is the one to stay under). Until then it falls back to the window minus 32K when `CLAUDE_CODE_AUTO_COMPACT_WINDOW` is set (measured: window 250K → 201K–242K, median 218K).
+**Claude Code's own compact point**: idle-compact tracks the point where Claude Code compacts by itself, but that point never lowers the effective ceiling, which stays `max(configured ceiling, threshold + 20K)`. A point measured on short sessions would otherwise collapse the safety net of long ones. If your configured ceiling sits above Claude Code's compact point, Claude Code compacts first; set `IDLE_COMPACT_CEILING` about 20K under it if you want idle-compact to win. That point is learned: after each automatic compact, context-guard records its `preTokens` per window setting, and after 3 compacts idle-compact uses the low 10th percentile of the last 20 (compacts sometimes fire late, so the low end is the one to stay under). Until then it falls back to the window minus 32K when `CLAUDE_CODE_AUTO_COMPACT_WINDOW` is set (measured: window 250K → 201K–242K, median 218K).
 
 **Choosing the window**: after a compact the context is not empty. Skills, the tool list, CLAUDE.md and memory come back, often 70–130K. If the window minus 32K sits close to that, Claude Code compacts every few turns ("thrash"). Measure your post-compact size first (the first `usage` after a `compact_boundary` line in a transcript) and keep the window well above it.
 
@@ -368,7 +370,7 @@ The hooks that run on every tool call pay Python start-up each time. Behavior-id
 
 **`install.sh` and `update.sh` install them** into `~/.claude/scripts/bin/`, from the first source that works:
 
-1. The prebuilt binaries on a GitHub release built from the same Rust sources. There is one asset for macOS (both CPUs in one file) and one each for Linux on x86_64 and arm64 (static, so they run on any distribution). The Linux assets leave out idle-compact, which only works with iTerm2. The release asset is named after a hash of `rust/`, `Cargo.toml`, `Cargo.lock`, the list of binaries and the packaging scripts, so a binary is only used for the sources it was built from. The archive is checked against its `SHA256SUMS`. When `gh` is signed in, it is also checked with `gh attestation verify`, which must show it was built by this repo's release workflow from `main`. Without `gh`, the checksums are the only check, and they come from the same release.
+1. The prebuilt binaries on a GitHub release built from the same Rust sources. There is one asset for macOS (both CPUs in one file) and one each for Linux on x86_64 and arm64 (static, so they run on any distribution). The Linux assets leave out idle-compact, which only works with iTerm2. The release asset is named after a hash of `rust/`, `Cargo.toml`, `Cargo.lock`, the list of binaries and the packaging scripts, so a binary is only used for the sources it was built from. The archive is checked against its `SHA256SUMS`. The archive must also pass `gh attestation verify`, which shows it was built by this repo's release workflow from `main`. Without a signed-in `gh` the prebuilt binaries are not installed (the checksums come from the same archive, so they prove nothing on their own): the installer prints one line saying why and goes on to the next source. `CTX_GUARD_ALLOW_UNVERIFIED=1` accepts the prebuilt binaries without that check. It never overrides a failed attestation.
 2. A local `cargo build --release --locked`.
 3. Neither: the Python hooks run. Binaries already installed from the same sources stay.
 
@@ -380,7 +382,12 @@ To pick the source:
 CTX_GUARD_BUILD=prebuilt ./update.sh   # release binaries only
 CTX_GUARD_BUILD=source ./update.sh     # cargo only, no download
 CTX_GUARD_BUILD=off ./update.sh        # no compiled hooks, Python only
+CTX_GUARD_ALLOW_UNVERIFIED=1 ./update.sh   # accept prebuilt binaries without gh attestation
 ```
+
+`install.sh` and `update.sh` clone the latest `vX.Y.Z` release tag, not the tip of `main`. `CTX_GUARD_REF=<tag or branch>` picks another ref, and an unknown ref is an error. Only a repo with no release tag is cloned from the default branch.
+
+Every change to `settings.json` saves `settings.json.bak.<timestamp>` first (nothing is saved when the file would not change) and keeps the newest five. A symlinked `settings.json` is written through to its target. Non-ASCII text is kept as written, and hook entries stay at their old position in each event.
 
 To build by hand:
 
@@ -646,11 +653,11 @@ Every push to main is released as `MAJOR.MMM.P` (for example `0.601.0`), worked 
 | Title starts with | Next version |
 |---|---|
 | `feat!:`, `fix!:` or a `BREAKING CHANGE:` footer | next major, `1.000.0` |
-| `feat:`, `ci:`, `build:`, `refactor:` | next middle number, last digit back to 0 (`0.601.0` → `0.602.0`) |
-| `fix:`, `perf:`, `docs:`, or no prefix | last digit +1 (`0.601.0` → `0.601.1`) |
-| only `test:`, `chore:`, `style:` | no release |
+| `feat:`, `build:`, `refactor:` | next middle number, last digit back to 0 (`0.601.0` → `0.602.0`) |
+| `fix:`, `perf:`, or no prefix | last digit +1 (`0.601.0` → `0.601.1`) |
+| only `docs:`, `ci:`, `test:`, `chore:`, `style:` | no release |
 
-The last digit stops at 9. A small fix on `0.601.9` becomes `0.602.0`. Anything bigger than a small fix or a docs change should be titled `feat:`.
+The last digit stops at 9. A small fix on `0.601.9` becomes `0.602.0`. Anything bigger than a small fix should be titled `feat:`. The release workflow only runs for `main`.
 
 ## Files
 

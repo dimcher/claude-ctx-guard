@@ -356,8 +356,32 @@ remove_bin_scripts() {
     done
 }
 
+latest_release_tag() {
+    git ls-remote --tags --refs "$REPO_URL" 'v*' 2>/dev/null \
+        | awk '{ sub("refs/tags/", "", $2); if ($2 ~ /^v[0-9]+\.[0-9]+\.[0-9]+$/) print $2 }' \
+        | sort -t. -k1.2,1n -k2,2n -k3,3n | tail -n 1
+}
+
+clone_ref() {
+    if [ -n "${CTX_GUARD_REF:-}" ]; then
+        echo "$CTX_GUARD_REF"
+    else
+        latest_release_tag
+    fi
+}
+
+clone_release() {
+    local ref
+    ref=$(clone_ref)
+    if [ -n "$ref" ]; then
+        git clone --depth 1 --branch "$ref" "$REPO_URL" "$1"
+    else
+        git clone --depth 1 "$REPO_URL" "$1"
+    fi
+}
+
 fetch_uninstall_clone() {
-    if git clone --depth 1 "$REPO_URL" "$CLONE_DIR" 2>/dev/null; then
+    if clone_release "$CLONE_DIR" 2>/dev/null; then
         CLONE_FETCHED=true
     fi
 }
@@ -452,7 +476,7 @@ remove_old_mlx() {
 clone_repo() {
     local err_file
     err_file=$(mktemp)
-    with_spinner "Cloning repository..." git clone --depth 1 "$REPO_URL" "$CLONE_DIR" 2>"$err_file" \
+    with_spinner "Cloning repository..." clone_release "$CLONE_DIR" 2>"$err_file" \
         || { cat "$err_file" >&2; rm -f "$err_file"; fail "Failed to clone $REPO_URL"; }
     rm -f "$err_file"
     ok "Repository cloned"
@@ -505,7 +529,7 @@ install_bin_scripts() {
 
 load_rust_helpers() {
     [ -f "$CLONE_DIR/scripts/rust-binaries.sh" ] || return 1
-    RUST_PYTHON="${PYTHON_BIN:-python3}"
+    export RUST_PYTHON="${PYTHON_BIN:-python3}"
     source "$CLONE_DIR/scripts/rust-binaries.sh"
 }
 
@@ -587,7 +611,7 @@ remove_tray_app() {
 
  # Remove .app
  if [ -d "$TRAY_INSTALL_DIR/$TRAY_APP_NAME" ]; then
- rm -rf "$TRAY_INSTALL_DIR/$TRAY_APP_NAME"
+ rm -rf "${TRAY_INSTALL_DIR:?}/${TRAY_APP_NAME:?}"
  ok "Removed $TRAY_APP_NAME from $TRAY_INSTALL_DIR"
  fi
 }
@@ -614,7 +638,7 @@ install_tray_app() {
 
     # Copy .app to /Applications
     if [ -d "$TRAY_INSTALL_DIR/$TRAY_APP_NAME" ]; then
-        rm -rf "$TRAY_INSTALL_DIR/$TRAY_APP_NAME"
+        rm -rf "${TRAY_INSTALL_DIR:?}/${TRAY_APP_NAME:?}"
     fi
     cp -R "$app_src" "$TRAY_INSTALL_DIR/$TRAY_APP_NAME"
     ok "Installed $TRAY_APP_NAME to $TRAY_INSTALL_DIR"
@@ -637,20 +661,25 @@ install_tray_app() {
 
 # ─── Merge settings.json ─────────────────────────────────────────────
 
+helper_backs_up_settings() {
+    grep -q "BACKUP_KEEP" "$1" 2>/dev/null
+}
+
+backup_settings_for_old_helper() {
+    [ -f "$SETTINGS_FILE" ] || return 0
+    helper_backs_up_settings "$HOOKS_DIR/ctx_guard_settings.py" && return 0
+    cp "$SETTINGS_FILE" "${SETTINGS_FILE}.bak.$(date +%s)"
+}
+
 merge_settings() {
     info "Configuring settings.json..."
 
-    # Backup existing settings
-    if [ -f "$SETTINGS_FILE" ]; then
-        cp "$SETTINGS_FILE" "${SETTINGS_FILE}.bak.$(date +%s)"
-        ok "Backed up existing settings.json"
-    fi
-
     mkdir -p "$(dirname "$SETTINGS_FILE")"
+    backup_settings_for_old_helper
     if ! "$PYTHON_BIN" "$HOOKS_DIR/ctx_guard_settings.py" "$SETTINGS_FILE" "$HOOKS_DIR" "$PYTHON_BIN"; then
         fail "settings.json was not changed: it does not parse as JSON. Fix it, then run the installer again"
     fi
-    ok "settings.json updated (backup saved)"
+    ok "settings.json updated (a changed file is backed up first)"
 }
 
 # ─── Self-verification ───────────────────────────────────────────────

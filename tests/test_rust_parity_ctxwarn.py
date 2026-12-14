@@ -2,9 +2,11 @@
 
 import hashlib
 import json
+import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -115,6 +117,25 @@ class Workspace:
             "hook_event_name": "UserPromptSubmit",
             **extra,
         }
+
+
+DAY = 24 * 3600
+GOOD_HEX = "0123456789abcdef0123456789abcdef"
+SESSIONS_REL = "signals/sessions"
+
+
+def write_aged(path, days):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{}")
+    stamp = time.time() - days * DAY
+    os.utime(path, (stamp, stamp))
+
+
+def plant_old_files(home):
+    write_aged(home / STATE_REL / GOOD_HEX, 20)
+    write_aged(home / ".claude" / "scripts" / "hooks" / ".ctxwarn-state" / GOOD_HEX, 20)
+    write_aged(home / ".claude" / "context-guard" / "signals" / "sessions" / "old.json", 5)
+    write_aged(home / ".claude" / "context-guard" / "signals" / "sessions" / "young.json", 1)
 
 
 def write_config(home, config):
@@ -268,14 +289,14 @@ class TestCtxwarnParity(ParityCase):
             steps.append((ws.payload(), lambda t=tokens: ws.append(usage_line(t))))
         self.run_steps(steps, env=NO_COOLDOWN)
 
-    def test_bad_ceiling_env_stops_silently_when_growth_is_due(self):
+    def test_bad_ceiling_env_means_the_default_when_growth_is_due(self):
         ws = Workspace(self)
         ws.write(usage_line(10000))
         steps = [(ws.payload(), None)]
         for tokens in (20000, 30000, 40000):
             steps.append((ws.payload(), lambda t=tokens: ws.append(usage_line(t))))
         results = self.run_steps(steps, env={**NO_COOLDOWN, "IDLE_COMPACT_CEILING": "abc"})
-        assert results[-1].stdout is None
+        assert "120K ceiling" in self.message_of(results[-1])
 
     def test_two_compaction_boundaries_warn(self):
         ws = Workspace(self)
@@ -546,8 +567,77 @@ class TestCtxwarnParity(ParityCase):
             self.commands()[1], home, ws.payload(), {"CTXWARN_STATE_DIR": str(override)}, ()
         )
         assert side.stdout is not None
-        assert len(list(override.iterdir())) == 1
+        assert len([p for p in override.iterdir() if not p.name.startswith(".")]) == 1
         assert snapshot_scan_state(home) == {}
+
+    def test_two_sessions_write_their_own_signal_files(self):
+        first, second = Workspace(self), Workspace(self)
+        first.write(usage_line(90000))
+        second.write(usage_line(1000))
+        steps = [
+            (first.payload(session_id="session-a"), None),
+            (second.payload(session_id="session-b"), None),
+        ]
+        last = self.run_steps(steps)
+        assert last[1].state["signals/sessions/session-b.json"]["tokens"] == 1000
+        assert last[1].state["signals/sessions/session-a.json"]["tokens"] == 90000
+
+    def test_unsafe_session_ids_are_made_safe(self):
+        ws = Workspace(self)
+        ws.write(usage_line(5000))
+        side = self.check(ws.payload(session_id="../x y"))
+        assert "signals/sessions/___x_y.json" in side.state
+
+    def test_long_and_non_string_session_ids(self):
+        ws = Workspace(self)
+        ws.write(usage_line(5000))
+        long_side = self.check(ws.payload(session_id="s" * 100))
+        assert f"signals/sessions/{'s' * 64}.json" in long_side.state
+        for value in (7, None, ""):
+            with self.subTest(value=value):
+                self.check(ws.payload(session_id=value))
+
+    def test_old_files_are_pruned_the_same_way(self):
+        ws = Workspace(self)
+        ws.write(usage_line(5000))
+        side = self.check(ws.payload(session_id="now"), setup=plant_old_files)
+        assert "signals/sessions/old.json" not in side.state
+        assert "signals/sessions/young.json" in side.state
+
+    def test_pruning_waits_a_day_after_the_stamp(self):
+        ws = Workspace(self)
+        ws.write(usage_line(5000))
+        self.run_steps(
+            [
+                (ws.payload(session_id="one"), None),
+                (ws.payload(session_id="one"), lambda: None),
+            ],
+            setup=plant_old_files,
+        )
+
+    def test_invalid_env_numbers_mean_the_defaults(self):
+        ws = Workspace(self)
+        ws.write(usage_line(70000))
+        for name in (
+            "CTXWARN_TOKENS",
+            "CTXWARN_COMPACTIONS",
+            "HOOK_TIME_BUDGET_MS",
+            "CTXWARN_COOLDOWN",
+        ):
+            with self.subTest(name=name):
+                side = self.check(ws.payload(), env={name: "abc"})
+                assert "Context is 70K" in self.message_of(side)
+
+    def test_invalid_config_values_are_skipped(self):
+        ws = Workspace(self)
+        ws.write(usage_line(30000))
+        for value in (True, False, 0, -5, "20000", 5000, None):
+            with self.subTest(value=value):
+                side = self.check(
+                    ws.payload(),
+                    setup=lambda home, v=value: write_config(home, {"idle_compact_tokens": v}),
+                )
+                assert side.stdout is None
 
 
 if __name__ == "__main__":

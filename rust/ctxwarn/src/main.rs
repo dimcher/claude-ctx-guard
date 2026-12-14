@@ -4,8 +4,10 @@
 //! state under `~/.claude/scripts/hooks/.ctxwarn-state`, publishes signals for the other hooks and
 //! prints a `systemMessage` when a warning is due. Fails open: any problem ends with no output.
 mod md5;
+mod prune;
 mod pyfmt;
 mod scan;
+mod session;
 mod settings;
 mod signals;
 mod state;
@@ -14,11 +16,13 @@ mod warn;
 use ctx_guard_common::crash::guard;
 use ctx_guard_common::read_stdin_json;
 use serde_json::{json, Value};
+use session::{is_state_file, session_key};
 use settings::{Budget, Settings};
 use state::{load_state, state_file};
 use warn::Context;
 
 const HOOK: &str = "ctxwarn";
+const STATE_MAX_AGE_SECS: f64 = 14.0 * 24.0 * 3600.0;
 
 fn transcript_path(event: &Value) -> Option<String> {
     let object = event.as_object()?;
@@ -31,7 +35,7 @@ fn transcript_path(event: &Value) -> Option<String> {
     )
 }
 
-fn collect_warnings(settings: &Settings, transcript: &str) -> Option<Vec<String>> {
+fn collect_warnings(settings: &Settings, transcript: &str, key: &str) -> Option<Vec<String>> {
     let budget = Budget::start(settings.budget_ms);
     if budget.exhausted() {
         return None;
@@ -39,7 +43,14 @@ fn collect_warnings(settings: &Settings, transcript: &str) -> Option<Vec<String>
     let scan = scan::scan_incremental(&settings.state_dir, transcript, &budget).ok()?;
     let state_path = state_file(&settings.state_dir, transcript);
     let state = load_state(&state_path);
-    signals::write_signals(&settings.signals_dir(), scan.size, scan.compactions, &state);
+    signals::write_signals(
+        &settings.signals_dir(),
+        key,
+        scan.size,
+        scan.compactions,
+        &state,
+    );
+    prune::prune_stale(&settings.state_dir, STATE_MAX_AGE_SECS, is_state_file);
     let ctx = Context {
         settings,
         state_path: &state_path,
@@ -75,7 +86,8 @@ fn run_hook() {
         return;
     };
     let settings = Settings::from_env();
-    if let Some(found) = collect_warnings(&settings, &transcript) {
+    let key = session_key(&event, &transcript);
+    if let Some(found) = collect_warnings(&settings, &transcript, &key) {
         print_warnings(&found);
     }
 }

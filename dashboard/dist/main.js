@@ -13,46 +13,19 @@
     document.querySelectorAll(".date-filter-btn").forEach((btn) => {
       btn.classList.toggle("active", Number(btn.dataset.days) === days);
     });
-    if (window.__lastStats && window.__lastTimeline) {
-      applyDateFilter(window.__lastStats, window.__lastTimeline);
-    }
+    reloadForDateFilter();
   }
-  function deepCopy(value) {
-    return JSON.parse(JSON.stringify(value));
+  function dateFilterQuery() {
+    return currentDateFilterDays > 0 ? "?days=" + currentDateFilterDays : "";
   }
-  function filterByDateRange(stats, timeline) {
-    if (currentDateFilterDays === 0) return { stats, timeline };
-    const cutoffMs = Date.now() - currentDateFilterDays * 24 * 60 * 60 * 1e3;
-    const cutoffSec = Math.floor(cutoffMs / 1e3);
-    const filteredTimeline = deepCopy(timeline);
-    if (timeline.token_timeline) {
-      filteredTimeline.token_timeline = timeline.token_timeline.filter(
-        (p) => p.ts >= cutoffSec
-      );
-    }
-    const filteredStats = deepCopy(stats);
-    if (filteredTimeline.token_timeline && filteredTimeline.token_timeline.length > 0) {
-      const tokens = filteredTimeline.token_timeline.map((p) => p.tokens);
-      filteredStats.log_entries = filteredTimeline.token_timeline.length;
-      filteredStats.tokens.avg = Math.round(tokens.reduce((a, b) => a + b, 0) / tokens.length);
-      filteredStats.tokens.max = Math.max(...tokens);
+  function reloadForDateFilter() {
+    if (pollTimer) {
+      void loadData();
     } else {
-      filteredStats.log_entries = 0;
-      filteredStats.session_outcomes = 0;
-      filteredStats.tokens.avg = 0;
-      filteredStats.tokens.max = 0;
-      filteredStats.compaction.total_compacted = 0;
-      filteredStats.compaction.avg_savings = 0;
-      filteredStats.compaction.total_savings = 0;
-      filteredStats.compaction.max_savings = 0;
-      filteredStats.idle_compact.confirmation_rate = 0;
-      filteredStats.idle_compact.confirmed = 0;
-      filteredStats.idle_compact.sent = 0;
+      connectSSE();
     }
-    return { stats: filteredStats, timeline: filteredTimeline };
   }
-  function applyDateFilter(rawStats, rawTimeline) {
-    const { stats, timeline } = filterByDateRange(rawStats, rawTimeline);
+  function renderData(stats, timeline) {
     updateStats(stats, timeline);
     updateCharts(timeline, stats);
     if (stats.hooks) updateHookTable(stats.hooks);
@@ -73,6 +46,16 @@
     applyTheme(current === "dark" ? "light" : "dark");
   }
   applyTheme(getPreferredTheme());
+  var HTML_ESCAPES = {
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;"
+  };
+  function escapeHtml(value) {
+    return String(value).replace(/[&<>"']/g, (ch) => HTML_ESCAPES[ch]);
+  }
   function formatNumber(n) {
     if (n == null || isNaN(n)) return "\u2014";
     if (n >= 1e6) return (n / 1e6).toFixed(1) + "M";
@@ -115,8 +98,9 @@
     const errorBanner = document.getElementById("error-banner");
     statusDot.className = "status-dot";
     statusText.textContent = "Connecting\u2026";
-    eventSource = new EventSource("/api/live");
+    eventSource = new EventSource("/api/live" + dateFilterQuery());
     eventSource.onopen = () => {
+      stopPolling();
       statusDot.className = "status-dot live";
       statusText.textContent = "Live \xB7 " + (/* @__PURE__ */ new Date()).toLocaleTimeString();
       errorBanner.classList.remove("visible");
@@ -126,9 +110,7 @@
         const data = JSON.parse(event.data);
         window.__lastStats = data.stats;
         window.__lastTimeline = data.timeline;
-        window.__lastStats = data.stats;
-        window.__lastTimeline = data.timeline;
-        applyDateFilter(data.stats, data.timeline);
+        renderData(data.stats, data.timeline);
         statusText.textContent = "Live \xB7 " + (/* @__PURE__ */ new Date()).toLocaleTimeString();
       } catch (e) {
         console.error("SSE parse error:", e);
@@ -153,15 +135,15 @@
     errorBanner.classList.remove("visible");
     try {
       const [statsRes, timelineRes] = await Promise.all([
-        fetch("/api/stats", { signal: AbortSignal.timeout(1e4) }),
-        fetch("/api/timeline", { signal: AbortSignal.timeout(1e4) })
+        fetch("/api/stats" + dateFilterQuery(), { signal: AbortSignal.timeout(1e4) }),
+        fetch("/api/timeline" + dateFilterQuery(), { signal: AbortSignal.timeout(1e4) })
       ]);
       if (!statsRes.ok || !timelineRes.ok) throw new Error(`HTTP ${statsRes.status}/${timelineRes.status}`);
       const stats = await statsRes.json();
       const timeline = await timelineRes.json();
       window.__lastStats = stats;
       window.__lastTimeline = timeline;
-      applyDateFilter(stats, timeline);
+      renderData(stats, timeline);
       statusDot.className = "status-dot live";
       statusText.textContent = "Live \xB7 " + (/* @__PURE__ */ new Date()).toLocaleTimeString();
       errorBanner.classList.remove("visible");
@@ -172,9 +154,13 @@
       errorBanner.classList.add("visible");
     }
   }
-  function fallbackToPolling() {
+  function stopPolling() {
     if (pollTimer) clearInterval(pollTimer);
-    loadData();
+    pollTimer = null;
+  }
+  function fallbackToPolling() {
+    stopPolling();
+    void loadData();
     pollTimer = setInterval(loadData, 3e4);
   }
   function updateStats(s, timeline) {
@@ -465,11 +451,11 @@
         const beforeK = (e.before / 1e3).toFixed(1) + "k";
         const afterK = (e.after / 1e3).toFixed(1) + "k";
         return `<tr>
-        <td>${time}</td>
-        <td>${e.session_id || "-"}</td>
-        <td>${beforeK}</td>
-        <td>${afterK}</td>
-        <td style="color:var(--green,#4ade80);font-weight:600;">-${savedK}</td>
+        <td>${escapeHtml(time)}</td>
+        <td>${escapeHtml(e.session_id || "-")}</td>
+        <td>${escapeHtml(beforeK)}</td>
+        <td>${escapeHtml(afterK)}</td>
+        <td style="color:var(--green,#4ade80);font-weight:600;">-${escapeHtml(savedK)}</td>
       </tr>`;
       }).join("");
     } else {
@@ -557,11 +543,11 @@
         badgeClass = "badge-orange";
         statusText = "Warning";
       }
-      const errorTooltip = info.last_error ? ` title="${info.last_error.replace(/"/g, "&quot;")}" style="cursor:help;border-bottom:1px dotted var(--text-tertiary);"` : "";
-      const errorCell = info.errors > 0 && info.last_error ? `<td${errorTooltip}>${info.errors}</td>` : `<td>${info.errors}</td>`;
+      const errorTooltip = info.last_error ? ` title="${escapeHtml(info.last_error)}" style="cursor:help;border-bottom:1px dotted var(--text-tertiary);"` : "";
+      const errorCell = info.errors > 0 && info.last_error ? `<td${errorTooltip}>${escapeHtml(info.errors)}</td>` : `<td>${escapeHtml(info.errors)}</td>`;
       return `<tr>
-      <td class="hook-name">${name}</td>
-      <td>${formatNumber(info.total)}</td>
+      <td class="hook-name">${escapeHtml(name)}</td>
+      <td>${escapeHtml(formatNumber(info.total))}</td>
       ${errorCell}
       <td>${errorRate.toFixed(1)}%</td>
       <td><span class="badge ${badgeClass}">${statusText}</span></td>
@@ -599,19 +585,23 @@
       _settingsData = await resp.json();
       renderSettings(_settingsData);
     } catch (e) {
-      document.getElementById("settings-grid").innerHTML = '<div class="setting-card"><p style="color:var(--red)">Failed to load configuration: ' + (e instanceof Error ? e.message : String(e)) + "</p></div>";
+      document.getElementById("settings-grid").innerHTML = '<div class="setting-card"><p style="color:var(--red)">Failed to load configuration: ' + escapeHtml(e instanceof Error ? e.message : String(e)) + "</p></div>";
     }
+  }
+  function settingCardHtml(key, info) {
+    const label = SETTING_LABELS[key] || key;
+    const desc = SETTING_DESCS[key] || "";
+    const step = key === "idle_compact_cache_ratio" ? "0.01" : "1";
+    const sourceClass = info.source === "env" ? "env" : info.source === "config.json" ? "config" : info.source === "calibrated" ? "calibrated" : "default";
+    const inputId = escapeHtml("setting-" + key);
+    return '<div class="setting-card"><label for="' + inputId + '">' + escapeHtml(label) + '</label><div class="setting-desc">' + escapeHtml(desc) + '</div><input type="number" id="' + inputId + '" value="' + escapeHtml(info.value) + '" step="' + step + '" ' + (info.min != null ? 'min="' + escapeHtml(info.min) + '" ' : "") + (info.max != null ? 'max="' + escapeHtml(info.max) + '" ' : "") + 'data-min="' + escapeHtml(info.min || 0) + '" data-max="' + escapeHtml(info.max || 999999) + '" /><div class="setting-meta"><span>Default: ' + escapeHtml(info.default != null ? info.default : "\u2014") + '</span><span class="setting-source ' + sourceClass + '">' + escapeHtml(info.source) + "</span></div></div>";
   }
   function renderSettings(data) {
     const grid = document.getElementById("settings-grid");
     const config = data.config || {};
     let html = "";
     for (const [key, info] of Object.entries(config)) {
-      const label = SETTING_LABELS[key] || key;
-      const desc = SETTING_DESCS[key] || "";
-      const step = key === "idle_compact_cache_ratio" ? "0.01" : "1";
-      const sourceClass = info.source === "env" ? "env" : info.source === "config.json" ? "config" : info.source === "calibrated" ? "calibrated" : "default";
-      html += '<div class="setting-card"><label for="setting-' + key + '">' + label + '</label><div class="setting-desc">' + desc + '</div><input type="number" id="setting-' + key + '" value="' + info.value + '" step="' + step + '" ' + (info.min != null ? 'min="' + info.min + '" ' : "") + (info.max != null ? 'max="' + info.max + '" ' : "") + 'oninput="validateSetting(this, ' + (info.min || 0) + ", " + (info.max || 999999) + ')" /><div class="setting-meta"><span>Default: ' + (info.default != null ? info.default : "\u2014") + '</span><span class="setting-source ' + sourceClass + '">' + info.source + "</span></div></div>";
+      html += settingCardHtml(key, info);
     }
     grid.innerHTML = html;
     document.getElementById("config-path-note").textContent = "Config file: " + (data.config_path || "~/.claude/context-guard/config.json");
@@ -625,7 +615,7 @@
       input.classList.remove("invalid");
     }
   }
-  function applyPreset(name, evt) {
+  function applyPreset(name, button) {
     if (!_settingsData || !_settingsData.presets || !_settingsData.presets[name]) return;
     const preset = _settingsData.presets[name];
     for (const [key, value] of Object.entries(preset)) {
@@ -636,7 +626,7 @@
       }
     }
     document.querySelectorAll(".preset-btn").forEach((btn) => btn.classList.remove("active"));
-    evt.target.classList.add("active");
+    button.classList.add("active");
     showFeedback('Preset "' + name + '" applied. Click Save to persist.', "warning");
   }
   async function saveSettings() {
@@ -699,17 +689,47 @@
     el.textContent = msg;
     el.style.display = msg ? "block" : "none";
   }
-  window.setDateFilter = setDateFilter;
-  window.toggleTheme = toggleTheme;
-  window.setResolution = setResolution;
-  window.switchTab = switchTab;
-  window.validateSetting = validateSetting;
-  window.applyPreset = applyPreset;
-  window.saveSettings = saveSettings;
+  var CLICK_ACTIONS = {
+    dateFilter: (el) => {
+      setDateFilter(Number(el.dataset.days));
+    },
+    theme: () => {
+      toggleTheme();
+    },
+    refresh: () => {
+      void loadData();
+    },
+    tab: (el) => {
+      switchTab(el.dataset.arg || "");
+    },
+    resolution: (el) => {
+      setResolution(el.dataset.arg || "");
+    },
+    save: () => {
+      void saveSettings();
+    },
+    preset: (el) => {
+      applyPreset(el.dataset.arg || "", el);
+    }
+  };
+  function handleClick(evt) {
+    const target = evt.target;
+    const el = target ? target.closest("[data-action]") : null;
+    const action = el ? CLICK_ACTIONS[el.dataset.action || ""] : void 0;
+    if (el && action) action(el);
+  }
+  function handleSettingInput(evt) {
+    const input = evt.target;
+    if (input.dataset.min === void 0) return;
+    validateSetting(input, Number(input.dataset.min), Number(input.dataset.max));
+  }
+  document.addEventListener("click", handleClick);
+  document.getElementById("settings-grid").addEventListener("input", handleSettingInput);
   connectSSE();
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
       if (eventSource) eventSource.close();
+      stopPolling();
     } else {
       connectSSE();
     }

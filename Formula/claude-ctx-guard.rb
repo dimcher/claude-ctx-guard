@@ -1,8 +1,11 @@
+require "digest"
+require "fileutils"
+
 class ClaudeCtxGuard < Formula
   desc "Smart auto-compaction hooks for Claude Code"
   homepage "https://github.com/dimcher/claude-ctx-guard"
-  url "https://github.com/dimcher/claude-ctx-guard/archive/refs/heads/main.tar.gz"
-  version "0.600.7"
+  url "https://github.com/dimcher/claude-ctx-guard/archive/refs/tags/vVERSION.tar.gz"
+  sha256 "SHA256_OF_THE_TAG_TARBALL"
   head "https://github.com/dimcher/claude-ctx-guard.git", branch: "main"
 
   depends_on "python@3"
@@ -73,6 +76,49 @@ class ClaudeCtxGuard < Formula
     end
   end
 
+  def hook_manifest(manifest_file)
+    return {} unless manifest_file.file?
+
+    manifest_file.readlines.each_with_object({}) do |line, shas|
+      sha, name = line.split
+      shas[name] = sha if name
+    end
+  end
+
+  def link_into_libexec?(target)
+    return false unless target.symlink?
+
+    resolved = target.dirname.join(target.readlink).cleanpath.to_s
+    resolved.include?("/claude-ctx-guard/") && resolved.include?("/libexec/")
+  end
+
+  def matches_manifest?(target, manifest)
+    recorded = manifest[target.basename.to_s]
+    !recorded.nil? && target.file? && Digest::SHA256.file(target).hexdigest == recorded
+  end
+
+  def hook_replaceable?(target, shipped, manifest)
+    return true unless target.exist? || target.symlink?
+
+    link_into_libexec?(target) || (target.file? && FileUtils.identical?(target, shipped)) ||
+      matches_manifest?(target, manifest)
+  end
+
+  def link_hook(shipped, hooks_dir, manifest)
+    target = hooks_dir/shipped.basename
+    unless hook_replaceable?(target, shipped, manifest)
+      opoo "#{target} exists and is not ours; left as is"
+      return
+    end
+    target.unlink if target.exist? || target.symlink?
+    target.make_symlink(shipped)
+  end
+
+  def link_hooks(shipped_dir, hooks_dir, manifest_file)
+    manifest = hook_manifest(manifest_file)
+    Pathname.glob(shipped_dir/"*").each { |hook| link_hook(hook, hooks_dir, manifest) }
+  end
+
   def post_install
     hooks_dir = Pathname.new(ENV["HOME"])/".claude/scripts/hooks"
     state_dir = Pathname.new(ENV["HOME"])/".claude/context-guard"
@@ -86,11 +132,7 @@ class ClaudeCtxGuard < Formula
     remove_old_mlx(hooks_dir, signals_dir)
 
     # Symlink hooks into user's hooks directory
-    Dir[libexec/"hooks/*"].each do |hook|
-      target = hooks_dir/File.basename(hook)
-      target.unlink if target.exist? || target.symlink?
-      target.make_symlink(hook)
-    end
+    link_hooks(libexec/"hooks", hooks_dir, state_dir/"installed-hooks.sha256")
 
     scripts_bin = Pathname.new(ENV["HOME"])/".claude/scripts/bin"
     scripts_bin.mkpath
@@ -103,12 +145,6 @@ class ClaudeCtxGuard < Formula
     end
 
     # Merge hook entries into settings.json (self-contained, no follow-up needed)
-    if settings_file.exist?
-      backup = settings_file.to_s + ".bak.#{Time.now.to_i}"
-      FileUtils.cp(settings_file, backup)
-      ohai "Backed up settings.json to #{backup}"
-    end
-
     unless system py, (hooks_dir/"ctx_guard_settings.py").to_s, settings_file.to_s, hooks_dir.to_s, py
       opoo "settings.json was not changed: it does not parse as JSON. Fix it, then run 'brew postinstall claude-ctx-guard'"
       return

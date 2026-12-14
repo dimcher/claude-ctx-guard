@@ -40,9 +40,12 @@ FAKE_OSASCRIPT = r"""#!/bin/sh
 if [ -n "$FAKE_OSA_LOG" ]; then
   echo "$4 pid=$PPID pgid=$(/bin/ps -o pgid= -p $PPID | tr -d ' ')" >> "$FAKE_OSA_LOG"
 fi
-if [ "$4" = read ]; then
+if [ "$4" = read ] && [ -n "$FAKE_SCREEN_FILE" ]; then
+  cat "$FAKE_SCREEN_FILE"
+elif [ "$4" = read ]; then
   printf "%s\n" "${FAKE_SCREEN:-❯}"
-elif [ "$5" = "${FAKE_SCREEN_AT_SEND:-${FAKE_SCREEN:-❯}}" ]; then
+elif { [ -n "$FAKE_SCREEN_FILE" ] && cmp -s "$5" "$FAKE_SCREEN_FILE"; } || \
+     { [ -z "$FAKE_SCREEN_FILE" ] && [ "$(cat "$5"; printf x)" = "${FAKE_SCREEN_AT_SEND:-${FAKE_SCREEN:-❯}}x" ]; }; then
   touch "$HOME/sent.flag"
   if [ -n "$FAKE_BREAK_LOCK_NOW" ]; then
     rm -f "$HOME/.claude/context-guard/idle-compact.lock"
@@ -63,6 +66,8 @@ BASE_ENV = {
     "IDLE_COMPACT_AUTO_CALIBRATE": "off",
     "IDLE_COMPACT_CONFIRM_SECONDS": "0",
 }
+SCREEN_BYTES = 3_000_000
+PROMPT = "❯"
 BOUNDARY_LINE = json.dumps({"type": "system", "subtype": "compact_boundary"})
 WORKER_KWARGS = {
     "threshold": 60000,
@@ -561,6 +566,38 @@ class TestAutoCalibrate(IdleCompactParity):
     def test_too_few_new_outcomes_do_not_trigger(self):
         def extra(home):
             state_file(home, "session-outcomes.jsonl", self.outcomes(3))
+
+        python = self.check(
+            idle_payload,
+            with_transcript([usage(30000)], extra),
+            env={"IDLE_COMPACT_AUTO_CALIBRATE": ""},
+        )
+        assert "auto-calibrate" not in self.results(python)
+
+    def snapshot_outcomes(self, source, count):
+        return "".join(
+            json.dumps({"ts": time.time(), "tokens": 1, "compacted": False, "source": source})
+            + "\n"
+            for _ in range(count)
+        )
+
+    def test_snapshot_records_do_not_trigger(self):
+        def extra(home):
+            text = self.snapshot_outcomes("session-snapshot", 6)
+            text += self.snapshot_outcomes("stop-hook", 6)
+            state_file(home, "session-outcomes.jsonl", text)
+
+        python = self.check(
+            idle_payload,
+            with_transcript([usage(30000)], extra),
+            env={"IDLE_COMPACT_AUTO_CALIBRATE": ""},
+        )
+        assert "auto-calibrate" not in self.results(python)
+
+    def test_few_real_records_among_snapshots_do_not_trigger(self):
+        def extra(home):
+            text = self.snapshot_outcomes("session-snapshot", 9) + self.outcomes(3)
+            state_file(home, "session-outcomes.jsonl", text)
 
         python = self.check(
             idle_payload,
@@ -1238,6 +1275,94 @@ class TestDetachedWorker(ParityCase):
         assert self.results(python)[-1] == "screen-changed"
         outcomes = python.state.get("session-outcomes.jsonl", [])
         assert not outcomes[-1]["compacted"]
+
+    def test_a_screen_over_the_argument_limit_is_still_sent(self):
+        screen_file = Path(tempfile.mkdtemp()) / "screen.txt"
+        line = "scrollback line " + "x" * 63 + "\n"
+        screen_file.write_text(line * (SCREEN_BYTES // len(line)) + PROMPT)
+        (python, py_calls), (rust, rs_calls) = self.run_both({"FAKE_SCREEN_FILE": str(screen_file)})
+        self.assert_parity(python, rust)
+        assert self.results(python)[-2:] == ["sent", "compact-missed"]
+        for calls in (py_calls, rs_calls):
+            assert [c.split()[0] for c in calls] == ["read", "send"]
+
+
+PADDING_LINES = 30000
+COMPACT_SUMMARY = {"type": "user", "isCompactSummary": True}
+ATTACHMENT = {"type": "attachment"}
+
+
+def padding():
+    return [{"type": "ai-title", "title": "x" * 80} for _ in range(PADDING_LINES)]
+
+
+class TestSessionBaseAcrossTheWholeFile(IdleCompactParity):
+    def check_needs_compact(self, entries):
+        self.check_results(idle_payload, with_transcript(entries), ["needs-compact", "no-tty"])
+
+    def test_first_usage_of_the_file_is_the_base_when_the_tail_has_no_marker(self):
+        entries = [usage(20000), *padding(), usage(90000), usage(95000, read=100)]
+        self.check_needs_compact(entries)
+
+    def test_usage_after_a_compact_older_than_the_tail_is_the_base(self):
+        entries = [
+            usage(50000),
+            compact_boundary(),
+            COMPACT_SUMMARY,
+            usage(20000),
+            *padding(),
+            usage(90000),
+            usage(95000, read=100),
+        ]
+        self.check_needs_compact(entries)
+
+    def test_attachments_between_boundary_and_summary_count_as_one_compact(self):
+        entries = [
+            usage(50000),
+            compact_boundary(),
+            ATTACHMENT,
+            COMPACT_SUMMARY,
+            usage(20000),
+            *padding(),
+            usage(90000),
+            usage(95000, read=100),
+        ]
+        self.check_needs_compact(entries)
+
+    def test_a_compact_inside_the_tail_still_sets_the_base(self):
+        entries = [usage(50000), *padding(), compact_boundary(), COMPACT_SUMMARY, usage(20000)]
+        entries += [usage(95000, read=100)]
+        self.check_needs_compact(entries)
+
+    def test_many_marker_words_on_few_long_lines_match(self):
+        mention = "compact_boundary isCompactSummary " * 100
+        heavy = {"type": "user", "message": {"content": mention * 15}}
+        entries = [usage(20000), *[heavy] * 20, usage(90000), usage(95000, read=100)]
+        self.check_needs_compact(entries)
+
+    def test_a_session_that_barely_grew_since_its_base_is_still_skipped(self):
+        entries = [usage(90000), *padding(), usage(95000, read=100)]
+        self.check_results(idle_payload, with_transcript(entries), ["skipped-low-gain", "skipped"])
+
+
+class TestAutoCalibrateAttemptStamp(IdleCompactParity):
+    def outcomes(self, count):
+        return "".join(
+            json.dumps({"ts": time.time(), "tokens": 1, "compacted": False}) + "\n"
+            for _ in range(count)
+        )
+
+    def test_a_recent_attempt_blocks_a_new_run_when_nothing_was_calibrated(self):
+        def extra(home):
+            state_file(home, "calibrate-attempt", "")
+            state_file(home, "session-outcomes.jsonl", self.outcomes(8))
+
+        python = self.check(
+            idle_payload,
+            with_transcript([usage(30000)], extra),
+            env={"IDLE_COMPACT_AUTO_CALIBRATE": ""},
+        )
+        assert "auto-calibrate" not in self.results(python)
 
 
 if __name__ == "__main__":

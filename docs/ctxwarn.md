@@ -16,7 +16,7 @@ Each kind has its own cooldown. `SMART_WARNINGS=off` keeps only the fixed size a
 
 ## Coordination
 
-ctxwarn writes its findings to `~/.claude/context-guard/signals/ctxwarn.json` (per-source signal files avoid lock contention between hooks). `health-dashboard` reads this file to show how fresh the signal is.
+ctxwarn writes its findings to `~/.claude/context-guard/signals/ctxwarn.json` (per-source signal files avoid lock contention between hooks). `health-dashboard` reads this file to show how fresh the signal is. The same reading is also written to `signals/sessions/<session_id>.json` (the transcript path hash when the payload has no session id), so two open sessions do not overwrite each other's numbers. Session signal files older than 3 days and scan state files older than 14 days are removed, at most once a day. An invalid number in `CTXWARN_TOKENS`, `CTXWARN_COMPACTIONS`, `CTXWARN_COOLDOWN`, `HOOK_TIME_BUDGET_MS` or `IDLE_COMPACT_CEILING` means the default.
 
 ## Anti-spam
 

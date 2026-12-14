@@ -129,17 +129,18 @@ class TestBashBudgetParity(ParityCase):
     def test_empty_harness_limit_means_default(self):
         self.check(bash(numbered_lines(2500)), env={"BASH_MAX_OUTPUT_LENGTH": ""})
 
-    def test_bad_harness_limit_fails_the_same_way(self):
+    def test_bad_harness_limit_means_the_default(self):
         for value in ("abc", " ", "1__0", "_1", "1.5", "0x10"):
             with self.subTest(value=value):
                 python = self.check(
                     bash(numbered_lines(2500)), env={"BASH_MAX_OUTPUT_LENGTH": value}
                 )
-                assert python.returncode == 1
+                assert python.returncode == 0
+                self.assert_trimmed(python)
 
-    def test_bad_harness_limit_fails_even_when_the_hook_is_off(self):
+    def test_bad_harness_limit_does_not_stop_an_off_hook(self):
         python = self.check(bash("x"), env={"BASH_MAX_OUTPUT_LENGTH": "abc", "BASH_BUDGET": "off"})
-        assert python.returncode == 1
+        assert python.returncode == 0
 
     def test_error_lines_in_the_hidden_middle_are_listed(self):
         python = self.check(

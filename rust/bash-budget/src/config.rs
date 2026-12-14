@@ -63,17 +63,11 @@ fn parse_python_int(text: &str) -> Option<i128> {
     Some(if negative { -magnitude } else { magnitude })
 }
 
-/// BASH_MAX_OUTPUT_LENGTH; empty or unset means 30000, and a non-number is an error the caller reports.
-pub fn harness_limit() -> Result<i128, String> {
-    match env_text("BASH_MAX_OUTPUT_LENGTH").filter(|value| !value.is_empty()) {
-        None => Ok(DEFAULT_HARNESS_LIMIT),
-        Some(value) => parse_python_int(&value).ok_or_else(|| {
-            format!(
-                "ValueError: invalid literal for int() with base 10: '{}'",
-                value
-            )
-        }),
-    }
+/// BASH_MAX_OUTPUT_LENGTH; empty, unset or not a number means 30000.
+pub fn harness_limit() -> i128 {
+    env_text("BASH_MAX_OUTPUT_LENGTH")
+        .and_then(|value| parse_python_int(&value))
+        .unwrap_or(DEFAULT_HARNESS_LIMIT)
 }
 
 pub fn wants_log_only(mode: Mode) -> bool {

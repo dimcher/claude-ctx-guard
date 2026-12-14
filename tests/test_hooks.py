@@ -12,6 +12,7 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -1752,3 +1753,356 @@ class TestFilterPartialLineScan(unittest.TestCase):
     def test_clean_partial_line_adds_no_hit(self):
         payload = b"h" * self.mod.HEAD + b"ok\n" * 2000 + b"all fine " + b"z" * self.mod.TAIL
         assert "error-looking lines" not in self.run_filter(payload)
+
+
+class TestFilterHitLineCrossingChunks(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = load_hook("context-guard-filter")
+
+    def hits_after(self, *dropped_chunks):
+        capped = self.mod.Capped(io.BytesIO())
+        for chunk in dropped_chunks:
+            capped.scan_middle(chunk)
+        capped.scan_partial()
+        return capped.hits
+
+    def test_a_long_error_line_keeps_its_start_when_it_crosses_a_chunk(self):
+        hits = self.hits_after(b"fatal: disk gone " + b"a" * 400, b"b" * 100 + b"\nrest\n")
+        assert hits == [(b"fatal: disk gone " + b"a" * 400)[: self.mod.HIT_LINE_BYTES]]
+
+    def test_an_error_line_split_over_three_chunks_is_still_reported_once(self):
+        hits = self.hits_after(b"error: bad " + b"a" * 400, b"c" * 400, b"d\n")
+        assert len(hits) == 1
+        assert hits[0].startswith(b"error: bad ")
+
+    def test_an_error_line_ending_at_the_stream_end_keeps_its_start(self):
+        hits = self.hits_after(b"error: bad " + b"a" * 400)
+        assert hits[0].startswith(b"error: bad ")
+        assert len(hits[0]) == self.mod.HIT_LINE_BYTES
+
+
+class TestFilterCutsOnCharacterBoundaries(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = load_hook("context-guard-filter")
+
+    def shown_for(self, chunks):
+        out = io.BytesIO()
+        capped = self.mod.Capped(out)
+        for chunk in chunks:
+            capped.feed(chunk)
+        capped.finish("spill.txt")
+        return out.getvalue()
+
+    def test_a_character_straddling_the_head_limit_is_not_split(self):
+        text = "a" * (self.mod.HEAD - 1) + "\u00e9" * 5000
+        shown = self.shown_for([text.encode()])
+        shown.decode("utf-8")
+        assert shown.startswith(b"a" * (self.mod.HEAD - 1) + b"\n")
+
+    def test_a_character_split_between_two_chunks_at_the_head_limit_is_not_split(self):
+        head = ("a" * (self.mod.HEAD - 2) + "\u20ac").encode()
+        chunks = [head[:-1], head[-1:] + ("\u20ac" * 5000).encode()]
+        self.shown_for(chunks).decode("utf-8")
+
+    def test_a_character_straddling_the_tail_start_is_not_split(self):
+        text = "a" * self.mod.HEAD + "b" * 6000 + "\U0001f600" * 1000 + "x"
+        self.shown_for([text.encode()]).decode("utf-8")
+
+    def test_short_multibyte_output_comes_back_whole(self):
+        text = ("\u00e9" * 100).encode()
+        assert self.shown_for([text[:101], text[101:]]) == text
+
+    def test_a_character_split_across_chunks_inside_the_head_is_rejoined(self):
+        text = ("\u20ac" * 100).encode()
+        assert self.shown_for([text[:1], text[1:2], text[2:]]) == text
+
+
+class TestContextGuardFilterSelection(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with patch.dict(os.environ, {"CONTEXT_GUARD": "off"}):
+            cls.mod = load_hook("context-guard")
+
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmpdir, ignore_errors=True)
+        self.filter_bin = Path(self.tmpdir) / "context-guard-filter-bin"
+        self.filter_bin.write_text("#!/bin/sh\ncat\n")
+
+    def run_wrapped(self, command, python=None):
+        spill = Path(self.tmpdir) / "spill.txt"
+        with (
+            patch.object(self.mod, "FILTER_BIN", str(self.filter_bin)),
+            patch.object(self.mod, "FILTER", str(HOOKS_DIR / "context-guard-filter")),
+            patch.object(sys, "executable", python or sys.executable),
+        ):
+            wrapped = self.mod.bash_wrapper(command, str(spill))
+        started = time.time()
+        result = subprocess.run(
+            ["bash", "-c", wrapped], capture_output=True, text=True, timeout=30, cwd=self.tmpdir
+        )
+        return result, time.time() - started
+
+    def test_a_file_without_the_exec_bit_is_not_used_as_the_filter(self):
+        self.filter_bin.chmod(0o644)
+        result, _ = self.run_wrapped("echo hello")
+        assert result.stdout == "hello\n"
+
+    def launch(self):
+        with patch.object(self.mod, "FILTER_BIN", str(self.filter_bin)):
+            return self.mod.filter_launch("S", "M")
+
+    def test_the_python_filter_runs_when_the_binary_is_not_executable(self):
+        self.filter_bin.chmod(0o644)
+        assert f"{sys.executable} -I" in self.launch()
+
+    def test_an_executable_binary_is_used_as_the_filter(self):
+        self.filter_bin.chmod(0o755)
+        assert self.launch().startswith(str(self.filter_bin))
+
+    def test_output_and_timing_survive_a_filter_that_cannot_start(self):
+        self.filter_bin.chmod(0o644)
+        result, seconds = self.run_wrapped("echo hello", python="/nonexistent/python")
+        assert result.stdout == "hello\n"
+        assert seconds < 3
+
+
+class TestContextGuardTailLines(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with patch.dict(os.environ, {"CONTEXT_GUARD": "off"}):
+            cls.mod = load_hook("context-guard")
+
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmpdir, ignore_errors=True)
+        self.path = os.path.join(self.tmpdir, "transcript.jsonl")
+
+    def write_lines(self, count, trailing_newline=True):
+        lines = [f"line {index} \u00e9\u20ac".encode() for index in range(count)]
+        body = b"\n".join(lines) + (b"\n" if trailing_newline else b"")
+        with open(self.path, "wb") as handle:
+            handle.write(body)
+        return [line.decode() for line in lines]
+
+    def stripped_tail(self, count):
+        return [line.rstrip("\n") for line in self.mod.tail_lines(self.path, count)]
+
+    def test_returns_the_last_lines_in_order(self):
+        lines = self.write_lines(3000)
+        assert self.stripped_tail(400) == lines[-400:]
+
+    def test_a_file_shorter_than_the_count_returns_every_line(self):
+        lines = self.write_lines(5)
+        assert self.stripped_tail(400) == lines
+
+    def test_a_last_line_without_a_newline_is_kept(self):
+        lines = self.write_lines(1000, trailing_newline=False)
+        assert self.stripped_tail(400) == lines[-400:]
+
+    def test_invalid_bytes_are_dropped_like_errors_ignore(self):
+        with open(self.path, "wb") as handle:
+            handle.write(b"ok\xffgood\nnext\n")
+        assert self.stripped_tail(5) == ["okgood", "next"]
+
+    def test_only_the_end_of_a_big_file_is_read(self):
+        self.write_lines(200000)
+        counted = []
+
+        class Counting:
+            def __init__(self, handle):
+                self.handle = handle
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self.handle.close()
+
+            def __getattr__(self, name):
+                return getattr(self.handle, name)
+
+            def read(self, *args):
+                data = self.handle.read(*args)
+                counted.append(len(data))
+                return data
+
+            def readlines(self, *args):
+                data = self.handle.readlines(*args)
+                counted.append(sum(len(line) for line in data))
+                return data
+
+        with patch.object(
+            self.mod, "open", lambda p, *a, **k: Counting(open(p, *a, **k)), create=True
+        ):
+            self.mod.tail_lines(self.path, 400)
+        assert sum(counted) < 1000000
+
+
+class TestContextGuardTailLinesOfHugeLines(unittest.TestCase):
+    LINE_COUNT = 400
+    LINE_BYTES = 100_000
+    TIME_LIMIT_SECONDS = 2
+
+    @classmethod
+    def setUpClass(cls):
+        with patch.dict(os.environ, {"CONTEXT_GUARD": "off"}):
+            cls.mod = load_hook("context-guard")
+
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmpdir, ignore_errors=True)
+        self.path = os.path.join(self.tmpdir, "transcript.jsonl")
+        with open(self.path, "wb") as handle:
+            for index in range(self.LINE_COUNT):
+                handle.write(f"{index:05d}".encode() + b"x" * self.LINE_BYTES + b"\n")
+
+    def test_few_very_long_lines_are_read_in_linear_time(self):
+        started = time.monotonic()
+        lines = self.mod.tail_lines(self.path, self.LINE_COUNT)
+        assert time.monotonic() - started < self.TIME_LIMIT_SECONDS
+        assert len(lines) == self.LINE_COUNT
+        assert lines[0].startswith("00000")
+        assert lines[-1].startswith(f"{self.LINE_COUNT - 1:05d}")
+
+
+class TestContextGuardPruneSpill(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with patch.dict(os.environ, {"CONTEXT_GUARD": "off"}):
+            cls.mod = load_hook("context-guard")
+
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmpdir, ignore_errors=True)
+
+    def old_file(self, name):
+        path = os.path.join(self.tmpdir, name)
+        Path(path).write_text("x")
+        os.utime(path, (1, 1))
+        return path
+
+    def test_a_file_deleted_by_another_session_does_not_stop_the_prune(self):
+        gone, kept = self.old_file("a"), self.old_file("b")
+        real_remove = os.remove
+
+        def racing_remove(path):
+            if path == gone:
+                real_remove(path)
+            real_remove(path)
+
+        with (
+            patch.object(self.mod, "SPILL_DIR", self.tmpdir),
+            patch.object(self.mod.os, "remove", racing_remove),
+        ):
+            self.mod.prune_spill()
+        assert not os.path.exists(kept)
+
+    def test_a_missing_spill_folder_is_not_an_error(self):
+        with patch.object(self.mod, "SPILL_DIR", os.path.join(self.tmpdir, "nope")):
+            self.mod.prune_spill()
+
+
+class TestContextGuardPdfCase(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with patch.dict(os.environ, {"CONTEXT_GUARD": "off"}):
+            cls.mod = load_hook("context-guard")
+
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmpdir, ignore_errors=True)
+
+    def read_payload(self, name):
+        path = os.path.join(self.tmpdir, name)
+        Path(path).write_text("x" * (self.mod.READ_BUDGET + 10))
+        return {"tool_name": "Read", "tool_input": {"file_path": path}}
+
+    def test_upper_case_pdf_and_ipynb_are_left_alone(self):
+        for name in ("A.PDF", "b.Ipynb", "c.pdf"):
+            assert self.mod.guard_read(self.read_payload(name)) is None, name
+
+    def test_a_big_text_file_is_still_capped(self):
+        assert self.mod.guard_read(self.read_payload("big.txt")) is not None
+
+
+class TestContextGuardTranscriptSizes(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with patch.dict(os.environ, {"CONTEXT_GUARD": "off"}):
+            cls.mod = load_hook("context-guard")
+
+    def test_text_is_counted_in_characters(self):
+        assert self.mod.content_size("\u00e9" * 10) == 10
+
+    def test_blocks_are_counted_as_python_json_text(self):
+        block = {"type": "text", "text": "\u00e9"}
+        assert self.mod.content_size([block]) == len('{"type": "text", "text": "\u00e9"}')
+
+
+SAMPLE_RECORDER = """
+import sys, time
+sys.path.insert(0, sys.argv[1])
+import ctx_guard_compact_points as points
+original = points.load_points
+def slow_load():
+    loaded = original()
+    time.sleep(0.05)
+    return loaded
+points.load_points = slow_load
+for index in range(8):
+    transcript = sys.argv[2] + "/t-" + sys.argv[3] + "-" + str(index)
+    open(transcript, "w").write(
+        '{"compact_boundary": 1, "uuid": "' + sys.argv[3] + str(index) + '", '
+        '"compactMetadata": {"trigger": "auto", "preTokens": 150000}}\\n'
+    )
+    points.record(transcript)
+"""
+
+TRIM_RECORDER = """
+import sys, time
+sys.path.insert(0, sys.argv[1])
+import ctx_guard_trim_check as check
+original = check.load_state
+def slow_load():
+    loaded = original()
+    time.sleep(0.05)
+    return loaded
+check.load_state = slow_load
+transcript = sys.argv[2] + "/transcript.jsonl"
+for index in range(3):
+    check.record_trim(transcript, "spill-" + sys.argv[3] + str(index), "", "")
+"""
+
+
+class TestSharedStateIsLockedAcrossSessions(unittest.TestCase):
+    def setUp(self):
+        self.home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.home, ignore_errors=True)
+        self.state = Path(self.home) / ".claude" / "context-guard"
+        self.state.mkdir(parents=True)
+        (Path(self.home) / "transcript.jsonl").write_text(
+            '{"type": "user", "version": "2.1.340"}\n'
+        )
+
+    def run_two(self, script):
+        workers = [
+            subprocess.Popen(
+                [sys.executable, "-c", script, str(HOOKS_DIR), self.home, name],
+                env={**os.environ, "HOME": self.home},
+            )
+            for name in ("a", "b")
+        ]
+        assert [worker.wait(60) for worker in workers] == [0, 0]
+
+    def test_compact_points_from_two_sessions_are_all_kept(self):
+        self.run_two(SAMPLE_RECORDER)
+        samples = json.loads((self.state / "compact-points.json").read_text())["default"]
+        assert len(samples) == 16
+
+    def test_pending_trims_from_two_sessions_are_all_kept(self):
+        self.run_two(TRIM_RECORDER)
+        pending = json.loads((self.state / "trim-check.json").read_text())["pending"]
+        assert len(pending) == 5

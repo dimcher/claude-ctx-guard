@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -24,9 +25,15 @@ EXPECTED_TIMEOUTS = {
 }
 
 
+MERGE_FUNCTIONS = ("helper_backs_up_settings", "backup_settings_for_old_helper", "merge_settings")
+
+
 def merge_settings_function():
     text = INSTALL_SH.read_text()
-    return re.search(r"^merge_settings\(\) \{.*?^\}", text, re.S | re.M).group(0)
+    return "\n".join(
+        re.search(rf"^{name}\(\) \{{.*?^\}}", text, re.S | re.M).group(0)
+        for name in MERGE_FUNCTIONS
+    )
 
 
 def run_install_merge(home):
@@ -141,8 +148,16 @@ if __name__ == "__main__":
 
 
 def compiled_prefix(name, home=None):
-    binary = os.path.join(home or os.path.expanduser("~"), ".claude/scripts/bin", name)
-    return f'[ "${{CTX_GUARD_COMPILED:-}}" != off ] && [ -x {shlex.quote(binary)} ] && exec {shlex.quote(binary)}; '
+    binary = shlex.quote(os.path.join(home or os.path.expanduser("~"), ".claude/scripts/bin", name))
+    return (
+        f'[ "${{CTX_GUARD_COMPILED:-}}" != off ] && [ -x {binary} ] && '
+        f"{{ {binary}; s=$?; [ $s -eq 126 ] || [ $s -eq 127 ] || exit $s; }}; "
+    )
+
+
+def old_compiled_prefix(name, home=None):
+    binary = shlex.quote(os.path.join(home or os.path.expanduser("~"), ".claude/scripts/bin", name))
+    return f'[ "${{CTX_GUARD_COMPILED:-}}" != off ] && [ -x {binary} ] && exec {binary}; '
 
 
 def merged(settings):
@@ -936,3 +951,360 @@ class TestBrewLinksAndPartialManifest(LegacyHarness):
         assert not target.is_symlink()
         assert target.read_text() == "new config\n"
         assert cellar_file.read_text() == "brew copy\n"
+
+
+sys.path.insert(0, str(HOOKS_DIR))
+
+
+def run_merge_script(path, hooks_dir="/h", python="/opt/py"):
+    return subprocess.run(
+        [sys.executable, str(SETTINGS_SCRIPT), str(path), hooks_dir, python],
+        capture_output=True,
+        text=True,
+    )
+
+
+def user_entry(command):
+    return {"hooks": [{"type": "command", "command": command}]}
+
+
+class TestWriteThroughSymlink(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp())
+        self.real = self.folder / "dotfiles" / "settings.json"
+        self.real.parent.mkdir()
+        self.real.write_text("{}")
+        self.link = self.folder / "settings.json"
+        self.link.symlink_to(self.real)
+
+    def test_a_symlinked_settings_file_stays_a_symlink(self):
+        run_merge_script(self.link)
+        assert self.link.is_symlink()
+        assert "Notification" in json.loads(self.real.read_text())["hooks"]
+
+    def test_remove_through_a_symlink_keeps_the_link(self):
+        run_merge_script(self.link)
+        subprocess.run(
+            [sys.executable, str(SETTINGS_SCRIPT), "--remove", str(self.link)], check=True
+        )
+        assert self.link.is_symlink()
+        assert json.loads(self.real.read_text()).get("hooks", {}) == {}
+
+    def test_the_backup_sits_next_to_the_real_file(self):
+        run_merge_script(self.link)
+        assert len(list(self.real.parent.glob("settings.json.bak.*"))) == 1
+
+
+class TestNonAsciiSettings(unittest.TestCase):
+    def test_non_ascii_text_is_written_as_is(self):
+        folder = Path(tempfile.mkdtemp())
+        path = folder / "settings.json"
+        path.write_text(json.dumps({"note": "café ☕"}, ensure_ascii=False), encoding="utf-8")
+        run_merge_script(path)
+        text = path.read_text(encoding="utf-8")
+        assert "café ☕" in text
+        assert "\\u" not in text
+
+
+class TestWarnOnUnusableShapes(unittest.TestCase):
+    def merge(self, settings):
+        path = Path(tempfile.mkdtemp()) / "settings.json"
+        path.write_text(json.dumps(settings))
+        return run_merge_script(path), path
+
+    def test_a_non_list_event_value_is_reported_on_stderr(self):
+        result, path = self.merge({"hooks": {"PreToolUse": {"oops": 1}}})
+        assert "hooks.PreToolUse" in result.stderr
+        assert json.loads(path.read_text())["hooks"]["PreToolUse"] == {"oops": 1}
+
+    def test_an_entry_whose_hooks_is_not_a_list_is_reported_on_stderr(self):
+        result, _path = self.merge({"hooks": {"Notification": [{"hooks": "nope"}]}})
+        assert "hooks is not a list" in result.stderr
+
+    def test_a_non_object_hooks_section_is_reported_on_stderr(self):
+        result, _path = self.merge({"hooks": []})
+        assert '"hooks"' in result.stderr
+
+    def test_well_formed_settings_print_nothing(self):
+        result, _path = self.merge({"hooks": {}})
+        assert result.stderr == ""
+
+
+class TestOrderIsKept(unittest.TestCase):
+    def setUp(self):
+        import ctx_guard_settings
+
+        self.module = ctx_guard_settings
+
+    def merge_twice(self, settings):
+        once = self.module.merge_hooks(settings, "/h", "/opt/py")
+        return json.loads(json.dumps(self.module.merge_hooks(once, "/h", "/opt/py")))
+
+    def commands(self, settings, event):
+        return [h["command"] for e in settings["hooks"][event] for h in e["hooks"]]
+
+    def test_our_entry_stays_between_the_users_entries(self):
+        first = self.module.merge_hooks({}, "/h", "/opt/py")
+        ours = first["hooks"]["Notification"][0]
+        settings = {"hooks": {"Notification": [user_entry("/a"), ours, user_entry("/b")]}}
+        merged_settings = self.module.merge_hooks(settings, "/h", "/opt/py")
+        commands = self.commands(merged_settings, "Notification")
+        assert commands[0] == "/a" and commands[2] == "/b"
+        assert "idle-compact" in commands[1]
+
+    def test_two_of_our_entries_on_one_event_keep_their_order_around_a_user_entry(self):
+        base = self.module.merge_hooks({}, "/h", "/opt/py")
+        warn, status = base["hooks"]["UserPromptSubmit"]
+        settings = {"hooks": {"UserPromptSubmit": [warn, user_entry("/mid"), status]}}
+        commands = self.commands(
+            self.module.merge_hooks(settings, "/h", "/opt/py"), "UserPromptSubmit"
+        )
+        assert ["ctxwarn" in commands[0], commands[1], "ctx-status" in commands[2]] == [
+            True,
+            "/mid",
+            True,
+        ]
+
+    def test_a_new_entry_is_appended_after_the_users_entries(self):
+        settings = {"hooks": {"Notification": [user_entry("/a")]}}
+        commands = self.commands(self.module.merge_hooks(settings, "/h", "/opt/py"), "Notification")
+        assert commands[0] == "/a" and "idle-compact" in commands[1]
+
+    def test_merging_twice_changes_nothing(self):
+        settings = {"hooks": {"Notification": [user_entry("/a")]}}
+        once = json.loads(json.dumps(self.module.merge_hooks(settings, "/h", "/opt/py")))
+        assert self.merge_twice({"hooks": {"Notification": [user_entry("/a")]}}) == once
+
+
+class TestBackups(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp())
+        self.path = self.folder / "settings.json"
+        self.path.write_text("{}")
+
+    def backups(self):
+        return sorted(self.folder.glob("settings.json.bak.*"))
+
+    def test_two_rewires_in_one_second_keep_both_backups(self):
+        import ctx_guard_settings
+
+        first = ctx_guard_settings.backup_settings(self.path)
+        second = ctx_guard_settings.backup_settings(self.path)
+        assert first != second and len(self.backups()) == 2
+
+    def test_only_the_newest_five_backups_are_kept(self):
+        import ctx_guard_settings
+
+        for _ in range(8):
+            ctx_guard_settings.backup_settings(self.path)
+        assert len(self.backups()) == 5
+
+    def test_pruning_leaves_files_that_are_not_our_backups(self):
+        import ctx_guard_settings
+
+        keep = self.folder / "settings.json.bak.notes"
+        keep.write_text("mine")
+        for _ in range(7):
+            ctx_guard_settings.backup_settings(self.path)
+        assert keep.exists()
+
+    def test_pruning_drops_the_oldest(self):
+        import ctx_guard_settings
+
+        old = self.folder / "settings.json.bak.100"
+        old.write_text("{}")
+        for _ in range(5):
+            ctx_guard_settings.backup_settings(self.path)
+        assert not old.exists()
+
+    def test_a_merge_that_changes_nothing_makes_no_backup(self):
+        run_merge_script(self.path)
+        before = len(self.backups())
+        run_merge_script(self.path)
+        assert len(self.backups()) == before
+
+    def test_a_merge_that_changes_the_file_backs_it_up(self):
+        run_merge_script(self.path)
+        assert [b.read_text() for b in self.backups()] == ["{}"]
+
+
+class TestCompiledFallback(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp())
+        self.hooks = self.home / "hooks"
+        self.hooks.mkdir()
+        self.bin_dir = self.home / ".claude/scripts/bin"
+        self.bin_dir.mkdir(parents=True)
+        (self.hooks / "ctxwarn").write_text(
+            "import sys\nprint('python got', sys.stdin.read())\nsys.exit(0)\n"
+        )
+
+    def install_binary(self, body):
+        binary = self.bin_dir / "ctxwarn"
+        binary.write_text(body)
+        binary.chmod(0o755)
+
+    def run_command(self, env=None):
+        command = command_built_under(str(self.home), str(self.hooks))
+        return subprocess.run(
+            ["/bin/sh", "-c", command],
+            input="payload",
+            capture_output=True,
+            text=True,
+            env={**os.environ, "HOME": str(self.home), **(env or {})},
+        )
+
+    def test_a_binary_that_cannot_start_falls_back_to_python_with_stdin_intact(self):
+        self.install_binary("#!/nonexistent/interpreter\n")
+        result = self.run_command()
+        assert (result.returncode, result.stdout.strip()) == (0, "python got payload")
+
+    def test_a_binary_that_runs_and_exits_nonzero_is_not_retried_in_python(self):
+        self.install_binary("#!/bin/sh\ncat >/dev/null\necho binary ran\nexit 2\n")
+        result = self.run_command()
+        assert (result.returncode, result.stdout.strip()) == (2, "binary ran")
+
+    def test_a_binary_that_runs_and_exits_zero_is_the_only_one_run(self):
+        self.install_binary("#!/bin/sh\ncat >/dev/null\necho binary ran\n")
+        assert self.run_command().stdout.strip() == "binary ran"
+
+    def test_compiled_off_still_forces_python(self):
+        self.install_binary("#!/bin/sh\necho binary ran\n")
+        result = self.run_command({"CTX_GUARD_COMPILED": "off"})
+        assert result.stdout.strip() == "python got payload"
+
+    def test_the_new_command_is_recognised_as_ours_and_replaced(self):
+        import ctx_guard_settings
+
+        command = ctx_guard_settings.hook_command("/opt/py", "/h", "ctxwarn")
+        entry = {"type": "command", "command": command}
+        assert ctx_guard_settings.has_guarded_shape(entry)
+        elsewhere = {"hooks": {"UserPromptSubmit": [{"hooks": [dict(entry)]}]}}
+        merged_settings = ctx_guard_settings.merge_hooks(elsewhere, "/other", "/opt/py")
+        scripts = [
+            h["command"].split()[-1]
+            for e in merged_settings["hooks"]["UserPromptSubmit"]
+            for h in e["hooks"]
+        ]
+        assert scripts == ["/other/ctxwarn", "/other/ctx-status"]
+
+    def test_the_old_exec_shape_is_still_recognised_and_replaced(self):
+        import ctx_guard_settings
+
+        old = f"[ -f /x/ctxwarn ] || exit 0; {old_compiled_prefix('ctxwarn')}exec /opt/py -S /x/ctxwarn"
+        entry = {"type": "command", "command": old}
+        assert ctx_guard_settings.has_guarded_shape(entry)
+        settings = {"hooks": {"UserPromptSubmit": [{"hooks": [entry]}]}}
+        merged_settings = ctx_guard_settings.merge_hooks(settings, "/h", "/opt/py")
+        commands = [
+            h["command"] for e in merged_settings["hooks"]["UserPromptSubmit"] for h in e["hooks"]
+        ]
+        assert old not in commands and len(commands) == 2
+
+
+FORMULA = ROOT / "Formula/claude-ctx-guard.rb"
+
+RUBY_HARNESS = r"""
+require "pathname"
+class Formula
+  def self.method_missing(*_args, &_block); end
+  def self.test(*_args, &_block); end
+  def self.respond_to_missing?(*_args); true; end
+  def opoo(message); puts "WARN #{message}"; end
+end
+load ARGV[0]
+formula = ClaudeCtxGuard.new
+formula.link_hooks(Pathname.new(ARGV[1]), Pathname.new(ARGV[2]), Pathname.new(ARGV[3]))
+"""
+
+
+@unittest.skipUnless(shutil.which("ruby"), "ruby is not installed")
+class TestFormulaOwnership(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.shipped = self.root / "Cellar/claude-ctx-guard/1.0/libexec/hooks"
+        self.shipped.mkdir(parents=True)
+        (self.shipped / "ctxwarn").write_text("shipped\n")
+        self.hooks = self.root / "home/.claude/scripts/hooks"
+        self.hooks.mkdir(parents=True)
+        self.manifest = self.root / "home/.claude/context-guard/installed-hooks.sha256"
+
+    def link(self):
+        result = subprocess.run(
+            [
+                "ruby",
+                "-e",
+                RUBY_HARNESS,
+                str(FORMULA),
+                str(self.shipped),
+                str(self.hooks),
+                str(self.manifest),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0, result.stderr
+        return result.stdout
+
+    def points_to_shipped(self):
+        target = self.hooks / "ctxwarn"
+        return target.is_symlink() and target.resolve() == (self.shipped / "ctxwarn").resolve()
+
+    def write_manifest(self, content):
+        import hashlib
+
+        self.manifest.parent.mkdir(parents=True, exist_ok=True)
+        digest = hashlib.sha256(content.encode()).hexdigest()
+        self.manifest.write_text(f"{digest}  ctxwarn\n")
+
+    def test_a_free_name_gets_linked(self):
+        self.link()
+        assert self.points_to_shipped()
+
+    def test_a_users_own_file_is_left_alone_with_a_warning(self):
+        (self.hooks / "ctxwarn").write_text("my own script\n")
+        out = self.link()
+        assert (self.hooks / "ctxwarn").read_text() == "my own script\n"
+        assert not (self.hooks / "ctxwarn").is_symlink()
+        assert "WARN" in out and "not ours" in out
+
+    def test_a_users_symlink_elsewhere_is_left_alone(self):
+        elsewhere = self.root / "dotfiles/ctxwarn"
+        elsewhere.parent.mkdir()
+        elsewhere.write_text("mine\n")
+        (self.hooks / "ctxwarn").symlink_to(elsewhere)
+        self.link()
+        assert (self.hooks / "ctxwarn").resolve() == elsewhere.resolve()
+
+    def test_a_link_into_an_older_libexec_is_replaced(self):
+        old = self.root / "Cellar/claude-ctx-guard/0.9/libexec/hooks/ctxwarn"
+        old.parent.mkdir(parents=True)
+        old.write_text("old\n")
+        (self.hooks / "ctxwarn").symlink_to(old)
+        self.link()
+        assert self.points_to_shipped()
+
+    def test_a_file_that_matches_the_manifest_is_replaced(self):
+        (self.hooks / "ctxwarn").write_text("installed by install.sh\n")
+        self.write_manifest("installed by install.sh\n")
+        self.link()
+        assert self.points_to_shipped()
+
+    def test_an_edited_file_that_no_longer_matches_the_manifest_is_kept(self):
+        (self.hooks / "ctxwarn").write_text("edited by hand\n")
+        self.write_manifest("installed by install.sh\n")
+        self.link()
+        assert (self.hooks / "ctxwarn").read_text() == "edited by hand\n"
+
+    def test_a_file_identical_to_the_shipped_hook_is_replaced(self):
+        (self.hooks / "ctxwarn").write_text("shipped\n")
+        self.link()
+        assert self.points_to_shipped()
+
+    def test_the_formula_is_a_template_without_a_made_up_hash(self):
+        text = FORMULA.read_text()
+        assert "vVERSION.tar.gz" in text
+        assert 'sha256 "SHA256_OF_THE_TAG_TARBALL"' in text
+        assert "heads/main.tar.gz" not in text
+        assert re.search(r'^\s*version "', text, re.M) is None

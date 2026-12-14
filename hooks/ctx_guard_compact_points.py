@@ -11,6 +11,8 @@ import os
 import tempfile
 import time
 
+import ctx_guard_log
+
 STATE_DIR = os.path.expanduser("~/.claude/context-guard")
 POINTS_PATH = os.path.join(STATE_DIR, "compact-points.json")
 TRANSCRIPT_TAIL_BYTES = 262144
@@ -78,7 +80,11 @@ def record(transcript):
     found = last_auto_compact(transcript)
     if not found:
         return None
-    uuid, tokens = found
+    with ctx_guard_log.locked(POINTS_PATH):
+        return add_sample(*found)
+
+
+def add_sample(uuid, tokens):
     points = load_points()
     samples = points.get(window_key(), [])
     if any(sample.get("id") == uuid for sample in samples):

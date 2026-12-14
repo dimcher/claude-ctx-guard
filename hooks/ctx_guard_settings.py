@@ -5,12 +5,15 @@ Usage: ctx_guard_settings.py <settings.json> <hooks-dir> <python>
 An entry is ours only when it runs one of our scripts from our hooks dir, or has the guarded
 command shape built here. A same-named script anywhere else is left alone.
 Entries that already point at our hooks are replaced, so running it again changes nothing.
---remove saves settings.json.bak.<epoch> first.
+Both modes save settings.json.bak.<timestamp> before a change and keep the newest 5.
+A symlinked settings.json is written through to its target.
 A settings.json that exists but does not parse is never overwritten: the script exits with status 2.
 """
 
+import copy
 import json
 import os
+import re
 import shlex
 import shutil
 import sys
@@ -51,7 +54,7 @@ def load_settings(path):
     if not os.path.exists(path):
         return {}
     try:
-        with open(path) as handle:
+        with open(path, encoding="utf-8") as handle:
             settings = json.load(handle)
     except (OSError, ValueError) as error:
         raise UnreadableSettings(f"{path}: {error}") from error
@@ -78,13 +81,16 @@ def python_call(python, hook, script):
 def hook_command(python, hooks_dir, script):
     """Runs the compiled binary when present, else the Python hook. Skips a missing
     script with exit 0: Python exits 2 on it, and exit 2 blocks the prompt or tool.
-    CTX_GUARD_COMPILED=off forces the Python hook without removing any binary."""
+    CTX_GUARD_COMPILED=off forces the Python hook without removing any binary.
+    A binary that cannot be started (shell status 126 or 127, with stdin still unread)
+    falls back to the Python hook; any other status from the binary is passed on."""
     binary = COMPILED.get(script)
     compiled = ""
     if binary:
         bin_path = shlex.quote(os.path.expanduser(f"~/.claude/scripts/bin/{binary}"))
         compiled = (
-            f'[ "${{CTX_GUARD_COMPILED:-}}" != off ] && [ -x {bin_path} ] && exec {bin_path}; '
+            f'[ "${{CTX_GUARD_COMPILED:-}}" != off ] && [ -x {bin_path} ] && '
+            f"{{ {bin_path}; s=$?; [ $s -eq 126 ] || [ $s -eq 127 ] || exit $s; }}; "
         )
     hook = shlex.quote(f"{hooks_dir}/{script}")
     return f"[ -f {hook} ] || exit 0; {compiled}exec {python_call(python, hook, script)}"
@@ -182,8 +188,21 @@ def is_ours(hook, hooks_dir=None):
     return has_guarded_shape(hook) or is_known_hooks_dir(os.path.dirname(path), hooks_dir)
 
 
+def warn_skipped(what):
+    print(f"ctx_guard_settings: skipped {what}: expected a list", file=sys.stderr)
+
+
+def our_script_names(entry, hooks_dir):
+    return [
+        os.path.basename(script_path(hook)) for hook in entry["hooks"] if is_ours(hook, hooks_dir)
+    ]
+
+
 def without_our_hooks_in_entry(entry, hooks_dir=None):
-    if not isinstance(entry, dict) or not isinstance(entry.get("hooks"), list):
+    if not isinstance(entry, dict):
+        return entry
+    if not isinstance(entry.get("hooks"), list):
+        warn_skipped("an entry whose hooks is not a list")
         return entry
     kept = [hook for hook in entry["hooks"] if not is_ours(hook, hooks_dir)]
     if not kept:
@@ -199,7 +218,10 @@ def without_our_hooks(entries, hooks_dir=None):
 
 def hooks_section(settings):
     hooks = settings.setdefault("hooks", {})
-    return hooks if isinstance(hooks, dict) else None
+    if isinstance(hooks, dict):
+        return hooks
+    warn_skipped('"hooks"')
+    return None
 
 
 def specs_by_event():
@@ -210,13 +232,33 @@ def specs_by_event():
     return grouped
 
 
+def replaced_scripts(entry, hooks_dir):
+    if isinstance(entry, dict) and isinstance(entry.get("hooks"), list):
+        return our_script_names(entry, hooks_dir)
+    return []
+
+
+def merged_entries(existing, specs, hooks_dir, python, settings):
+    """Our new entry takes the place of the old one; an entry is appended only when we had none."""
+    pending = {spec[2]: spec for spec in specs}
+    merged = []
+    for entry in existing:
+        scripts = replaced_scripts(entry, hooks_dir)
+        cleaned = without_our_hooks_in_entry(entry, hooks_dir)
+        if cleaned is not None:
+            merged.append(cleaned)
+        for script in dict.fromkeys(scripts):
+            if script in pending:
+                merged.append(build_entry(pending.pop(script), hooks_dir, python, settings))
+    return merged + [build_entry(spec, hooks_dir, python, settings) for spec in pending.values()]
+
+
 def merge_event(hooks, event, specs, hooks_dir, python, settings):
     existing = hooks.get(event, [])
     if not isinstance(existing, list):
+        warn_skipped(f"hooks.{event}")
         return
-    hooks[event] = without_our_hooks(existing, hooks_dir) + [
-        build_entry(spec, hooks_dir, python, settings) for spec in specs
-    ]
+    hooks[event] = merged_entries(existing, specs, hooks_dir, python, settings)
 
 
 def merge_hooks(settings, hooks_dir, python):
@@ -231,6 +273,7 @@ def merge_hooks(settings, hooks_dir, python):
 def remove_event(hooks, event, hooks_dir=None):
     entries = hooks[event]
     if not isinstance(entries, list):
+        warn_skipped(f"hooks.{event}")
         return
     kept = without_our_hooks(entries, hooks_dir)
     if kept:
@@ -249,26 +292,58 @@ def remove_hooks(settings, hooks_dir=None):
 
 
 def write_settings(path, settings):
-    """Writes through a temp file and a rename, so a crash never leaves a half-written settings.json."""
-    directory = os.path.dirname(os.path.abspath(path))
+    """Writes through a temp file and a rename, so a crash never leaves a half-written settings.json.
+    A symlinked settings.json keeps its link: the real file is replaced."""
+    target = os.path.realpath(path)
+    directory = os.path.dirname(target)
     os.makedirs(directory, exist_ok=True)
-    mode = os.stat(path).st_mode & 0o777 if os.path.exists(path) else 0o644
+    mode = os.stat(target).st_mode & 0o777 if os.path.exists(target) else 0o644
     fd, tmp_path = tempfile.mkstemp(dir=directory, prefix=".settings.", suffix=".tmp")
     try:
-        with os.fdopen(fd, "w") as handle:
-            json.dump(settings, handle, indent=2)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(settings, handle, indent=2, ensure_ascii=False)
             handle.write("\n")
         os.chmod(tmp_path, mode)
-        os.replace(tmp_path, path)
+        os.replace(tmp_path, target)
     except BaseException:
         if os.path.exists(tmp_path):
             os.unlink(tmp_path)
         raise
 
 
+BACKUP_KEEP = 5
+
+
+def backup_stamp(name, filename):
+    match = re.fullmatch(re.escape(name) + r"\.bak\.(\d+)", filename)
+    return int(match.group(1)) if match else None
+
+
+def existing_backups(target):
+    directory, name = os.path.split(target)
+    stamped = ((backup_stamp(name, entry), entry) for entry in os.listdir(directory))
+    return [
+        (stamp, os.path.join(directory, entry)) for stamp, entry in stamped if stamp is not None
+    ]
+
+
+def prune_backups(target, keep=BACKUP_KEEP):
+    for _stamp, old in sorted(existing_backups(target))[:-keep]:
+        os.unlink(old)
+
+
+def free_backup_name(target):
+    stamp = time.time_ns()
+    while os.path.exists(f"{target}.bak.{stamp}"):
+        stamp += 1
+    return f"{target}.bak.{stamp}"
+
+
 def backup_settings(path):
-    backup = f"{path}.bak.{int(time.time())}"
-    shutil.copy2(path, backup)
+    target = os.path.realpath(path)
+    backup = free_backup_name(target)
+    shutil.copy2(target, backup)
+    prune_backups(target)
     return backup
 
 
@@ -280,12 +355,22 @@ def remove_from_file(path, hooks_dir):
     write_settings(path, remove_hooks(settings, hooks_dir))
 
 
+def merge_into_file(path, hooks_dir, python):
+    settings = load_settings(path)
+    merged = merge_hooks(copy.deepcopy(settings), hooks_dir, python)
+    if os.path.exists(path) and merged == settings:
+        return
+    if os.path.exists(path):
+        backup_settings(path)
+    write_settings(path, merged)
+
+
 def run(argv):
     if argv[1] == "--remove":
         remove_from_file(argv[2], argv[3] if len(argv) > 3 else None)
         return
     path, hooks_dir, python = argv[1:4]
-    write_settings(path, merge_hooks(load_settings(path), hooks_dir, python))
+    merge_into_file(path, hooks_dir, python)
 
 
 def main(argv):

@@ -35,8 +35,32 @@ done
 cleanup() { rm -rf "$(dirname "$CLONE_DIR")"; }
 trap cleanup EXIT
 
-info "Fetching latest claude-ctx-guard..."
-git clone --depth 1 "$REPO_URL" "$CLONE_DIR" 2>/dev/null || {
+latest_release_tag() {
+  git ls-remote --tags --refs "$REPO_URL" 'v*' 2>/dev/null \
+    | awk '{ sub("refs/tags/", "", $2); if ($2 ~ /^v[0-9]+\.[0-9]+\.[0-9]+$/) print $2 }' \
+    | sort -t. -k1.2,1n -k2,2n -k3,3n | tail -n 1
+}
+
+clone_ref() {
+  if [ -n "${CTX_GUARD_REF:-}" ]; then
+    echo "$CTX_GUARD_REF"
+  else
+    latest_release_tag
+  fi
+}
+
+clone_release() {
+  local ref
+  ref=$(clone_ref)
+  if [ -n "$ref" ]; then
+    git clone --depth 1 --branch "$ref" "$REPO_URL" "$1"
+  else
+    git clone --depth 1 "$REPO_URL" "$1"
+  fi
+}
+
+info "Fetching latest claude-ctx-guard release..."
+clone_release "$CLONE_DIR" 2>/dev/null || {
   echo -e "${RED}[FAIL]${NC} Could not fetch repository" >&2; exit 1
 }
 
@@ -195,7 +219,7 @@ for hook in "${HOOK_NAMES[@]}" claude-ctx-guard-config; do
   sync_core_hook "$hook"
 done
 
-for script in shrink claude-roomy; do
+for script in shrink claude-roomy ctx-guard; do
   sync_file "$CLONE_DIR/bin/$script" "$BIN_DIR/$script" 755 "$script"
 done
 
@@ -243,6 +267,16 @@ choose_python() {
   fi
 }
 
+helper_backs_up_settings() {
+  grep -q "BACKUP_KEEP" "$1" 2>/dev/null
+}
+
+backup_settings_for_old_helper() {
+  [ -f "$SETTINGS_FILE" ] || return 0
+  helper_backs_up_settings "$HOOKS_DIR/ctx_guard_settings.py" && return 0
+  cp "$SETTINGS_FILE" "${SETTINGS_FILE}.bak.$(date +%s)"
+}
+
 rewire_settings() {
   local python_bin
   python_bin=$(choose_python) || { warn "No python3 found, so settings.json was not refreshed"; return 0; }
@@ -252,11 +286,9 @@ rewire_settings() {
     warn "ctx_guard_settings.py missing; run install.sh to wire new hooks into settings.json"
     return 0
   fi
-  if [ -f "$SETTINGS_FILE" ]; then
-    cp "$SETTINGS_FILE" "${SETTINGS_FILE}.bak.$(date +%s)"
-  fi
+  backup_settings_for_old_helper
   if "$python_bin" "$HOOKS_DIR/ctx_guard_settings.py" "$SETTINGS_FILE" "$HOOKS_DIR" "$python_bin"; then
-    ok "settings.json hook entries refreshed (backup saved)"
+    ok "settings.json hook entries refreshed (a changed file is backed up first)"
   else
     warn "settings.json does not parse, so new hooks (bash-budget, output-budget) are NOT wired; fix it and run update.sh again"
   fi
@@ -265,6 +297,7 @@ rewire_settings() {
 refresh_rust_binaries() {
   [ -f "$CLONE_DIR/scripts/rust-binaries.sh" ] || return 0
   RUST_PYTHON=$(choose_python) || RUST_PYTHON=python3
+  export RUST_PYTHON
   source "$CLONE_DIR/scripts/rust-binaries.sh"
   rust_cargo_available || info "cargo not found, so only prebuilt hooks can be installed; otherwise the Python hooks run"
   rust_refresh_binaries

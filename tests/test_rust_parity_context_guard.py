@@ -1,20 +1,24 @@
 """The Rust context-guard must match the Python hook on exit code, stdout and every state file."""
 
+import fcntl
 import json
+import os
 import re
+import subprocess
 import sys
+import time
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from rust_parity import ParityCase, run_pair, skip_without
+from rust_parity import HOOKS_DIR, STATE_REL, ParityCase, binary_path, run_pair, skip_without
 
 PYTHON_FILTER_LAUNCH = re.compile(r"(?<=>\()\S*python\S* -I ")
 
 
 def same_filter_launch(output):
-    """Python starts the output filter as `python -I filter`, Rust runs the filter path itself."""
+    """Python names its own interpreter in `python -I filter`, Rust names `python3` or the recorded one."""
     return json.loads(PYTHON_FILTER_LAUNCH.sub("", json.dumps(output)))
 
 
@@ -25,9 +29,9 @@ def bash(command="npm test", event="PreToolUse", **extra):
     return payload
 
 
-def big_read(**tool_input):
+def big_read(name="big.txt", **tool_input):
     def build(home):
-        path = home / "big.txt"
+        path = home / name
         path.write_text("".join(f"{index} some text here\n" for index in range(6000)))
         return {
             "hook_event_name": "PreToolUse",
@@ -73,6 +77,43 @@ def after_compact_payload(lines):
     return build
 
 
+def raw_transcript_payload(text):
+    def build(home):
+        path = home / "transcript.jsonl"
+        path.write_text(text, encoding="utf-8")
+        return {
+            "hook_event_name": "SessionStart",
+            "source": "compact",
+            "transcript_path": str(path),
+        }
+
+    return build
+
+
+def tool_round(index, content):
+    use = {"type": "tool_use", "id": f"u{index}", "name": "Bash", "input": {"command": f"c{index}"}}
+    result = {"type": "tool_result", "tool_use_id": f"u{index}", "content": content}
+    return [
+        {"message": {"content": [use]}},
+        {"message": {"content": [result]}},
+    ]
+
+
+def raw_lines(lines):
+    return "".join(json.dumps(line, ensure_ascii=False) + "\n" for line in lines)
+
+
+def make_filter(executable):
+    def setup(home):
+        bin_dir = home / ".claude" / "scripts" / "bin"
+        bin_dir.mkdir(parents=True)
+        filter_bin = bin_dir / "context-guard-filter"
+        filter_bin.write_text("#!/bin/sh\ncat\n")
+        filter_bin.chmod(0o755 if executable else 0o644)
+
+    return setup
+
+
 def wrapped(result):
     return "updatedInput" in json.dumps(result.stdout)
 
@@ -82,6 +123,7 @@ class TestContextGuardParity(ParityCase):
     def check(self, payload, **extra):
         python, rust = run_pair("context-guard", "context-guard", payload)
         python.stdout = same_filter_launch(python.stdout)
+        rust.stdout = same_filter_launch(rust.stdout)
         self.assert_parity(python, rust)
         return python
 
@@ -122,6 +164,7 @@ class TestContextGuardParity(ParityCase):
         env = {} if setting is None else {"CONTEXT_GUARD_BASH_WRAP": setting}
         python, rust = run_pair("context-guard", "context-guard", payload, env=env)
         python.stdout = same_filter_launch(python.stdout)
+        rust.stdout = same_filter_launch(rust.stdout)
         self.assert_parity(python, rust)
         return python
 
@@ -190,6 +233,140 @@ class TestContextGuardParity(ParityCase):
         for payload in cases:
             with self.subTest():
                 self.check(payload)
+
+    def test_a_non_executable_filter_file_is_not_used(self):
+        for executable in (False, True):
+            with self.subTest(executable=executable):
+                python, rust = run_pair(
+                    "context-guard", "context-guard", bash(), setup=make_filter(executable)
+                )
+                python.stdout = same_filter_launch(python.stdout)
+                rust.stdout = same_filter_launch(rust.stdout)
+                self.assert_parity(python, rust)
+                assert (
+                    "scripts/bin/context-guard-filter" in json.dumps(python.stdout)
+                ) is False or (executable)
+
+    def test_a_filter_that_cannot_start_still_passes_the_output_through(self):
+        python, rust = run_pair("context-guard", "context-guard", bash(), setup=make_filter(False))
+        for side in (python, rust):
+            assert "|| { cat; : > " in json.dumps(side.stdout)
+
+    def test_upper_case_pdf_and_ipynb_reads_are_not_capped(self):
+        for name in ("BIG.PDF", "big.Ipynb", "big.pdf"):
+            with self.subTest(name=name):
+                assert self.check(big_read(name)).stdout is None
+
+    def test_text_results_are_counted_in_characters_not_bytes(self):
+        lines = tool_round(1, "\u00e9" * 5000) + [compact_boundary()]
+        result = self.check_after_compact(raw_lines(lines))
+        assert "Bash" not in json.dumps(result.stdout)
+
+    def test_blocks_are_counted_with_python_json_separators(self):
+        blocks = [{"type": "text", "text": "x"} for _ in range(290)]
+        result = self.check_after_compact(raw_lines(tool_round(1, blocks) + [compact_boundary()]))
+        assert "Bash" in json.dumps(result.stdout)
+
+    def test_a_missing_tool_input_is_described_like_python(self):
+        use = {"type": "tool_use", "id": "u1", "name": "Bash"}
+        result_block = {"type": "tool_result", "tool_use_id": "u1", "content": "y" * 9000}
+        lines = [{"message": {"content": [use]}}, {"message": {"content": [result_block]}}]
+        self.check_after_compact(raw_lines(lines + [compact_boundary()]))
+
+    def test_non_ascii_tool_input_is_described_like_python(self):
+        use = {
+            "type": "tool_use",
+            "id": "u1",
+            "name": "Bash",
+            "input": {"command": "caf\u00e9 " * 40},
+        }
+        result_block = {"type": "tool_result", "tool_use_id": "u1", "content": "y" * 9000}
+        lines = [{"message": {"content": [use]}}, {"message": {"content": [result_block]}}]
+        self.check_after_compact(raw_lines(lines + [compact_boundary()]))
+
+    def test_the_newest_results_are_found_in_a_transcript_far_bigger_than_the_tail(self):
+        early = [tool_round(index, "z" * 9000) for index in range(3)]
+        filler = [{"type": "user", "message": {"content": "hello"}} for _ in range(5000)]
+        late = tool_round(99, "y" * 20000)
+        lines = [line for rounds in early for line in rounds] + filler + late
+        result = self.check_after_compact(raw_lines(lines + [compact_boundary()]))
+        assert "20KB" in json.dumps(result.stdout)
+
+    def test_a_real_replacement_character_in_the_transcript_is_kept(self):
+        boundary = compact_boundary(uuid="id-\ufffd-end")
+        result = self.check_after_compact(raw_lines([boundary]))
+        assert "\ufffd" in json.dumps(result.state, ensure_ascii=False)
+
+    def check_after_compact(self, text):
+        python, rust = run_pair("context-guard", "context-guard", raw_transcript_payload(text))
+        self.assert_parity(python, rust)
+        return python
+
+
+def start_blocked(command, home, lock_name, payload):
+    state = home / STATE_REL
+    state.mkdir(parents=True, exist_ok=True)
+    with open(state / lock_name, "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        process = subprocess.Popen(
+            command,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            env={"HOME": str(home), "PATH": os.environ.get("PATH", "/usr/bin:/bin")},
+            text=True,
+        )
+        process.stdin.write(json.dumps(payload))
+        process.stdin.close()
+        time.sleep(1.0)
+        waited = process.poll() is None
+    process.communicate(timeout=30)
+    return waited, process.returncode
+
+
+@skip_without("context-guard")
+@skip_without("context-guard")
+class TestTailOfHugeLines(ParityCase):
+    TIME_LIMIT_SECONDS = 5
+
+    def huge_line_transcript(self, home):
+        path = home / "transcript.jsonl"
+        with open(path, "w") as handle:
+            for index in range(400):
+                handle.write(
+                    json.dumps({"type": "user", "pad": f"{index:05d}" + "x" * 100_000}) + "\n"
+                )
+        return {
+            "hook_event_name": "SessionStart",
+            "source": "compact",
+            "transcript_path": str(path),
+        }
+
+    def test_few_very_long_lines_finish_fast_and_match(self):
+        started = time.monotonic()
+        python, rust = run_pair("context-guard", "context-guard", self.huge_line_transcript)
+        assert time.monotonic() - started < 2 * self.TIME_LIMIT_SECONDS
+        self.assert_parity(python, rust)
+
+
+class TestSharedStateLockIsTheSameInBothVersions(unittest.TestCase):
+    def commands(self):
+        yield "python", [sys.executable, str(HOOKS_DIR / "context-guard")]
+        yield "rust", [str(binary_path("context-guard"))]
+
+    def blocked_by(self, lock_name):
+        for name, command in self.commands():
+            with self.subTest(side=name):
+                home = Path(__import__("tempfile").mkdtemp())
+                payload = raw_transcript_payload(raw_lines([compact_boundary()]))(home)
+                waited, code = start_blocked(command, home, lock_name, payload)
+                assert waited
+                assert code == 0
+
+    def test_recording_a_compact_point_waits_for_the_points_lock(self):
+        self.blocked_by("compact-points.json.lock")
+
+    def test_logging_waits_for_the_log_lock(self):
+        self.blocked_by("log.jsonl.lock")
 
 
 @skip_without("context-guard")

@@ -10,9 +10,11 @@ subagent Bash calls (payload has agent_id) are never wrapped.
 SessionStart (source compact): names the biggest tool results from before the compact.
 Set CONTEXT_GUARD=off to disable. Fails open on any error.
 """
+
 import json
 import os
 import re
+import shlex
 import sys
 import time
 
@@ -54,12 +56,22 @@ def is_main_thread(payload):
     return not payload.get("agent_id")
 
 
-def prune_spill():
-    cutoff = time.time() - SPILL_KEEP_SECONDS
-    for name in os.listdir(SPILL_DIR):
-        path = os.path.join(SPILL_DIR, name)
+def remove_if_old(path, cutoff):
+    try:
         if os.path.getmtime(path) < cutoff:
             os.remove(path)
+    except OSError:
+        pass
+
+
+def prune_spill():
+    cutoff = time.time() - SPILL_KEEP_SECONDS
+    try:
+        names = os.listdir(SPILL_DIR)
+    except OSError:
+        return
+    for name in names:
+        remove_if_old(os.path.join(SPILL_DIR, name), cutoff)
 
 
 def spill_path():
@@ -81,8 +93,13 @@ def bash_should_skip(tool_input):
     return not command.strip()
 
 
+def filter_launch(spill, marker):
+    if os.path.isfile(FILTER_BIN) and os.access(FILTER_BIN, os.X_OK):
+        return f"{shlex.quote(FILTER_BIN)} {spill} {marker}"
+    return f"{shlex.quote(sys.executable)} -I {shlex.quote(FILTER)} {spill} {marker}"
+
+
 def bash_wrapper(command, path):
-    import shlex
     spill, marker = shlex.quote(path), shlex.quote(path + ".done")
     wait = (
         "__cg_wait() { __cg_ec=$?; [ -n \"$__cg_done\" ] && return $__cg_ec; __cg_done=1; "
@@ -90,11 +107,7 @@ def bash_wrapper(command, path):
         f"while [ ! -e {marker} ] && [ $__cg_i -lt {WAIT_TICKS} ]; do sleep 0.05; __cg_i=$((__cg_i + 1)); done; "
         f"rm -f {marker}; return $__cg_ec; }}"
     )
-    if os.path.isfile(FILTER_BIN) and os.access(FILTER_BIN, os.X_OK):
-        # Compiled filter: no interpreter startup in the Bash hot path.
-        stream = f"{shlex.quote(FILTER_BIN)} {spill} {marker}"
-    else:
-        stream = f"{shlex.quote(sys.executable)} -I {shlex.quote(FILTER)} {spill} {marker}"
+    stream = f"{filter_launch(spill, marker)} || {{ cat; : > {marker}; }}"
     return f"__cg_f={spill}\nexec 8>&1 9>&2\n{wait}\ntrap __cg_wait EXIT\ntrap '__cg_wait; exit 143' TERM HUP INT\n{{\n{command}\n}} > >({stream}) 2>&1\n__cg_wait"
 
 
@@ -107,6 +120,7 @@ def trim_not_trusted(transcript):
     """auto mode: keep the wrapper unless bash-budget's trim is known to reach the transcript."""
     try:
         import ctx_guard_trim_check
+
         return ctx_guard_trim_check.wrapper_needed(transcript)
     except Exception:
         return True
@@ -138,6 +152,7 @@ def file_size(path):
 
 def shrink_image(path):
     import subprocess
+
     result = subprocess.run([SHRINK, path], capture_output=True, text=True, timeout=20)
     small = result.stdout.strip().splitlines()[-1] if result.stdout.strip() else ""
     return small if result.returncode == 0 and os.path.isfile(small) else None
@@ -160,7 +175,7 @@ def guard_text_read(payload, tool_input, path, size):
         return None
     if tool_input.get("limit") or tool_input.get("offset") or tool_input.get("pages"):
         return None
-    if path.endswith((".pdf", ".ipynb")):
+    if path.lower().endswith((".pdf", ".ipynb")):
         return None
     log_event("read", {"path": path, "bytes": size})
     note = f"context-guard: {path} is {size} bytes, so only the first {READ_LINES} lines were read. Use offset/limit or Grep for the rest, or hand the whole file to a subagent."
@@ -179,9 +194,37 @@ def guard_read(payload):
 PRE_TOOL_GUARDS = {"Bash": guard_bash, "Read": guard_read}
 
 
+TAIL_BLOCK_BYTES = 65536
+
+
+def read_blocks_from_end(handle, wanted_newlines):
+    """Raw bytes from the end of the file, grown block by block until enough newlines are in them."""
+    position = handle.seek(0, os.SEEK_END)
+    blocks = []
+    newlines = 0
+    while position > 0 and newlines < wanted_newlines:
+        size = min(TAIL_BLOCK_BYTES, position)
+        position -= size
+        handle.seek(position)
+        block = handle.read(size)
+        newlines += block.count(b"\n")
+        blocks.append(block)
+    return b"".join(reversed(blocks)), position == 0
+
+
+def last_lines_of(data, count, whole_file):
+    pieces = data.split(b"\n")
+    if pieces[-1] == b"":
+        pieces.pop()
+    if not whole_file:
+        pieces = pieces[1:]
+    return [piece.decode("utf-8", "ignore") + "\n" for piece in pieces[-count:]]
+
+
 def tail_lines(path, count):
-    with open(path, errors="ignore") as handle:
-        return handle.readlines()[-count:]
+    with open(path, "rb") as handle:
+        data, whole_file = read_blocks_from_end(handle, count + 2)
+    return last_lines_of(data, count, whole_file)
 
 
 IMAGE_BLOCK_BYTES = 6000
@@ -233,6 +276,7 @@ def record_compact_point(transcript):
     """Feeds idle-compact the token count where this automatic compact fired."""
     try:
         import ctx_guard_compact_points
+
         tokens = ctx_guard_compact_points.record(transcript)
     except Exception as error:
         log_event("compact_point_error", {"error": str(error)[:200]})
