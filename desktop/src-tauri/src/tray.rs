@@ -59,6 +59,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_a_full_session_id_is_passed_to_ctx_guard() {
+        assert!(is_session_id("063cb4e5-fe55-4cf7-90d0-2093a7333b16"));
+        assert!(!is_session_id("063c"));
+        assert!(!is_session_id("063cb4e5-fe55-4cf7-90d0-2093a7333b1; rm"));
+        assert!(!is_session_id("--session"));
+    }
+
+    #[test]
     fn the_icon_stays_visible_when_idle_by_default() {
         assert!(icon_visible(false, false));
     }
@@ -360,6 +368,9 @@ pub fn setup_tray(app: &AppHandle<Wry>) -> Result<(), Box<dyn std::error::Error>
 
 /// launchd starts the app with a bare PATH, so the installed copy is tried before PATH.
 fn ctx_guard_command() -> std::path::PathBuf {
+    if let Some(path) = std::env::var_os("CTX_GUARD_CLI").filter(|p| !p.is_empty()) {
+        return std::path::PathBuf::from(path);
+    }
     dirs::home_dir()
         .map(|home| {
             home.join(".claude")
@@ -380,6 +391,43 @@ fn health_text(output: std::io::Result<std::process::Output>) -> String {
         ),
         Err(e) => format!("Could not run the health check: {}", e),
     }
+}
+
+fn is_session_id(text: &str) -> bool {
+    let groups: Vec<&str> = text.split('-').collect();
+    let sizes = [8, 4, 4, 4, 12];
+    groups.len() == sizes.len()
+        && groups.iter().zip(sizes).all(|(group, size)| {
+            group.len() == size && group.chars().all(|c| c.is_ascii_hexdigit())
+        })
+}
+
+fn compact_reply(output: std::io::Result<std::process::Output>) -> Result<String, String> {
+    let output = output.map_err(|e| format!("Could not run ctx-guard: {}", e))?;
+    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let text = if text.is_empty() {
+        String::from_utf8_lossy(&output.stderr).trim().to_string()
+    } else {
+        text
+    };
+    if output.status.success() {
+        Ok(text)
+    } else {
+        Err(text)
+    }
+}
+
+/// Tauri command: type /compact into one session's iTerm2 tab, after the same screen checks idle-compact uses.
+#[tauri::command]
+pub async fn cmd_compact_session(session_id: String) -> Result<String, String> {
+    if !is_session_id(&session_id) {
+        return Err("Not a session id".to_string());
+    }
+    let output = tokio::process::Command::new(ctx_guard_command())
+        .args(["compact-session", &session_id])
+        .output()
+        .await;
+    compact_reply(output)
 }
 
 /// Tauri command: run `ctx-guard health` and hand the text back to the panel.

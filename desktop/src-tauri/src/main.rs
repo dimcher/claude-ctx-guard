@@ -36,6 +36,7 @@ fn main() {
             cmd_trigger_compact,
             cmd_open_browser,
             tray::cmd_health_check,
+            tray::cmd_compact_session,
             tray::cmd_panel_data,
             tray::cmd_hide_panel,
         ])
