@@ -39,7 +39,10 @@ fn find_server_script() -> Option<String> {
     if let Ok(exe) = std::env::current_exe() {
         let exe_dir = exe.parent()?;
         // macOS .app bundle: CtxGuard.app/Contents/Resources/dashboard/server.py
-        let bundled = exe_dir.join("Resources").join("dashboard").join("server.py");
+        let bundled = exe_dir
+            .join("Resources")
+            .join("dashboard")
+            .join("server.py");
         if bundled.is_file() {
             return Some(bundled.to_string_lossy().to_string());
         }
@@ -55,14 +58,20 @@ fn find_server_script() -> Option<String> {
     #[cfg(target_os = "windows")]
     let candidates = vec![
         // Homebrew-equivalent on Windows is rare; check common manual installs
-        format!(r"{}\GitHub\claude-ctx-guard\dashboard\server.py", home.display()),
+        format!(
+            r"{}\GitHub\claude-ctx-guard\dashboard\server.py",
+            home.display()
+        ),
         format!(r"{}\.claude\scripts\dashboard\server.py", home.display()),
     ];
 
     #[cfg(not(target_os = "windows"))]
     let candidates = vec![
         // Development: repo checkout (generic, not user-specific)
-        format!("{}/GitHub/claude-ctx-guard/dashboard/server.py", home.display()),
+        format!(
+            "{}/GitHub/claude-ctx-guard/dashboard/server.py",
+            home.display()
+        ),
         // Homebrew install (Apple Silicon + Intel)
         "/opt/homebrew/opt/claude-ctx-guard/libexec/dashboard/server.py".to_string(),
         "/usr/local/opt/claude-ctx-guard/libexec/dashboard/server.py".to_string(),
@@ -70,7 +79,9 @@ fn find_server_script() -> Option<String> {
         format!("{}/.claude/scripts/dashboard/server.py", home.display()),
     ];
 
-    candidates.into_iter().find(|p| std::path::Path::new(p).is_file())
+    candidates
+        .into_iter()
+        .find(|p| std::path::Path::new(p).is_file())
 }
 
 /// Find a usable Python 3 interpreter across platforms.
@@ -78,7 +89,8 @@ fn find_python() -> String {
     #[cfg(target_os = "windows")]
     {
         let local_app_data = std::env::var("LOCALAPPDATA").unwrap_or_default();
-        let program_files = std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".to_string());
+        let program_files =
+            std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".to_string());
         let candidates = [
             // Python Launcher for Windows (always on PATH when Python is installed)
             "py.exe".to_string(),
@@ -113,7 +125,10 @@ fn find_python() -> String {
 /// The interpreter the installer recorded in `~/.claude/context-guard/python`.
 #[cfg(not(target_os = "windows"))]
 fn recorded_python() -> Option<String> {
-    let file = dirs::home_dir()?.join(".claude").join("context-guard").join("python");
+    let file = dirs::home_dir()?
+        .join(".claude")
+        .join("context-guard")
+        .join("python");
     let recorded = std::fs::read_to_string(file).ok()?;
     let recorded = recorded.trim();
     Path::new(recorded).is_file().then(|| recorded.to_string())
@@ -123,7 +138,10 @@ fn recorded_python() -> Option<String> {
 /// resort because it is often too old for the dashboard.
 #[cfg(not(target_os = "windows"))]
 fn python_search_dirs() -> Vec<PathBuf> {
-    let mut dirs = vec![PathBuf::from("/opt/homebrew/bin"), PathBuf::from("/usr/local/bin")];
+    let mut dirs = vec![
+        PathBuf::from("/opt/homebrew/bin"),
+        PathBuf::from("/usr/local/bin"),
+    ];
     if let Some(path) = std::env::var_os("PATH") {
         dirs.extend(std::env::split_paths(&path));
     }
@@ -164,7 +182,7 @@ fn forward_stderr(child: &mut Child) -> StderrTail {
     let tail: StderrTail = Arc::default();
     if let Some(stderr) = child.stderr.take() {
         let sink = Arc::clone(&tail);
-        tokio::spawn(async move {
+        tauri::async_runtime::spawn(async move {
             let mut lines = BufReader::new(stderr).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 log::warn!("[dashboard-server] {}", line);
@@ -185,7 +203,9 @@ fn push_tail_line(tail: &StderrTail, line: String) {
 }
 
 fn tail_text(tail: &StderrTail) -> String {
-    tail.lock().map(|lines| lines.join("\n")).unwrap_or_default()
+    tail.lock()
+        .map(|lines| lines.join("\n"))
+        .unwrap_or_default()
 }
 
 fn start_failure_message(python: &str, script: &str, reason: &str, tail: &StderrTail) -> String {
@@ -206,7 +226,9 @@ async fn server_exit_status() -> Option<std::process::ExitStatus> {
 /// Start the dashboard server as a managed child process.
 /// If a healthy dashboard is already running on port 8765, skip spawning
 /// a child and reuse the existing server instead.
-pub async fn start_dashboard_server(_app: &AppHandle) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+pub async fn start_dashboard_server(
+    _app: &AppHandle,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // Check if a dashboard server is already running and healthy
     match check_server_health().await {
         Ok(true) => {
@@ -241,7 +263,13 @@ pub async fn start_dashboard_server(_app: &AppHandle) -> Result<(), Box<dyn std:
         log::debug!("Health check attempt {}/5 failed, retrying…", attempt);
     }
 
-    Err(start_failure_message(&python, &script, "did not become healthy after 5 checks", &tail).into())
+    Err(start_failure_message(
+        &python,
+        &script,
+        "did not become healthy after 5 checks",
+        &tail,
+    )
+    .into())
 }
 
 /// Check whether the dashboard server is responding on port 8765.
@@ -265,7 +293,11 @@ pub async fn has_active_sessions() -> bool {
         Err(_) => return false,
     };
 
-let resp = match client.get("http://localhost:8765/api/timeline").send().await {
+    let resp = match client
+        .get("http://localhost:8765/api/timeline")
+        .send()
+        .await
+    {
         Ok(r) => r,
         Err(_) => return false,
     };
@@ -275,7 +307,7 @@ let resp = match client.get("http://localhost:8765/api/timeline").send().await {
         Err(_) => return false,
     };
 
-// Parse session_status from the timeline JSON response
+    // Parse session_status from the timeline JSON response
     // (/api/stats does not include session_status; /api/timeline does)
     if let Ok(json) = serde_json::from_str::<serde_json::Value>(&body) {
         if let Some(statuses) = json.get("session_status").and_then(|v| v.as_object()) {
@@ -290,7 +322,7 @@ let resp = match client.get("http://localhost:8765/api/timeline").send().await {
 /// the child process if it becomes unresponsive. Also exposes session liveness
 /// for tray visibility toggling.
 pub fn start_health_monitor() {
-    tokio::spawn(async move {
+    tauri::async_runtime::spawn(async move {
         let mut ticker = interval(Duration::from_secs(POLL_INTERVAL_SECS));
         let mut consecutive_failures: u32 = 0;
 
@@ -310,7 +342,10 @@ pub fn start_health_monitor() {
                     );
 
                     if consecutive_failures >= MAX_CONSECUTIVE_FAILURES {
-                        log::error!("Server unresponsive after {} checks, restarting", MAX_CONSECUTIVE_FAILURES);
+                        log::error!(
+                            "Server unresponsive after {} checks, restarting",
+                            MAX_CONSECUTIVE_FAILURES
+                        );
                         stop_dashboard_server().await;
                         restart_server(&mut consecutive_failures).await;
                     }
@@ -379,7 +414,11 @@ mod tests {
     use super::*;
 
     fn dir_with(names: &[&str]) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("ctxguard-py-{}-{}", std::process::id(), names.join("-")));
+        let dir = std::env::temp_dir().join(format!(
+            "ctxguard-py-{}-{}",
+            std::process::id(),
+            names.join("-")
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         for name in names {
             std::fs::write(dir.join(name), "").unwrap();
