@@ -459,8 +459,11 @@ class TestTrimSelfCheck(unittest.TestCase):
 
 
 def compiled_prefix(name, home=None):
-    binary = os.path.join(home or os.path.expanduser("~"), ".claude/scripts/bin", name)
-    return f'[ "${{CTX_GUARD_COMPILED:-}}" != off ] && [ -x {shlex.quote(binary)} ] && exec {shlex.quote(binary)}; '
+    binary = shlex.quote(os.path.join(home or os.path.expanduser("~"), ".claude/scripts/bin", name))
+    return (
+        f'[ "${{CTX_GUARD_COMPILED:-}}" != off ] && [ -x {binary} ] && '
+        f"{{ {binary}; s=$?; [ $s -eq 126 ] || [ $s -eq 127 ] || exit $s; }}; "
+    )
 
 
 class TestSettingsMerge(unittest.TestCase):
@@ -545,10 +548,7 @@ class TestSettingsMerge(unittest.TestCase):
             check=True,
         )
         entry = json.loads(self.path.read_text())["hooks"]["Notification"][0]
-        binary = shlex.quote(
-            os.path.join(os.path.expanduser("~"), ".claude/scripts/bin/idle-compact")
-        )
-        compiled = f'[ "${{CTX_GUARD_COMPILED:-}}" != off ] && [ -x {binary} ] && exec {binary}; '
+        compiled = compiled_prefix("idle-compact")
         assert (
             entry["hooks"][0]["command"]
             == f"[ -f '/My Home/hooks/idle-compact' ] || exit 0; {compiled}exec '/opt/my py/python3' '/My Home/hooks/idle-compact'"
