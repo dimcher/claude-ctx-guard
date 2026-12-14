@@ -7,6 +7,7 @@
 #   ./install.sh --verify           # run test suite against installed copy
 #   ./install.sh --uninstall        # remove hooks and hook config; state is moved aside
 #   ./install.sh --uninstall --purge  # same, and delete the state directory
+#   ./install.sh --no-path          # do not add ~/.claude/scripts/bin to PATH in the shell rc file
 
 set -euo pipefail
 
@@ -133,6 +134,10 @@ VERIFY_ONLY=false
 UNINSTALL=false
 PURGE=false
 WITH_SKILL=false
+ADD_PATH=true
+[ "${CTX_GUARD_NO_PATH:-}" = 1 ] && ADD_PATH=false
+PATH_RC=""
+PATH_LINE='[ -d "$HOME/.claude/scripts/bin" ] && export PATH="$HOME/.claude/scripts/bin:$PATH"'
 
 parse_args() {
     for arg in "$@"; do
@@ -144,6 +149,7 @@ parse_args() {
             --verify)          VERIFY_ONLY=true ;;
             --uninstall)       UNINSTALL=true ;;
             --purge)           PURGE=true ;;
+            --no-path)         ADD_PATH=false ;;
             *)                 warn "Unknown argument: $arg" ;;
         esac
     done
@@ -433,6 +439,54 @@ clean_rc_file() {
     ok "Removed SMART_COMPACT from $rc (backup saved next to it)"
 }
 
+shell_rc_file() {
+    case "$(basename "${SHELL:-}")" in
+        zsh) echo "${ZDOTDIR:-$HOME}/.zshrc" ;;
+        bash)
+            if [ "$(uname)" = Darwin ]; then
+                echo "$HOME/.bash_profile"
+            else
+                echo "$HOME/.bashrc"
+            fi
+            ;;
+        *) return 1 ;;
+    esac
+}
+
+rc_has_path_line() {
+    [ -f "$1" ] && grep -qxF "$PATH_LINE" "$1"
+}
+
+add_bin_dir_to_path() {
+    local rc
+    $ADD_PATH || return 0
+    bin_dir_on_path && return 0
+    rc=$(shell_rc_file) || return 0
+    PATH_RC="$rc"
+    rc_has_path_line "$rc" && return 0
+    [ -f "$rc" ] && cp -p "$rc" "$rc.bak.$(date +%s)"
+    printf '\n%s\n' "$PATH_LINE" >> "$rc"
+    ok "Added $BIN_DIR to PATH in $rc (backup saved next to it)"
+}
+
+remove_path_line() {
+    local rc="$1" kept
+    rc_has_path_line "$rc" || return 0
+    cp -p "$rc" "$rc.bak.$(date +%s)"
+    kept=$(mktemp)
+    grep -vxF "$PATH_LINE" "$rc" > "$kept" || true
+    cat "$kept" > "$rc"
+    rm -f "$kept"
+    ok "Removed the ctx-guard PATH line from $rc (backup saved next to it)"
+}
+
+remove_path_lines() {
+    local rc
+    for rc in "${ZDOTDIR:-$HOME}/.zshrc" "$HOME/.zshrc" "$HOME/.bashrc" "$HOME/.bash_profile"; do
+        remove_path_line "$rc"
+    done
+}
+
 clean_shell_profiles() {
     local rc
     for rc in "$HOME/.zshrc" "$HOME/.bashrc" "$HOME/.bash_profile"; do
@@ -465,6 +519,7 @@ do_uninstall() {
     remove_tray_app
     remove_skill
     clean_shell_profiles
+    remove_path_lines
     rm -rf "$(dirname "$CLONE_DIR")"
     echo ""
     ok "Uninstall complete. Restart Claude Code to apply."
@@ -825,6 +880,11 @@ bin_dir_on_path() {
 
 print_path_hint() {
     bin_dir_on_path && return 0
+    if [ -n "$PATH_RC" ]; then
+        echo "Open a new terminal (or run: source $PATH_RC) to use ctx-guard."
+        echo ""
+        return 0
+    fi
     echo "$BIN_DIR is not on your PATH, so ctx-guard and the commands above need their full path."
     echo "To fix it, add this line to your shell rc file (~/.zshrc or ~/.bashrc):"
     echo "  export PATH=\"\$HOME/.claude/scripts/bin:\$PATH\""
@@ -896,6 +956,7 @@ main() {
     create_dirs
     install_tray_app
     merge_settings
+    add_bin_dir_to_path
     verify_install
     print_summary
 

@@ -161,7 +161,7 @@ class TestUpdateSyncsDashboard(InstalledHome):
 class TestPathHint(unittest.TestCase):
     def hint(self, path):
         functions = shell_functions("install.sh", "bin_dir_on_path", "print_path_hint")
-        script = f'BIN_DIR="/h/.claude/scripts/bin"\nPATH="{path}"\n{functions}\nprint_path_hint'
+        script = f'BIN_DIR="/h/.claude/scripts/bin"\nPATH_RC=""\nPATH="{path}"\n{functions}\nprint_path_hint'
         return subprocess.run(
             ["/bin/bash", "-c", script], capture_output=True, text=True, check=True
         ).stdout
@@ -172,6 +172,114 @@ class TestPathHint(unittest.TestCase):
 
     def test_no_hint_when_bin_dir_is_on_path(self):
         assert self.hint("/usr/bin:/h/.claude/scripts/bin:/bin") == ""
+
+
+PATH_FUNCTIONS = (
+    "bin_dir_on_path",
+    "shell_rc_file",
+    "rc_has_path_line",
+    "add_bin_dir_to_path",
+    "remove_path_line",
+    "remove_path_lines",
+    "print_path_hint",
+)
+
+
+def path_line():
+    return re.search(r"^PATH_LINE='(.*)'$", (ROOT / "install.sh").read_text(), re.M).group(1)
+
+
+class TestAddBinDirToPath(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.home, True)
+        self.bin = self.home / ".claude" / "scripts" / "bin"
+        self.bin.mkdir(parents=True)
+
+    def run_path(self, *calls, shell="/bin/zsh", path="/usr/bin:/bin", add_path="true"):
+        functions = shell_functions("install.sh", *PATH_FUNCTIONS)
+        line = path_line().replace("'", "'\\''")
+        script = "\n".join(
+            [
+                INSTALL_PREAMBLE,
+                f'HOME="{self.home}"',
+                "unset ZDOTDIR",
+                f'SHELL="{shell}"',
+                f'PATH="{path}"',
+                f'BIN_DIR="{self.bin}"',
+                f"ADD_PATH={add_path}",
+                'PATH_RC=""',
+                f"PATH_LINE='{line}'",
+                functions,
+                *calls,
+            ]
+        )
+        return subprocess.run(
+            ["/bin/bash", "-c", script], capture_output=True, text=True, check=True
+        ).stdout
+
+    def rc_lines(self, name=".zshrc"):
+        rc = self.home / name
+        return rc.read_text().splitlines() if rc.exists() else []
+
+    def test_zsh_gets_the_line_in_zshrc(self):
+        self.run_path("add_bin_dir_to_path")
+        assert path_line() in self.rc_lines()
+
+    def test_running_twice_adds_the_line_once(self):
+        self.run_path("add_bin_dir_to_path", "add_bin_dir_to_path")
+        assert self.rc_lines().count(path_line()) == 1
+
+    def test_existing_rc_content_is_kept_and_backed_up(self):
+        (self.home / ".zshrc").write_text("alias ll='ls -l'\n")
+        self.run_path("add_bin_dir_to_path")
+        assert self.rc_lines()[0] == "alias ll='ls -l'"
+        backups = list(self.home.glob(".zshrc.bak.*"))
+        assert len(backups) == 1 and backups[0].read_text() == "alias ll='ls -l'\n"
+
+    def test_bash_gets_its_login_or_rc_file(self):
+        self.run_path("add_bin_dir_to_path", shell="/bin/bash")
+        name = ".bash_profile" if sys.platform == "darwin" else ".bashrc"
+        assert path_line() in self.rc_lines(name)
+
+    def test_nothing_changes_when_bin_dir_is_already_on_path(self):
+        self.run_path("add_bin_dir_to_path", path=f"/usr/bin:{self.bin}")
+        assert not (self.home / ".zshrc").exists()
+
+    def test_no_path_option_leaves_the_rc_file_alone(self):
+        self.run_path("add_bin_dir_to_path", add_path="false")
+        assert not (self.home / ".zshrc").exists()
+
+    def test_unknown_shell_gets_the_manual_hint(self):
+        out = self.run_path("add_bin_dir_to_path", "print_path_hint", shell="/usr/bin/fish")
+        assert not (self.home / ".zshrc").exists()
+        assert 'export PATH="$HOME/.claude/scripts/bin:$PATH"' in out
+
+    def test_after_adding_the_hint_says_to_open_a_new_terminal(self):
+        out = self.run_path("add_bin_dir_to_path", "print_path_hint")
+        assert "source" in out and ".zshrc" in out
+
+    def test_the_added_line_puts_bin_dir_on_path(self):
+        self.run_path("add_bin_dir_to_path")
+        result = subprocess.run(
+            ["/bin/bash", "-c", f'source "{self.home}/.zshrc"; echo "$PATH"'],
+            env={"HOME": str(self.home), "PATH": "/usr/bin:/bin"},
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert result.stdout.strip().split(":")[0] == str(self.bin)
+
+    def test_uninstall_removes_only_our_line(self):
+        (self.home / ".zshrc").write_text("alias ll='ls -l'\n")
+        self.run_path("add_bin_dir_to_path", "remove_path_lines")
+        assert path_line() not in self.rc_lines()
+        assert "alias ll='ls -l'" in self.rc_lines()
+
+    def test_uninstall_without_our_line_makes_no_backup(self):
+        (self.home / ".zshrc").write_text("alias ll='ls -l'\n")
+        self.run_path("remove_path_lines")
+        assert list(self.home.glob(".zshrc.bak.*")) == []
 
 
 class TestCtxGuardDashboardFromInstall(InstalledHome):

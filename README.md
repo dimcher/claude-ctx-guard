@@ -29,6 +29,7 @@ The installer will:
 | *(none)* | Non-interactive: installs hooks with safe defaults |
 | `--interactive` | Ask for a threshold preset |
 | `--verify` | Run test suite against installed copy without reinstalling |
+| `--no-path` | Do not add `~/.claude/scripts/bin` to PATH in your shell rc file (same as `CTX_GUARD_NO_PATH=1`) |
 | `--uninstall` | Remove the hooks and settings entries that are ours. A hook file you wrote yourself is left in place with a warning. `settings.json` and shell profiles are backed up first, and the state directory (config, logs, learned data) is moved to `~/.claude/context-guard.removed-<timestamp>` |
 | `--uninstall --purge` | Same, but delete the state directory instead of moving it aside |
 
@@ -584,7 +585,7 @@ ctx-guard dashboard --port 9000  # custom port
 python3 dashboard/server.py      # from a git checkout
 ```
 
-`install.sh` and `update.sh` put the dashboard in `~/.claude/scripts/dashboard/` and `ctx-guard` in `~/.claude/scripts/bin/`; Homebrew puts it in its `libexec`. `ctx-guard dashboard` runs the server with the Python the installer recorded. If `~/.claude/scripts/bin` is not on your PATH, the installer prints the line to add, or run `~/.claude/scripts/bin/ctx-guard dashboard`.
+`install.sh` and `update.sh` put the dashboard in `~/.claude/scripts/dashboard/` and `ctx-guard` in `~/.claude/scripts/bin/`; Homebrew puts it in its `libexec`. `ctx-guard dashboard` runs the server with the Python the installer recorded. If `~/.claude/scripts/bin` is not on your PATH, `install.sh` adds one line to `~/.zshrc` (bash: `~/.bash_profile` on macOS, `~/.bashrc` elsewhere), backs the file up first, and removes the line again on uninstall. Open a new terminal after installing. Pass `--no-path` to skip this; for other shells it prints the line to add. You can always run `~/.claude/scripts/bin/ctx-guard dashboard`.
 
 The dashboard shows token usage timelines (input / output / cached) with compaction markers, per-session trajectories for active sessions, hook invocation stats with error rates, an idle-compact funnel (sent → confirmed → skipped with reasons), and a live config editor that validates thresholds before writing. Updates stream via SSE every 5 s; the server binds to localhost only and requires no authentication. See [docs/dashboard.md](docs/dashboard.md) for the full endpoint reference, security model, and development setup.
 
