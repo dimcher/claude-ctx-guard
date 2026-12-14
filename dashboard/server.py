@@ -10,6 +10,7 @@ Endpoints:
     GET /api/stats       → aggregated statistics as JSON
     GET /api/timeline    → per-event timeline data for charts
     GET /api/live        → Server-Sent Events stream (updates every 5s)
+    The three data endpoints accept ?days=N to limit every section to the last N days.
 
 Security:
     - Binds to 127.0.0.1 only (no external access)
@@ -18,6 +19,8 @@ Security:
     - Input validation on port argument
     - Graceful shutdown on SIGTERM/SIGINT with active SSE connection cleanup
 """
+
+from __future__ import annotations
 
 import argparse
 import json
@@ -30,6 +33,7 @@ import time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer  # noqa: F401 — re-exported for tests
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 # ── Configuration ────────────────────────────────────────────────────────────
 
@@ -37,6 +41,7 @@ STATE_DIR = Path.home() / ".claude" / "context-guard"
 LOG_FILE = STATE_DIR / "log.jsonl"
 OUTCOMES_FILE = STATE_DIR / "session-outcomes.jsonl"
 DASHBOARD_HTML = Path(__file__).resolve().parent / "index.html"
+DASHBOARD_DIST = DASHBOARD_HTML.parent / "dist"
 
 DEFAULT_PORT = 8765
 MIN_PORT = 1024
@@ -77,26 +82,14 @@ def _session_label(cwd: str) -> str:
     return os.path.basename(cwd.rstrip("/")) or ""
 
 
-def _validate_path(path: Path) -> Path | None:
-    """Resolve and validate a path against STATE_DIR traversal guard.
-
-    Returns the resolved path if safe, None otherwise.
-    Paths outside STATE_DIR (e.g. test temp files) are allowed.
-    """
+def _validate_path(path: Path, root: Path | None = None) -> Path | None:
+    """Resolve a path and return it only if it exists inside root (default STATE_DIR)."""
     try:
         resolved = path.resolve()
-        state_resolved = STATE_DIR.resolve()
-        try:
-            path.resolve().relative_to(state_resolved)
-            if not str(resolved).startswith(str(state_resolved)):
-                return None
-        except ValueError:
-            pass  # Not under STATE_DIR — allow
-        if not resolved.exists():
-            return None
-        return resolved
-    except OSError:
+        resolved.relative_to((root or STATE_DIR).resolve())
+    except (OSError, ValueError):
         return None
+    return resolved if resolved.exists() else None
 
 
 def read_jsonl(path: Path) -> list[dict]:
@@ -124,60 +117,137 @@ def read_jsonl(path: Path) -> list[dict]:
     return records
 
 
+def _parse_jsonl_lines(raw: bytes) -> list[dict]:
+    records: list[dict] = []
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            records.append(json.loads(line))
+        except (json.JSONDecodeError, ValueError):
+            continue
+    return records
+
+
 class IncrementalJsonlReader:
     """Reads new lines from a JSONL file incrementally by tracking byte offset.
 
     On each call to read_new(), returns only records appended since the last call.
-    Handles file truncation (rotation) by resetting to the beginning.
-    Thread-safe: each SSE connection should have its own reader instance.
+    A trailing partial line is left for the next call. Truncation or replacement of
+    the file resets to the beginning and sets `rotated` until the next call.
     """
 
     def __init__(self, path: Path):
         self._path = path
         self._offset = 0
         self._inode: int | None = None
+        self.rotated = False
+
+    def _was_replaced(self, stat: os.stat_result) -> bool:
+        if self._inode is None:
+            return False
+        return stat.st_ino != self._inode or stat.st_size < self._offset
+
+    def _read_complete_lines(self, resolved: Path) -> bytes:
+        with open(resolved, "rb") as f:
+            f.seek(self._offset)
+            chunk = f.read()
+        end = chunk.rfind(b"\n") + 1
+        self._offset += end
+        return chunk[:end]
 
     def read_new(self) -> list[dict]:
         """Return records appended since the last read."""
+        self.rotated = False
         resolved = _validate_path(self._path)
         if resolved is None:
+            self._forget_vanished_file()
             return []
         try:
             stat = resolved.stat()
-            current_inode = stat.st_ino
-            current_size = stat.st_size
-
-            # Detect file rotation: inode changed or file shrank
-            if self._inode is not None and (
-                current_inode != self._inode or current_size < self._offset
-            ):
+            if self._was_replaced(stat):
                 self._offset = 0
-            self._inode = current_inode
-
-            if current_size <= self._offset:
+                self.rotated = True
+            self._inode = stat.st_ino
+            if stat.st_size <= self._offset:
                 return []
-
-            records: list[dict] = []
-            with open(resolved, encoding="utf-8") as f:
-                f.seek(self._offset)
-                for line in f:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        records.append(json.loads(line))
-                    except (json.JSONDecodeError, ValueError):
-                        continue
-                self._offset = f.tell()
-            return records
+            return _parse_jsonl_lines(self._read_complete_lines(resolved))
+        except FileNotFoundError:
+            self._forget_vanished_file()
+            return []
         except OSError:
             return []
+
+    def _forget_vanished_file(self) -> None:
+        self._offset = 0
+        self._inode = None
+        self.rotated = True
 
     def read_all(self) -> list[dict]:
         """Read entire file from start (for initial load or non-incremental use)."""
         self._offset = 0
         self._inode = None
-        return read_jsonl(self._path)
+        return self.read_new()
+
+
+class CachedJsonl:
+    """Parsed records of one JSONL file, shared by all requests.
+
+    Only bytes appended since the last call are parsed. The returned list is
+    replaced, never mutated, so callers may iterate it without a lock.
+    """
+
+    def __init__(self, path: Path):
+        self._reader = IncrementalJsonlReader(path)
+        self._records: list[dict] = []
+        self._lock = threading.Lock()
+
+    def records(self) -> list[dict]:
+        with self._lock:
+            fresh = self._reader.read_new()
+            if self._reader.rotated:
+                self._records = fresh
+            elif fresh:
+                self._records = self._records + fresh
+            return self._records
+
+
+_caches: dict[Path, CachedJsonl] = {}
+_caches_lock = threading.Lock()
+
+
+def cached_records(path: Path) -> list[dict]:
+    """Return parsed records for path, parsing only what was appended since last call."""
+    with _caches_lock:
+        cache = _caches.setdefault(path, CachedJsonl(path))
+    return cache.records()
+
+
+def filter_recent(records: list[dict], days: int, now: float | None = None) -> list[dict]:
+    """Keep records from the last `days` days; days <= 0 keeps everything."""
+    if days <= 0:
+        return records
+    cutoff = (time.time() if now is None else now) - days * 86400
+    return [r for r in records if isinstance(r.get("ts"), (int, float)) and r["ts"] >= cutoff]
+
+
+MAX_FILTER_DAYS = 3650
+
+
+def parse_days(query: str) -> int:
+    """Read the ?days=N filter from a query string; invalid or missing means 0 (all time)."""
+    values = parse_qs(query).get("days", [])
+    if not values or not (values[0].isascii() and values[0].isdigit()):
+        return 0
+    return min(int(values[0]), MAX_FILTER_DAYS)
+
+
+def load_window(days: int) -> tuple[list[dict], list[dict]]:
+    """Return (log entries, session outcomes) limited to the last `days` days."""
+    log_entries = filter_recent(cached_records(LOG_FILE), days)
+    outcomes = filter_recent(cached_records(OUTCOMES_FILE), days)
+    return log_entries, outcomes
 
 
 def _is_sorted_by_ts(records: list[dict]) -> bool:
@@ -397,7 +467,7 @@ def compute_dashboard_data(log_entries: list[dict], outcomes: list[dict]) -> dic
 
         # Hourly/minute activity
         if isinstance(entry_ts, (int, float)):
-            dt = datetime.fromtimestamp(entry_ts, tz=timezone.utc)
+            dt = datetime.fromtimestamp(entry_ts)
             hour_key = dt.strftime("%Y-%m-%d %H:00")
             minute_key = dt.strftime("%Y-%m-%d %H:%M")
             hourly_activity.setdefault(hour_key, {})
@@ -536,7 +606,7 @@ SECURITY_HEADERS = {
     "Referrer-Policy": "no-referrer",
     "Content-Security-Policy": (
         "default-src 'self'; "
-        "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+        "script-src 'self' https://cdn.jsdelivr.net; "
         "style-src 'self' 'unsafe-inline'; "
         "img-src 'self' data:; "
         "connect-src 'self'; "
@@ -617,7 +687,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     # Whitelist of allowed API paths — reject everything else
     ALLOWED_PATHS = frozenset(
-        {"/", "/index.html", "/main.js", "/api/stats", "/api/timeline", "/api/live", "/api/config"}
+        {
+            "/",
+            "/index.html",
+            "/main.js",
+            "/dist/main.js",
+            "/api/stats",
+            "/api/timeline",
+            "/api/live",
+            "/api/config",
+        }
     )
 
     def _allowed_hosts(self) -> frozenset:
@@ -666,7 +745,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return None
 
     def do_GET(self):
-        path = self.path.split("?")[0]
+        parts = urlsplit(self.path)
+        path = parts.path
+        days = parse_days(parts.query)
 
         if not self._host_is_local():
             self._send_error(403, "Forbidden host")
@@ -678,16 +759,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
         if path in ("/", "/index.html"):
             self._serve_dashboard()
-        elif path == "/main.js":
+        elif path in ("/main.js", "/dist/main.js"):
             self._serve_static("main.js", "application/javascript; charset=utf-8")
         elif path == "/api/stats":
-            self._serve_json(compute_stats(read_jsonl(LOG_FILE), read_jsonl(OUTCOMES_FILE)))
+            self._serve_json(compute_stats(*load_window(days)))
         elif path == "/api/timeline":
-            self._serve_json(compute_timeline(read_jsonl(LOG_FILE), read_jsonl(OUTCOMES_FILE)))
+            self._serve_json(compute_timeline(*load_window(days)))
         elif path == "/api/config":
             self._serve_config_get()
         elif path == "/api/live":
-            self._serve_sse()
+            self._serve_sse(days)
 
     def do_POST(self):
         path = self.path.split("?")[0]
@@ -714,9 +795,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def _serve_static(self, filename: str, content_type: str):
         """Serve a static file from the dashboard dist directory with security headers."""
-        static_path = DASHBOARD_HTML.parent / "dist" / filename
-        resolved = _validate_path(static_path)
-        if resolved is None or not resolved.exists():
+        resolved = _validate_path(DASHBOARD_DIST / filename, DASHBOARD_DIST)
+        if resolved is None:
             self._send_error(404, f"{filename} not found")
             return
         try:
@@ -764,11 +844,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(content)
 
-    def _serve_sse(self):
+    def _serve_sse(self, days: int = 0):
         """Stream live updates via Server-Sent Events.
 
-        Uses incremental JSONL readers to avoid re-parsing entire files each tick.
-        Falls back to full read on first tick to populate initial state.
+        Reads through the shared incremental cache, so a tick parses only appended lines.
         Checks _shutdown_event each iteration so connections close promptly
         when the server receives SIGTERM/SIGINT.
         """
@@ -781,32 +860,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self._add_security_headers()
         self.end_headers()
 
-        # Incremental readers: track byte offsets to avoid re-parsing
-        log_reader = IncrementalJsonlReader(LOG_FILE)
-        outcomes_reader = IncrementalJsonlReader(OUTCOMES_FILE)
-
-        # Accumulated state across ticks
-        all_log_entries: list[dict] = []
-        all_outcomes: list[dict] = []
-        first_tick = True
-
         try:
             while not _shutdown_event.is_set():
-                if first_tick:
-                    # Full read on first tick to populate initial state
-                    all_log_entries = log_reader.read_all()
-                    all_outcomes = outcomes_reader.read_all()
-                    first_tick = False
-                else:
-                    # Incremental: only parse new lines appended since last tick
-                    all_log_entries.extend(log_reader.read_new())
-                    all_outcomes.extend(outcomes_reader.read_new())
-
-                combined = compute_dashboard_data(all_log_entries, all_outcomes)
-                payload = json.dumps(combined, default=str)
+                payload = json.dumps(compute_dashboard_data(*load_window(days)), default=str)
                 self.wfile.write(f"data: {payload}\n\n".encode())
                 self.wfile.flush()
-                # Use wait() instead of sleep() so we wake immediately on shutdown
                 _shutdown_event.wait(timeout=SSE_INTERVAL)
         except (BrokenPipeError, ConnectionResetError, OSError):
             pass
@@ -885,6 +943,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
         pass
 
 
+def request_shutdown(server: HTTPServer) -> None:
+    """Stop serve_forever() from a helper thread; calling shutdown() on its own thread deadlocks."""
+    _shutdown_event.set()
+    threading.Thread(target=server.shutdown, daemon=True).start()
+
+
 def main():
     parser = argparse.ArgumentParser(description="ctx-guard dashboard server")
     parser.add_argument(
@@ -903,8 +967,7 @@ def main():
 
     def shutdown_handler(signum, frame):
         print("\nShutting down...")
-        _shutdown_event.set()
-        server.shutdown()
+        request_shutdown(server)
 
     signal.signal(signal.SIGTERM, shutdown_handler)
     signal.signal(signal.SIGINT, shutdown_handler)

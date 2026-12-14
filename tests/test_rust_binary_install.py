@@ -61,8 +61,8 @@ cp "$file" "$out"
 
 FAKE_GH = r"""#!/bin/sh
 case "$1 $2" in
-  "auth status") exit "${FAKE_GH_AUTH:-1}" ;;
-  "attestation verify") exit "${FAKE_GH_VERIFY:-1}" ;;
+  "auth status") exit "${FAKE_GH_AUTH:-0}" ;;
+  "attestation verify") exit "${FAKE_GH_VERIFY:-0}" ;;
 esac
 exit 1
 """
@@ -476,6 +476,31 @@ class TestPrebuiltBinaries(BinaryInstallHarness):
         self.env = {"FAKE_GH_AUTH": "0", "FAKE_GH_VERIFY": "0"}
         self.refresh(cargo=False)
         assert set(self.versions().values()) == {"prebuilt"}
+
+    def test_prebuilt_hooks_are_not_installed_when_gh_is_not_signed_in(self):
+        self.publish()
+        self.env = {"FAKE_GH_AUTH": "1"}
+        out = self.refresh(cargo=False)
+        assert self.installed() == []
+        assert "CTX_GUARD_ALLOW_UNVERIFIED=1" in out
+
+    def test_without_a_signed_in_gh_the_hooks_are_built_from_source(self):
+        self.publish()
+        self.env = {"FAKE_GH_AUTH": "1"}
+        self.refresh()
+        assert set(self.versions().values()) == {"new"}
+
+    def test_the_opt_in_env_installs_prebuilt_hooks_without_gh(self):
+        self.publish()
+        self.env = {"FAKE_GH_AUTH": "1", "CTX_GUARD_ALLOW_UNVERIFIED": "1"}
+        self.refresh(cargo=False)
+        assert set(self.versions().values()) == {"prebuilt"}
+
+    def test_the_opt_in_env_does_not_accept_a_failed_attestation(self):
+        self.publish()
+        self.env = {"FAKE_GH_VERIFY": "1", "CTX_GUARD_ALLOW_UNVERIFIED": "1"}
+        self.refresh(cargo=False)
+        assert self.installed() == []
 
     def test_without_cargo_or_asset_hooks_for_the_same_sources_are_kept(self):
         self.refresh()

@@ -2,6 +2,7 @@
 //!
 //! Samples are kept per `CLAUDE_CODE_AUTO_COMPACT_WINDOW` value in `compact-points.json`, because
 //! changing the window moves the trigger. `learned_trigger` returns a low percentile of the samples.
+use crate::filelock::locked;
 use crate::fsutil::{is_truthy, read_json_object, write_json_atomic};
 use crate::{now_secs, read_tail, state_dir};
 use serde_json::{json, Map, Value};
@@ -105,6 +106,10 @@ pub fn record(transcript: &str) -> Option<i64> {
         return None;
     }
     let (id, tokens) = last_auto_compact(transcript)?;
+    locked(&points_path(), || add_sample(id, tokens))
+}
+
+fn add_sample(id: Value, tokens: i64) -> Option<i64> {
     let mut points = load_points();
     let key = window_key();
     let samples = samples_for(&points, &key);
@@ -151,6 +156,23 @@ mod tests {
         let path = dir.join("t.jsonl");
         fs::write(&path, format!("{{\"x\":1}}\n{}\n", line)).unwrap();
         path.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn recording_waits_while_another_session_holds_the_points_lock() {
+        with_home(|dir| {
+            let path = write_boundary(dir, "waits", "auto", 150000);
+            let holder = std::thread::spawn(|| {
+                locked(&points_path(), || {
+                    std::thread::sleep(std::time::Duration::from_millis(400))
+                })
+            });
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let started = std::time::Instant::now();
+            assert_eq!(record(&path), Some(150000));
+            assert!(started.elapsed() >= std::time::Duration::from_millis(200));
+            holder.join().unwrap();
+        });
     }
 
     #[test]

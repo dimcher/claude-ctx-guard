@@ -1,5 +1,7 @@
 //! Appending to the shared log files, with a size cap. The Python twin is `hooks/ctx_guard_log.py`;
-//! both cut an oversized file the same way, byte for byte.
+//! both cut an oversized file the same way, byte for byte, and both hold an flock on
+//! `<file>.lock` for every append and cut so no other hook's line is lost.
+use crate::filelock;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -61,6 +63,10 @@ pub fn append_line(path: &Path, line: &str) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
+    filelock::locked(path, || trim_then_append(path, line))
+}
+
+fn trim_then_append(path: &Path, line: &str) -> io::Result<()> {
     trim_if_large(path);
     let mut file = OpenOptions::new().create(true).append(true).open(path)?;
     file.write_all(format!("{}\n", line).as_bytes())
@@ -84,6 +90,33 @@ mod tests {
     #[test]
     fn one_line_longer_than_the_limit_leaves_nothing() {
         assert_eq!(newest_lines(b"aaaaaaaaaa\n", 4), b"");
+    }
+
+    #[test]
+    fn an_append_waits_while_another_hook_holds_the_log_lock() {
+        let dir = std::env::temp_dir().join(format!("ctx-guard-lock-{}", std::process::id()));
+        let path = dir.join("log.jsonl");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let holding = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let holder = {
+            let (path, holding) = (path.clone(), holding.clone());
+            std::thread::spawn(move || {
+                filelock::locked(&path, || {
+                    holding.store(true, std::sync::atomic::Ordering::SeqCst);
+                    std::thread::sleep(std::time::Duration::from_millis(400));
+                })
+            })
+        };
+        while !holding.load(std::sync::atomic::Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let started = std::time::Instant::now();
+        append_line(&path, "waited").unwrap();
+        assert!(started.elapsed() >= std::time::Duration::from_millis(300));
+        holder.join().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "waited\n");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

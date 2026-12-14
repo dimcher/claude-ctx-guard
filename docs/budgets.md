@@ -13,7 +13,7 @@ Full output goes to `~/.claude/context-guard/spill/` (mode 600, pruned after 3 d
 
 ## What is left alone
 
-- **Bash at or over `BASH_MAX_OUTPUT_LENGTH`** (default 30000): Claude Code already saves it to a file and shows a preview.
+- **Bash at or over `BASH_MAX_OUTPUT_LENGTH`** (default 30000; a value that is not a number means the default): Claude Code already saves it to a file and shows a preview.
 - **MCP calls in subagents** (`agent_id` set): a subagent's context is thrown away when it finishes, and it usually needs the whole result.
 - **MCP results with a non-text block** (an image, a resource): replacing them with text would drop the block.
 - **Tool names starting with an `OUTPUT_BUDGET_EXEMPT` prefix**, for tools whose whole point is a big answer.

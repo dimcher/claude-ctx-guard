@@ -14,6 +14,7 @@ fn main() {
             tauri::async_runtime::spawn(async move {
                 if let Err(e) = server::start_dashboard_server(&handle).await {
                     log::error!("Failed to start dashboard server: {}", e);
+                    tray::show_startup_error(&handle, &e.to_string());
                 }
             });
 

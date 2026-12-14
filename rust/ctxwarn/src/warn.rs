@@ -75,18 +75,17 @@ fn growth_warning(
     ctx: &Context,
     state: &State,
     cooldowns: &mut Map<String, Value>,
-) -> Result<Option<String>, ()> {
+) -> Option<String> {
     let (rate, samples) = growth(state);
     let window = ctx.settings.cooldown_seconds;
     if rate <= GROWTH_RATE_MIN
         || samples < GROWTH_SAMPLES_MIN
         || is_cooled_down(cooldowns, "growth", window)
     {
-        return Ok(None);
+        return None;
     }
-    let ceiling = growth_ceiling().ok_or(())?;
     start_cooldown(cooldowns, "growth");
-    Ok(Some(growth_message(rate, samples, ceiling, ctx.size)))
+    Some(growth_message(rate, samples, growth_ceiling(), ctx.size))
 }
 
 fn size_warning(ctx: &Context, cooldowns: &mut Map<String, Value>) -> Option<String> {
@@ -117,7 +116,7 @@ pub fn adaptive_warnings(ctx: &Context, growth_state: &State) -> Result<Vec<Stri
     let mut full_state = load_state(ctx.state_path);
     let mut cooldowns = cooldowns_of(&full_state);
     let mut found = Vec::new();
-    found.extend(growth_warning(ctx, growth_state, &mut cooldowns)?);
+    found.extend(growth_warning(ctx, growth_state, &mut cooldowns));
     found.extend(size_warning(ctx, &mut cooldowns));
     found.extend(compaction_warning(ctx, &mut full_state, &mut cooldowns)?);
     full_state.insert("warning_cooldowns".into(), Value::Object(cooldowns));

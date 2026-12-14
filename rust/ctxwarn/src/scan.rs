@@ -3,7 +3,7 @@ use crate::settings::Budget;
 use crate::state::{
     history, load_state, number, reset_state, save_state, state_file, whole, State,
 };
-use ctx_guard_common::{now_secs, parse_lenient};
+use ctx_guard_common::{decode_ignoring_errors, now_secs, parse_lenient};
 use serde_json::{json, Value};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
@@ -103,10 +103,6 @@ fn read_line(line: &str) -> Reading {
         }
     }
     Reading::Nothing
-}
-
-fn decode_ignoring_errors(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).replace('\u{FFFD}', "")
 }
 
 /// Splits on newline bytes only and holds back a trailing line that is still being written.

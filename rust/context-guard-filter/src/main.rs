@@ -26,9 +26,53 @@ fn alert_regex() -> Regex {
         .expect("static regex")
 }
 
+fn utf8_length(byte: u8) -> usize {
+    match byte {
+        0xC0..=0xDF => 2,
+        0xE0..=0xEF => 3,
+        0xF0..=0xF7 => 4,
+        _ => 1,
+    }
+}
+
+fn is_continuation(byte: u8) -> bool {
+    byte & 0xC0 == 0x80
+}
+
+/// The largest cut at or before `at` that does not split a UTF-8 character, judged from the bytes before `at`.
+fn char_start_before(data: &[u8], at: usize) -> usize {
+    for back in 1..=3usize {
+        let Some(index) = at.checked_sub(back) else {
+            return at;
+        };
+        if !is_continuation(data[index]) {
+            return if utf8_length(data[index]) > back {
+                index
+            } else {
+                at
+            };
+        }
+    }
+    at
+}
+
+/// The smallest cut at or after `at` that does not start inside a UTF-8 character.
+fn char_start_after(data: &[u8], at: usize) -> usize {
+    let mut cut = at;
+    for _ in 0..3 {
+        if cut < data.len() && is_continuation(data[cut]) {
+            cut += 1;
+        }
+    }
+    cut
+}
+
 struct Capped<'a> {
     out: &'a mut dyn Write,
     total: usize,
+    head_bytes: usize,
+    head_open: bool,
+    held: Vec<u8>,
     pending: Vec<u8>,
     tail: Vec<u8>,
     partial: Vec<u8>,
@@ -40,6 +84,9 @@ impl<'a> Capped<'a> {
         Capped {
             out,
             total: 0,
+            head_bytes: 0,
+            head_open: true,
+            held: Vec::new(),
             pending: Vec::new(),
             tail: Vec::new(),
             partial: Vec::new(),
@@ -48,30 +95,46 @@ impl<'a> Capped<'a> {
     }
 
     fn feed(&mut self, data: &[u8], re: &Regex) {
+        self.total += data.len();
         let data = self.pass_head(data);
         if data.is_empty() {
             return;
         }
-        self.total += data.len();
         if self.overflowed() {
             let mut combined = std::mem::take(&mut self.pending);
-            combined.extend_from_slice(data);
+            combined.extend_from_slice(&data);
             self.keep_tail(combined, re);
         } else {
-            self.pending.extend_from_slice(data);
+            self.pending.extend_from_slice(&data);
         }
     }
 
-    fn pass_head<'b>(&mut self, data: &'b [u8]) -> &'b [u8] {
-        let room = HEAD.saturating_sub(self.total);
-        if room == 0 {
-            return data;
+    fn pass_head(&mut self, data: &[u8]) -> Vec<u8> {
+        if !self.head_open {
+            return data.to_vec();
         }
-        let take = room.min(data.len());
-        let _ = self.out.write_all(&data[..take]);
+        let mut data = std::mem::take(&mut self.held)
+            .into_iter()
+            .chain(data.iter().copied())
+            .collect::<Vec<u8>>();
+        let room = HEAD - self.head_bytes;
+        if data.len() < room {
+            let cut = char_start_before(&data, data.len());
+            self.held = data.split_off(cut);
+            self.write_head(&data);
+            return Vec::new();
+        }
+        let cut = char_start_before(&data, room);
+        let rest = data.split_off(cut);
+        self.write_head(&data);
+        self.head_open = false;
+        rest
+    }
+
+    fn write_head(&mut self, data: &[u8]) {
+        let _ = self.out.write_all(data);
         let _ = self.out.flush();
-        self.total += take;
-        &data[take..]
+        self.head_bytes += data.len();
     }
 
     fn overflowed(&self) -> bool {
@@ -81,29 +144,23 @@ impl<'a> Capped<'a> {
     fn keep_tail(&mut self, data: Vec<u8>, re: &Regex) {
         self.tail.extend_from_slice(&data);
         if self.tail.len() > TAIL {
-            let dropped = self.tail[..self.tail.len() - TAIL].to_vec();
+            let cut = char_start_after(&self.tail, self.tail.len() - TAIL);
+            let dropped = self.tail[..cut].to_vec();
             self.scan_middle(&dropped, re);
-            self.tail.drain(..self.tail.len() - TAIL);
+            self.tail.drain(..cut);
         }
-        let _ = data;
     }
 
     fn scan_middle(&mut self, dropped: &[u8], re: &Regex) {
         let mut buf = std::mem::take(&mut self.partial);
         buf.extend_from_slice(dropped);
-        let lines = buf.split(|b| *b == b'\n').peekable();
-        // last element is the partial line
-        let last_is_partial = !buf.ends_with(b"\n");
-        let n = lines.clone().count();
-        for (i, line) in lines.enumerate() {
-            if last_is_partial && i == n - 1 {
-                let mut p = std::mem::take(&mut self.partial);
-                p.extend_from_slice(&line[..line.len().min(HIT_LINE_BYTES)]);
-                self.partial = p;
-            } else if self.hits.len() < MAX_HITS && re.is_match(line) {
-                let mut h = line.to_vec();
-                h.truncate(HIT_LINE_BYTES);
-                self.hits.push(h);
+        let mut lines: Vec<&[u8]> = buf.split(|b| *b == b'\n').collect();
+        let unfinished = lines.pop().unwrap_or_default();
+        self.partial = unfinished[..unfinished.len().min(HIT_LINE_BYTES)].to_vec();
+        for line in lines {
+            if self.hits.len() < MAX_HITS && re.is_match(line) {
+                self.hits
+                    .push(line[..line.len().min(HIT_LINE_BYTES)].to_vec());
             }
         }
     }
@@ -119,6 +176,7 @@ impl<'a> Capped<'a> {
 
     fn finish(&mut self, spill: &str, re: &Regex) -> bool {
         if !self.overflowed() {
+            let _ = self.out.write_all(&self.held);
             let _ = self.out.write_all(&self.pending);
             return false;
         }
@@ -247,6 +305,80 @@ mod tests {
         let shown = run_filter(&payload_with_error_in_cut_line());
         assert!(shown.contains("error-looking lines"));
         assert!(shown.contains("fatal boom"));
+    }
+
+    fn hits_after(chunks: &[&[u8]]) -> Vec<Vec<u8>> {
+        let re = alert_regex();
+        let mut sink: Vec<u8> = Vec::new();
+        let mut capped = Capped::new(&mut sink);
+        for chunk in chunks {
+            capped.scan_middle(chunk, &re);
+        }
+        capped.scan_partial(&re);
+        capped.hits
+    }
+
+    #[test]
+    fn a_long_error_line_keeps_its_start_when_it_crosses_a_chunk() {
+        let first = [b"fatal: disk gone ".to_vec(), vec![b'a'; 400]].concat();
+        let second = [vec![b'b'; 100], b"\nrest\n".to_vec()].concat();
+        let hits = hits_after(&[&first, &second]);
+        assert_eq!(hits, vec![first[..HIT_LINE_BYTES].to_vec()]);
+    }
+
+    #[test]
+    fn an_error_line_split_over_three_chunks_is_reported_once_from_its_start() {
+        let first = [b"error: bad ".to_vec(), vec![b'a'; 400]].concat();
+        let hits = hits_after(&[&first, &[b'c'; 400], b"d\n"]);
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].starts_with(b"error: bad "));
+    }
+
+    fn run_chunks(chunks: &[&[u8]]) -> Vec<u8> {
+        let re = alert_regex();
+        let mut out: Vec<u8> = Vec::new();
+        {
+            let mut capped = Capped::new(&mut out);
+            for chunk in chunks {
+                capped.feed(chunk, &re);
+            }
+            capped.finish("spill.txt", &re);
+        }
+        out
+    }
+
+    #[test]
+    fn a_character_straddling_the_head_limit_is_not_split() {
+        let text = format!("{}{}", "a".repeat(HEAD - 1), "\u{e9}".repeat(5000));
+        let shown = run_chunks(&[text.as_bytes()]);
+        assert!(String::from_utf8(shown).is_ok());
+    }
+
+    #[test]
+    fn a_character_split_between_chunks_at_the_head_limit_is_not_split() {
+        let head = format!("{}\u{20ac}", "a".repeat(HEAD - 2)).into_bytes();
+        let rest = "\u{20ac}".repeat(5000).into_bytes();
+        let second = [head[head.len() - 1..].to_vec(), rest].concat();
+        let shown = run_chunks(&[&head[..head.len() - 1], &second]);
+        assert!(String::from_utf8(shown).is_ok());
+    }
+
+    #[test]
+    fn a_character_straddling_the_tail_start_is_not_split() {
+        let text = format!(
+            "{}{}{}x",
+            "a".repeat(HEAD),
+            "b".repeat(6000),
+            "\u{1f600}".repeat(1000)
+        );
+        assert!(String::from_utf8(run_chunks(&[text.as_bytes()])).is_ok());
+    }
+
+    #[test]
+    fn short_multibyte_output_split_across_chunks_comes_back_whole() {
+        let text = "\u{20ac}".repeat(100).into_bytes();
+        let shown = run_chunks(&[&text[..1], &text[1..2], &text[2..]]);
+        assert_eq!(shown, text);
     }
 
     fn scratch_spill(name: &str) -> std::path::PathBuf {

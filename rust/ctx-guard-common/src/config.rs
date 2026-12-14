@@ -152,19 +152,20 @@ fn cast_number(ty: ValueType, number: &serde_json::Number) -> Option<ConfigValue
     }
 }
 
-fn cast_bool(ty: ValueType, flag: bool) -> ConfigValue {
-    match ty {
-        ValueType::Int => ConfigValue::Int(flag as i64),
-        ValueType::Float => ConfigValue::Float(flag as i64 as f64),
-    }
-}
-
 fn cast_json(ty: ValueType, value: &Value) -> Option<ConfigValue> {
     match value {
         Value::Number(n) => cast_number(ty, n),
-        Value::String(s) => cast_text(ty, s),
-        Value::Bool(b) => Some(cast_bool(ty, *b)),
         _ => None,
+    }
+}
+
+fn in_range(key: &str, value: ConfigValue) -> bool {
+    let Some((_, lo, hi)) = VALIDATION.iter().find(|(k, _, _)| *k == key) else {
+        return true;
+    };
+    match value {
+        ConfigValue::Int(i) => i >= *lo as i64 && i <= *hi as i64,
+        ConfigValue::Float(f) => f >= *lo && f <= *hi,
     }
 }
 
@@ -186,7 +187,8 @@ fn from_env(key: &str, ty: ValueType) -> Option<(ConfigValue, Source)> {
 
 fn from_config_json(key: &str, ty: ValueType) -> Option<(ConfigValue, Source)> {
     let cfg = load_config();
-    cast_json(ty, cfg.get(key)?).map(|v| (v, Source::ConfigJson))
+    let value = cast_json(ty, cfg.get(key)?)?;
+    in_range(key, value).then_some((value, Source::ConfigJson))
 }
 
 fn from_calibrated(key: &str, ty: ValueType) -> Option<(ConfigValue, Source)> {
@@ -255,7 +257,7 @@ mod tests {
     #[test]
     fn config_beats_calibrated() {
         with_home(|_| {
-            write_state_file("config.json", r#"{"idle_compact_tokens": "70000"}"#);
+            write_state_file("config.json", r#"{"idle_compact_tokens": 70000}"#);
             write_state_file("calibrated_thresholds.json", &calibrated_json(50000));
             assert_eq!(
                 resolve("idle_compact_tokens"),
@@ -323,6 +325,62 @@ mod tests {
                 Some(Source::Default)
             );
         });
+    }
+
+    #[test]
+    fn config_values_of_the_wrong_type_or_out_of_range_are_skipped() {
+        let bad = [
+            "true",
+            "false",
+            "0",
+            "-5",
+            "\"70000\"",
+            "5000",
+            "99999999",
+            "[1]",
+        ];
+        for raw in bad {
+            with_home(|_| {
+                write_state_file(
+                    "config.json",
+                    &format!(r#"{{"idle_compact_tokens": {raw}}}"#),
+                );
+                assert_eq!(
+                    resolve("idle_compact_tokens"),
+                    Some((ConfigValue::Int(60000), Source::Default)),
+                    "{raw}"
+                );
+            });
+        }
+    }
+
+    #[test]
+    fn a_bad_config_value_falls_to_calibrated() {
+        with_home(|_| {
+            write_state_file("config.json", r#"{"idle_compact_tokens": true}"#);
+            write_state_file("calibrated_thresholds.json", &calibrated_json(50000));
+            assert_eq!(
+                resolve("idle_compact_tokens"),
+                Some((ConfigValue::Int(50000), Source::Calibrated))
+            );
+        });
+    }
+
+    #[test]
+    fn float_key_must_be_a_number_inside_zero_to_one() {
+        for raw in ["true", "1.5", "-0.1", "\"0.5\""] {
+            with_home(|_| {
+                write_state_file(
+                    "config.json",
+                    &format!(r#"{{"idle_compact_cache_ratio": {raw}}}"#),
+                );
+                assert_eq!(
+                    resolve("idle_compact_cache_ratio"),
+                    Some((ConfigValue::Float(0.85), Source::Default)),
+                    "{raw}"
+                );
+            });
+        }
     }
 
     #[test]
