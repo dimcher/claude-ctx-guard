@@ -1,30 +1,75 @@
-use tauri::{
-    tray::TrayIconBuilder,
-    AppHandle, Manager, Wry,
-};
+use tauri::{tray::TrayIconBuilder, AppHandle, Manager, Wry};
 
 use crate::server;
 
-/// Start a background loop that polls for active sessions and toggles
-/// tray icon visibility accordingly. Shows briefly on first launch so
-/// the user knows the app started.
+/// Start a background loop that polls for active sessions and keeps the
+/// tray icon's tooltip, and its visibility when hiding is opted in, in step.
 pub fn start_visibility_monitor(app: &AppHandle<Wry>) {
     let handle = app.clone();
-    tokio::spawn(async move {
-        if let Some(tray) = handle.tray_by_id("ctx-guard-tray") {
-            let _ = tray.set_visible(true);
-        }
-        tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
-
+    tauri::async_runtime::spawn(async move {
+        apply_session_state(&handle, false);
         let mut ticker = tokio::time::interval(tokio::time::Duration::from_secs(30));
         loop {
             ticker.tick().await;
             let has_sessions = server::has_active_sessions().await;
-            if let Some(tray) = handle.tray_by_id("ctx-guard-tray") {
-                let _ = tray.set_visible(has_sessions);
-            }
+            apply_session_state(&handle, has_sessions);
         }
     });
+}
+
+fn apply_session_state(handle: &AppHandle<Wry>, has_sessions: bool) {
+    let Some(tray) = handle.tray_by_id("ctx-guard-tray") else {
+        return;
+    };
+    let _ = tray.set_visible(icon_visible(has_sessions, hide_when_idle()));
+    let _ = tray.set_tooltip(Some(tooltip_for(has_sessions)));
+}
+
+fn icon_visible(has_sessions: bool, hide_when_idle: bool) -> bool {
+    has_sessions || !hide_when_idle
+}
+
+fn tooltip_for(has_sessions: bool) -> &'static str {
+    if has_sessions {
+        "CtxGuard — watching active Claude Code sessions"
+    } else {
+        "CtxGuard — no active Claude Code sessions"
+    }
+}
+
+/// Hiding the icon while no session is active is opt-in: it is turned on by
+/// creating `~/.claude/context-guard/tray-hide-when-idle`.
+fn hide_when_idle() -> bool {
+    dirs::home_dir()
+        .map(|home| {
+            home.join(".claude")
+                .join("context-guard")
+                .join("tray-hide-when-idle")
+                .is_file()
+        })
+        .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_icon_stays_visible_when_idle_by_default() {
+        assert!(icon_visible(false, false));
+    }
+
+    #[test]
+    fn the_icon_hides_when_idle_only_when_opted_in() {
+        assert!(!icon_visible(false, true));
+        assert!(icon_visible(true, true));
+    }
+
+    #[test]
+    fn the_tooltip_says_whether_sessions_are_active() {
+        assert!(tooltip_for(true).contains("watching"));
+        assert!(tooltip_for(false).contains("no active"));
+    }
 }
 
 /// Show why the dashboard server did not start in the main window.
@@ -33,7 +78,10 @@ pub fn show_startup_error(app: &AppHandle<Wry>, message: &str) {
         return;
     };
     let json_msg = serde_json::to_string(message).unwrap_or_else(|_| "\"(error)\"".to_string());
-    let js = format!("document.getElementById('status-text').textContent = {}", json_msg);
+    let js = format!(
+        "document.getElementById('status-text').textContent = {}",
+        json_msg
+    );
     let _ = window.eval(&js);
     let _ = window.show();
 }
@@ -78,10 +126,7 @@ fn toggle_monitor(app: &AppHandle<Wry>) {
                     let win_w = 300.0 * scale;
                     let x = (screen.width as f64) - win_w - (20.0 * scale);
                     let y = 30.0 * scale;
-                    let _ = window.set_position(tauri::PhysicalPosition::new(
-                        x as i32,
-                        y as i32,
-                    ));
+                    let _ = window.set_position(tauri::PhysicalPosition::new(x as i32, y as i32));
                 }
             }
             let _ = window.show();
@@ -95,8 +140,8 @@ fn toggle_monitor(app: &AppHandle<Wry>) {
 pub fn setup_tray(app: &AppHandle<Wry>) -> Result<(), Box<dyn std::error::Error>> {
     let icon = app.default_window_icon().cloned();
 
-    let mut builder = TrayIconBuilder::with_id("ctx-guard-tray")
-        .tooltip("CtxGuard — Context Window Monitor");
+    let mut builder =
+        TrayIconBuilder::with_id("ctx-guard-tray").tooltip("CtxGuard — Context Window Monitor");
 
     if let Some(icon) = icon {
         builder = builder.icon(icon);
@@ -134,8 +179,21 @@ pub fn setup_tray(app: &AppHandle<Wry>) -> Result<(), Box<dyn std::error::Error>
 }
 
 /// Run `ctx-guard health` and display result in the visible window.
+/// launchd starts the app with a bare PATH, so the installed copy is tried before PATH.
+fn ctx_guard_command() -> std::path::PathBuf {
+    dirs::home_dir()
+        .map(|home| {
+            home.join(".claude")
+                .join("scripts")
+                .join("bin")
+                .join("ctx-guard")
+        })
+        .filter(|path| path.is_file())
+        .unwrap_or_else(|| std::path::PathBuf::from("ctx-guard"))
+}
+
 async fn run_health_check(app: AppHandle) {
-    let output = tokio::process::Command::new("ctx-guard")
+    let output = tokio::process::Command::new(ctx_guard_command())
         .arg("health")
         .output()
         .await;
