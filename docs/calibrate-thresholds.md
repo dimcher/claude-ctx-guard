@@ -4,7 +4,7 @@
 
 ## When it runs
 
-- **Automatically**: idle-compact triggers it in the background once 5+ new outcomes accumulate (at most once per day). `IDLE_COMPACT_AUTO_CALIBRATE=off` turns this off; manual runs still work.
+- **Automatically**: idle-compact triggers it in the background once 5+ new outcomes accumulate (at most once per day, counted from the last attempt even when it wrote nothing). `IDLE_COMPACT_AUTO_CALIBRATE=off` turns this off; manual runs still work.
 - **Manually**: `calibrate-thresholds` (writes) or `calibrate-thresholds --dry-run` (prints the JSON it would write).
 
 ## The algorithm
@@ -20,6 +20,7 @@ For each project (cwd) with at least `MIN_SESSIONS_PER_PROJECT` (5) records:
 
 ## Label integrity rules
 
+- Records the calibrator cannot learn from are dropped before anything is counted: records tagged `source: "session-snapshot"` (or the older `"stop-hook"`) and records without a numeric `tokens` field. Snapshots carry no decision context and would skew the percentile and the fallback pool.
 - `compacted=True/False` are authoritative **worker-appended** labels; `compacted=None` means the decision-time record is still pending a worker result — pending records enter neither pool. A pending record whose worker died is closed later by idle-compact as `worker-lost`; like `worker-error`, that decision is ignored.
 - The median sorts by **regret value**, not by `(weight, regret)` tuple — sorting by the tuple would order by weight first (the bug fixed in this repo's history).
 

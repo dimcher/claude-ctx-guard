@@ -26,10 +26,7 @@ fn main() {
 }
 
 fn run_hook() {
-    let limit = match config::harness_limit() {
-        Ok(limit) => limit,
-        Err(message) => fail_import(&message),
-    };
+    let limit = config::harness_limit();
     let mode = config::mode();
     if mode == Mode::Off {
         return;
@@ -40,11 +37,6 @@ fn run_hook() {
         Ok(None) => {}
         Err(error) => log_failure(&error),
     }
-}
-
-fn fail_import(message: &str) -> ! {
-    eprintln!("{}", message);
-    std::process::exit(1);
 }
 
 #[cfg(unix)]

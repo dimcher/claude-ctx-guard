@@ -434,16 +434,15 @@ test.describe('ctx-guard Dashboard', () => {
     expect(scriptSrc).toContain('?v=3');
   });
 
-  test('date filter buttons switch the active range and All restores cached stats', async ({ page }) => {
-    const statsBefore = await page.evaluate(() => JSON.stringify(window.__lastStats));
-
+  test('date filter buttons switch the active range and ask the server for that range', async ({ page }) => {
+    const requestForThreeDays = page.waitForRequest((req) => req.url().includes('/api/live?days=3'));
     await page.locator('.date-filter-btn[data-days="3"]').click();
+    await requestForThreeDays;
     await expect(page.locator('.date-filter-btn[data-days="3"]')).toHaveClass(/active/);
 
+    const requestForAll = page.waitForRequest((req) => req.url().endsWith('/api/live'));
     await page.locator('.date-filter-btn[data-days="0"]').click();
+    await requestForAll;
     await expect(page.locator('.date-filter-btn[data-days="0"]')).toHaveClass(/active/);
-
-    const statsAfter = await page.evaluate(() => JSON.stringify(window.__lastStats));
-    expect(statsAfter).toBe(statsBefore);
   });
 });

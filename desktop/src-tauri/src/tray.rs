@@ -27,6 +27,17 @@ pub fn start_visibility_monitor(app: &AppHandle<Wry>) {
     });
 }
 
+/// Show why the dashboard server did not start in the main window.
+pub fn show_startup_error(app: &AppHandle<Wry>, message: &str) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let json_msg = serde_json::to_string(message).unwrap_or_else(|_| "\"(error)\"".to_string());
+    let js = format!("document.getElementById('status-text').textContent = {}", json_msg);
+    let _ = window.eval(&js);
+    let _ = window.show();
+}
+
 /// Shared helper: trigger /compact via iTerm2 (macOS only).
 pub async fn trigger_compact_impl() -> Result<String, String> {
     #[cfg(target_os = "macos")]

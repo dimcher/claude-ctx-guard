@@ -241,3 +241,164 @@ class TestRunTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def shell_functions(script, *names):
+    text = (ROOT / script).read_text()
+    pattern = r"^ *{}\(\) \{{.*?^ *\}}$"
+    return "\n".join(re.search(pattern.format(n), text, re.S | re.M).group(0) for n in names)
+
+
+CLONE_FUNCTIONS = ("latest_release_tag", "clone_ref", "clone_release")
+
+
+class TestCloneLatestRelease(unittest.TestCase):
+    def setUp(self):
+        self.upstream = Repo(self)
+        self.upstream.commit("marker", "v1.9.0\n")
+        self.upstream.git("tag", "v1.9.0")
+        self.upstream.commit("marker", "v1.10.0\n")
+        self.upstream.git("tag", "v1.10.0")
+        self.upstream.commit("marker", "v2.0.0-rc1\n")
+        self.upstream.git("tag", "v2.0.0-rc1")
+        self.upstream.commit("marker", "main\n")
+        self.work = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.work, True)
+
+    def clone(self, script, env=None, url=None):
+        source = shell_functions(script, *CLONE_FUNCTIONS)
+        url = url or f"file://{self.upstream.path}"
+        result = subprocess.run(
+            ["bash", "-c", f'REPO_URL="{url}"\n{source}\nclone_release "{self.work}/out"'],
+            capture_output=True,
+            text=True,
+            env={**os.environ, **(env or {})},
+        )
+        marker = self.work / "out" / "marker"
+        return result.returncode, marker.read_text().strip() if marker.exists() else ""
+
+    def test_install_clones_the_highest_release_tag_not_main(self):
+        assert self.clone("install.sh") == (0, "v1.10.0")
+
+    def test_update_clones_the_highest_release_tag_not_main(self):
+        assert self.clone("update.sh") == (0, "v1.10.0")
+
+    def test_the_ref_override_picks_another_tag(self):
+        assert self.clone("install.sh", {"CTX_GUARD_REF": "v1.9.0"}) == (0, "v1.9.0")
+
+    def test_the_ref_override_can_pick_a_branch(self):
+        branch = self.upstream.git("branch", "--show-current")
+        assert self.clone("update.sh", {"CTX_GUARD_REF": branch}) == (0, "main")
+
+    def test_an_unknown_ref_override_fails_instead_of_falling_back(self):
+        assert self.clone("install.sh", {"CTX_GUARD_REF": "v9.9.9"})[0] != 0
+
+    def test_without_any_release_tag_the_default_branch_is_cloned(self):
+        bare = Repo(self)
+        bare.commit("marker", "main\n")
+        assert self.clone("install.sh", url=f"file://{bare.path}") == (0, "main")
+
+
+WORKFLOWS = ROOT / ".github/workflows"
+
+
+def workflow_text(name):
+    return (WORKFLOWS / name).read_text()
+
+
+class TestWorkflowSafety(unittest.TestCase):
+    def test_every_action_is_pinned_to_a_commit_sha(self):
+        for workflow in sorted(WORKFLOWS.glob("*.yml")):
+            for line in workflow.read_text().splitlines():
+                match = re.search(r"uses:\s*(\S+)", line)
+                if match and not match.group(1).startswith("./"):
+                    assert re.search(r"@[0-9a-f]{40}$", match.group(1)), (workflow.name, line)
+
+    def test_a_pinned_action_keeps_its_version_in_a_trailing_note(self):
+        for workflow in sorted(WORKFLOWS.glob("*.yml")):
+            for line in workflow.read_text().splitlines():
+                if re.search(r"uses:\s*\S+@[0-9a-f]{40}", line):
+                    assert re.search(r"@[0-9a-f]{40} # v\d+(\.\d+)*$", line), (workflow.name, line)
+
+    def test_the_release_plan_runs_only_on_main(self):
+        plan = (
+            workflow_text("auto-release.yml").split("  plan:\n", 1)[1].split("\n    runs-on", 1)[0]
+        )
+        assert "if: github.ref == 'refs/heads/main'" in plan
+
+    def test_an_existing_draft_is_found_before_creating_another(self):
+        text = workflow_text("auto-release.yml")
+        assert "gh release view" not in text
+        assert "releases?per_page=100" in text
+
+    def test_a_reused_draft_is_retargeted_to_this_commit(self):
+        assert (
+            '--target "$GITHUB_SHA"' in workflow_text("auto-release.yml").split("DRAFT=$(jq", 1)[1]
+        )
+
+
+def bin_scripts_installed_by_install_sh():
+    match = re.search(r"^BIN_SCRIPTS=\((.*?)\)", (ROOT / "install.sh").read_text(), re.M)
+    return match.group(1).split()
+
+
+class TestInstallerScripts(unittest.TestCase):
+    def test_update_refreshes_every_bin_script_install_sh_installs(self):
+        loop = re.search(r"^for script in (.*?); do", (ROOT / "update.sh").read_text(), re.M)
+        assert sorted(loop.group(1).split()) == sorted(bin_scripts_installed_by_install_sh())
+
+    def run_old_helper_backup(self, script, helper_text):
+        home = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, home, True)
+        settings = home / "settings.json"
+        settings.write_text("{}")
+        helper = home / "ctx_guard_settings.py"
+        helper.write_text(helper_text)
+        functions = shell_functions(
+            ROOT / script, "helper_backs_up_settings", "backup_settings_for_old_helper"
+        )
+        subprocess.run(
+            [
+                "bash",
+                "-c",
+                f'{functions}\nSETTINGS_FILE="$1"; HOOKS_DIR="$2"; backup_settings_for_old_helper',
+                "_",
+                str(settings),
+                str(home),
+            ],
+            check=True,
+        )
+        return sorted(p.name for p in home.glob("settings.json.bak.*"))
+
+    def test_settings_are_backed_up_when_the_cloned_helper_cannot_back_up(self):
+        for script in ("install.sh", "update.sh"):
+            assert len(self.run_old_helper_backup(script, "def merge(): pass\n")) == 1, script
+
+    def test_no_shell_backup_when_the_helper_backs_up_itself(self):
+        for script in ("install.sh", "update.sh"):
+            assert self.run_old_helper_backup(script, "BACKUP_KEEP = 5\n") == [], script
+
+    @unittest.skipUnless(shutil.which("shellcheck"), "shellcheck is not installed")
+    def test_shellcheck_reports_no_warnings(self):
+        result = subprocess.run(
+            [
+                "shellcheck",
+                "-S",
+                "warning",
+                "-e",
+                "SC1091",
+                "install.sh",
+                "update.sh",
+                "release.sh",
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0, result.stdout
+
+    def test_every_rm_rf_on_the_tray_app_guards_against_empty_variables(self):
+        text = (ROOT / "install.sh").read_text()
+        for line in text.splitlines():
+            if "rm -rf" in line and "TRAY_INSTALL_DIR" in line:
+                assert "${TRAY_INSTALL_DIR:?}" in line and "${TRAY_APP_NAME:?}" in line, line

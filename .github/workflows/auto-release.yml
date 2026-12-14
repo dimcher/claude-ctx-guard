@@ -15,6 +15,7 @@ permissions: {}
 
 jobs:
   plan:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -94,10 +95,13 @@ jobs:
           [ -n "$TAG" ] || exit 0
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           ASSETS='["macos","linux-x86_64","linux-aarch64"]'
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,assets > release.json 2>/dev/null; then
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            | jq --arg t "$TAG" 'map(select(.tag_name == $t)) | first // empty | {isDraft: .draft, assets: [.assets[] | {name}]}' > release.json
+          if [ -s release.json ]; then
             MISSING=$(jq -c --arg k "$KEY" --argjson p "$ASSETS" \
               '[.assets[].name] as $have | [$p[] | select(("ctx-guard-bin-\($k)-\(.).tar.gz") as $a | $have | index($a) == null)]' release.json)
             DRAFT=$(jq '.isDraft' release.json)
+            [ "$DRAFT" != true ] || gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA"
           elif [ -n "$VERSION" ]; then
             if [ "$PREV_TAG" = "v0.0.0" ]; then
               NOTES=$(git log --first-parent --oneline --no-decorate)

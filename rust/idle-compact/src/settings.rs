@@ -83,18 +83,17 @@ fn autocompact_trigger() -> Option<i64> {
         .or_else(window_compact_point)
 }
 
-/// The ceiling sits at least a margin above the threshold and a margin below Claude Code's own compact point.
+/// The ceiling sits at least a margin above the threshold.
 ///
-/// Fix #4: The configured ceiling is never dragged below its own value by a learned/window
-/// trigger. A trigger can only cap from above, not collapse the safety net.
+/// A learned or window compact point never lowers it: a trigger measured on short sessions must not collapse
+/// the safety net of long ones. The result is max(configured, threshold + margin), so idle-compact can lose
+/// the race to Claude Code's own compact when the configured ceiling is above that point.
 pub fn effective_ceiling(threshold: i64, ceiling: i64) -> i64 {
     let raised = ceiling.max(threshold + CEILING_MARGIN_TOKENS);
     match autocompact_trigger() {
         None => raised,
         Some(trigger) => {
             let capped = raised.min(trigger - CEILING_MARGIN_TOKENS);
-            // Floor: never go below the configured ceiling — learned triggers from short sessions
-            // must not collapse the safety net for long-running ones.
             raised.max(capped)
         }
     }

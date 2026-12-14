@@ -95,14 +95,22 @@ def record_trim(transcript, spill_path, hidden, shown):
     version = transcript_version(transcript)
     if not transcript or not version:
         return
-    state = load_state()
-    entry = {
+    with ctx_guard_log.locked(STATE_PATH):
+        add_pending(new_entry(transcript, spill_path, hidden, shown, version))
+
+
+def new_entry(transcript, spill_path, hidden, shown, version):
+    return {
         "transcript": transcript,
         "spill": os.path.basename(spill_path),
         "probe": probe_from(hidden, shown),
         "version": version,
         "ts": time.time(),
     }
+
+
+def add_pending(entry):
+    state = load_state()
     state["pending"] = (state["pending"] + [entry])[-PENDING_MAX:]
     save_state(state)
 
@@ -148,6 +156,14 @@ def settle(entry, state):
 
 def check_pending():
     """Settle pending trims whose results are now in a transcript. Returns the verdicts."""
+    quick = load_state()
+    if not quick["pending"]:
+        return quick["verdicts"]
+    with ctx_guard_log.locked(STATE_PATH):
+        return settle_pending()
+
+
+def settle_pending():
     state = load_state()
     if not state["pending"]:
         return state["verdicts"]

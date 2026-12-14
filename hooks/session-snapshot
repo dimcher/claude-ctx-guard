@@ -1,31 +1,42 @@
 #!/usr/bin/env python3
-"""Records a session outcome snapshot when a Claude Code session stops.
+"""Keeps one token snapshot per session in session-outcomes.jsonl.
 
-Wired to the Stop hook event. Reads the current token count from the
-transcript and appends a record to session-outcomes.jsonl so the dashboard
-can plot token usage for every session, not just those where idle-compact
-fired.
+Meant for the Stop hook event, which fires after every assistant turn. The
+first Stop of a session appends a record; later Stops replace that record in
+place, so the file holds one line per session with its latest token count.
+The dashboard plots these for every session, not just those where idle-compact
+fired. Not wired by install: add it to settings.json by hand.
 
-Fails open: any error is silently ignored so session teardown is never
-blocked. Never prints to stdout (no hook response needed for Stop).
+Fails open: any error is silently ignored so the turn is never blocked.
+Never prints to stdout (no hook response needed for Stop).
 """
+import contextlib
 import json
 import os
 import sys
 import time
 
+SOURCE = "session-snapshot"
+TAIL_BYTES = 2_000_000
 STATE_DIR = os.path.expanduser("~/.claude/context-guard")
 SESSION_OUTCOMES_PATH = os.path.join(STATE_DIR, "session-outcomes.jsonl")
 LOG_PATH = os.path.join(STATE_DIR, "log.jsonl")
 
-# Reuse the log module if available; fall back to direct append
 try:
     sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
     import ctx_guard_log
+
     def append_outcome(line):
         ctx_guard_log.append_line(SESSION_OUTCOMES_PATH, line)
+
     def append_log(line):
         ctx_guard_log.append_line(LOG_PATH, line)
+
+    def replace_outcomes(data):
+        ctx_guard_log.write_replacing(SESSION_OUTCOMES_PATH, data)
+
+    def locked_outcomes():
+        return ctx_guard_log.locked(SESSION_OUTCOMES_PATH)
 except ImportError:
     def _direct_append(path, line):
         try:
@@ -34,13 +45,25 @@ except ImportError:
                 f.write(line.encode("utf-8", "replace") + b"\n")
         except OSError:
             pass
+
     def append_outcome(line):
         _direct_append(SESSION_OUTCOMES_PATH, line)
+
     def append_log(line):
         _direct_append(LOG_PATH, line)
 
+    def locked_outcomes():
+        return contextlib.nullcontext()
 
-def read_tail_lines(path, max_bytes=65536):
+    def replace_outcomes(data):
+        try:
+            with open(SESSION_OUTCOMES_PATH, "wb") as f:
+                f.write(data)
+        except OSError:
+            pass
+
+
+def read_tail_lines(path, max_bytes=TAIL_BYTES):
     """Read the last chunk of a file and yield complete lines."""
     try:
         size = os.path.getsize(path)
@@ -59,73 +82,139 @@ def read_tail_lines(path, max_bytes=65536):
         return
 
 
+def parse_entry(line):
+    try:
+        entry = json.loads(line)
+    except ValueError:
+        return None
+    return entry if isinstance(entry, dict) else None
+
+
+def is_compact_marker(entry):
+    if entry.get("isCompactSummary"):
+        return True
+    return entry.get("type") == "system" and entry.get("subtype") == "compact_boundary"
+
+
+def usage_total(entry):
+    message = entry.get("message")
+    if not isinstance(message, dict):
+        return None
+    usage = message.get("usage")
+    if not isinstance(usage, dict) or entry.get("isSidechain") or message.get("model") == "<synthetic>":
+        return None
+    total = (
+        usage.get("input_tokens", 0)
+        + usage.get("cache_creation_input_tokens", 0)
+        + usage.get("cache_read_input_tokens", 0)
+    )
+    return total or None
+
+
 def context_tokens(path):
-    """Extract the latest token total from the transcript tail."""
+    """Context size of the latest main-thread call, or 0 when a compact came after it."""
     for line in reversed(list(read_tail_lines(path))):
-        try:
-            entry = json.loads(line)
-        except (json.JSONDecodeError, ValueError):
+        entry = parse_entry(line)
+        if entry is None:
             continue
-        # Skip compact markers
-        if isinstance(entry, dict) and entry.get("type") == "compact":
+        if is_compact_marker(entry):
             return 0
-        # Look for usage data in various payload shapes
-        usage = None
-        if isinstance(entry, dict):
-            usage = entry.get("usage") or (entry.get("message", {}).get("usage") if isinstance(entry.get("message"), dict) else None)
-            if not usage:
-                # Check nested costUsd / tokenCount patterns
-                usage = entry.get("costUSD")  # Not tokens, skip
-        if isinstance(usage, dict):
-            total = (
-                usage.get("input_tokens", 0)
-                + usage.get("cache_creation_input_tokens", 0)
-                + usage.get("cache_read_input_tokens", 0)
-            )
-            output = usage.get("output_tokens", 0)
-            combined = total + output
-            if combined > 0:
-                return combined
+        total = usage_total(entry)
+        if total is not None:
+            return total
     return 0
 
 
-def main():
+def is_own_record(raw, session_id):
+    if SOURCE.encode() not in raw:
+        return False
     try:
-        payload = json.load(sys.stdin)
-    except Exception:
-        return
+        record = json.loads(raw)
+    except ValueError:
+        return False
+    return isinstance(record, dict) and record.get("source") == SOURCE and record.get("session_id") == session_id
 
-    transcript_path = payload.get("transcript_path")
-    session_id = payload.get("session_id", "")
 
-    if not transcript_path or not os.path.isfile(transcript_path):
-        append_log(json.dumps({
-            "ts": time.time(),
-            "hook": "session-snapshot",
-            "result": "no-transcript",
-            "session_id": session_id,
-        }))
-        return
+def read_outcome_lines():
+    try:
+        with open(SESSION_OUTCOMES_PATH, "rb") as f:
+            return f.read().split(b"\n")
+    except OSError:
+        return []
 
-    tokens = context_tokens(transcript_path)
 
-    record = {
+def has_own_record(lines, session_id):
+    return any(is_own_record(raw, session_id) for raw in lines)
+
+
+def replace_own_record(lines, session_id, record):
+    kept = [raw for raw in lines if raw and not is_own_record(raw, session_id)]
+    kept.append(json.dumps(record).encode("utf-8", "replace"))
+    data = b"\n".join(kept) + b"\n"
+    replace_outcomes(data)
+
+
+def append_outcome_held(line):
+    """Appends without taking the outcomes lock; the caller already holds it, and a second flock on it would deadlock."""
+    try:
+        os.makedirs(os.path.dirname(SESSION_OUTCOMES_PATH), exist_ok=True)
+        with open(SESSION_OUTCOMES_PATH, "ab") as f:
+            f.write(line.encode("utf-8", "replace") + b"\n")
+    except OSError:
+        pass
+
+
+def save_snapshot(session_id, record):
+    """Returns True when this call created the session's record, False when it replaced an earlier one."""
+    with locked_outcomes():
+        lines = read_outcome_lines()
+        if has_own_record(lines, session_id):
+            replace_own_record(lines, session_id, record)
+            return False
+        append_outcome_held(json.dumps(record))
+    return True
+
+
+def build_record(payload, session_id, tokens):
+    return {
         "ts": time.time(),
         "tokens": tokens,
         "compacted": False,
         "cwd": payload.get("cwd", os.getcwd()),
         "session_id": session_id,
-        "source": "stop-hook",
+        "source": SOURCE,
     }
 
-    append_outcome(json.dumps(record))
-    append_log(json.dumps({
-        "ts": time.time(),
-        "hook": "session-snapshot",
-        "result": "recorded",
-        "tokens": tokens,
-        "session_id": session_id,
-    }))
+
+def log_result(result, session_id, **fields):
+    append_log(json.dumps({"ts": time.time(), "hook": "session-snapshot", "result": result,
+                           "session_id": session_id, **fields}))
+
+
+def main():
+    try:
+        payload = json.load(sys.stdin)
+        if isinstance(payload, dict):
+            snapshot(payload)
+    except Exception:
+        return
+
+
+def snapshot(payload):
+    transcript_path = payload.get("transcript_path")
+    session_id = payload.get("session_id", "")
+
+    if not transcript_path or not os.path.isfile(transcript_path):
+        log_result("no-transcript", session_id)
+        return
+    if not session_id:
+        log_result("no-session-id", session_id)
+        return
+
+    tokens = context_tokens(transcript_path)
+    created = save_snapshot(session_id, build_record(payload, session_id, tokens))
+    if created:
+        log_result("recorded", session_id, tokens=tokens)
 
 
 if __name__ == "__main__":

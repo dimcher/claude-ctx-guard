@@ -7,12 +7,15 @@
 #   ./install.sh --verify           # run test suite against installed copy
 #   ./install.sh --uninstall        # remove hooks and hook config; state is moved aside
 #   ./install.sh --uninstall --purge  # same, and delete the state directory
+#   ./install.sh --no-path          # do not add ~/.claude/scripts/bin to PATH in the shell rc file
 
 set -euo pipefail
 
 REPO_URL="https://github.com/dimcher/claude-ctx-guard.git"
 HOOKS_DIR="$HOME/.claude/scripts/hooks"
 BIN_DIR="$HOME/.claude/scripts/bin"
+DASHBOARD_DIR="$HOME/.claude/scripts/dashboard"
+DASHBOARD_FILES=(server.py index.html dist/main.js dist/main.js.map)
 CORE_HOOKS=(idle-compact context-guard context-guard-filter ctxwarn bash-budget output-budget calibrate-thresholds health-dashboard context-base)
 BIN_SCRIPTS=(shrink claude-roomy ctx-guard)
 SHARED_FILES=(ctx_guard_config.py ctx_guard_settings.py ctx_guard_trim_check.py ctx_guard_compact_points.py ctx_guard_log.py claude-ctx-guard-config)
@@ -21,6 +24,7 @@ STATE_DIR="$HOME/.claude/context-guard"
 SIGNALS_DIR="$STATE_DIR/signals"
 SETTINGS_FILE="$HOME/.claude/settings.json"
 HOOK_MANIFEST="$STATE_DIR/installed-hooks.sha256"
+DASHBOARD_MANIFEST="$STATE_DIR/installed-dashboard.sha256"
 SMART_COMPACT_LINE='^[[:space:]]*(export[[:space:]]+)?SMART_COMPACT[A-Za-z0-9_]*([[:space:]]*=|[[:space:]]*$)'
 CLONE_FETCHED=false
 LEGACY_WIRED=false
@@ -131,6 +135,10 @@ VERIFY_ONLY=false
 UNINSTALL=false
 PURGE=false
 WITH_SKILL=false
+ADD_PATH=true
+[ "${CTX_GUARD_NO_PATH:-}" = 1 ] && ADD_PATH=false
+PATH_RC=""
+PATH_LINE='if [ -d "$HOME/.claude/scripts/bin" ]; then export PATH="$HOME/.claude/scripts/bin:$PATH"; fi'
 
 parse_args() {
     for arg in "$@"; do
@@ -142,6 +150,7 @@ parse_args() {
             --verify)          VERIFY_ONLY=true ;;
             --uninstall)       UNINSTALL=true ;;
             --purge)           PURGE=true ;;
+            --no-path)         ADD_PATH=false ;;
             *)                 warn "Unknown argument: $arg" ;;
         esac
     done
@@ -346,6 +355,19 @@ remove_hook_scripts() {
     done
 }
 
+remove_dashboard_files() {
+    local file target
+    for file in "${DASHBOARD_FILES[@]}"; do
+        target="$DASHBOARD_DIR/$file"
+        if dashboard_file_is_ours "$file"; then
+            rm -f "$target"
+            forget_dashboard_file "$file"
+        fi
+    done
+    rm -rf "$DASHBOARD_DIR/__pycache__"
+    rmdir "$DASHBOARD_DIR/dist" "$DASHBOARD_DIR" 2>/dev/null || true
+}
+
 remove_bin_scripts() {
     local script
     for script in "${BIN_SCRIPTS[@]}"; do
@@ -356,8 +378,32 @@ remove_bin_scripts() {
     done
 }
 
+latest_release_tag() {
+    git ls-remote --tags --refs "$REPO_URL" 'v*' 2>/dev/null \
+        | awk '{ sub("refs/tags/", "", $2); if ($2 ~ /^v[0-9]+\.[0-9]+\.[0-9]+$/) print $2 }' \
+        | sort -t. -k1.2,1n -k2,2n -k3,3n | tail -n 1
+}
+
+clone_ref() {
+    if [ -n "${CTX_GUARD_REF:-}" ]; then
+        echo "$CTX_GUARD_REF"
+    else
+        latest_release_tag
+    fi
+}
+
+clone_release() {
+    local ref
+    ref=$(clone_ref)
+    if [ -n "$ref" ]; then
+        git clone --depth 1 --branch "$ref" "$REPO_URL" "$1"
+    else
+        git clone --depth 1 "$REPO_URL" "$1"
+    fi
+}
+
 fetch_uninstall_clone() {
-    if git clone --depth 1 "$REPO_URL" "$CLONE_DIR" 2>/dev/null; then
+    if clone_release "$CLONE_DIR" 2>/dev/null; then
         CLONE_FETCHED=true
     fi
 }
@@ -386,15 +432,108 @@ retire_state_dir() {
     ok "Moved state directory (config, logs, learned data) to $backup; delete it by hand or use --purge"
 }
 
+backup_file() {
+    local file="$1" backup
+    backup=$(mktemp "$file.bak.$(date +%s).XXXXXX") || return 1
+    cp -p "$file" "$backup"
+}
+
 clean_rc_file() {
     local rc="$1" kept
     [ -f "$rc" ] && grep -Eq "$SMART_COMPACT_LINE" "$rc" || return 0
-    cp -p "$rc" "$rc.bak.$(date +%s)"
+    backup_file "$rc"
     kept=$(mktemp)
     grep -Ev "$SMART_COMPACT_LINE" "$rc" > "$kept" || true
     cat "$kept" > "$rc"
     rm -f "$kept"
     ok "Removed SMART_COMPACT from $rc (backup saved next to it)"
+}
+
+shell_rc_file() {
+    case "$(basename "${SHELL:-}")" in
+        zsh) echo "${ZDOTDIR:-$HOME}/.zshrc" ;;
+        bash)
+            if [ "$(uname)" = Darwin ]; then
+                bash_login_file
+            else
+                echo "$HOME/.bashrc"
+            fi
+            ;;
+        *) return 1 ;;
+    esac
+}
+
+bash_login_file() {
+    local file
+    for file in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
+        if [ -f "$file" ]; then
+            echo "$file"
+            return 0
+        fi
+    done
+    echo "$HOME/.bash_profile"
+}
+
+ends_without_newline() {
+    [ -s "$1" ] && [ -n "$(tail -c 1 "$1")" ]
+}
+
+append_path_line() {
+    local rc="$1"
+    if [ -f "$rc" ]; then
+        backup_file "$rc" || return 1
+    fi
+    if ends_without_newline "$rc"; then
+        printf '\n' >> "$rc" || return 1
+    fi
+    printf '%s\n' "$PATH_LINE" >> "$rc"
+}
+
+rc_has_path_line() {
+    [ -f "$1" ] && grep -qxF "$PATH_LINE" "$1"
+}
+
+add_bin_dir_to_path() {
+    local rc
+    $ADD_PATH || return 0
+    bin_dir_on_path && return 0
+    rc=$(shell_rc_file) || return 0
+    if rc_has_path_line "$rc"; then
+        PATH_RC="$rc"
+        return 0
+    fi
+    if ! append_path_line "$rc" 2>/dev/null; then
+        warn "Could not add $BIN_DIR to PATH in $rc; add the line below yourself"
+        return 0
+    fi
+    PATH_RC="$rc"
+    ok "Added $BIN_DIR to PATH in $rc (backup saved next to it)"
+}
+
+strip_path_line() {
+    local rc="$1" kept
+    backup_file "$rc" || return 1
+    kept=$(mktemp) || return 1
+    grep -vxF "$PATH_LINE" "$rc" > "$kept"
+    cat "$kept" > "$rc" || { rm -f "$kept"; return 1; }
+    rm -f "$kept"
+}
+
+remove_path_line() {
+    local rc="$1"
+    rc_has_path_line "$rc" || return 0
+    if ! strip_path_line "$rc" 2>/dev/null; then
+        warn "Could not remove the ctx-guard PATH line from $rc; remove it yourself"
+        return 0
+    fi
+    ok "Removed the ctx-guard PATH line from $rc (backup saved next to it)"
+}
+
+remove_path_lines() {
+    local rc
+    for rc in "${ZDOTDIR:-$HOME}/.zshrc" "$HOME/.zshrc" "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
+        remove_path_line "$rc"
+    done
 }
 
 clean_shell_profiles() {
@@ -418,6 +557,7 @@ do_uninstall() {
     fetch_uninstall_clone
     remove_hook_scripts
     remove_bin_scripts
+    remove_dashboard_files
     remove_compiled_hooks
     remove_old_mlx
     if [ -f "$SETTINGS_FILE" ]; then
@@ -428,6 +568,7 @@ do_uninstall() {
     remove_tray_app
     remove_skill
     clean_shell_profiles
+    remove_path_lines
     rm -rf "$(dirname "$CLONE_DIR")"
     echo ""
     ok "Uninstall complete. Restart Claude Code to apply."
@@ -452,7 +593,7 @@ remove_old_mlx() {
 clone_repo() {
     local err_file
     err_file=$(mktemp)
-    with_spinner "Cloning repository..." git clone --depth 1 "$REPO_URL" "$CLONE_DIR" 2>"$err_file" \
+    with_spinner "Cloning repository..." clone_release "$CLONE_DIR" 2>"$err_file" \
         || { cat "$err_file" >&2; rm -f "$err_file"; fail "Failed to clone $REPO_URL"; }
     rm -f "$err_file"
     ok "Repository cloned"
@@ -498,14 +639,78 @@ install_bin_scripts() {
         cp "$CLONE_DIR/bin/$script" "$BIN_DIR/"
         chmod 755 "$BIN_DIR/$script"
     done
-    ok "Helper scripts installed to $BIN_DIR (shrink, claude-roomy)"
+    ok "Helper scripts installed to $BIN_DIR (shrink, claude-roomy, ctx-guard)"
+    install_dashboard_files
+}
+
+dashboard_manifest_sha() {
+    [ -f "$DASHBOARD_MANIFEST" ] || return 0
+    awk -v name="$1" '$2 == name {print $1}' "$DASHBOARD_MANIFEST"
+}
+
+write_dashboard_manifest_entry() {
+    local name="$1" sha="$2" staged
+    mkdir -p "$(dirname "$DASHBOARD_MANIFEST")"
+    staged=$(mktemp)
+    if [ -f "$DASHBOARD_MANIFEST" ]; then
+        awk -v name="$name" '$2 != name' "$DASHBOARD_MANIFEST" > "$staged"
+    fi
+    [ -n "$sha" ] && printf '%s  %s\n' "$sha" "$name" >> "$staged"
+    if [ -s "$staged" ]; then
+        mv -f "$staged" "$DASHBOARD_MANIFEST"
+    else
+        rm -f "$staged" "$DASHBOARD_MANIFEST"
+    fi
+}
+
+record_dashboard_file() {
+    write_dashboard_manifest_entry "$1" "$(file_sha "$DASHBOARD_DIR/$1")"
+}
+
+forget_dashboard_file() {
+    write_dashboard_manifest_entry "$1" ""
+}
+
+dashboard_file_is_ours() {
+    local name="$1" target="$DASHBOARD_DIR/$1" recorded
+    [ -f "$target" ] || return 1
+    recorded=$(dashboard_manifest_sha "$name")
+    if [ -n "$recorded" ] && [ "$(file_sha "$target")" = "$recorded" ]; then
+        return 0
+    fi
+    [ -f "$CLONE_DIR/dashboard/$name" ] && cmp -s "$target" "$CLONE_DIR/dashboard/$name"
+}
+
+install_dashboard_file() {
+    local name="$1" source="$CLONE_DIR/dashboard/$1" target="$DASHBOARD_DIR/$1"
+    if [ ! -f "$source" ]; then
+        warn "dashboard/$name is missing from the download; the dashboard may not load"
+        return 0
+    fi
+    if [ -f "$target" ] && ! dashboard_file_is_ours "$name"; then
+        warn "$target exists and is not ours; left as is"
+        return 0
+    fi
+    if ! { mkdir -p "$(dirname "$target")" && cp "$source" "$target" && chmod 644 "$target"; }; then
+        warn "Could not install $target; the dashboard may not load"
+        return 0
+    fi
+    record_dashboard_file "$name"
+}
+
+install_dashboard_files() {
+    local file
+    for file in "${DASHBOARD_FILES[@]}"; do
+        install_dashboard_file "$file"
+    done
+    ok "Dashboard installed to $DASHBOARD_DIR (run: ctx-guard dashboard)"
 }
 
 # ─── Optional compiled Rust hooks ─────────────────────────────────────
 
 load_rust_helpers() {
     [ -f "$CLONE_DIR/scripts/rust-binaries.sh" ] || return 1
-    RUST_PYTHON="${PYTHON_BIN:-python3}"
+    export RUST_PYTHON="${PYTHON_BIN:-python3}"
     source "$CLONE_DIR/scripts/rust-binaries.sh"
 }
 
@@ -587,7 +792,7 @@ remove_tray_app() {
 
  # Remove .app
  if [ -d "$TRAY_INSTALL_DIR/$TRAY_APP_NAME" ]; then
- rm -rf "$TRAY_INSTALL_DIR/$TRAY_APP_NAME"
+ rm -rf "${TRAY_INSTALL_DIR:?}/${TRAY_APP_NAME:?}"
  ok "Removed $TRAY_APP_NAME from $TRAY_INSTALL_DIR"
  fi
 }
@@ -614,7 +819,7 @@ install_tray_app() {
 
     # Copy .app to /Applications
     if [ -d "$TRAY_INSTALL_DIR/$TRAY_APP_NAME" ]; then
-        rm -rf "$TRAY_INSTALL_DIR/$TRAY_APP_NAME"
+        rm -rf "${TRAY_INSTALL_DIR:?}/${TRAY_APP_NAME:?}"
     fi
     cp -R "$app_src" "$TRAY_INSTALL_DIR/$TRAY_APP_NAME"
     ok "Installed $TRAY_APP_NAME to $TRAY_INSTALL_DIR"
@@ -637,20 +842,25 @@ install_tray_app() {
 
 # ─── Merge settings.json ─────────────────────────────────────────────
 
+helper_backs_up_settings() {
+    grep -q "BACKUP_KEEP" "$1" 2>/dev/null
+}
+
+backup_settings_for_old_helper() {
+    [ -f "$SETTINGS_FILE" ] || return 0
+    helper_backs_up_settings "$HOOKS_DIR/ctx_guard_settings.py" && return 0
+    cp "$SETTINGS_FILE" "${SETTINGS_FILE}.bak.$(date +%s)"
+}
+
 merge_settings() {
     info "Configuring settings.json..."
 
-    # Backup existing settings
-    if [ -f "$SETTINGS_FILE" ]; then
-        cp "$SETTINGS_FILE" "${SETTINGS_FILE}.bak.$(date +%s)"
-        ok "Backed up existing settings.json"
-    fi
-
     mkdir -p "$(dirname "$SETTINGS_FILE")"
+    backup_settings_for_old_helper
     if ! "$PYTHON_BIN" "$HOOKS_DIR/ctx_guard_settings.py" "$SETTINGS_FILE" "$HOOKS_DIR" "$PYTHON_BIN"; then
         fail "settings.json was not changed: it does not parse as JSON. Fix it, then run the installer again"
     fi
-    ok "settings.json updated (backup saved)"
+    ok "settings.json updated (a changed file is backed up first)"
 }
 
 # ─── Self-verification ───────────────────────────────────────────────
@@ -754,6 +964,26 @@ installed_version() {
     fi
 }
 
+bin_dir_on_path() {
+    case ":$PATH:" in
+        *":$BIN_DIR:"*) return 0 ;;
+    esac
+    return 1
+}
+
+print_path_hint() {
+    bin_dir_on_path && return 0
+    if [ -n "$PATH_RC" ]; then
+        echo "Open a new terminal (or run: source $PATH_RC) to use ctx-guard."
+        echo ""
+        return 0
+    fi
+    echo "$BIN_DIR is not on your PATH, so ctx-guard and the commands above need their full path."
+    echo "To fix it, add this line to your shell rc file (~/.zshrc or ~/.bashrc):"
+    echo "  export PATH=\"\$HOME/.claude/scripts/bin:\$PATH\""
+    echo ""
+}
+
 print_summary() {
     local version
     version=$(installed_version)
@@ -781,7 +1011,9 @@ print_summary() {
     echo "  health-dashboard          # check system health"
     echo "  context-base              # what fills the context before any work"
     echo "  calibrate-thresholds      # calibrate after 5+ sessions"
+    echo "  ctx-guard dashboard       # open the web dashboard"
     echo ""
+    print_path_hint
     echo "To uninstall:  curl -fsSL .../install.sh | bash -s -- --uninstall"
     echo "Restart Claude Code to activate hooks."
     echo ""
@@ -817,6 +1049,7 @@ main() {
     create_dirs
     install_tray_app
     merge_settings
+    add_bin_dir_to_path
     verify_install
     print_summary
 

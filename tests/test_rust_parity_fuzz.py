@@ -233,6 +233,7 @@ class TestOutputBudgetFuzz(FuzzCase):
 class TestContextGuardFuzz(FuzzCase):
     def assert_parity(self, python, rust):
         python.stdout = same_filter_launch(python.stdout)
+        rust.stdout = same_filter_launch(rust.stdout)
         super().assert_parity(python, rust)
 
     def test_random_payloads_match(self):
