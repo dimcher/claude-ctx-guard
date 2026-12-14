@@ -1250,3 +1250,36 @@ class TestTranscriptCompactions(StateDirTestCase):
 
     def test_session_id_that_is_not_a_uuid_never_reaches_the_file_system(self):
         assert server.transcript_compactions("../../etc/passwd") is None
+
+    def compaction_stats(self, outcomes):
+        return server.live_dashboard_data([], outcomes)["stats"]["compaction"]
+
+    def test_stats_count_every_compaction_in_the_transcript(self):
+        self.write_transcript(
+            [self.boundary(800, "auto", 217000, 30000), self.boundary(300, "manual", 120000, 20000)]
+        )
+        stats = self.compaction_stats(self.outcomes())
+        assert stats["total_compacted"] == 2
+        assert stats["total_savings"] == 187000 + 100000
+        assert stats["max_savings"] == 187000
+        assert stats["avg_savings"] == round((187000 + 100000) / 2)
+
+    def test_stats_ignore_a_logged_drop_the_transcript_does_not_have(self):
+        self.write_transcript([{"type": "user", "message": "hi"}])
+        assert self.compaction_stats(self.outcomes())["total_compacted"] == 0
+
+    def test_stats_fall_back_to_the_log_without_a_transcript(self):
+        sent = {
+            "ts": self.now - 500,
+            "session_id": self.SESSION,
+            "tokens": 160000,
+            "compacted": True,
+            "decision": "sent",
+            "post_tokens": 30000,
+        }
+        stats = self.compaction_stats(self.outcomes(sent))
+        assert (stats["total_compacted"], stats["total_savings"]) == (1, 130000)
+
+    def test_internal_keys_stay_out_of_the_api(self):
+        data = server.live_dashboard_data([], self.outcomes())
+        assert set(data) == {"stats", "timeline"}
