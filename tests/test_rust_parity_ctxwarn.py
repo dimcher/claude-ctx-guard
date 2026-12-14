@@ -44,6 +44,10 @@ def summary_line():
     )
 
 
+def compaction_pair():
+    return compact_boundary_line() + summary_line()
+
+
 def continued_line():
     text = "This session is being continued from a previous conversation"
     return json.dumps({"type": "user", "message": {"content": text}}) + "\n"
@@ -293,10 +297,44 @@ class TestCtxwarnParity(ParityCase):
         ws.write(usage_line(90000) + compact_boundary_line())
         assert self.check(ws.payload()).stdout is None
 
-    def test_compaction_warning_repeats_in_adaptive_mode_after_cooldown(self):
+    def test_compaction_warning_is_not_repeated_in_adaptive_mode_after_cooldown(self):
         ws = Workspace(self)
         ws.write(compact_boundary_line() * 3)
-        self.run_steps([(ws.payload(), None), (ws.payload(), None)], env=NO_COOLDOWN)
+        first, second = self.run_steps(
+            [(ws.payload(), None), (ws.payload(), None)], env=NO_COOLDOWN
+        )
+        assert first.stdout is not None
+        assert second.stdout is None
+
+    def test_one_compaction_with_boundary_and_summary_counts_once(self):
+        ws = Workspace(self)
+        ws.write(compaction_pair())
+        assert self.check(ws.payload()).stdout is None
+
+    def test_two_compactions_with_boundary_and_summary_count_twice(self):
+        ws = Workspace(self)
+        ws.write(compaction_pair() * 2)
+        assert "compacted 2 times" in self.message_of(self.check(ws.payload()))
+
+    def test_summary_only_legacy_compactions_are_counted(self):
+        ws = Workspace(self)
+        ws.write(summary_line() + usage_line(1000) + summary_line())
+        assert "compacted 2 times" in self.message_of(self.check(ws.payload()))
+
+    def test_boundary_and_summary_split_across_scans_count_once(self):
+        ws = Workspace(self)
+        ws.write(compact_boundary_line())
+        steps = [(ws.payload(), None), (ws.payload(), lambda: ws.append(summary_line()))]
+        results = self.run_steps(steps)
+        assert results[-1].stdout is None
+
+    def test_split_pair_after_an_earlier_compaction_counts_two(self):
+        ws = Workspace(self)
+        ws.write(compaction_pair() + compact_boundary_line())
+        steps = [(ws.payload(), None), (ws.payload(), lambda: ws.append(summary_line()))]
+        first, second = self.run_steps(steps, env=NO_COOLDOWN)
+        assert "compacted 2 times" in self.message_of(first)
+        assert second.stdout is None
 
     def test_compaction_limit_env(self):
         ws = Workspace(self)
