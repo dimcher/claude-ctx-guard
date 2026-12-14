@@ -336,12 +336,12 @@ class TestDashboardServer(unittest.TestCase):
     def test_stats_api_has_cors_header(self):
         """CORS header is set only for localhost origins (not wildcard *)."""
         conn = HTTPConnection("127.0.0.1", self.port, timeout=5)
-        conn.request("GET", "/api/stats", headers={"Origin": "http://localhost:8765"})
+        conn.request("GET", "/api/stats", headers={"Origin": f"http://localhost:{self.port}"})
         resp = conn.getresponse()
         cors = resp.getheader("Access-Control-Allow-Origin")
         resp.read()
         conn.close()
-        assert cors == "http://localhost:8765"
+        assert cors == f"http://localhost:{self.port}"
 
     def test_unknown_path_returns_404_or_default(self):
         status, _, _ = self._get("/nonexistent/path")
@@ -353,6 +353,108 @@ class TestDashboardServer(unittest.TestCase):
         status_index, _, body_index = self._get("/index.html")
         assert status_root == status_index
         assert body_root == body_index
+
+
+class TestConfigPostSecurity(unittest.TestCase):
+    """Config saves must reject cross-site, rebinding and malformed requests."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server = server.HTTPServer(("127.0.0.1", 0), server.DashboardHandler)
+        cls.port = cls.server.server_address[1]
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+
+    def setUp(self):
+        from unittest import mock
+
+        self.home = tempfile.mkdtemp()
+        patcher = mock.patch.dict(os.environ, {"HOME": self.home})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _saved_config(self):
+        path = Path(self.home) / ".claude" / "context-guard" / "config.json"
+        return json.loads(path.read_text()) if path.exists() else {}
+
+    def _post(self, body, headers=None, host=None):
+        conn = HTTPConnection("127.0.0.1", self.port, timeout=5)
+        merged = {"Content-Type": "application/json", "Host": host or f"127.0.0.1:{self.port}"}
+        merged.update(headers or {})
+        conn.request("POST", "/api/config", body=body, headers=merged)
+        resp = conn.getresponse()
+        resp.read()
+        conn.close()
+        return resp.status
+
+    def test_cross_origin_post_is_forbidden_and_config_unchanged(self):
+        status = self._post(
+            '{"idle_compact_wait": 60}',
+            headers={"Origin": "http://evil.example", "Content-Type": "text/plain"},
+        )
+        assert status == 403
+        assert self._saved_config() == {}
+
+    def test_lookalike_localhost_origin_is_forbidden(self):
+        status = self._post(
+            '{"idle_compact_wait": 60}',
+            headers={"Origin": f"http://localhost:{self.port}.evil.com"},
+        )
+        assert status == 403
+        assert self._saved_config() == {}
+
+    def test_rebound_host_is_forbidden(self):
+        status = self._post('{"idle_compact_wait": 60}', host=f"evil.example:{self.port}")
+        assert status == 403
+        assert self._saved_config() == {}
+
+    def test_rebound_host_is_forbidden_on_get(self):
+        conn = HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn.request("GET", "/api/stats", headers={"Host": f"evil.example:{self.port}"})
+        resp = conn.getresponse()
+        resp.read()
+        conn.close()
+        assert resp.status == 403
+
+    def test_text_plain_is_unsupported_media_type(self):
+        status = self._post('{"idle_compact_wait": 60}', headers={"Content-Type": "text/plain"})
+        assert status == 415
+        assert self._saved_config() == {}
+
+    def test_same_origin_json_post_succeeds(self):
+        status = self._post(
+            '{"idle_compact_wait": 60}',
+            headers={"Origin": f"http://localhost:{self.port}"},
+            host=f"localhost:{self.port}",
+        )
+        assert status == 200
+        assert self._saved_config() == {"idle_compact_wait": 60}
+
+    def test_non_numeric_content_length_is_bad_request(self):
+        status = self._post("{}", headers={"Content-Length": "abc"})
+        assert status == 400
+
+    def test_string_value_for_numeric_setting_is_bad_request(self):
+        status = self._post('{"idle_compact_wait": "60"}')
+        assert status == 400
+        assert self._saved_config() == {}
+
+    def _assert_rejected_and_config_valid(self, body):
+        assert self._post(body) == 400
+        assert self._saved_config() == {}
+
+    def test_non_finite_numbers_are_bad_request(self):
+        for key in ("idle_compact_tokens", "idle_compact_cache_ratio"):
+            for literal in ("1e999", "-1e999", "NaN", "Infinity", "-Infinity"):
+                with self.subTest(key=key, literal=literal):
+                    self._assert_rejected_and_config_valid('{"%s": %s}' % (key, literal))
+
+    def test_boolean_for_numeric_setting_is_bad_request(self):
+        self._assert_rejected_and_config_valid('{"idle_compact_wait": true}')
 
 
 class TestDashboardHTMLStructure(unittest.TestCase):

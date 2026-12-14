@@ -433,4 +433,17 @@ test.describe('ctx-guard Dashboard', () => {
     // Specifically verify the current version is v=3
     expect(scriptSrc).toContain('?v=3');
   });
+
+  test('date filter buttons switch the active range and All restores cached stats', async ({ page }) => {
+    const statsBefore = await page.evaluate(() => JSON.stringify(window.__lastStats));
+
+    await page.locator('.date-filter-btn[data-days="3"]').click();
+    await expect(page.locator('.date-filter-btn[data-days="3"]')).toHaveClass(/active/);
+
+    await page.locator('.date-filter-btn[data-days="0"]').click();
+    await expect(page.locator('.date-filter-btn[data-days="0"]')).toHaveClass(/active/);
+
+    const statsAfter = await page.evaluate(() => JSON.stringify(window.__lastStats));
+    expect(statsAfter).toBe(statsBefore);
+  });
 });
