@@ -268,6 +268,14 @@
  @media (max-width: 900px) { .chart-row { grid-template-columns: 1fr; } }
 
  canvas { width: 100% !important; max-height: 280px; }
+ .timeline-wrap { position: relative; height: 380px; }
+ .timeline-wrap canvas { max-height: none; }
+ .timeline-key { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin: 10px 0 0; font-size: 12px; color: var(--text-secondary); }
+ .key-dot { display: inline-block; width: 10px; height: 10px; margin-right: -8px; border-radius: 50%; border: 2px solid var(--text-secondary); vertical-align: middle; }
+ .key-filled { background: var(--text-secondary); }
+ .key-ring { background: transparent; }
+ .key-diamond { border-radius: 1px; transform: rotate(45deg) scale(0.85); background: var(--text-secondary); }
+ .key-gap { flex-basis: 0; }
 
  /* ── Hook health table ──────────────────────────────────────── */
  .table-wrapper { overflow-x: auto; -webkit-overflow-scrolling: touch; }
@@ -728,7 +736,10 @@
  <!-- Token timeline -->
  <section class="chart-card" aria-label="Context token timeline">
  <h2>Context Token Timeline</h2>
- <canvas id="tokenChart" role="img" aria-label="Line chart showing context token usage over time"></canvas>
+ <div class="timeline-wrap" id="token-chart-wrap">
+ <canvas id="tokenChart" role="img" aria-label="Line chart of context tokens per session over time, with each compaction marked on its own line"></canvas>
+ </div>
+ <p class="timeline-key"><span class="key-dot key-filled"></span>ctx-guard compaction, while idle <span class="key-dot key-ring"></span>Claude auto compaction, you wait <span class="key-dot key-diamond"></span>you ran /compact <span class="key-gap"></span>Gaps in a line mean no readings.</p>
  <div class="empty-state" id="token-empty" style="display:none;">
  <strong>No token data yet</strong>
  <p>Token timeline will appear once sessions accumulate context data.</p>

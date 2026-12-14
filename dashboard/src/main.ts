@@ -1,5 +1,6 @@
+import { renderTokenChart, resetTokenChart } from './tokenChart';
+
 /* ── State ──────────────────────────────────────────────────── */
-let tokenChart: ChartInstance | null = null;
 let savingsChart: ChartInstance | null = null;
 let idleChart: ChartInstance | null = null;
 let activityChart: ChartInstance | null = null;
@@ -45,8 +46,8 @@ function applyTheme(theme: string): void {
   document.documentElement.setAttribute('data-theme', theme);
   document.getElementById('theme-icon')!.textContent = theme === 'dark' ? '☀️' : '🌙';
   localStorage.setItem('ctx-guard-theme', theme);
-  // Update chart colors when theme changes
-  if (tokenChart) updateCharts(window.__lastTimeline!, window.__lastStats!);
+  resetTokenChart();
+  if (window.__lastTimeline && window.__lastStats) updateCharts(window.__lastTimeline, window.__lastStats);
 }
 
 function toggleTheme(): void {
@@ -252,70 +253,6 @@ function updateStats(s: StatsData, timeline: TimelineData): void {
 }
 
 /* ── Charts ─────────────────────────────────────────────────── */
-function nearestIndex(sortedTs: number[], ts: number): number {
-  let best = 0;
-  sortedTs.forEach((value: number, i: number) => {
-    if (Math.abs(value - ts) < Math.abs(sortedTs[best] - ts)) best = i;
-  });
-  return best;
-}
-
-function markerText(m: CompactionMarker): string {
-  return formatNumber(m.before) + ' \u2192 ' + (m.after == null ? '?' : formatNumber(m.after));
-}
-
-/** Markers only for the session lines on the chart, so each circle sits on its own line. */
-function visibleMarkers(timeline: TimelineData, sessionIds: string[]): CompactionMarker[] {
-  const all = timeline.compaction_markers || [];
-  if (sessionIds.length === 0) return all;
-  return all.filter((m: CompactionMarker) => sessionIds.includes(m.session_id));
-}
-
-function compactionDataset(markers: CompactionMarker[], sortedTs: number[], c: ChartColors): Record<string, unknown> {
-  const data: Array<number | null> = new Array(sortedTs.length).fill(null);
-  const byIndex: Array<CompactionMarker | null> = new Array(sortedTs.length).fill(null);
-  markers.forEach((m: CompactionMarker) => {
-    const i = nearestIndex(sortedTs, m.ts);
-    data[i] = m.before;
-    byIndex[i] = m;
-  });
-  return {
-    label: 'Compaction',
-    data,
-    markers: byIndex,
-    showLine: false,
-    pointStyle: 'circle',
-    pointRadius: 7,
-    pointHoverRadius: 9,
-    pointBorderWidth: 2,
-    pointBackgroundColor: 'transparent',
-    pointBorderColor: c.red,
-    borderColor: c.red,
-    backgroundColor: 'transparent',
-  };
-}
-
-function tooltipLabel(item: TooltipItem): string {
-  const marker = item.dataset.markers?.[item.dataIndex];
-  if (marker) return 'Compaction: ' + markerText(marker);
-  return item.dataset.label + ': ' + item.formattedValue;
-}
-
-function drawMarkerLabels(chart: ChartInstance, markers: CompactionMarker[], sortedTs: number[]): void {
-  const ctx = chart.ctx;
-  const style = getComputedStyle(document.documentElement);
-  ctx.save();
-  ctx.fillStyle = style.getPropertyValue('--red').trim();
-  ctx.font = 'bold 11px ' + style.getPropertyValue('--font-mono').trim();
-  ctx.textAlign = 'center';
-  markers.forEach((m: CompactionMarker) => {
-    const x = chart.scales.x.getPixelForValue(nearestIndex(sortedTs, m.ts));
-    const y = chart.scales.y.getPixelForValue(m.before);
-    ctx.fillText(markerText(m), x, y - 12);
-  });
-  ctx.restore();
-}
-
 function updateCharts(timeline: TimelineData, stats: StatsData): void {
   const c = getChartColors();
   const commonScales = {
@@ -324,172 +261,10 @@ function updateCharts(timeline: TimelineData, stats: StatsData): void {
   };
   const legendOpts = { labels: { color: c.text, font: { size: 11 }, usePointStyle: true, pointStyleWidth: 8, padding: 16 } };
 
-  // Token timeline — per-session trajectories
   const hasTokens = timeline.token_timeline.length > 0;
-  document.getElementById("tokenChart")!.style.display = hasTokens ? "" : "none";
+  document.getElementById("token-chart-wrap")!.style.display = hasTokens ? "" : "none";
   document.getElementById("token-empty")!.style.display = hasTokens ? "none" : "";
-  if (hasTokens) {
-    if (tokenChart) tokenChart.destroy();
-    // Build timestamp set from session trajectories (actual data), not token_timeline
-    // which may contain stale entries from before active sessions began
-    const allTsSet = new Set<number>();
-    const trajectories = timeline.session_trajectories || {};
-    const hasTrajectories = Object.keys(trajectories).length > 0;
-    if (hasTrajectories) {
-      Object.values(trajectories).forEach((points: TrajectoryPoints[]) => {
-        points.forEach((p: TrajectoryPoints) => allTsSet.add(p.ts));
-      });
-    } else {
-      // Fallback: use token_timeline if no per-session data available
-      timeline.token_timeline.forEach((p: TimelinePoint) => allTsSet.add(p.ts));
-    }
-    const allTsSorted = [...allTsSet].sort((a: number, b: number) => a - b);
-    const labels = allTsSorted.map((ts: number) => formatTime(ts));
-    const tsToIndex: Record<number, number> = {};
-    allTsSorted.forEach((ts: number, i: number) => { tsToIndex[ts] = i; });
-    const sessionColors = [
-      "#f97583", "#56d364", "#e3b341", "#d2a8ff", "#ffab70",
-      "#f778ba", "#79c0ff", "#ffa198", "#8957e5", "#7ee787",
-      "#ffd700", "#3fb950", "#db61a2", "#a5d6ff", "#f0883e"
-    ];
-    const sessionLabels = timeline.session_labels || {};
-    const sessionStatus = timeline.session_status || {};
-    const sessionIds = Object.keys(trajectories)
-      .filter((sid: string) => sessionStatus[sid] === "active")
-      .sort();
-    const datasets: Array<Record<string, unknown>> = sessionIds.map((sid: string, idx: number) => {
-      const points = trajectories[sid];
-      const dataArr: Array<number | null> = new Array(allTsSorted.length).fill(null);
-      points.forEach((p: TrajectoryPoints) => {
-        const idx2 = tsToIndex[p.ts];
-        if (idx2 !== undefined) dataArr[idx2] = p.tokens;
-      });
-      const color = sessionColors[idx % sessionColors.length];
-      return {
-        label: sessionLabels[sid] || sid,
-        data: dataArr,
-        borderColor: color,
-        backgroundColor: color + "18",
-        fill: false,
-        tension: 0.3,
-        pointRadius: 2,
-        pointHoverRadius: 5,
-        borderWidth: 2,
-        spanGaps: true,
-      };
-    });
-    // Filter aggregated data to active session time range only
-    let activeMinTs = Infinity;
-    let activeMaxTs = -Infinity;
-    sessionIds.forEach((sid: string) => {
-      trajectories[sid].forEach((p: TrajectoryPoints) => {
-        if (p.ts < activeMinTs) activeMinTs = p.ts;
-        if (p.ts > activeMaxTs) activeMaxTs = p.ts;
-      });
-    });
-    const hasActiveSessions = activeMinTs !== Infinity;
-    if (datasets.length === 0) {
-      const aggData: Array<number | null> = timeline.token_timeline.map((p: TimelinePoint) => {
-        if (!hasActiveSessions || (p.ts >= activeMinTs && p.ts <= activeMaxTs)) {
-          return p.tokens;
-        }
-        return null;
-      });
-      datasets.push({
-        label: "Context Tokens",
-        data: aggData,
-        borderColor: c.accent,
-        backgroundColor: c.accent + "18",
-        fill: true, tension: 0.3, pointRadius: 2, pointHoverRadius: 5, borderWidth: 2, spanGaps: false,
-      });
-    }
-    const markers = visibleMarkers(timeline, sessionIds);
-    if (markers.length > 0) datasets.push(compactionDataset(markers, allTsSorted, c));
-    tokenChart = new Chart(document.getElementById("tokenChart") as HTMLCanvasElement, {
-      type: "line",
-      data: {
-        labels,
-        datasets,
-      },
-      options: {
-        responsive: true, maintainAspectRatio: false,
-        interaction: { mode: 'index', intersect: false },
-        plugins: {
-          legend: legendOpts,
-          tooltip: {
-            backgroundColor: 'rgba(0,0,0,0.8)', titleFont: { size: 12 }, bodyFont: { size: 11 }, padding: 10, cornerRadius: 6,
-            callbacks: { label: tooltipLabel },
-          },
-        },
-        scales: {
-          ...commonScales,
-          y: {
-            ...commonScales.y,
-            suggestedMin: (() => {
-              const allTokens = timeline.token_timeline.filter((p: TimelinePoint) => !p.compacted).map((p: TimelinePoint) => p.tokens);
-              if (!allTokens.length) return 0;
-              const dataMin = Math.min(...allTokens);
-              const threshold = stats.thresholds?.threshold;
-              // Include threshold in scale if it's near the data range
-              const anchorMin = threshold && threshold < dataMin * 2
-                ? Math.min(dataMin - 5000, threshold - 5000)
-                : dataMin - 5000;
-              return Math.max(0, anchorMin);
-            })(),
-            suggestedMax: (() => {
-              const allTokens = timeline.token_timeline.filter((p: TimelinePoint) => !p.compacted).map((p: TimelinePoint) => p.tokens);
-              if (!allTokens.length) return 100000;
-              const dataMax = Math.max(...allTokens);
-              const ceiling = stats.thresholds?.ceiling;
-              // Always include ceiling if it exists — it's the critical safety line
-              return ceiling
-                ? Math.max(dataMax + 5000, ceiling + 5000)
-                : dataMax + 10000;
-            })(),
-          },
-        },
-      },
-      plugins: [{
-        id: 'thresholdLines',
-        afterDraw(chart: ChartInstance): void {
-          const thresholds = window.__lastStats?.thresholds;
-          if (!thresholds) return;
-          const ctx = chart.ctx;
-          const yScale = chart.scales.y;
-          const xScale = chart.scales.x;
-          ctx.save();
-          if (thresholds.threshold) {
-            const y = yScale.getPixelForValue(thresholds.threshold);
-            ctx.beginPath();
-            ctx.setLineDash([6, 4]);
-            ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue('--orange').trim();
-            ctx.lineWidth = 1.5;
-            ctx.moveTo(xScale.left, y);
-            ctx.lineTo(xScale.right, y);
-            ctx.stroke();
-            ctx.fillStyle = ctx.strokeStyle;
-            ctx.font = '11px ' + getComputedStyle(document.documentElement).getPropertyValue('--font-mono').trim();
-            ctx.fillText('Threshold ' + formatNumber(thresholds.threshold), xScale.left + 4, y - 4);
-          }
-          if (thresholds.ceiling) {
-            const y = yScale.getPixelForValue(thresholds.ceiling);
-            ctx.beginPath();
-            ctx.setLineDash([6, 4]);
-            ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue('--red').trim();
-            ctx.lineWidth = 1.5;
-            ctx.moveTo(xScale.left, y);
-            ctx.lineTo(xScale.right, y);
-            ctx.stroke();
-            ctx.fillStyle = ctx.strokeStyle;
-            ctx.font = '11px ' + getComputedStyle(document.documentElement).getPropertyValue('--font-mono').trim();
-            ctx.fillText('Ceiling ' + formatNumber(thresholds.ceiling), xScale.left + 4, y - 4);
-          }
-          ctx.restore();
-          drawMarkerLabels(chart, markers, allTsSorted);
-        },
-      }],
-    });
-  }
+  if (hasTokens) renderTokenChart(document.getElementById("tokenChart") as HTMLCanvasElement, timeline, stats, c);
 
   // Savings chart
   const hasSavings = timeline.compact_events.length > 0;
