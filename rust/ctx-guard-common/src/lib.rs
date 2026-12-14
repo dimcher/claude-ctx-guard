@@ -3,6 +3,7 @@
 pub mod compact_points;
 pub mod config;
 pub mod crash;
+pub mod filelock;
 mod fsutil;
 pub mod logfile;
 pub mod pyjson;
@@ -83,8 +84,24 @@ pub fn read_tail(path: &Path, size: u64) -> String {
     decode_ignoring_errors(&bytes)
 }
 
-fn decode_ignoring_errors(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).replace('\u{FFFD}', "")
+/// Decodes UTF-8 like Python's `errors="ignore"`: invalid bytes are dropped, a real U+FFFD stays.
+pub fn decode_ignoring_errors(bytes: &[u8]) -> String {
+    let mut text = String::with_capacity(bytes.len());
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        match std::str::from_utf8(rest) {
+            Ok(valid) => {
+                text.push_str(valid);
+                break;
+            }
+            Err(error) => {
+                let (valid, after) = rest.split_at(error.valid_up_to());
+                text.push_str(&String::from_utf8_lossy(valid));
+                rest = &after[error.error_len().unwrap_or(after.len())..];
+            }
+        }
+    }
+    text
 }
 
 pub fn read_stdin_json() -> Option<Value> {
@@ -95,8 +112,29 @@ pub fn read_stdin_json() -> Option<Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::event_line;
+    use super::{decode_ignoring_errors, event_line};
     use serde_json::json;
+
+    #[test]
+    fn a_real_replacement_character_survives_decoding() {
+        assert_eq!(
+            decode_ignoring_errors("a\u{FFFD}b".as_bytes()),
+            "a\u{FFFD}b"
+        );
+    }
+
+    #[test]
+    fn invalid_bytes_are_dropped_like_python_errors_ignore() {
+        assert_eq!(decode_ignoring_errors(b"ok\xffgo\x80od\xe2\x82"), "okgood");
+    }
+
+    #[test]
+    fn a_real_replacement_character_next_to_invalid_bytes_keeps_only_the_real_one() {
+        let mut bytes = b"x\xff".to_vec();
+        bytes.extend("\u{FFFD}".as_bytes());
+        bytes.extend(b"\xfey");
+        assert_eq!(decode_ignoring_errors(&bytes), "x\u{FFFD}y");
+    }
 
     #[test]
     fn log_lines_are_laid_out_like_the_python_hooks() {

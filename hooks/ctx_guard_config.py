@@ -116,50 +116,77 @@ def cwd_key():
     return os.getcwd()
 
 
+def json_number(key, raw):
+    """A JSON number cast to the key's type; None for a bool, a string or a number that cannot be cast."""
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    try:
+        return TYPES[key](raw)
+    except (ValueError, OverflowError):
+        return None
+
+
+def in_range(key, value):
+    bounds = VALIDATION.get(key, {})
+    lo, hi = bounds.get("min"), bounds.get("max")
+    return (lo is None or value >= lo) and (hi is None or value <= hi)
+
+
+def clamp(key, value):
+    bounds = VALIDATION.get(key, {})
+    lo, hi = bounds.get("min"), bounds.get("max")
+    if lo is not None:
+        value = max(lo, value)
+    if hi is not None:
+        value = min(hi, value)
+    return value
+
+
+def from_env(key):
+    env_name = ENV_MAP.get(key)
+    env_val = os.environ.get(env_name) if env_name else None
+    if env_val is None:
+        return None
+    try:
+        return TYPES.get(key, str)(env_val), "env"
+    except (ValueError, TypeError):
+        return None
+
+
+def from_config_json(key):
+    cfg = load_config()
+    if key not in cfg:
+        return None
+    value = json_number(key, cfg[key])
+    if value is None or not in_range(key, value):
+        return None
+    return value, "config.json"
+
+
+def from_calibrated(key):
+    cal_key = PROJECT_KEY_MAP.get(key)
+    if cal_key is None:
+        return None
+    proj = load_calibrated().get(cwd_key())
+    if not isinstance(proj, dict) or cal_key not in proj:
+        return None
+    value = json_number(key, proj[cal_key])
+    return None if value is None else (clamp(key, value), "calibrated")
+
+
 def resolve(key):
     """Resolve a single config key. Returns (value, source_label).
 
     Source label is one of: 'env', 'config.json', 'calibrated', 'default'.
-    Falls back through env > config.json > calibrated > default silently.
-    Calibrated values are clamped to the same VALIDATION bounds as config.json.
+    A source whose value has the wrong type (a bool or a string) or is outside the key's
+    VALIDATION range is skipped for the next one. Calibrated numbers are clamped to the range.
     """
-    env_name = ENV_MAP.get(key)
-    cast = TYPES.get(key, str)
+    for source in (from_env, from_config_json, from_calibrated):
+        found = source(key)
+        if found is not None:
+            return found
     default = DEFAULTS.get(key)
-
-    if env_name:
-        env_val = os.environ.get(env_name)
-        if env_val is not None:
-            try:
-                return cast(env_val), "env"
-            except (ValueError, TypeError):
-                pass
-
-    cfg = load_config()
-    if key in cfg:
-        try:
-            return cast(cfg[key]), "config.json"
-        except (ValueError, TypeError):
-            pass
-
-    cal = load_calibrated()
-    cal_key = PROJECT_KEY_MAP.get(key)
-    if cal_key is not None:
-        proj = cal.get(cwd_key())
-        if isinstance(proj, dict) and cal_key in proj:
-            try:
-                value = cast(proj[cal_key])
-                lo = VALIDATION.get(key, {}).get("min")
-                hi = VALIDATION.get(key, {}).get("max")
-                if lo is not None:
-                    value = max(lo, value)
-                if hi is not None:
-                    value = min(hi, value)
-                return value, "calibrated"
-            except (ValueError, TypeError):
-                pass
-
-    return cast(default) if default is not None else None, "default"
+    return TYPES.get(key, str)(default) if default is not None else None, "default"
 
 
 def resolve_all():

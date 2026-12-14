@@ -8,7 +8,7 @@ const DEFAULT_TOKENS: i64 = 60000;
 const DEFAULT_COMPACTIONS: i64 = 2;
 const DEFAULT_BUDGET_MS: i64 = 800;
 const DEFAULT_COOLDOWN: f64 = 300.0;
-const DEFAULT_CEILING: &str = "120000";
+const DEFAULT_CEILING: i64 = 120000;
 
 pub struct Settings {
     pub threshold: f64,
@@ -70,10 +70,8 @@ impl Settings {
     }
 }
 
-/// The ceiling is read late, and a bad value stops the hook silently, like the Python `int()` call.
-pub fn growth_ceiling() -> Option<i64> {
-    let raw = env::var("IDLE_COMPACT_CEILING").unwrap_or_else(|_| DEFAULT_CEILING.to_string());
-    parse_python_int(&raw)
+pub fn growth_ceiling() -> i64 {
+    env_int("IDLE_COMPACT_CEILING", DEFAULT_CEILING)
 }
 
 pub struct Budget {

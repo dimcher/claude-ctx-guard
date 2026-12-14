@@ -206,13 +206,47 @@ fn calibrate_script() -> std::path::PathBuf {
     home().join(".claude/scripts/hooks/calibrate-thresholds")
 }
 
+const CALIBRATE_ATTEMPT_NAME: &str = "calibrate-attempt";
+
 fn calibrated_at() -> f64 {
-    let path = state_dir().join("calibrated_thresholds.json");
+    modified_at(&state_dir().join("calibrated_thresholds.json"))
+}
+
+fn attempted_at() -> f64 {
+    modified_at(&state_dir().join(CALIBRATE_ATTEMPT_NAME))
+}
+
+/// Starts the daily cooldown even when calibrate-thresholds exits without writing, which it does on too little data.
+fn stamp_calibrate_attempt() -> std::io::Result<()> {
+    let path = state_dir().join(CALIBRATE_ATTEMPT_NAME);
+    fs::create_dir_all(state_dir())?;
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
+    file.set_modified(std::time::SystemTime::now())
+}
+
+fn modified_at(path: &std::path::Path) -> f64 {
     let modified = fs::metadata(path).and_then(|meta| meta.modified());
     modified
         .ok()
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0.0, |d| d.as_secs_f64())
+}
+
+const SNAPSHOT_SOURCES: [&str; 2] = ["session-snapshot", "stop-hook"];
+
+fn is_snapshot_record(record: &Value) -> Option<bool> {
+    match record.get("source") {
+        None => Some(false),
+        Some(Value::Array(_) | Value::Object(_)) => None,
+        Some(source) => Some(
+            source
+                .as_str()
+                .is_some_and(|name| SNAPSHOT_SOURCES.contains(&name)),
+        ),
+    }
 }
 
 fn records_since(cal_at: f64) -> Option<usize> {
@@ -227,7 +261,7 @@ fn records_since(cal_at: f64) -> Option<usize> {
             .as_object()?
             .get("ts")
             .map_or(Some(0.0), Value::as_f64)?;
-        if ts > cal_at {
+        if ts > cal_at && !is_snapshot_record(&record)? {
             recent += 1;
         }
     }
@@ -265,18 +299,21 @@ fn spawn_calibrate() -> std::io::Result<()> {
     command.spawn().map(|_| ())
 }
 
-/// Runs calibrate-thresholds detached when enough new outcomes piled up, at most once a day.
+/// Runs calibrate-thresholds detached when enough new outcomes piled up, at most once a day counted from the last attempt.
 fn maybe_auto_calibrate() {
     if auto_calibrate_off() {
         return;
     }
     let cal_at = calibrated_at();
-    if now_secs() - cal_at < CALIBRATE_COOLDOWN_SECONDS {
+    if now_secs() - cal_at.max(attempted_at()) < CALIBRATE_COOLDOWN_SECONDS {
         return;
     }
     let Some(recent) = records_since(cal_at).filter(|count| *count >= CALIBRATE_MIN_RECORDS) else {
         return;
     };
+    if stamp_calibrate_attempt().is_err() {
+        return;
+    }
     if spawn_calibrate().is_ok() {
         log(json!({"event": "auto-calibrate", "new_records": recent}));
     }

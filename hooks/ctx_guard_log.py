@@ -4,14 +4,45 @@ log.jsonl and session-outcomes.jsonl are written by every hook. When a file is o
 the next append first cuts it down to the newest complete lines that fit in KEEP_LOG_BYTES. The cut
 is written to a temp file in the same folder and renamed over the original, so a reader sees the old
 file or the new one, never half of one. The compiled hooks do exactly the same, byte for byte.
-Two hooks cutting at once can lose a few lines, but cannot corrupt the file.
+Every append and every cut holds an flock on `<file>.lock`, so a cut never drops a line another hook
+appended meanwhile. If the lock cannot be taken the work goes ahead without it.
 """
 
+import contextlib
+import fcntl
 import os
 
 MAX_LOG_BYTES = 1048576
 KEEP_LOG_BYTES = MAX_LOG_BYTES // 2
 NEWLINE = b"\n"
+
+
+def lock_path_for(path):
+    return path + ".lock"
+
+
+def open_lock(path):
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        handle = open(lock_path_for(path), "a")
+    except OSError:
+        return None
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+    except OSError:
+        pass
+    return handle
+
+
+@contextlib.contextmanager
+def locked(path):
+    """Hold an exclusive flock on `<path>.lock` for the block; runs the block unlocked if the lock fails."""
+    handle = open_lock(path)
+    try:
+        yield
+    finally:
+        if handle:
+            handle.close()
 
 
 def newest_lines(data, keep):
@@ -57,6 +88,7 @@ def trim_if_large(path):
 def append_line(path, line):
     """Append `line` plus a newline to `path`, trimming the file first when it is too big."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    trim_if_large(path)
-    with open(path, "ab") as handle:
-        handle.write(line.encode("utf-8", "replace") + NEWLINE)
+    with locked(path):
+        trim_if_large(path)
+        with open(path, "ab") as handle:
+            handle.write(line.encode("utf-8", "replace") + NEWLINE)

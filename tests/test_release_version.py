@@ -6,10 +6,13 @@ Every case here is a regression test for one of those failure modes
 or a documented bump rule.
 """
 
+import hashlib
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
+from pathlib import Path
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(REPO, "scripts", "next-version.sh")
@@ -46,8 +49,8 @@ class NextVersionTests(unittest.TestCase):
         self.write("fix: bug\n")
         assert self.run_script("v0.600") == "0.600.1"
 
-    def test_ci_build_refactor_bump_minor(self):
-        for subject in ("ci: pipeline", "build: toolchain", "refactor: tidy"):
+    def test_build_refactor_bump_minor(self):
+        for subject in ("build: toolchain", "refactor: tidy"):
             self.write(subject + "\n")
             assert self.run_script("v0.600") == "0.601.0", subject
 
@@ -97,9 +100,18 @@ class NextVersionTests(unittest.TestCase):
         self.write("chore: tidy\ntest: add cases\nstyle: fmt\n")
         assert self.run_script("v0.600") == "skip"
 
-    def test_docs_only_bumps_patch(self):
-        self.write("docs: readme\nchore: tidy\n")
+    def test_docs_and_ci_only_skip(self):
+        for subject in ("docs: readme", "ci: pipeline", "docs(readme): typo", "ci(release): pin"):
+            self.write(subject + "\n")
+            assert self.run_script("v0.600") == "skip", subject
+
+    def test_docs_with_a_fix_still_bumps_patch(self):
+        self.write("docs: readme\nfix: bug\n")
         assert self.run_script("v0.600") == "0.600.1"
+
+    def test_docs_with_a_feat_still_bumps_minor(self):
+        self.write("ci: pipeline\nfeat: thing\n")
+        assert self.run_script("v0.600") == "0.601.0"
 
     def test_empty_range_skips(self):
         # Regression: empty subjects made grep -Evq match the empty line
@@ -151,7 +163,6 @@ class NextVersionTests(unittest.TestCase):
         assert self.run_script("v1.2.3") == "1.002.4"
 
     def test_unprefixed_before_docs_prefix_order_independent(self):
-        # The fallback must work regardless of subject ordering.
         self.write("docs: readme\nSome un-prefixed title (#11)\n")
         assert self.run_script("v0.600") == "0.600.1"
 
@@ -200,6 +211,136 @@ class NextVersionTests(unittest.TestCase):
     def test_script_passes_bash_n(self):
         proc = subprocess.run(["bash", "-n", SCRIPT], capture_output=True, text=True)
         assert proc.returncode == 0, proc.stderr
+
+
+RELEASE_SH = os.path.join(REPO, "release.sh")
+TARBALL_BODY = b"release tarball bytes"
+
+FAKE_RELEASE_GIT = """#!/bin/sh
+echo "$*" >> "$FAKE_OUT/git.log"
+dir=""
+if [ "$1" = -C ]; then dir=$2; shift 2; fi
+case "$1" in
+  clone)
+    for last in "$@"; do :; done
+    mkdir -p "$last/.git"
+    cp "$FAKE_FORMULA" "$last/claude-ctx-guard.rb"
+    ;;
+  push)
+    [ -z "$dir" ] || cp "$dir/claude-ctx-guard.rb" "$FAKE_OUT/pushed.rb" 2>/dev/null || true
+    ;;
+esac
+exit 0
+"""
+
+FAKE_RELEASE_CURL = """#!/bin/sh
+out=""
+while [ $# -gt 0 ]; do
+  case "$1" in -o) out="$2"; shift 2 ;; *) shift ;; esac
+done
+[ "$FAKE_CURL_MODE" != fail ] || exit 22
+count_file="$FAKE_OUT/curl.count"
+n=$(cat "$count_file" 2>/dev/null || echo 0)
+echo $((n + 1)) > "$count_file"
+if [ "$FAKE_CURL_MODE" = late ] && [ "$n" = 0 ]; then exit 22; fi
+if [ "$FAKE_CURL_MODE" = flaky ] && [ $((n % 2)) = 1 ]; then printf 'other' > "$out"; exit 0; fi
+printf 'release tarball bytes' > "$out"
+"""
+
+FORMULA_TEMPLATE = (
+    "class ClaudeCtxGuard < Formula\n"
+    '  url "https://example.com/old.tar.gz"\n'
+    '  version "0.1.0"\n'
+    '  sha256 "' + "0" * 64 + '"\n'
+    '  resource "x" do\n'
+    '    sha256 "keepme"\n'
+    "  end\n"
+    "end\n"
+)
+
+
+class ReleaseScriptTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.out = self.root / "out"
+        self.tmp = self.root / "tmp"
+        self.fakes = self.root / "fakes"
+        for folder in (self.out, self.tmp, self.fakes, self.root / "main" / ".git"):
+            folder.mkdir(parents=True)
+        (self.root / "formula.rb").write_text(FORMULA_TEMPLATE)
+        for name, body in (("git", FAKE_RELEASE_GIT), ("curl", FAKE_RELEASE_CURL)):
+            (self.fakes / name).write_text(body)
+            (self.fakes / name).chmod(0o755)
+
+    def release(self, mode="ok", version="1.2.3"):
+        env = {
+            **os.environ,
+            "PATH": f"{self.fakes}:{os.environ['PATH']}",
+            "TMPDIR": str(self.tmp),
+            "MAIN_REPO": str(self.root / "main"),
+            "FAKE_OUT": str(self.out),
+            "FAKE_FORMULA": str(self.root / "formula.rb"),
+            "FAKE_CURL_MODE": mode,
+            "FETCH_PAUSE": "0",
+        }
+        return subprocess.run(
+            ["bash", RELEASE_SH, version, "msg"], capture_output=True, text=True, env=env
+        )
+
+    def git_log(self):
+        return (self.out / "git.log").read_text()
+
+    def test_a_retried_download_still_writes_a_bare_hash(self):
+        result = self.release(mode="late")
+        assert result.returncode == 0, result.stderr
+        pushed = (self.out / "pushed.rb").read_text()
+        digest = hashlib.sha256(TARBALL_BODY).hexdigest()
+        assert f'  sha256 "{digest}"\n' in pushed
+        assert "INFO" not in pushed
+
+    def test_the_formula_gets_the_url_and_hash_of_the_downloaded_tarball(self):
+        result = self.release()
+        assert result.returncode == 0, result.stderr
+        pushed = (self.out / "pushed.rb").read_text()
+        digest = hashlib.sha256(TARBALL_BODY).hexdigest()
+        assert f'  sha256 "{digest}"' in pushed
+        assert "archive/refs/tags/v1.2.3.tar.gz" in pushed
+        assert '  version "' not in pushed
+        assert 'sha256 "keepme"' in pushed
+
+    def test_the_tap_push_names_its_branch(self):
+        self.release()
+        assert "push origin HEAD:refs/heads/main" in self.git_log()
+
+    def test_a_failed_download_never_updates_the_tap(self):
+        result = self.release(mode="fail")
+        assert result.returncode != 0
+        assert not (self.out / "pushed.rb").exists()
+        assert "git push origin --delete v1.2.3" in result.stderr
+
+    def test_a_download_that_changes_between_fetches_is_rejected(self):
+        result = self.release(mode="flaky")
+        assert result.returncode != 0
+        assert not (self.out / "pushed.rb").exists()
+
+    def test_temporary_folders_are_removed_on_success_and_failure(self):
+        self.release()
+        self.release(mode="fail")
+        assert list(self.tmp.iterdir()) == []
+
+    def test_no_fixed_tmp_paths_and_no_bsd_only_sed(self):
+        text = Path(RELEASE_SH).read_text()
+        assert "/tmp/" not in text
+        assert "sed -i" not in text
+
+    def test_a_bad_version_is_rejected_before_any_git_call(self):
+        result = self.release(version="1.2")
+        assert result.returncode != 0
+        assert not (self.out / "git.log").exists()
+
+    def test_script_passes_bash_n(self):
+        assert subprocess.run(["bash", "-n", RELEASE_SH]).returncode == 0
 
 
 if __name__ == "__main__":

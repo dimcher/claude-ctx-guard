@@ -7,9 +7,9 @@
 #
 # Rules:
 #   breaking change                      -> next major, 1.000.0
-#   feat, ci, build, refactor            -> next minor, patch back to 0
-#   fix, perf, docs, unprefixed title    -> patch +1
-#   test, chore, style only, or nothing  -> skip
+#   feat, build, refactor                -> next minor, patch back to 0
+#   fix, perf, unprefixed title          -> patch +1
+#   docs, ci, test, chore, style only    -> skip
 # The patch digit tops out at 9: a patch on x.y.9 (or higher) becomes the
 # next minor, x.(y+1).0. Anything bigger than a small fix belongs under feat.
 
@@ -60,8 +60,8 @@ breaking_count() {
 
 bump_kind() {
   if [ "$(breaking_count)" -gt 0 ]; then echo major; return; fi
-  if [ "$(count_subjects '^(feat|ci|build|refactor)(\(.+\))?!?:')" -gt 0 ]; then echo minor; return; fi
-  if [ "$(count_subjects '^(fix|perf|docs)(\(.+\))?!?:')" -gt 0 ] || has_unprefixed_subject; then
+  if [ "$(count_subjects '^(feat|build|refactor)(\(.+\))?!?:')" -gt 0 ]; then echo minor; return; fi
+  if [ "$(count_subjects '^(fix|perf)(\(.+\))?!?:')" -gt 0 ] || has_unprefixed_subject; then
     echo patch; return
   fi
   echo skip
