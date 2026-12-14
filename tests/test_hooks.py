@@ -1862,6 +1862,12 @@ class TestContextGuardFilterSelection(unittest.TestCase):
         self.filter_bin.chmod(0o755)
         assert self.launch().startswith(str(self.filter_bin))
 
+    def test_a_working_filter_does_not_wait_for_the_marker_timeout(self):
+        self.filter_bin.chmod(0o644)
+        result, seconds = self.run_wrapped("echo hello")
+        assert result.stdout == "hello\n"
+        assert seconds < 3
+
     def test_output_and_timing_survive_a_filter_that_cannot_start(self):
         self.filter_bin.chmod(0o644)
         result, seconds = self.run_wrapped("echo hello", python="/nonexistent/python")

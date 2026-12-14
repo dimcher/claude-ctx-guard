@@ -198,7 +198,7 @@ fn bash_wrapper(command: &str, path: &Path) -> String {
     let wait = format!(
         concat!(
             "__cg_wait() {{ __cg_ec=$?; [ -n \"$__cg_done\" ] && return $__cg_ec; __cg_done=1; ",
-            "exec 1>&8 2>&9; __cg_i=0; ",
+            "exec 1>&8 2>&9 7>&-; __cg_i=0; ",
             "while [ ! -e {marker} ] && [ $__cg_i -lt {ticks} ]; do sleep 0.05; __cg_i=$((__cg_i + 1)); done; ",
             "rm -f {marker}; return $__cg_ec; }}"
         ),
@@ -210,7 +210,7 @@ fn bash_wrapper(command: &str, path: &Path) -> String {
         filter_launch(&spill, &marker)
     );
     format!(
-        "__cg_f={spill}\nexec 8>&1 9>&2\n{wait}\ntrap __cg_wait EXIT\ntrap '__cg_wait; exit 143' TERM HUP INT\n{{\n{command}\n}} > >({stream}) 2>&1\n__cg_wait"
+        "__cg_f={spill}\nexec 8>&1 9>&2\nexec 7> >({stream})\n{wait}\ntrap __cg_wait EXIT\ntrap '__cg_wait; exit 143' TERM HUP INT\n{{\n{command}\n}} >&7 2>&1\n__cg_wait"
     )
 }
 

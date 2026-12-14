@@ -103,12 +103,12 @@ def bash_wrapper(command, path):
     spill, marker = shlex.quote(path), shlex.quote(path + ".done")
     wait = (
         "__cg_wait() { __cg_ec=$?; [ -n \"$__cg_done\" ] && return $__cg_ec; __cg_done=1; "
-        "exec 1>&8 2>&9; __cg_i=0; "
+        "exec 1>&8 2>&9 7>&-; __cg_i=0; "
         f"while [ ! -e {marker} ] && [ $__cg_i -lt {WAIT_TICKS} ]; do sleep 0.05; __cg_i=$((__cg_i + 1)); done; "
         f"rm -f {marker}; return $__cg_ec; }}"
     )
     stream = f"{filter_launch(spill, marker)} || {{ cat; : > {marker}; }}"
-    return f"__cg_f={spill}\nexec 8>&1 9>&2\n{wait}\ntrap __cg_wait EXIT\ntrap '__cg_wait; exit 143' TERM HUP INT\n{{\n{command}\n}} > >({stream}) 2>&1\n__cg_wait"
+    return f"__cg_f={spill}\nexec 8>&1 9>&2\nexec 7> >({stream})\n{wait}\ntrap __cg_wait EXIT\ntrap '__cg_wait; exit 143' TERM HUP INT\n{{\n{command}\n}} >&7 2>&1\n__cg_wait"
 
 
 def bash_wrap_mode():
