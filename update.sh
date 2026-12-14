@@ -92,8 +92,29 @@ matches_manifest() {
   [ -n "$recorded" ] && [ "$(file_sha "$HOOKS_DIR/$1")" = "$recorded" ]
 }
 
+manifest_complete() {
+  local name
+  [ -f "$HOOK_MANIFEST" ] || return 1
+  for name in "${HOOK_NAMES[@]}"; do
+    [ -n "$(manifest_sha "$name")" ] || return 1
+  done
+}
+
 legacy_install_wired() {
-  [ ! -f "$HOOK_MANIFEST" ] && [ -f "$SETTINGS_FILE" ] && grep -qF "$HOOKS_DIR/context-guard" "$SETTINGS_FILE"
+  ! manifest_complete && [ -f "$SETTINGS_FILE" ] && grep -qF "$HOOKS_DIR/context-guard" "$SETTINGS_FILE"
+}
+
+links_into_brew_hooks() {
+  local target
+  target=$(readlink "$HOOKS_DIR/$1" 2>/dev/null) || return 1
+  case "$target" in
+    */claude-ctx-guard/*libexec/hooks/"$1") return 0 ;;
+  esac
+  return 1
+}
+
+skip_brew_hook() {
+  info "$1: managed by Homebrew; run brew upgrade claude-ctx-guard"
 }
 
 detect_legacy_install() {
@@ -147,6 +168,8 @@ sync_core_hook() {
     warn "$hook: not installed locally"
     OUTDATED=$((OUTDATED + 1)); NEW=$((NEW + 1))
     if ! $CHECK_ONLY && ! $DRY_RUN; then install_core_hook "$hook" installed; fi
+  elif links_into_brew_hooks "$hook"; then
+    skip_brew_hook "$hook"
   elif diff -q "$remote" "$target" >/dev/null 2>&1; then
     record_when_current "$hook"
   elif ! hook_may_be_replaced "$hook"; then

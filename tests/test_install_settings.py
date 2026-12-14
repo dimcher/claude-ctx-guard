@@ -515,7 +515,9 @@ OWNERSHIP_FUNCTIONS = (
     "record_hook",
     "matches_manifest",
     "matches_clone",
+    "links_into_brew_hooks",
     "hook_is_ours",
+    "manifest_complete",
     "legacy_install_wired",
     "detect_legacy_install",
     "hook_is_replaceable",
@@ -547,6 +549,7 @@ class UninstallSandbox(unittest.TestCase):
                 f"PURGE={purge}",
                 f'SETTINGS_FILE="{self.home}/settings.json"',
                 "LEGACY_WIRED=false",
+                "CORE_HOOKS=(" + " ".join(LEGACY_HOOKS) + ")",
                 install_assignment("SMART_COMPACT_LINE"),
                 uninstall_functions(functions),
                 calls,
@@ -704,8 +707,11 @@ UPDATE_FUNCTIONS = (
     "manifest_sha",
     "record_hook",
     "matches_manifest",
+    "manifest_complete",
     "legacy_install_wired",
     "detect_legacy_install",
+    "links_into_brew_hooks",
+    "skip_brew_hook",
     "hook_may_be_replaced",
     "record_when_current",
     "skip_foreign_hook",
@@ -732,6 +738,7 @@ class TestUpdateKeepsForeignHooks(UninstallSandbox):
                 f'SETTINGS_FILE="{self.home}/settings.json"',
                 f'CLONE_DIR="{self.clone}"',
                 "CHECK_ONLY=false; DRY_RUN=false; OUTDATED=0; UPDATED=0; NEW=0; LEGACY_WIRED=false",
+                "HOOK_NAMES=(" + " ".join(LEGACY_HOOKS) + ")",
                 *[self.update_function(name) for name in UPDATE_FUNCTIONS],
                 "detect_legacy_install",
                 *[f"sync_core_hook {hook}" for hook in hooks],
@@ -815,8 +822,9 @@ class TestLegacyUpgradeAndUninstall(TestUpdateKeepsForeignHooks):
 
     def run_install_hooks(self, modules):
         wanted = (
-            "file_sha manifest_sha record_hook matches_manifest matches_clone hook_is_ours "
-            "legacy_install_wired detect_legacy_install hook_is_replaceable install_hook_file"
+            "file_sha manifest_sha record_hook matches_manifest matches_clone links_into_brew_hooks "
+            "hook_is_ours manifest_complete legacy_install_wired detect_legacy_install "
+            "hook_is_replaceable install_hook_file"
         ).split()
         install_hooks = shell_function("install_hooks").replace(
             "ctx_guard_config.py ctx_guard_settings.py ctx_guard_trim_check.py "
@@ -857,3 +865,52 @@ class TestLegacyUpgradeAndUninstall(TestUpdateKeepsForeignHooks):
         self.make_legacy_install(("claude-ctx-guard-config", "context-guard"))
         self.run_update("claude-ctx-guard-config")
         assert "claude-ctx-guard-config" in self.manifest_names()
+
+
+class TestBrewLinksAndPartialManifest(TestLegacyUpgradeAndUninstall):
+    def make_brew_link(self, name, text="brew copy\n"):
+        cellar = self.home / "Cellar" / "claude-ctx-guard" / "1.0" / "libexec" / "hooks"
+        cellar.mkdir(parents=True, exist_ok=True)
+        (cellar / name).write_text(text)
+        (self.hooks / name).symlink_to(cellar / name)
+        return cellar / name
+
+    def write_manifest(self, names):
+        self.state.mkdir(parents=True, exist_ok=True)
+        lines = [f"{'0' * 64}  {name}" for name in names]
+        (self.state / "installed-hooks.sha256").write_text("\n".join(lines) + "\n")
+
+    def test_update_leaves_a_brew_link_and_its_cellar_file_alone(self):
+        (self.clone / "hooks" / "ctxwarn").write_text("new ctxwarn\n")
+        cellar_file = self.make_brew_link("ctxwarn")
+        self.write_manifest(LEGACY_HOOKS)
+        output = self.run_update("ctxwarn")
+        assert (self.hooks / "ctxwarn").is_symlink()
+        assert cellar_file.read_text() == "brew copy\n"
+        assert "WARN" not in output
+
+    def test_uninstall_removes_a_brew_link_but_not_the_cellar_file(self):
+        cellar_file = self.make_brew_link("ctxwarn")
+        self.write_manifest(LEGACY_HOOKS)
+        self.run_bash(OWNERSHIP_FUNCTIONS, "detect_legacy_install\nremove_owned_file ctxwarn")
+        assert not (self.hooks / "ctxwarn").is_symlink()
+        assert cellar_file.read_text() == "brew copy\n"
+
+    def test_update_replaces_every_hook_when_the_manifest_is_partial(self):
+        self.make_legacy_install()
+        self.write_manifest(["ctx_guard_config.py"])
+        self.run_update(*LEGACY_HOOKS)
+        assert [(self.hooks / n).read_text() for n in LEGACY_HOOKS] == [
+            f"new {n}\n" for n in LEGACY_HOOKS
+        ]
+
+    def test_install_replaces_a_brew_link_with_a_real_file(self):
+        self.make_legacy_install()
+        cellar_file = self.make_brew_link("ctx_guard_config.py")
+        (self.clone / "hooks" / "ctx_guard_config.py").write_text("new config\n")
+        self.write_manifest(LEGACY_HOOKS)
+        self.run_install_hooks(("ctx_guard_config.py",))
+        target = self.hooks / "ctx_guard_config.py"
+        assert not target.is_symlink()
+        assert target.read_text() == "new config\n"
+        assert cellar_file.read_text() == "brew copy\n"

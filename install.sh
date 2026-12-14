@@ -250,12 +250,29 @@ matches_clone() {
     [ -f "$CLONE_DIR/hooks/$1" ] && cmp -s "$CLONE_DIR/hooks/$1" "$HOOKS_DIR/$1"
 }
 
+links_into_brew_hooks() {
+    local target
+    target=$(readlink "$HOOKS_DIR/$1" 2>/dev/null) || return 1
+    case "$target" in
+        */claude-ctx-guard/*libexec/hooks/"$1") return 0 ;;
+    esac
+    return 1
+}
+
 hook_is_ours() {
-    [ -f "$HOOKS_DIR/$1" ] && { matches_manifest "$1" || matches_clone "$1"; }
+    [ -f "$HOOKS_DIR/$1" ] && { matches_manifest "$1" || matches_clone "$1" || links_into_brew_hooks "$1"; }
+}
+
+manifest_complete() {
+    local name
+    [ -f "$HOOK_MANIFEST" ] || return 1
+    for name in "${CORE_HOOKS[@]}"; do
+        [ -n "$(manifest_sha "$name")" ] || return 1
+    done
 }
 
 legacy_install_wired() {
-    [ ! -f "$HOOK_MANIFEST" ] && [ -f "$SETTINGS_FILE" ] && grep -qF "$HOOKS_DIR/context-guard" "$SETTINGS_FILE"
+    ! manifest_complete && [ -f "$SETTINGS_FILE" ] && grep -qF "$HOOKS_DIR/context-guard" "$SETTINGS_FILE"
 }
 
 detect_legacy_install() {
@@ -449,6 +466,7 @@ install_hook_file() {
         warn "$target exists and is not ours; left as is"
         return 0
     fi
+    [ -L "$target" ] && rm -f "$target"
     cp "$CLONE_DIR/hooks/$name" "$target"
     chmod "$mode" "$target"
     record_hook "$name"
