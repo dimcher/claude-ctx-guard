@@ -8,7 +8,7 @@ use crate::state::{
     active_pause, finish_idle, load_state, locked, register_miss, reset_misses,
     scaled_wait_seconds, SHADOW_STATUS,
 };
-use crate::transcript::context_tokens;
+use crate::transcript::{context_tokens, post_compact_tokens};
 use crate::tty::session_left_terminal;
 use crate::watch::{file_size, IdleWatch};
 use ctx_guard_common::now_secs;
@@ -78,9 +78,8 @@ pub fn record_worker_outcome(
     };
     let tokens = decision_tokens(path, kwargs);
     let mut outcome: Outcome = from_kwargs(kwargs, tokens, json!(compacted), Some(decision));
-    // Capture post-compact token count for confirmed compactions
     if compacted && !path.is_empty() {
-        if let Ok(post) = context_tokens(path) {
+        if let Ok(post) = post_compact_tokens(path) {
             if post > 0 {
                 outcome.post_tokens = Some(json!(post));
             }
@@ -165,8 +164,7 @@ fn wait_for_compact_marker(watch: &mut IdleWatch, seconds: f64) -> R<bool> {
 
 fn record_confirmed(job: &Job) -> R<()> {
     reset_misses()?;
-    // Capture post-compact tokens for log and outcome parity with Python
-    let post_tokens = context_tokens(job.path).unwrap_or(0);
+    let post_tokens = post_compact_tokens(job.path).unwrap_or(0);
     let pre_tokens = job
         .kwargs
         .as_ref()
@@ -182,8 +180,6 @@ fn record_confirmed(job: &Job) -> R<()> {
         "post_tokens": post_tokens
     });
     log(log_entry);
-    // Pass post_tokens through kwargs so record_worker_outcome includes it
-    // Always include post_tokens (even when 0) to match Python behavior
     let mut kwargs_with_post = job.kwargs.cloned().unwrap_or_default();
     kwargs_with_post.insert("post_tokens".into(), json!(post_tokens));
     record_worker_outcome(job.path, Some(&kwargs_with_post), true, "sent");
