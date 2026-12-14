@@ -42,8 +42,8 @@ fn growth_message(rate: f64, samples: usize, ceiling: i64, size: i64) -> String 
     )
 }
 
-fn already_warned(path: &Path, compactions: i64) -> bool {
-    whole(&load_state(path), "warned_at") >= compactions
+fn already_warned(state: &State, compactions: i64) -> bool {
+    whole(state, "warned_at") >= compactions
 }
 
 fn remember_warning(path: &Path, compactions: i64) -> Result<(), ()> {
@@ -100,27 +100,26 @@ fn size_warning(ctx: &Context, cooldowns: &mut Map<String, Value>) -> Option<Str
 
 fn compaction_warning(
     ctx: &Context,
+    full_state: &mut State,
     cooldowns: &mut Map<String, Value>,
 ) -> Result<Option<String>, ()> {
     let due = ctx.compactions >= ctx.settings.compaction_limit
-        && !already_warned(ctx.state_path, ctx.compactions);
+        && !already_warned(full_state, ctx.compactions);
     if !due || is_cooled_down(cooldowns, "compaction", ctx.settings.cooldown_seconds) {
         return Ok(None);
     }
-    remember_warning(ctx.state_path, ctx.compactions)?;
+    full_state.insert("warned_at".into(), json!(ctx.compactions));
     start_cooldown(cooldowns, "compaction");
     Ok(Some(compaction_message(ctx.compactions)))
 }
 
-/// The final save writes the state loaded at the start, so the `warned_at` stored by the compaction
-/// warning is overwritten again. The Python hook does the same, which is why only the cooldown holds it back.
 pub fn adaptive_warnings(ctx: &Context, growth_state: &State) -> Result<Vec<String>, ()> {
     let mut full_state = load_state(ctx.state_path);
     let mut cooldowns = cooldowns_of(&full_state);
     let mut found = Vec::new();
     found.extend(growth_warning(ctx, growth_state, &mut cooldowns)?);
     found.extend(size_warning(ctx, &mut cooldowns));
-    found.extend(compaction_warning(ctx, &mut cooldowns)?);
+    found.extend(compaction_warning(ctx, &mut full_state, &mut cooldowns)?);
     full_state.insert("warning_cooldowns".into(), Value::Object(cooldowns));
     save_state(ctx.state_path, &full_state).map_err(|_| ())?;
     Ok(found)
@@ -132,7 +131,7 @@ pub fn legacy_warnings(ctx: &Context) -> Result<Vec<String>, ()> {
         found.push(size_message(ctx.size, 'k'));
     }
     if ctx.compactions >= ctx.settings.compaction_limit
-        && !already_warned(ctx.state_path, ctx.compactions)
+        && !already_warned(&load_state(ctx.state_path), ctx.compactions)
     {
         found.push(compaction_message(ctx.compactions));
         remember_warning(ctx.state_path, ctx.compactions)?;

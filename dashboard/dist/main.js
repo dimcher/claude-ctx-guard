@@ -8,17 +8,29 @@
   var eventSource = null;
   var activityResolution = "hours";
   var currentDateFilterDays = 1;
+  function setDateFilter(days) {
+    currentDateFilterDays = days;
+    document.querySelectorAll(".date-filter-btn").forEach((btn) => {
+      btn.classList.toggle("active", Number(btn.dataset.days) === days);
+    });
+    if (window.__lastStats && window.__lastTimeline) {
+      applyDateFilter(window.__lastStats, window.__lastTimeline);
+    }
+  }
+  function deepCopy(value) {
+    return JSON.parse(JSON.stringify(value));
+  }
   function filterByDateRange(stats, timeline) {
     if (currentDateFilterDays === 0) return { stats, timeline };
     const cutoffMs = Date.now() - currentDateFilterDays * 24 * 60 * 60 * 1e3;
     const cutoffSec = Math.floor(cutoffMs / 1e3);
-    const filteredTimeline = { ...timeline };
+    const filteredTimeline = deepCopy(timeline);
     if (timeline.token_timeline) {
       filteredTimeline.token_timeline = timeline.token_timeline.filter(
         (p) => p.ts >= cutoffSec
       );
     }
-    const filteredStats = { ...stats };
+    const filteredStats = deepCopy(stats);
     if (filteredTimeline.token_timeline && filteredTimeline.token_timeline.length > 0) {
       const tokens = filteredTimeline.token_timeline.map((p) => p.tokens);
       filteredStats.log_entries = filteredTimeline.token_timeline.length;
@@ -687,6 +699,7 @@
     el.textContent = msg;
     el.style.display = msg ? "block" : "none";
   }
+  window.setDateFilter = setDateFilter;
   window.toggleTheme = toggleTheme;
   window.setResolution = setResolution;
   window.switchTab = switchTab;

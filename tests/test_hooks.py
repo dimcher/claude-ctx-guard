@@ -11,6 +11,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -273,6 +274,77 @@ class TestCtxwarnIncrementalScanning(unittest.TestCase):
         rate, samples = self.mod.compute_growth_rate(state)
         self.assertAlmostEqual(rate, 5000.0, places=0)
         assert samples == 3
+
+
+class TestCtxwarnCompactionCounting(unittest.TestCase):
+    """One compaction is one boundary line plus one summary line, and counts once."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = load_hook("ctxwarn")
+
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp()
+        self.transcript = os.path.join(self.tmpdir, "transcript.jsonl")
+        self.mod.STATE_DIR = os.path.join(self.tmpdir, "state")
+        self.mod.SIGNALS_DIR = os.path.join(self.tmpdir, "signals")
+        self.addCleanup(shutil.rmtree, self.tmpdir, True)
+
+    def append(self, *entries):
+        with open(self.transcript, "a") as f:
+            for entry in entries:
+                f.write(json.dumps(entry) + "\n")
+
+    @staticmethod
+    def boundary():
+        return {"type": "system", "subtype": "compact_boundary"}
+
+    @staticmethod
+    def summary():
+        return {"type": "user", "isCompactSummary": True, "message": {"content": "x"}}
+
+    def compactions(self):
+        return self.mod.scan_transcript_incremental(self.transcript, 5000)[1]
+
+    def test_boundary_and_summary_count_once(self):
+        self.append(self.boundary(), self.summary())
+        assert self.compactions() == 1
+
+    def test_two_pairs_count_twice(self):
+        self.append(self.boundary(), self.summary(), self.boundary(), self.summary())
+        assert self.compactions() == 2
+
+    def test_summary_only_legacy_transcript_is_counted(self):
+        self.append(self.summary())
+        assert self.compactions() == 1
+
+    def test_boundary_and_summary_split_across_scans_count_once(self):
+        self.append(self.boundary())
+        assert self.compactions() == 1
+        self.append(self.summary())
+        assert self.compactions() == 1
+
+    def test_one_pair_does_not_trigger_the_compaction_warning(self):
+        self.append(self.boundary(), self.summary())
+        assert self.warnings_for_prompt() == []
+
+    def test_compaction_warning_is_shown_once_across_cooldown(self):
+        self.append(self.boundary(), self.summary(), self.boundary(), self.summary())
+        first = self.warnings_for_prompt()
+        self.expire_cooldowns()
+        assert len(first) == 1
+        assert self.warnings_for_prompt() == []
+
+    def warnings_for_prompt(self):
+        size, compactions = self.mod.scan_transcript_incremental(self.transcript, 5000)
+        state = self.mod.load_scan_state(self.mod.state_file(self.transcript))
+        return self.mod.build_adaptive_warnings(size, compactions, state, self.transcript)
+
+    def expire_cooldowns(self):
+        path = self.mod.state_file(self.transcript)
+        state = self.mod.load_scan_state(path)
+        state["warning_cooldowns"] = {}
+        self.mod.save_scan_state(path, state)
 
 
 class TestContextGuardLogFormat(unittest.TestCase):

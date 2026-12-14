@@ -103,7 +103,7 @@ class TestInstallMergeSettings(unittest.TestCase):
                     {
                         "matcher": "Bash|Read",
                         "hooks": [
-                            {"type": "command", "command": "/usr/bin/python3 /old/context-guard"}
+                            {"type": "command", "command": "/usr/bin/python3 /home/u/.claude/scripts/hooks/context-guard"}
                         ],
                     },
                     {"matcher": "Edit", "hooks": [{"type": "command", "command": "/bin/other"}]},
@@ -114,7 +114,7 @@ class TestInstallMergeSettings(unittest.TestCase):
         settings_path.write_text(json.dumps(old))
         settings = run_install_merge(self.home)
         commands = [h["command"] for e in settings["hooks"]["PreToolUse"] for h in e["hooks"]]
-        assert "/usr/bin/python3 /old/context-guard" not in commands
+        assert "/usr/bin/python3 /home/u/.claude/scripts/hooks/context-guard" not in commands
         assert "/bin/other" in commands
         assert len(our_entries(settings, "PreToolUse")) == 1
         assert settings["hooks"]["Stop"] == old["hooks"]["Stop"]
@@ -175,8 +175,8 @@ class TestMergeShapes(unittest.TestCase):
         assert mine["command"] in commands
         assert len(commands) == 2
 
-    def test_our_hook_is_matched_by_basename(self):
-        old = {"type": "command", "command": "python3 /any/where/ctxwarn"}
+    def test_old_layout_hook_in_our_hooks_dir_is_replaced(self):
+        old = {"type": "command", "command": "python3 /home/u/.claude/scripts/hooks/ctxwarn"}
         settings = merged({"hooks": {"UserPromptSubmit": [{"hooks": [old]}]}})
         commands = [h["command"] for e in settings["hooks"]["UserPromptSubmit"] for h in e["hooks"]]
         assert commands == [
@@ -331,12 +331,12 @@ class TestUninstallSettings(unittest.TestCase):
 
     def test_unrelated_hook_with_marker_in_path_survives_uninstall(self):
         other = {"type": "command", "command": "/opt/context-guard-tools/audit.sh"}
-        ours = {"type": "command", "command": "/usr/bin/python3 /h/context-guard"}
+        ours = {"type": "command", "command": "/usr/bin/python3 /home/u/.claude/scripts/hooks/context-guard"}
         result = self.run_uninstall_removal({"hooks": {"PreToolUse": [{"hooks": [other, ours]}]}})
         assert result["hooks"]["PreToolUse"] == [{"hooks": [other]}]
 
     def test_our_hooks_and_empty_events_are_removed(self):
-        ours = {"type": "command", "command": "/usr/bin/python3 /h/idle-compact"}
+        ours = {"type": "command", "command": "/usr/bin/python3 /home/u/.claude/scripts/hooks/idle-compact"}
         result = self.run_uninstall_removal({"hooks": {"Notification": [{"hooks": [ours]}]}})
         assert result["hooks"] == {}
 
@@ -433,3 +433,414 @@ class TestUpdatePythonChoice(unittest.TestCase):
         install = pattern.search((self.ROOT / "install.sh").read_text()).group(0)
         update = pattern.search((self.ROOT / "update.sh").read_text()).group(0)
         assert install == update
+
+
+FOREIGN_STATUS = {"type": "command", "command": "/usr/local/bin/ctx-status"}
+
+
+def user_prompt_commands(settings):
+    return [h["command"] for e in settings["hooks"]["UserPromptSubmit"] for h in e["hooks"]]
+
+
+class TestForeignSameNamedHook(unittest.TestCase):
+    def foreign_settings(self):
+        return {"hooks": {"UserPromptSubmit": [{"hooks": [dict(FOREIGN_STATUS)]}]}}
+
+    def test_merge_keeps_a_users_own_ctx_status_hook(self):
+        settings = merged(self.foreign_settings())
+        assert FOREIGN_STATUS["command"] in user_prompt_commands(settings)
+
+    def test_merge_still_adds_our_ctx_status_next_to_it(self):
+        commands = user_prompt_commands(merged(self.foreign_settings()))
+        assert any(c.endswith("/h/ctx-status") for c in commands)
+
+    def test_remove_keeps_a_users_own_ctx_status_hook(self):
+        result = TestUninstallSettings().run_uninstall_removal(self.foreign_settings())
+        assert user_prompt_commands(result) == [FOREIGN_STATUS["command"]]
+
+    def test_remove_recognises_the_guarded_command_from_any_hooks_dir(self):
+        settings = merged_with("/anywhere/hooks")
+        result = TestUninstallSettings().run_uninstall_removal(settings)
+        assert result["hooks"] == {}
+
+    def test_remove_recognises_a_brew_libexec_entry(self):
+        brew = "/opt/homebrew/Cellar/claude-ctx-guard/1.0/libexec/hooks/ctxwarn"
+        entry = {"type": "command", "command": f"python3 {brew}"}
+        result = TestUninstallSettings().run_uninstall_removal(
+            {"hooks": {"UserPromptSubmit": [{"hooks": [entry]}]}}
+        )
+        assert result["hooks"] == {}
+
+    def test_remove_with_a_hooks_dir_argument_recognises_that_dir(self):
+        home = tempfile.mkdtemp()
+        path = Path(home) / "settings.json"
+        entry = {"type": "command", "command": "python3 /custom/place/ctxwarn"}
+        path.write_text(json.dumps({"hooks": {"UserPromptSubmit": [{"hooks": [entry]}]}}))
+        subprocess.run(
+            [sys.executable, str(SETTINGS_SCRIPT), "--remove", str(path), "/custom/place"],
+            check=True,
+        )
+        assert json.loads(path.read_text())["hooks"] == {}
+
+    def test_remove_leaves_a_backup_of_settings(self):
+        home = tempfile.mkdtemp()
+        path = Path(home) / "settings.json"
+        original = json.dumps(merged_with("/h"))
+        path.write_text(original)
+        subprocess.run([sys.executable, str(SETTINGS_SCRIPT), "--remove", str(path)], check=True)
+        backups = list(Path(home).glob("settings.json.bak.*"))
+        assert [b.read_text() for b in backups] == [original]
+
+
+def uninstall_functions(names):
+    return "\n".join(shell_function(name) for name in names)
+
+
+def install_assignment(name):
+    return re.search(rf"^{name}=.*$", INSTALL_SH.read_text(), re.M).group(0)
+
+
+OWNERSHIP_FUNCTIONS = (
+    "file_sha",
+    "manifest_sha",
+    "record_hook",
+    "matches_manifest",
+    "matches_clone",
+    "hook_is_ours",
+    "legacy_install_wired",
+    "detect_legacy_install",
+    "hook_is_replaceable",
+    "remove_owned_file",
+)
+
+
+class UninstallSandbox(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp())
+        self.hooks = self.home / ".claude" / "scripts" / "hooks"
+        self.state = self.home / ".claude" / "context-guard"
+        self.hooks.mkdir(parents=True)
+        self.state.mkdir(parents=True)
+        self.clone = self.home / "clone"
+        (self.clone / "hooks").mkdir(parents=True)
+
+    def run_bash(self, functions, calls, purge="false"):
+        script = "\n".join(
+            [
+                "set -euo pipefail",
+                "ok() { echo \"OK $*\"; }",
+                "warn() { echo \"WARN $*\"; }",
+                f'HOME="{self.home}"',
+                f'HOOKS_DIR="{self.hooks}"',
+                f'STATE_DIR="{self.state}"',
+                f'HOOK_MANIFEST="{self.state}/installed-hooks.sha256"',
+                f'CLONE_DIR="{self.clone}"',
+                f"PURGE={purge}",
+                f'SETTINGS_FILE="{self.home}/settings.json"',
+                "LEGACY_WIRED=false",
+                install_assignment("SMART_COMPACT_LINE"),
+                uninstall_functions(functions),
+                calls,
+            ]
+        )
+        return subprocess.run(
+            ["bash", "-c", script],
+            check=True,
+            capture_output=True,
+            text=True,
+            env={**os.environ, "HOME": str(self.home)},
+        ).stdout
+
+    def record(self, name):
+        self.run_bash(OWNERSHIP_FUNCTIONS, f"record_hook {name}")
+
+
+class TestUninstallOwnership(UninstallSandbox):
+    def remove(self, name):
+        return self.run_bash(OWNERSHIP_FUNCTIONS, f"remove_owned_file {name}")
+
+    def test_a_users_own_same_named_hook_survives_with_a_warning(self):
+        mine = self.hooks / "context-guard"
+        mine.write_text("my own hook\n")
+        out = self.remove("context-guard")
+        assert mine.read_text() == "my own hook\n"
+        assert "WARN" in out
+
+    def test_a_hook_recorded_at_install_time_is_removed(self):
+        ours = self.hooks / "ctxwarn"
+        ours.write_text("our hook\n")
+        self.record("ctxwarn")
+        self.remove("ctxwarn")
+        assert not ours.exists()
+
+    def test_a_recorded_hook_the_user_changed_is_kept(self):
+        edited = self.hooks / "ctxwarn"
+        edited.write_text("our hook\n")
+        self.record("ctxwarn")
+        edited.write_text("our hook, edited\n")
+        self.remove("ctxwarn")
+        assert edited.exists()
+
+    def test_a_legacy_hook_identical_to_the_repo_copy_is_removed(self):
+        (self.clone / "hooks" / "bash-budget").write_text("repo copy\n")
+        legacy = self.hooks / "bash-budget"
+        legacy.write_text("repo copy\n")
+        self.remove("bash-budget")
+        assert not legacy.exists()
+
+    def test_shared_files_get_the_same_check(self):
+        mine = self.hooks / "ctx_guard_log.py"
+        mine.write_text("mine\n")
+        self.run_bash(
+            OWNERSHIP_FUNCTIONS + ("remove_shared_files",),
+            f"{install_assignment('SHARED_FILES')}\n{install_assignment('CORE_HOOKS')}\nremove_shared_files",
+        )
+        assert mine.exists()
+
+    def test_hook_scripts_loop_only_removes_recorded_files(self):
+        (self.hooks / "idle-compact").write_text("ours\n")
+        (self.hooks / "context-base").write_text("users\n")
+        self.record("idle-compact")
+        self.run_bash(
+            OWNERSHIP_FUNCTIONS + ("remove_hook_scripts",),
+            f"{install_assignment('CORE_HOOKS')}\nremove_hook_scripts",
+        )
+        assert not (self.hooks / "idle-compact").exists()
+        assert (self.hooks / "context-base").exists()
+
+
+STATE_FUNCTIONS = ("state_dir_is_safe_to_move", "retire_state_dir")
+
+
+class TestUninstallStateDir(UninstallSandbox):
+    def retire(self, purge="false"):
+        return self.run_bash(STATE_FUNCTIONS, "retire_state_dir", purge)
+
+    def moved_copies(self):
+        return list(self.state.parent.glob("context-guard.removed-*"))
+
+    def test_state_is_moved_aside_not_deleted(self):
+        (self.state / "config.json").write_text("{}")
+        out = self.retire()
+        assert not self.state.exists()
+        assert [(m / "config.json").read_text() for m in self.moved_copies()] == ["{}"]
+        assert str(self.moved_copies()[0]) in out
+
+    def test_purge_deletes_the_state(self):
+        (self.state / "config.json").write_text("{}")
+        self.retire(purge="true")
+        assert not self.state.exists()
+        assert self.moved_copies() == []
+
+    def test_a_state_dir_that_is_the_home_folder_is_left_alone(self):
+        marker = self.home / "keep.txt"
+        marker.write_text("x")
+        script_state = self.run_bash(
+            STATE_FUNCTIONS, f'STATE_DIR="{self.home}"\nretire_state_dir', "true"
+        )
+        assert marker.exists()
+        assert "WARN" in script_state
+
+    def test_an_empty_state_dir_variable_deletes_nothing(self):
+        marker = self.home / "keep.txt"
+        marker.write_text("x")
+        self.run_bash(STATE_FUNCTIONS, 'STATE_DIR=""\nretire_state_dir', "true")
+        assert marker.exists()
+
+
+RC_FUNCTIONS = ("clean_rc_file",)
+
+
+class TestUninstallShellProfile(UninstallSandbox):
+    def clean(self, text):
+        rc = self.home / ".zshrc"
+        rc.write_text(text)
+        self.run_bash(RC_FUNCTIONS, f'clean_rc_file "{rc}"')
+        return rc
+
+    def test_the_export_is_removed_and_other_lines_are_kept(self):
+        rc = self.clean(
+            'export PATH="$HOME/bin:$PATH"\nexport SMART_COMPACT=1\n'
+            "# SMART_COMPACT was a smart score idea\nalias ll='ls -l'\n"
+        )
+        assert rc.read_text() == (
+            'export PATH="$HOME/bin:$PATH"\n# SMART_COMPACT was a smart score idea\nalias ll=\'ls -l\'\n'
+        )
+
+    def test_a_bare_assignment_is_removed_too(self):
+        rc = self.clean("SMART_COMPACT=on\nkeep=1\n")
+        assert rc.read_text() == "keep=1\n"
+
+    def test_a_line_that_only_mentions_the_name_is_kept(self):
+        text = 'echo "SMART_COMPACT is gone"\n'
+        assert self.clean(text).read_text() == text
+
+    def test_the_rc_file_is_backed_up_before_it_is_edited(self):
+        original = "export SMART_COMPACT=1\nkeep=1\n"
+        self.clean(original)
+        backups = list(self.home.glob(".zshrc.bak.*"))
+        assert [b.read_text() for b in backups] == [original]
+
+    def test_a_file_without_the_variable_gets_no_backup(self):
+        self.clean("keep=1\n")
+        assert list(self.home.glob(".zshrc.bak.*")) == []
+
+    def test_install_script_never_uses_bsd_only_sed_in_place(self):
+        assert "sed -i" not in INSTALL_SH.read_text()
+
+
+UPDATE_SH = ROOT / "update.sh"
+UPDATE_FUNCTIONS = (
+    "file_sha",
+    "manifest_sha",
+    "record_hook",
+    "matches_manifest",
+    "legacy_install_wired",
+    "detect_legacy_install",
+    "hook_may_be_replaced",
+    "record_when_current",
+    "skip_foreign_hook",
+    "install_core_hook",
+    "sync_core_hook",
+)
+
+
+class TestUpdateKeepsForeignHooks(UninstallSandbox):
+    def update_function(self, name):
+        text = UPDATE_SH.read_text()
+        return re.search(rf"^{name}\(\) \{{.*?^\}}", text, re.S | re.M).group(0)
+
+    def run_update(self, *hooks):
+        script = "\n".join(
+            [
+                "set -euo pipefail",
+                "ok() { echo OK; }",
+                "warn() { echo WARN $*; }",
+                "info() { :; }",
+                f'HOOKS_DIR="{self.hooks}"',
+                f'STATE_DIR="{self.state}"',
+                f'HOOK_MANIFEST="{self.state}/installed-hooks.sha256"',
+                f'SETTINGS_FILE="{self.home}/settings.json"',
+                f'CLONE_DIR="{self.clone}"',
+                "CHECK_ONLY=false; DRY_RUN=false; OUTDATED=0; UPDATED=0; NEW=0; LEGACY_WIRED=false",
+                *[self.update_function(name) for name in UPDATE_FUNCTIONS],
+                "detect_legacy_install",
+                *[f"sync_core_hook {hook}" for hook in hooks],
+            ]
+        )
+        return subprocess.run(
+            ["bash", "-c", script], check=True, capture_output=True, text=True
+        ).stdout
+
+    def test_a_users_own_hook_is_not_overwritten(self):
+        (self.clone / "hooks" / "context-guard").write_text("new repo copy\n")
+        mine = self.hooks / "context-guard"
+        mine.write_text("my own hook\n")
+        out = self.run_update("context-guard")
+        assert mine.read_text() == "my own hook\n"
+        assert "not ours" in out
+
+    def test_a_recorded_outdated_hook_is_updated_and_stays_recorded(self):
+        (self.clone / "hooks" / "context-guard").write_text("new repo copy\n")
+        ours = self.hooks / "context-guard"
+        ours.write_text("old ours\n")
+        self.record("context-guard")
+        self.run_update("context-guard")
+        assert ours.read_text() == "new repo copy\n"
+        assert self.record_matches("context-guard")
+
+    def test_a_legacy_hook_wired_in_settings_is_adopted_and_updated(self):
+        (self.clone / "hooks" / "context-guard").write_text("new repo copy\n")
+        legacy = self.hooks / "context-guard"
+        legacy.write_text("old ours\n")
+        (self.home / "settings.json").write_text(f'{{"command": "python3 {legacy}"}}')
+        self.run_update("context-guard")
+        assert legacy.read_text() == "new repo copy\n"
+
+    def record_matches(self, name):
+        manifest = (self.state / "installed-hooks.sha256").read_text().split()
+        return name in manifest
+
+
+LEGACY_HOOKS = (
+    "context-guard",
+    "ctxwarn",
+    "idle-compact",
+    "bash-budget",
+    "output-budget",
+    "claude-ctx-guard-config",
+)
+
+
+class TestLegacyUpgradeAndUninstall(TestUpdateKeepsForeignHooks):
+    def make_legacy_install(self, names=LEGACY_HOOKS):
+        for name in names:
+            (self.clone / "hooks" / name).write_text(f"new {name}\n")
+            (self.hooks / name).write_text(f"old {name}\n")
+        (self.home / "settings.json").write_text(f'{{"command": "python3 {self.hooks}/context-guard"}}')
+
+    def manifest_names(self):
+        manifest = self.state / "installed-hooks.sha256"
+        return [line.split()[1] for line in manifest.read_text().splitlines()]
+
+    def test_update_replaces_every_hook_of_a_pre_manifest_install(self):
+        self.make_legacy_install()
+        self.run_update(*LEGACY_HOOKS)
+        assert [(self.hooks / n).read_text() for n in LEGACY_HOOKS] == [f"new {n}\n" for n in LEGACY_HOOKS]
+        assert sorted(self.manifest_names()) == sorted(LEGACY_HOOKS)
+
+    def test_install_replaces_every_hook_of_a_pre_manifest_install(self):
+        self.make_legacy_install()
+        modules = ("ctx_guard_config.py", "ctx_guard_settings.py")
+        for name in modules:
+            (self.clone / "hooks" / name).write_text(f"new {name}\n")
+            (self.hooks / name).write_text(f"old {name}\n")
+        self.run_install_hooks(modules)
+        names = LEGACY_HOOKS + modules
+        assert [(self.hooks / n).read_text() for n in names] == [f"new {n}\n" for n in names]
+        assert sorted(self.manifest_names()) == sorted(names)
+
+    def run_install_hooks(self, modules):
+        wanted = (
+            "file_sha manifest_sha record_hook matches_manifest matches_clone hook_is_ours "
+            "legacy_install_wired detect_legacy_install hook_is_replaceable install_hook_file"
+        ).split()
+        install_hooks = shell_function("install_hooks").replace(
+            "ctx_guard_config.py ctx_guard_settings.py ctx_guard_trim_check.py "
+            "ctx_guard_compact_points.py ctx_guard_log.py",
+            " ".join(modules),
+        )
+        script = "\n".join(
+            [
+                "set -euo pipefail",
+                "ok() { :; }; info() { :; }; warn() { echo WARN $*; }",
+                "install_bin_scripts() { :; }",
+                f'HOOKS_DIR="{self.hooks}"',
+                f'STATE_DIR="{self.state}"',
+                f'HOOK_MANIFEST="{self.state}/installed-hooks.sha256"',
+                f'SETTINGS_FILE="{self.home}/settings.json"',
+                f'CLONE_DIR="{self.clone}"',
+                "LEGACY_WIRED=false",
+                "CORE_HOOKS=(" + " ".join(LEGACY_HOOKS[:-1]) + ")",
+                *[shell_function(name) for name in wanted],
+                install_hooks,
+                "detect_legacy_install",
+                "install_hooks",
+            ]
+        )
+        subprocess.run(["bash", "-c", script], check=True, capture_output=True, text=True)
+
+    def test_uninstall_removes_hooks_of_a_pre_manifest_install_that_differ_from_the_repo(self):
+        self.make_legacy_install()
+        self.run_bash(OWNERSHIP_FUNCTIONS, "detect_legacy_install\nremove_owned_file ctxwarn")
+        assert not (self.hooks / "ctxwarn").exists()
+
+    def test_uninstall_keeps_a_foreign_hook_when_settings_do_not_wire_ours(self):
+        (self.hooks / "ctxwarn").write_text("mine\n")
+        self.run_bash(OWNERSHIP_FUNCTIONS, "detect_legacy_install\nremove_owned_file ctxwarn")
+        assert (self.hooks / "ctxwarn").exists()
+
+    def test_update_records_the_config_tool(self):
+        self.make_legacy_install(("claude-ctx-guard-config", "context-guard"))
+        self.run_update("claude-ctx-guard-config")
+        assert "claude-ctx-guard-config" in self.manifest_names()

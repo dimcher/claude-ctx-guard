@@ -1,16 +1,21 @@
 """Merges the claude-ctx-guard hook entries into a Claude Code settings.json.
 
 Usage: ctx_guard_settings.py <settings.json> <hooks-dir> <python>
-       ctx_guard_settings.py --remove <settings.json>
+       ctx_guard_settings.py --remove <settings.json> [hooks-dir]
+An entry is ours only when it runs one of our scripts from our hooks dir, or has the guarded
+command shape built here. A same-named script anywhere else is left alone.
 Entries that already point at our hooks are replaced, so running it again changes nothing.
+--remove saves settings.json.bak.<epoch> first.
 A settings.json that exists but does not parse is never overwritten: the script exits with status 2.
 """
 
 import json
 import os
 import shlex
+import shutil
 import sys
 import tempfile
+import time
 
 OUR_SCRIPTS = (
     "context-guard",
@@ -20,6 +25,7 @@ OUR_SCRIPTS = (
     "output-budget",
     "ctx-status",
 )
+HOME_HOOKS_DIR_SUFFIX = "/.claude/scripts/hooks"
 FAST_START_SCRIPTS = ("context-guard", "ctxwarn", "bash-budget", "output-budget", "ctx-status")
 """Hooks that run on every prompt or tool call. They import only the standard library, so they
 start with -S (no site module), which saves about 10 ms per call."""
@@ -112,12 +118,6 @@ def build_entry(spec, hooks_dir, python, settings=None):
     return entry
 
 
-def command_basename(hook):
-    command = hook.get("command", "")
-    tokens = split_command(command) if isinstance(command, str) else []
-    return os.path.basename(tokens[-1]) if tokens else ""
-
-
 def split_command(command):
     try:
         return shlex.split(command)
@@ -125,22 +125,64 @@ def split_command(command):
         return command.split()
 
 
-def is_ours(hook):
-    return isinstance(hook, dict) and command_basename(hook) in OUR_SCRIPTS
+def command_tokens(hook):
+    command = hook.get("command", "")
+    return split_command(command) if isinstance(command, str) else []
 
 
-def without_our_hooks_in_entry(entry):
+def script_path(hook):
+    tokens = command_tokens(hook)
+    return tokens[-1] if tokens else ""
+
+
+def is_our_script_name(path):
+    return os.path.basename(path) in OUR_SCRIPTS
+
+
+def is_brew_hooks_dir(normal):
+    return normal.endswith("/libexec/hooks") and "claude-ctx-guard" in normal
+
+
+def is_known_hooks_dir(directory, hooks_dir):
+    normal = os.path.normpath(directory)
+    if hooks_dir and normal == os.path.normpath(hooks_dir):
+        return True
+    return normal.endswith(HOME_HOOKS_DIR_SUFFIX) or is_brew_hooks_dir(normal)
+
+
+def has_guarded_shape(hook):
+    """True for the command shape hook_command() builds: the same script path is
+    tested by `[ -f path ] || exit 0;` and run at the end."""
+    tokens = command_tokens(hook)
+    return (
+        len(tokens) > 6
+        and tokens[:2] == ["[", "-f"]
+        and tokens[3:6] == ["]", "||", "exit"]
+        and tokens[2] == tokens[-1]
+    )
+
+
+def is_ours(hook, hooks_dir=None):
+    if not isinstance(hook, dict):
+        return False
+    path = script_path(hook)
+    if not is_our_script_name(path):
+        return False
+    return has_guarded_shape(hook) or is_known_hooks_dir(os.path.dirname(path), hooks_dir)
+
+
+def without_our_hooks_in_entry(entry, hooks_dir=None):
     if not isinstance(entry, dict) or not isinstance(entry.get("hooks"), list):
         return entry
-    kept = [hook for hook in entry["hooks"] if not is_ours(hook)]
+    kept = [hook for hook in entry["hooks"] if not is_ours(hook, hooks_dir)]
     if not kept:
         return None
     entry["hooks"] = kept
     return entry
 
 
-def without_our_hooks(entries):
-    cleaned = (without_our_hooks_in_entry(entry) for entry in entries)
+def without_our_hooks(entries, hooks_dir=None):
+    cleaned = (without_our_hooks_in_entry(entry, hooks_dir) for entry in entries)
     return [entry for entry in cleaned if entry is not None]
 
 
@@ -161,7 +203,7 @@ def merge_event(hooks, event, specs, hooks_dir, python, settings):
     existing = hooks.get(event, [])
     if not isinstance(existing, list):
         return
-    hooks[event] = without_our_hooks(existing) + [
+    hooks[event] = without_our_hooks(existing, hooks_dir) + [
         build_entry(spec, hooks_dir, python, settings) for spec in specs
     ]
 
@@ -175,23 +217,23 @@ def merge_hooks(settings, hooks_dir, python):
     return settings
 
 
-def remove_event(hooks, event):
+def remove_event(hooks, event, hooks_dir=None):
     entries = hooks[event]
     if not isinstance(entries, list):
         return
-    kept = without_our_hooks(entries)
+    kept = without_our_hooks(entries, hooks_dir)
     if kept:
         hooks[event] = kept
     else:
         del hooks[event]
 
 
-def remove_hooks(settings):
+def remove_hooks(settings, hooks_dir=None):
     hooks = settings.get("hooks")
     if not isinstance(hooks, dict):
         return settings
     for event in list(hooks):
-        remove_event(hooks, event)
+        remove_event(hooks, event, hooks_dir)
     return settings
 
 
@@ -213,10 +255,23 @@ def write_settings(path, settings):
         raise
 
 
+def backup_settings(path):
+    backup = f"{path}.bak.{int(time.time())}"
+    shutil.copy2(path, backup)
+    return backup
+
+
+def remove_from_file(path, hooks_dir):
+    if not os.path.exists(path):
+        return
+    settings = load_settings(path)
+    backup_settings(path)
+    write_settings(path, remove_hooks(settings, hooks_dir))
+
+
 def run(argv):
     if argv[1] == "--remove":
-        if os.path.exists(argv[2]):
-            write_settings(argv[2], remove_hooks(load_settings(argv[2])))
+        remove_from_file(argv[2], argv[3] if len(argv) > 3 else None)
         return
     path, hooks_dir, python = argv[1:4]
     write_settings(path, merge_hooks(load_settings(path), hooks_dir, python))
