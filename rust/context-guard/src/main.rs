@@ -7,7 +7,9 @@
 //! - SessionStart (source compact): name the biggest tool results before the compact.
 //!
 //! Reads hook JSON on stdin, writes hook JSON on stdout. Fails open on any error.
+use ctx_guard_common::compact_points;
 use ctx_guard_common::crash::guard;
+use ctx_guard_common::trim_check::wrapper_needed;
 use ctx_guard_common::{is_truthy, parse_lenient};
 use regex::Regex;
 use serde_json::{json, Map, Value};
@@ -183,8 +185,32 @@ fn bash_wrapper(command: &str, path: &Path) -> String {
     )
 }
 
+fn bash_wrap_mode() -> String {
+    let value = env::var("CONTEXT_GUARD_BASH_WRAP")
+        .map(|raw| raw.trim().to_lowercase())
+        .unwrap_or_default();
+    match value.as_str() {
+        "on" | "off" => value,
+        _ => "auto".to_string(),
+    }
+}
+
+fn trim_not_trusted(payload: &Value) -> bool {
+    payload
+        .get("transcript_path")
+        .and_then(Value::as_str)
+        .is_none_or(wrapper_needed)
+}
+
+fn bash_wrap_enabled(payload: &Value) -> bool {
+    match bash_wrap_mode().as_str() {
+        "auto" => trim_not_trusted(payload),
+        mode => mode == "on",
+    }
+}
+
 fn guard_bash(payload: &Value, re: &Regex) -> Option<Value> {
-    if !is_main_thread(payload) {
+    if !is_main_thread(payload) || !bash_wrap_enabled(payload) {
         return None;
     }
     let tool_input = payload
@@ -384,6 +410,16 @@ fn biggest_results(transcript: &Path) -> Vec<String> {
         .collect()
 }
 
+fn record_compact_point(transcript: &str) {
+    let recorded = compact_points::record(transcript).filter(|tokens| *tokens != 0);
+    if let Some(tokens) = recorded {
+        log_event(
+            "compact_point",
+            json!({ "tokens": tokens, "window": compact_points::window_key() }),
+        );
+    }
+}
+
 fn after_compact(payload: &Value) -> Option<Value> {
     if payload.get("source") != Some(&json!("compact")) {
         return None;
@@ -393,6 +429,7 @@ fn after_compact(payload: &Value) -> Option<Value> {
     if !path.is_file() {
         return None;
     }
+    record_compact_point(transcript);
     let rows = biggest_results(path);
     if rows.is_empty() {
         return None;

@@ -29,7 +29,8 @@ The installer will:
 | *(none)* | Non-interactive: installs hooks with safe defaults |
 | `--interactive` | Ask for a threshold preset |
 | `--verify` | Run test suite against installed copy without reinstalling |
-| `--uninstall` | Remove all hooks, settings entries, and state |
+| `--uninstall` | Remove the hooks and settings entries that are ours. A hook file you wrote yourself is left in place with a warning. `settings.json` and shell profiles are backed up first, and the state directory (config, logs, learned data) is moved to `~/.claude/context-guard.removed-<timestamp>` |
+| `--uninstall --purge` | Same, but delete the state directory instead of moving it aside |
 
 ### Homebrew (Recommended)
 

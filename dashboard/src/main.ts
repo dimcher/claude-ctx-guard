@@ -21,6 +21,10 @@ function setDateFilter(days: number): void {
   }
 }
 
+function deepCopy<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
 function filterByDateRange(stats: StatsData, timeline: TimelineData): { stats: StatsData; timeline: TimelineData } {
   if (currentDateFilterDays === 0) return { stats, timeline };
 
@@ -28,7 +32,7 @@ function filterByDateRange(stats: StatsData, timeline: TimelineData): { stats: S
   const cutoffSec = Math.floor(cutoffMs / 1000);
 
   // Filter timeline points
-  const filteredTimeline: TimelineData = { ...timeline };
+  const filteredTimeline: TimelineData = deepCopy(timeline);
   if (timeline.token_timeline) {
     filteredTimeline.token_timeline = timeline.token_timeline.filter(
       (p: TimelinePoint) => p.ts >= cutoffSec
@@ -36,7 +40,7 @@ function filterByDateRange(stats: StatsData, timeline: TimelineData): { stats: S
   }
 
   // Recompute stats from filtered timeline when possible
-  const filteredStats: StatsData = { ...stats };
+  const filteredStats: StatsData = deepCopy(stats);
   if (filteredTimeline.token_timeline && filteredTimeline.token_timeline.length > 0) {
     const tokens = filteredTimeline.token_timeline.map((p: TimelinePoint) => p.tokens);
     filteredStats.log_entries = filteredTimeline.token_timeline.length;
@@ -785,6 +789,7 @@ function showFeedback(msg: string, type: string): void {
 }
 
 /* ── Expose functions called from HTML attributes ──────────── */
+(window as unknown as Record<string, unknown>).setDateFilter = setDateFilter;
 (window as unknown as Record<string, unknown>).toggleTheme = toggleTheme;
 (window as unknown as Record<string, unknown>).setResolution = setResolution;
 (window as unknown as Record<string, unknown>).switchTab = switchTab;
