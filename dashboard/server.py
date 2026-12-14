@@ -267,6 +267,49 @@ def is_real_compaction(outcome: dict) -> bool:
     return bool(outcome.get("compacted")) and outcome.get("decision") != "regret"
 
 
+def _next_lower_reading(points: list[dict], ts: float, before: float):
+    """Tokens at the session's first reading after ts, if it shows a real drop."""
+    later = next((p["tokens"] for p in points if p["ts"] > ts), None)
+    if later is None or before - later < IMPLICIT_COMPACT_MIN_DROP:
+        return None
+    return later
+
+
+def _explicit_marker(mark: dict, points: list[dict]) -> dict:
+    post = mark["post"]
+    known = isinstance(post, (int, float)) and 0 < post < mark["before"]
+    after = post if known else _next_lower_reading(points, mark["ts"], mark["before"])
+    return {
+        "session_id": mark["session_id"],
+        "ts": mark["ts"],
+        "before": mark["before"],
+        "after": after,
+    }
+
+
+def _implicit_marker(compaction: dict) -> dict:
+    return {
+        "session_id": compaction["session_id"],
+        "ts": compaction["start_ts"],
+        "before": compaction["before"],
+        "after": compaction["after"],
+    }
+
+
+def compaction_markers(
+    explicit_marks: list[dict], implicit: list[dict], trajectories: dict[str, list[dict]]
+) -> list[dict]:
+    """One marker per compaction of a session on the chart: where it started, and the
+    tokens before and after (after is None when no later reading shows the drop)."""
+    explicit = [
+        _explicit_marker(m, trajectories[m["session_id"]])
+        for m in explicit_marks
+        if m["session_id"] in trajectories
+    ]
+    found = [_implicit_marker(c) for c in implicit if c["session_id"] in trajectories]
+    return sorted(explicit + found, key=lambda m: m["ts"])
+
+
 def compute_dashboard_data(log_entries: list[dict], outcomes: list[dict]) -> dict:
     """Compute both stats and timeline in a single pass over outcomes.
 
@@ -296,6 +339,7 @@ def compute_dashboard_data(log_entries: list[dict], outcomes: list[dict]) -> dic
     session_points: dict[str, list[tuple[float, int]]] = {}
     # Explicit compaction timestamps per session (for dedup)
     explicit_ts_by_session: dict[str, set[float]] = {}
+    explicit_marks: list[dict] = []
 
     for o in outcomes:
         ts = o.get("ts")
@@ -325,6 +369,11 @@ def compute_dashboard_data(log_entries: list[dict], outcomes: list[dict]) -> dic
                 if is_compacted and isinstance(post_tokens, (int, float)) and post_tokens > 0:
                     session_trajectories[short_id].append(
                         {"ts": ts + 0.001, "tokens": post_tokens, "post_compact": True}
+                    )
+
+                if is_compacted:
+                    explicit_marks.append(
+                        {"session_id": short_id, "ts": ts, "before": tokens, "post": post_tokens}
                     )
 
                 # Track latest cwd for label derivation
@@ -403,6 +452,7 @@ def compute_dashboard_data(log_entries: list[dict], outcomes: list[dict]) -> dic
                 implicit_compactions.append(
                     {
                         "ts": curr_ts,
+                        "start_ts": prev_ts,
                         "session_id": sid,
                         "before": prev_tokens,
                         "after": curr_tokens,
@@ -582,6 +632,9 @@ def compute_dashboard_data(log_entries: list[dict], outcomes: list[dict]) -> dic
         "compact_events": compact_events,
         "cache_ratio_timeline": cache_ratio_timeline,
         "session_trajectories": live_trajectories,
+        "compaction_markers": compaction_markers(
+            explicit_marks, deduped_compactions, live_trajectories
+        ),
         "session_labels": session_labels,
         "session_thresholds": live_thresholds,
         "session_status": session_status,

@@ -1069,3 +1069,53 @@ class TestChartLinesUseCurrentSettings(LiveServerTestCase):
     def test_broken_config_module_keeps_logged_lines(self):
         with mock.patch.object(server, "CONFIG_MODULE_PATH", self.state_dir / "missing.py"):
             assert self.stats_over_http()["thresholds"] == {"threshold": 80000, "ceiling": 150000}
+
+
+class TestCompactionMarkers(unittest.TestCase):
+    """Each compaction gets one marker on its own session line, with tokens before and after."""
+
+    def markers(self, outcomes):
+        return server.compute_dashboard_data([], outcomes)["timeline"]["compaction_markers"]
+
+    def reading(self, ago, tokens, session="s1", **extra):
+        return {"ts": time.time() - ago, "session_id": session, "tokens": tokens, **extra}
+
+    def test_logged_post_tokens_are_the_after_value(self):
+        outcomes = [self.reading(300, 160000, compacted=True, decision="sent", post_tokens=30000)]
+        [marker] = self.markers(outcomes)
+        assert (marker["session_id"], marker["before"], marker["after"]) == ("s1", 160000, 30000)
+
+    def test_next_lower_reading_is_the_after_value(self):
+        outcomes = [
+            self.reading(300, 160000, compacted=True, decision="sent", post_tokens=0),
+            self.reading(200, 40000),
+        ]
+        assert self.markers(outcomes)[0]["after"] == 40000
+
+    def test_after_is_unknown_when_no_reading_shows_a_drop(self):
+        outcomes = [
+            self.reading(300, 160000, compacted=True, decision="sent"),
+            self.reading(200, 159000),
+        ]
+        assert self.markers(outcomes)[0]["after"] is None
+
+    def test_implicit_drop_is_marked_where_it_started(self):
+        outcomes = [self.reading(300, 150000), self.reading(200, 50000)]
+        [marker] = self.markers(outcomes)
+        assert marker["ts"] == outcomes[0]["ts"]
+        assert (marker["before"], marker["after"]) == (150000, 50000)
+
+    def test_sessions_off_the_chart_get_no_marker(self):
+        old = {
+            "ts": 1000,
+            "session_id": "old",
+            "tokens": 160000,
+            "compacted": True,
+            "decision": "sent",
+            "post_tokens": 30000,
+        }
+        assert self.markers([old]) == []
+
+    def test_regret_record_gets_no_marker(self):
+        outcomes = [self.reading(300, 90000, compacted=True, decision="regret", regret=0.04)]
+        assert self.markers(outcomes) == []
