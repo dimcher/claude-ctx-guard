@@ -356,6 +356,31 @@ class TestMonitorWindowLoad(unittest.TestCase):
         assert "document.hidden" in self.html
         assert "clearInterval(pollTimer)" in self.html
 
+    def test_the_panel_is_not_click_through(self):
+        tray_rs = (TAURI_DIR / "src" / "tray.rs").read_text()
+        assert "set_ignore_cursor_events" not in tray_rs
+        assert "cmd_set_monitor_interactive" not in self.html
+
+    def test_only_a_released_left_click_toggles_the_panel(self):
+        tray_rs = (TAURI_DIR / "src" / "tray.rs").read_text()
+        assert "button_state: MouseButtonState::Up" in tray_rs
+        assert "show_menu_on_left_click(false)" in tray_rs
+
+    def test_the_panel_closes_when_it_loses_focus(self):
+        tray_rs = (TAURI_DIR / "src" / "tray.rs").read_text()
+        assert "WindowEvent::Focused(false)" in tray_rs
+        assert "Escape" in self.html
+
+    def test_the_panel_reads_data_through_rust_not_a_cross_origin_fetch(self):
+        assert "fetch(" not in self.html
+        assert "cmd_panel_data" in self.html
+
+    def test_transparent_panel_has_the_private_api_it_needs(self):
+        config = json.loads((TAURI_DIR / "tauri.conf.json").read_text())
+        cargo = (TAURI_DIR / "Cargo.toml").read_text()
+        assert config["app"]["macOSPrivateApi"] is True
+        assert "macos-private-api" in cargo
+
     def test_session_names_cannot_break_out_of_attributes(self):
         assert "createTextNode" not in self.html
         assert "&quot;" in self.html

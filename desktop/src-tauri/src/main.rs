@@ -18,7 +18,9 @@ fn main() {
                 }
             });
 
-            // Set up the system tray with action menu
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+
             tray::setup_tray(app.handle())?;
 
             // Start background health monitor (restarts server if unresponsive)
@@ -33,8 +35,9 @@ fn main() {
             cmd_get_server_status,
             cmd_trigger_compact,
             cmd_open_browser,
-            tray::cmd_health_check_display,
-            tray::cmd_set_monitor_interactive,
+            tray::cmd_health_check,
+            tray::cmd_panel_data,
+            tray::cmd_hide_panel,
         ])
         .run(tauri::generate_context!())
         .expect("error while running CtxGuard desktop");
