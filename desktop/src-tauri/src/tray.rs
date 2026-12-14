@@ -6,7 +6,7 @@ use crate::server;
 /// tray icon's tooltip, and its visibility when hiding is opted in, in step.
 pub fn start_visibility_monitor(app: &AppHandle<Wry>) {
     let handle = app.clone();
-    tokio::spawn(async move {
+    tauri::async_runtime::spawn(async move {
         apply_session_state(&handle, false);
         let mut ticker = tokio::time::interval(tokio::time::Duration::from_secs(30));
         loop {

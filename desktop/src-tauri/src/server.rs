@@ -182,7 +182,7 @@ fn forward_stderr(child: &mut Child) -> StderrTail {
     let tail: StderrTail = Arc::default();
     if let Some(stderr) = child.stderr.take() {
         let sink = Arc::clone(&tail);
-        tokio::spawn(async move {
+        tauri::async_runtime::spawn(async move {
             let mut lines = BufReader::new(stderr).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 log::warn!("[dashboard-server] {}", line);
@@ -322,7 +322,7 @@ pub async fn has_active_sessions() -> bool {
 /// the child process if it becomes unresponsive. Also exposes session liveness
 /// for tray visibility toggling.
 pub fn start_health_monitor() {
-    tokio::spawn(async move {
+    tauri::async_runtime::spawn(async move {
         let mut ticker = interval(Duration::from_secs(POLL_INTERVAL_SECS));
         let mut consecutive_failures: u32 = 0;
 

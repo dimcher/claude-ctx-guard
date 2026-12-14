@@ -30,7 +30,13 @@ SMART_COMPACT_LINE='^[[:space:]]*(export[[:space:]]+)?SMART_COMPACT[A-Za-z0-9_]*
 CLONE_FETCHED=false
 LEGACY_WIRED=false
 LAUNCHD_PLIST="$HOME/Library/LaunchAgents/com.claude.mlx-signal-collector.plist"
-CLONE_DIR="${CTX_GUARD_CLONE_DIR:-$(mktemp -d)/claude-ctx-guard}"
+if [ -n "${CTX_GUARD_CLONE_DIR:-}" ]; then
+    CLONE_DIR="$CTX_GUARD_CLONE_DIR"
+    CLONE_ROOT="${CTX_GUARD_CLONE_ROOT:-}"
+else
+    CLONE_ROOT=$(mktemp -d)
+    CLONE_DIR="$CLONE_ROOT/claude-ctx-guard"
+fi
 
 # Colors
 RED='\033[0;31m'
@@ -572,7 +578,7 @@ do_uninstall() {
     remove_skill
     clean_shell_profiles
     remove_path_lines
-    rm -rf "$(dirname "$CLONE_DIR")"
+    remove_clone_root
     echo ""
     ok "Uninstall complete. Restart Claude Code to apply."
     exit 0
@@ -592,6 +598,11 @@ remove_old_mlx() {
 }
 
 # ─── Clone repo ───────────────────────────────────────────────────────
+
+remove_clone_root() {
+    [ -n "$CLONE_ROOT" ] && [ -d "$CLONE_ROOT" ] || return 0
+    rm -rf -- "${CLONE_ROOT:?}"
+}
 
 clone_present() {
     [ -n "${CTX_GUARD_CLONE_DIR:-}" ] && [ -f "$CLONE_DIR/install.sh" ]
@@ -826,7 +837,7 @@ tray_record() {
 tray_pick_install_dir() {
     local recorded
     recorded=$(tray_recorded_path || true)
-    if [ -n "$recorded" ]; then
+    if [ -n "$recorded" ] && [ -w "$(dirname "$recorded")" ]; then
         dirname "$recorded"
     elif [ -w "$TRAY_SYSTEM_APPS" ]; then
         echo "$TRAY_SYSTEM_APPS"
@@ -965,11 +976,18 @@ tray_clear_quarantine() {
     fi
 }
 
+tray_stage_copy() {
+    local src="$1" staged="$2"
+    rm -rf -- "${staged:?}"
+    ditto "$src" "$staged" || { rm -rf -- "${staged:?}"; return 1; }
+}
+
 tray_place() {
-    local src="$1" dest="$2/$TRAY_APP_NAME"
+    local src="$1" dest="$2/$TRAY_APP_NAME" staged="$2/.$TRAY_APP_NAME.new"
     mkdir -p "$2" || return 1
-    tray_clear_dest "$dest" || return 1
-    ditto "$src" "$dest" || return 1
+    tray_stage_copy "$src" "$staged" || return 1
+    tray_clear_dest "$dest" || { rm -rf -- "${staged:?}"; return 1; }
+    mv "$staged" "$dest" || return 1
     tray_clear_quarantine "$dest"
     tray_record "$dest"
 }
@@ -978,26 +996,47 @@ tray_plist_is_ours() {
     [ ! -e "$TRAY_PLIST_DEST" ] || grep -q "<string>$TRAY_LABEL</string>" "$TRAY_PLIST_DEST"
 }
 
+sed_replacement_escape() {
+    printf '%s' "$1" | sed -e 's/[\\&#]/\\&/g'
+}
+
+xml_escape() {
+    printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
+}
+
 tray_render_plist() {
     local app="$1" src="$CLONE_DIR/desktop/$TRAY_PLIST_NAME" staged
     [ -f "$src" ] && tray_plist_is_ours || return 1
     mkdir -p "$(dirname "$TRAY_PLIST_DEST")" "$(dirname "$TRAY_LOG")"
     staged=$(mktemp "$TRAY_PLIST_DEST.XXXXXX") || return 1
-    sed -e "s#/Applications/$TRAY_APP_NAME#$app#" -e "s#/tmp/ctxguard-tray.log#$TRAY_LOG#g" "$src" > "$staged"
+    local app_text log_text
+    app_text=$(sed_replacement_escape "$(xml_escape "$app")")
+    log_text=$(sed_replacement_escape "$(xml_escape "$TRAY_LOG")")
+    sed -e "s#/Applications/$TRAY_APP_NAME#$app_text#" -e "s#/tmp/ctxguard-tray.log#$log_text#g" "$src" > "$staged"
     mv -f "$staged" "$TRAY_PLIST_DEST"
 }
 
-tray_bootstrap() {
-    local attempt
-    for attempt in 1 2 3; do
-        launchctl bootstrap "$(tray_domain)" "$TRAY_PLIST_DEST" >/dev/null 2>&1 && return 0
-        sleep "$attempt"
+tray_loaded() {
+    launchctl print "$(tray_domain)/$TRAY_LABEL" >/dev/null 2>&1
+}
+
+tray_wait_unloaded() {
+    local tries=0
+    while tray_loaded && [ "$tries" -lt 10 ]; do
+        sleep 1
+        tries=$((tries + 1))
     done
-    return 1
+}
+
+tray_bootstrap() {
+    launchctl bootstrap "$(tray_domain)" "$TRAY_PLIST_DEST" >/dev/null 2>&1 || tray_loaded
 }
 
 tray_start() {
+    local app="$1"
     tray_unload
+    tray_wait_unloaded
+    tray_stop_app "$app"
     if tray_bootstrap; then
         ok "Tray app started; it starts again at login (log: $TRAY_LOG)"
     else
@@ -1012,7 +1051,7 @@ tray_install_from() {
     tray_place "$1" "$dir" || { warn "Could not install $TRAY_APP_NAME into $dir"; return 0; }
     ok "Installed $TRAY_APP_NAME to $dir"
     if tray_render_plist "$dir/$TRAY_APP_NAME"; then
-        tray_start
+        tray_start "$dir/$TRAY_APP_NAME"
     else
         warn "$TRAY_PLIST_DEST was not written by this installer; left as is, so the tray app does not start at login"
     fi
@@ -1257,6 +1296,10 @@ reexec_wanted() {
     [ "${CTX_GUARD_REEXEC:-}" != 1 ]
 }
 
+script_is_piped() {
+    [ ! -t 0 ] && [ ! -f "$0" ]
+}
+
 tty_readable() {
     { : </dev/tty; } 2>/dev/null
 }
@@ -1265,10 +1308,12 @@ tty_readable() {
 # cloned release's own install.sh does the work. Under curl | bash stdin is the pipe,
 # so prompts read from the terminal instead.
 run_cloned_installer() {
-    if [ ! -t 0 ] && tty_readable; then
-        exec env CTX_GUARD_REEXEC=1 CTX_GUARD_CLONE_DIR="$CLONE_DIR" bash "$CLONE_DIR/install.sh" "$@" </dev/tty
+    if script_is_piped && tty_readable; then
+        exec env CTX_GUARD_REEXEC=1 CTX_GUARD_CLONE_DIR="$CLONE_DIR" CTX_GUARD_CLONE_ROOT="$CLONE_ROOT" \
+            bash "$CLONE_DIR/install.sh" "$@" </dev/tty
     fi
-    exec env CTX_GUARD_REEXEC=1 CTX_GUARD_CLONE_DIR="$CLONE_DIR" bash "$CLONE_DIR/install.sh" "$@"
+    exec env CTX_GUARD_REEXEC=1 CTX_GUARD_CLONE_DIR="$CLONE_DIR" CTX_GUARD_CLONE_ROOT="$CLONE_ROOT" \
+        bash "$CLONE_DIR/install.sh" "$@"
 }
 
 hand_over_to_release() {
@@ -1319,7 +1364,7 @@ main() {
     print_summary
 
     # Cleanup
-    rm -rf "$(dirname "$CLONE_DIR")"
+    remove_clone_root
 }
 
 main "$@"

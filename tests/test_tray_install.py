@@ -31,7 +31,7 @@ info() { echo "INFO $*"; }
 ok() { echo "OK $*"; }
 warn() { echo "WARN $*"; }
 uname() { echo Darwin; }
-launchctl() { echo "launchctl $*" >> "$CALLS"; }
+launchctl() { echo "launchctl $*" >> "$CALLS"; [ "$1" != print ]; }
 pkill() { echo "pkill $*" >> "$CALLS"; }
 xattr() { return 1; }
 sleep() { :; }
@@ -163,6 +163,25 @@ class TestPlacing(TrayHome):
         self.assertTrue(target.exists())
 
 
+class TestSafePlacing(TrayHome):
+    def test_a_failed_copy_leaves_the_existing_app_in_place(self):
+        foreign = make_app(self.system_apps, payload=b"someone else's build")
+        source = make_app(self.build)
+        code, _ = self.run_tray(
+            f'tray_place "{source}" "{self.system_apps}"', ditto="ditto() { return 1; }"
+        )
+        self.assertNotEqual(code, 0)
+        binary = foreign / "Contents" / "MacOS" / "ctx-guard-desktop"
+        self.assertEqual(binary.read_bytes(), b"someone else's build")
+        self.assertEqual(sorted(p.name for p in self.system_apps.iterdir()), ["CtxGuard.app"])
+
+    def test_start_launches_once_and_waits_for_the_old_service(self):
+        self.run_tray(f'tray_render_plist "{self.installed()}"', f'tray_start "{self.installed()}"')
+        calls = self.calls.read_text()
+        self.assertEqual(calls.count("launchctl bootstrap"), 1)
+        self.assertLess(calls.index("launchctl print"), calls.index("launchctl bootstrap"))
+
+
 class TestInstallDir(TrayHome):
     def test_a_writable_system_folder_is_used_first(self):
         code, out = self.run_tray("tray_pick_install_dir")
@@ -170,6 +189,14 @@ class TestInstallDir(TrayHome):
 
     @unittest.skipIf(os.geteuid() == 0, "root can write anywhere")
     def test_a_read_only_system_folder_falls_back_to_the_user_folder(self):
+        self.system_apps.chmod(0o555)
+        self.addCleanup(self.system_apps.chmod, 0o755)
+        code, out = self.run_tray("tray_pick_install_dir")
+        self.assertEqual((code, out.strip()), (0, str(self.user_apps)))
+
+    @unittest.skipIf(os.geteuid() == 0, "root can write anywhere")
+    def test_a_recorded_folder_that_is_no_longer_writable_is_not_reused(self):
+        self.install_ours()
         self.system_apps.chmod(0o555)
         self.addCleanup(self.system_apps.chmod, 0o755)
         code, out = self.run_tray("tray_pick_install_dir")
@@ -193,6 +220,14 @@ class TestLaunchAgent(TrayHome):
         self.assertIn(str(self.home / "Library" / "Logs" / "ctx-guard-tray.log"), text)
         self.assertNotIn("/tmp/", text)
 
+    def test_paths_with_sed_and_xml_characters_are_written_literally(self):
+        app = self.home / "A&B #1 <x>" / "CtxGuard.app"
+        code, out = self.run_tray(f"tray_render_plist '{app}'")
+        self.assertEqual(code, 0, out)
+        text = self.plist.read_text()
+        escaped = str(app).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        self.assertIn(f"<string>{escaped}/Contents/MacOS/ctx-guard-desktop</string>", text)
+
     def test_a_plist_with_another_label_is_left_alone(self):
         self.plist.parent.mkdir(parents=True)
         self.plist.write_text("<plist><string>com.example.other</string></plist>")
@@ -201,7 +236,7 @@ class TestLaunchAgent(TrayHome):
         self.assertIn("com.example.other", self.plist.read_text())
 
     def test_start_boots_out_the_label_not_the_file_name(self):
-        self.run_tray(f'tray_render_plist "{self.installed()}"', "tray_start")
+        self.run_tray(f'tray_render_plist "{self.installed()}"', f'tray_start "{self.installed()}"')
         calls = self.calls.read_text()
         self.assertRegex(calls, rf"launchctl bootout gui/\d+/{re.escape(LABEL)}\n")
         self.assertIn("launchctl bootstrap gui/", calls)
@@ -316,12 +351,14 @@ class TestHandOver(unittest.TestCase):
                 "set -euo pipefail",
                 'info() { :; }\nok() { :; }\nwarn() { echo "WARN $*"; }',
                 f'CLONE_DIR="{self.clone}"',
+                'CLONE_ROOT=""',
                 "CLONE_FETCHED=false",
                 shell_functions(
                     "clone_present",
                     "clone_repo",
                     "fetch_uninstall_clone",
                     "reexec_wanted",
+                    "script_is_piped",
                     "tty_readable",
                     "run_cloned_installer",
                     "hand_over_to_release",
@@ -358,10 +395,43 @@ class TestHandOver(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("args=--uninstall", out)
 
+    def test_a_script_run_from_a_file_keeps_its_stdin(self):
+        script = shell_functions("script_is_piped") + "\nscript_is_piped"
+        target = self.work / "probe.sh"
+        target.write_text(script)
+        result = subprocess.run(["bash", str(target)], input="", text=True)
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_a_clone_dir_given_by_the_user_is_never_deleted(self):
+        keep = self.work / "src" / "claude-ctx-guard"
+        keep.mkdir(parents=True)
+        script = "\n".join(
+            [
+                "set -euo pipefail",
+                f'CTX_GUARD_CLONE_DIR="{keep}"',
+                INSTALL[INSTALL.index('if [ -n "${CTX_GUARD_CLONE_DIR:-}" ]; then') :].split(
+                    "\nfi\n"
+                )[0]
+                + "\nfi",
+                shell_functions("remove_clone_root"),
+                "remove_clone_root",
+            ]
+        )
+        env = {k: v for k, v in os.environ.items() if not k.startswith("CTX_GUARD_CLONE")}
+        result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(keep.exists())
+
     def test_main_hands_over_before_anything_else(self):
         body = re.search(r"^main\(\) \{.*?^\}$", INSTALL, re.S | re.M).group(0)
         lines = [line.strip() for line in body.splitlines()[1:3]]
         self.assertEqual(lines, ['parse_args "$@"', 'hand_over_to_release "$@"'])
+
+
+class TestDesktopSources(unittest.TestCase):
+    def test_background_tasks_use_the_tauri_runtime(self):
+        for source in sorted((ROOT / "desktop" / "src-tauri" / "src").glob("*.rs")):
+            self.assertNotIn("tokio::spawn(", source.read_text(), source.name)
 
 
 class TestReleaseWorkflow(unittest.TestCase):
