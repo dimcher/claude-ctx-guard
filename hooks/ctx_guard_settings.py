@@ -150,15 +150,26 @@ def is_known_hooks_dir(directory, hooks_dir):
     return normal.endswith(HOME_HOOKS_DIR_SUFFIX) or is_brew_hooks_dir(normal)
 
 
+def ends_with_interpreter_exec(tokens):
+    if "exec" not in tokens:
+        return False
+    last_exec = len(tokens) - 1 - tokens[::-1].index("exec")
+    call = tokens[last_exec + 1 :]
+    if len(call) < 2 or call[0] == call[-1]:
+        return False
+    return all(flag.startswith("-") for flag in call[1:-1])
+
+
 def has_guarded_shape(hook):
-    """True for the command shape hook_command() builds: the same script path is
-    tested by `[ -f path ] || exit 0;` and run at the end."""
+    """True only for the exact command hook_command() builds:
+    `[ -f path ] || exit 0; ... exec <python> [flags] path`."""
     tokens = command_tokens(hook)
     return (
-        len(tokens) > 6
+        len(tokens) > 9
         and tokens[:2] == ["[", "-f"]
-        and tokens[3:6] == ["]", "||", "exit"]
+        and tokens[3:7] == ["]", "||", "exit", "0;"]
         and tokens[2] == tokens[-1]
+        and ends_with_interpreter_exec(tokens)
     )
 
 

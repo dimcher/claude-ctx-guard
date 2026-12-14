@@ -310,6 +310,11 @@ class TestCtxwarnCompactionCounting(unittest.TestCase):
         self.append(self.boundary(), self.summary())
         assert self.compactions() == 1
 
+    def test_attachments_between_boundary_and_summary_still_count_once(self):
+        attachment = {"type": "attachment", "attachment": {"type": "file"}}
+        self.append(self.boundary(), attachment, attachment, attachment, self.summary())
+        assert self.compactions() == 1
+
     def test_two_pairs_count_twice(self):
         self.append(self.boundary(), self.summary(), self.boundary(), self.summary())
         assert self.compactions() == 2

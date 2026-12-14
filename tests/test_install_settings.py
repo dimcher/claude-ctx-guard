@@ -472,6 +472,24 @@ class TestForeignSameNamedHook(unittest.TestCase):
         result = TestUninstallSettings().run_uninstall_removal(settings)
         assert result["hooks"] == {}
 
+    def test_remove_keeps_a_users_wrapper_that_execs_something_else_first(self):
+        entry = {
+            "type": "command",
+            "command": "[ -f /opt/me/ctxwarn ] || exit 0; exec /opt/me/ctxwarn --x /opt/me/ctxwarn",
+        }
+        settings = {"hooks": {"UserPromptSubmit": [{"hooks": [entry]}]}}
+        result = TestUninstallSettings().run_uninstall_removal(settings)
+        assert user_prompt_commands(result) == [entry["command"]]
+
+    def test_remove_keeps_a_users_own_guarded_wrapper(self):
+        entry = {
+            "type": "command",
+            "command": "[ -f /usr/local/bin/ctxwarn ] || exit 0; /usr/local/bin/ctxwarn",
+        }
+        settings = {"hooks": {"UserPromptSubmit": [{"hooks": [entry]}]}}
+        result = TestUninstallSettings().run_uninstall_removal(settings)
+        assert user_prompt_commands(result) == [entry["command"]]
+
     def test_remove_recognises_a_brew_libexec_entry(self):
         brew = "/opt/homebrew/Cellar/claude-ctx-guard/1.0/libexec/hooks/ctxwarn"
         entry = {"type": "command", "command": f"python3 {brew}"}
@@ -720,7 +738,7 @@ UPDATE_FUNCTIONS = (
 )
 
 
-class TestUpdateKeepsForeignHooks(UninstallSandbox):
+class UpdateHarness(UninstallSandbox):
     def update_function(self, name):
         text = UPDATE_SH.read_text()
         return re.search(rf"^{name}\(\) \{{.*?^\}}", text, re.S | re.M).group(0)
@@ -748,6 +766,12 @@ class TestUpdateKeepsForeignHooks(UninstallSandbox):
             ["bash", "-c", script], check=True, capture_output=True, text=True
         ).stdout
 
+    def record_matches(self, name):
+        manifest = (self.state / "installed-hooks.sha256").read_text().split()
+        return name in manifest
+
+
+class TestUpdateKeepsForeignHooks(UpdateHarness):
     def test_a_users_own_hook_is_not_overwritten(self):
         (self.clone / "hooks" / "context-guard").write_text("new repo copy\n")
         mine = self.hooks / "context-guard"
@@ -773,10 +797,6 @@ class TestUpdateKeepsForeignHooks(UninstallSandbox):
         self.run_update("context-guard")
         assert legacy.read_text() == "new repo copy\n"
 
-    def record_matches(self, name):
-        manifest = (self.state / "installed-hooks.sha256").read_text().split()
-        return name in manifest
-
 
 LEGACY_HOOKS = (
     "context-guard",
@@ -788,7 +808,7 @@ LEGACY_HOOKS = (
 )
 
 
-class TestLegacyUpgradeAndUninstall(TestUpdateKeepsForeignHooks):
+class LegacyHarness(UpdateHarness):
     def make_legacy_install(self, names=LEGACY_HOOKS):
         for name in names:
             (self.clone / "hooks" / name).write_text(f"new {name}\n")
@@ -800,25 +820,6 @@ class TestLegacyUpgradeAndUninstall(TestUpdateKeepsForeignHooks):
     def manifest_names(self):
         manifest = self.state / "installed-hooks.sha256"
         return [line.split()[1] for line in manifest.read_text().splitlines()]
-
-    def test_update_replaces_every_hook_of_a_pre_manifest_install(self):
-        self.make_legacy_install()
-        self.run_update(*LEGACY_HOOKS)
-        assert [(self.hooks / n).read_text() for n in LEGACY_HOOKS] == [
-            f"new {n}\n" for n in LEGACY_HOOKS
-        ]
-        assert sorted(self.manifest_names()) == sorted(LEGACY_HOOKS)
-
-    def test_install_replaces_every_hook_of_a_pre_manifest_install(self):
-        self.make_legacy_install()
-        modules = ("ctx_guard_config.py", "ctx_guard_settings.py")
-        for name in modules:
-            (self.clone / "hooks" / name).write_text(f"new {name}\n")
-            (self.hooks / name).write_text(f"old {name}\n")
-        self.run_install_hooks(modules)
-        names = LEGACY_HOOKS + modules
-        assert [(self.hooks / n).read_text() for n in names] == [f"new {n}\n" for n in names]
-        assert sorted(self.manifest_names()) == sorted(names)
 
     def run_install_hooks(self, modules):
         wanted = (
@@ -851,6 +852,27 @@ class TestLegacyUpgradeAndUninstall(TestUpdateKeepsForeignHooks):
         )
         subprocess.run(["bash", "-c", script], check=True, capture_output=True, text=True)
 
+
+class TestLegacyUpgradeAndUninstall(LegacyHarness):
+    def test_update_replaces_every_hook_of_a_pre_manifest_install(self):
+        self.make_legacy_install()
+        self.run_update(*LEGACY_HOOKS)
+        assert [(self.hooks / n).read_text() for n in LEGACY_HOOKS] == [
+            f"new {n}\n" for n in LEGACY_HOOKS
+        ]
+        assert sorted(self.manifest_names()) == sorted(LEGACY_HOOKS)
+
+    def test_install_replaces_every_hook_of_a_pre_manifest_install(self):
+        self.make_legacy_install()
+        modules = ("ctx_guard_config.py", "ctx_guard_settings.py")
+        for name in modules:
+            (self.clone / "hooks" / name).write_text(f"new {name}\n")
+            (self.hooks / name).write_text(f"old {name}\n")
+        self.run_install_hooks(modules)
+        names = LEGACY_HOOKS + modules
+        assert [(self.hooks / n).read_text() for n in names] == [f"new {n}\n" for n in names]
+        assert sorted(self.manifest_names()) == sorted(names)
+
     def test_uninstall_removes_hooks_of_a_pre_manifest_install_that_differ_from_the_repo(self):
         self.make_legacy_install()
         self.run_bash(OWNERSHIP_FUNCTIONS, "detect_legacy_install\nremove_owned_file ctxwarn")
@@ -867,7 +889,7 @@ class TestLegacyUpgradeAndUninstall(TestUpdateKeepsForeignHooks):
         assert "claude-ctx-guard-config" in self.manifest_names()
 
 
-class TestBrewLinksAndPartialManifest(TestLegacyUpgradeAndUninstall):
+class TestBrewLinksAndPartialManifest(LegacyHarness):
     def make_brew_link(self, name, text="brew copy\n"):
         cellar = self.home / "Cellar" / "claude-ctx-guard" / "1.0" / "libexec" / "hooks"
         cellar.mkdir(parents=True, exist_ok=True)

@@ -316,6 +316,13 @@ class TestCtxwarnParity(ParityCase):
         ws.write(compaction_pair() * 2)
         assert "compacted 2 times" in self.message_of(self.check(ws.payload()))
 
+    def test_attachments_between_boundary_and_summary_count_once_each(self):
+        attachment = json.dumps({"type": "attachment", "attachment": {"type": "file"}}) + "\n"
+        pair = compact_boundary_line() + attachment * 3 + summary_line()
+        ws = Workspace(self)
+        ws.write(pair * 2)
+        assert "compacted 2 times" in self.message_of(self.check(ws.payload()))
+
     def test_summary_only_legacy_compactions_are_counted(self):
         ws = Workspace(self)
         ws.write(summary_line() + usage_line(1000) + summary_line())
