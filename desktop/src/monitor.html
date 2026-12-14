@@ -77,6 +77,16 @@
  .fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3px; }
  .tick { position: absolute; top: -2px; bottom: -2px; width: 1px; background: var(--muted); opacity: 0.7; }
  .last { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+ .foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+ .foot .last { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+ .note { font-size: 11px; color: var(--warn); }
+ .note.ok { color: var(--ok); }
+ .mini {
+  flex-shrink: 0; padding: 2px 9px; border-radius: 5px; border: 1px solid var(--faint);
+  background: var(--card); color: var(--accent); font: 500 11px -apple-system, sans-serif; cursor: pointer;
+ }
+ .mini:hover { background: var(--track); }
+ .mini:disabled { opacity: 0.5; cursor: default; }
  .today { font-size: 11px; color: var(--muted); margin: 2px 0 8px; }
  .actions { display: flex; gap: 6px; }
  .btn {
@@ -100,7 +110,6 @@
   <div class="empty" id="empty">No Claude Code sessions right now</div>
   <div class="today" id="today"></div>
   <div class="actions">
-   <button class="btn primary" id="btn-compact" title="Types /compact into the current iTerm2 tab">Compact iTerm tab</button>
    <button class="btn" id="btn-dashboard">Dashboard</button>
    <button class="btn" id="btn-health">Health</button>
   </div>
@@ -111,11 +120,14 @@
  const POLL_INTERVAL = 3000;
  const CONTEXT_WINDOW = 200000;
  const PANEL_WIDTH = 300;
+ const NOTE_SECONDS = 12;
+ const BUSY_SECONDS = 45;
  const HTML_ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 
  let pollTimer = null;
  let lastData = null;
  let lastOkAt = 0;
+ const compactNotes = {};
 
  function escapeHtml(value) {
   return String(value).replace(/[&<>"']/g, function(ch) { return HTML_ESCAPES[ch]; });
@@ -158,7 +170,7 @@
 
  function stateFor(tokens, limits, isIdle) {
   if (limits.ceiling && tokens >= limits.ceiling) {
-   return { cls: 'danger', text: isIdle ? 'Over ceiling · compacting' : 'Over ceiling · compacts when idle' };
+   return { cls: 'danger', text: isIdle ? 'Over ceiling · compact pending' : 'Over ceiling · compacts when idle' };
   }
   if (limits.threshold && tokens >= limits.threshold) return { cls: 'warn', text: 'Over threshold' };
   return { cls: 'ok', text: 'OK' };
@@ -171,7 +183,8 @@
    .filter(function(sid) { return (trajectories[sid] || []).length > 0; })
    .map(function(sid) {
     const points = trajectories[sid];
-    return { sid: sid, idle: statuses[sid] === 'idle', tokens: points[points.length - 1].tokens };
+    const fullId = (timeline.session_ids || {})[sid] || '';
+    return { sid: sid, fullId: fullId, idle: statuses[sid] === 'idle', tokens: points[points.length - 1].tokens };
    })
    .sort(function(a, b) { return (a.idle - b.idle) || (b.tokens - a.tokens); });
  }
@@ -209,6 +222,29 @@
   return 'Last compaction ' + ago(now - marker.ts) + ' · ' + shortTokens(marker.before) + after + ' ' + whoText(marker.by);
  }
 
+ function currentNote(sid) {
+  const note = compactNotes[sid];
+  if (!note) return null;
+  if (Date.now() > note.until) {
+   delete compactNotes[sid];
+   return null;
+  }
+  return note;
+ }
+
+ function footHtml(session, marker, now) {
+  const note = currentNote(session.sid);
+  const text = note
+   ? '<span class="note' + (note.ok ? ' ok' : '') + '">' + escapeHtml(note.text) + '</span>'
+   : '<span class="last">' + escapeHtml(lastCompactionText(marker, now)) + '</span>';
+  const button = session.fullId
+   ? '<button class="mini" data-session="' + escapeHtml(session.fullId) + '" data-sid="' + escapeHtml(session.sid) + '"' +
+     (note && note.busy ? ' disabled' : '') + ' title="Types /compact into this session\'s iTerm2 tab when its prompt is empty">' +
+     (note && note.busy ? 'Compacting…' : 'Compact') + '</button>'
+   : '';
+  return '<div class="foot">' + text + button + '</div>';
+ }
+
  function cardHtml(session, timeline, stats, marker, now) {
   const limits = sessionLimits(timeline, stats, session.sid);
   const state = stateFor(session.tokens, limits, session.idle);
@@ -220,7 +256,7 @@
    '<div class="row"><span class="big">' + shortTokens(session.tokens) + '<span class="unit">tokens</span></span>' +
    '<span class="state ' + state.cls + '">' + escapeHtml(state.text) + '<br><span class="last">' + escapeHtml(limitText) + '</span></span></div>' +
    barHtml(session.tokens, limits, state.cls) +
-   '<div class="last">' + escapeHtml(lastCompactionText(marker, now)) + '</div>' +
+   footHtml(session, marker, now) +
    '</div>';
  }
 
@@ -318,11 +354,31 @@
   }
  }
 
+ function setNote(sid, note) {
+  compactNotes[sid] = Object.assign({ until: Date.now() + NOTE_SECONDS * 1000 }, note);
+  if (lastData) renderSessions(lastData);
+ }
+
+ async function compactSession(sid, fullId) {
+  setNote(sid, { busy: true, text: 'Checking the screen…', until: Date.now() + BUSY_SECONDS * 1000 });
+  try {
+   setNote(sid, { ok: true, text: await tauriInvoke('cmd_compact_session', { sessionId: fullId }) });
+  } catch (e) {
+   setNote(sid, { text: String(e) });
+  }
+ }
+
+ function wireSessionButtons() {
+  document.getElementById('sessions').addEventListener('click', function(e) {
+   const button = e.target.closest('button[data-session]');
+   if (!button || button.disabled) return;
+   compactSession(button.dataset.sid, button.dataset.session);
+  });
+ }
+
  function wireButtons() {
-  const compact = document.getElementById('btn-compact');
   const dashboard = document.getElementById('btn-dashboard');
   const health = document.getElementById('btn-health');
-  compact.addEventListener('click', function() { runButton(compact, 'cmd_trigger_compact'); });
   dashboard.addEventListener('click', function() { runButton(dashboard, 'cmd_open_browser', ''); });
   health.addEventListener('click', function() {
    showResult('Running health check…');
@@ -348,6 +404,7 @@
  }
 
  wireButtons();
+ wireSessionButtons();
  wirePanelEvents();
  startPolling();
  </script>
