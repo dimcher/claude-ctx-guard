@@ -101,17 +101,37 @@ def save_scan_state(path, state):
     os.replace(tmp, path)
 
 
-def is_compact_marker(line):
-    """True when a transcript line is a compaction boundary (compact summary or boundary entry)."""
+def parse_entry(line):
     try:
         entry = json.loads(line)
     except ValueError:
-        return False
-    if not isinstance(entry, dict):
-        return False
-    if entry.get("isCompactSummary"):
+        return None
+    return entry if isinstance(entry, dict) else None
+
+
+def is_compact_boundary(line):
+    entry = parse_entry(line)
+    return bool(entry) and entry.get("type") == "system" and entry.get("subtype") == "compact_boundary"
+
+
+def is_compact_summary(line):
+    entry = parse_entry(line)
+    if entry and entry.get("isCompactSummary"):
         return True
-    return entry.get("type") == "system" and entry.get("subtype") == "compact_boundary"
+    return COMPACTION_MARK in line and '"type":"user"' in line.replace(" ", "")
+
+
+def classify_line(line):
+    """Reads one line as 'boundary', 'summary', 'usage' or None. Claude Code writes a boundary and then its summary for one compaction."""
+    if is_compact_boundary(line):
+        return "boundary", None
+    if is_compact_summary(line):
+        return "summary", None
+    if '"usage"' in line:
+        size = last_usage_size(line)
+        if size is not None:
+            return "usage", size
+    return None, None
 
 
 def complete_lines(chunk):
@@ -147,23 +167,30 @@ def scan_transcript_incremental(transcript, budget_ms):
         return 0, 0
     consumed = 0
     saw_usage = False
+    awaiting_summary = bool(state.get("awaiting_summary"))
     for raw_line in complete_lines(chunk):
         if remaining_ms(started) <= 0:
             break
         consumed += len(raw_line) + 1
         line = raw_line.decode("utf-8", errors="ignore")
-        if is_compact_marker(line) or (COMPACTION_MARK in line and '"type":"user"' in line.replace(" ", "")):
+        kind, usage_size = classify_line(line)
+        if kind == "boundary":
             compactions += 1
             size = 0
-        elif '"usage"' in line:
-            sz = last_usage_size(line)
-            if sz is not None:
-                size = sz
-                saw_usage = True
+            awaiting_summary = True
+        elif kind == "summary":
+            compactions += 0 if awaiting_summary else 1
+            size = 0
+            awaiting_summary = False
+        elif kind == "usage":
+            size = usage_size
+            saw_usage = True
+            awaiting_summary = False
     state["tokens"] = size
     state["offset"] = offset + consumed
     state["size"] = offset + consumed
     state["compactions"] = compactions
+    state["awaiting_summary"] = awaiting_summary
     history = state.get("growth_history", [])
     if saw_usage and size > 0:
         history.append({"ts": time.time(), "tokens": size})
@@ -264,13 +291,13 @@ def build_adaptive_warnings(size, compactions, state, transcript):
         set_category_cooldown(cooldowns, "size")
 
     # Compaction warning (unchanged logic, but respects cooldown)
-    if compactions >= COMPACTION_LIMIT and not already_warned(transcript, compactions):
+    if compactions >= COMPACTION_LIMIT and full_state.get("warned_at", 0) < compactions:
         if not is_category_cooled_down(cooldowns, "compaction"):
             warnings.append(
                 f"This session has compacted {compactions} times, and each one rewrites the whole cache. "
                 "Write a short handoff (task, state, next step), run /clear, and continue there."
             )
-            remember_warning(transcript, compactions)
+            full_state["warned_at"] = compactions
             set_category_cooldown(cooldowns, "compaction")
 
     # Persist updated cooldowns

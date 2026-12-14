@@ -5,7 +5,8 @@
 #   ./install.sh                    # interactive (asks which features to enable)
 #   ./install.sh --non-interactive  # defaults: hooks only
 #   ./install.sh --verify           # run test suite against installed copy
-#   ./install.sh --uninstall        # remove hooks and hook config
+#   ./install.sh --uninstall        # remove hooks and hook config; state is moved aside
+#   ./install.sh --uninstall --purge  # same, and delete the state directory
 
 set -euo pipefail
 
@@ -19,6 +20,10 @@ PYTHON_BIN=""
 STATE_DIR="$HOME/.claude/context-guard"
 SIGNALS_DIR="$STATE_DIR/signals"
 SETTINGS_FILE="$HOME/.claude/settings.json"
+HOOK_MANIFEST="$STATE_DIR/installed-hooks.sha256"
+SMART_COMPACT_LINE='^[[:space:]]*(export[[:space:]]+)?SMART_COMPACT[A-Za-z0-9_]*([[:space:]]*=|[[:space:]]*$)'
+CLONE_FETCHED=false
+LEGACY_WIRED=false
 LAUNCHD_PLIST="$HOME/Library/LaunchAgents/com.claude.mlx-signal-collector.plist"
 CLONE_DIR=$(mktemp -d)/claude-ctx-guard
 
@@ -124,6 +129,7 @@ preflight() {
 INTERACTIVE=false
 VERIFY_ONLY=false
 UNINSTALL=false
+PURGE=false
 WITH_SKILL=false
 
 parse_args() {
@@ -135,6 +141,7 @@ parse_args() {
             --with-skill)      WITH_SKILL=true ;;
             --verify)          VERIFY_ONLY=true ;;
             --uninstall)       UNINSTALL=true ;;
+            --purge)           PURGE=true ;;
             *)                 warn "Unknown argument: $arg" ;;
         esac
     done
@@ -209,6 +216,90 @@ resolve_python() {
     ok "Hooks will run with $PYTHON_BIN"
 }
 
+file_sha() {
+    if command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$1" | cut -d' ' -f1
+    else
+        sha256sum "$1" | cut -d' ' -f1
+    fi
+}
+
+manifest_sha() {
+    [ -f "$HOOK_MANIFEST" ] || return 0
+    awk -v name="$1" '$2 == name {print $1}' "$HOOK_MANIFEST"
+}
+
+record_hook() {
+    local name="$1" staged
+    mkdir -p "$STATE_DIR"
+    staged=$(mktemp)
+    if [ -f "$HOOK_MANIFEST" ]; then
+        awk -v name="$name" '$2 != name' "$HOOK_MANIFEST" > "$staged"
+    fi
+    printf '%s  %s\n' "$(file_sha "$HOOKS_DIR/$name")" "$name" >> "$staged"
+    mv -f "$staged" "$HOOK_MANIFEST"
+}
+
+matches_manifest() {
+    local recorded
+    recorded=$(manifest_sha "$1")
+    [ -n "$recorded" ] && [ "$(file_sha "$HOOKS_DIR/$1")" = "$recorded" ]
+}
+
+matches_clone() {
+    [ -f "$CLONE_DIR/hooks/$1" ] && cmp -s "$CLONE_DIR/hooks/$1" "$HOOKS_DIR/$1"
+}
+
+links_into_brew_hooks() {
+    local target
+    target=$(readlink "$HOOKS_DIR/$1" 2>/dev/null) || return 1
+    case "$target" in
+        */claude-ctx-guard/*libexec/hooks/"$1") return 0 ;;
+    esac
+    return 1
+}
+
+hook_is_ours() {
+    [ -f "$HOOKS_DIR/$1" ] && { matches_manifest "$1" || matches_clone "$1" || links_into_brew_hooks "$1"; }
+}
+
+manifest_complete() {
+    local name
+    [ -f "$HOOK_MANIFEST" ] || return 1
+    for name in "${CORE_HOOKS[@]}"; do
+        [ -n "$(manifest_sha "$name")" ] || return 1
+    done
+}
+
+legacy_install_wired() {
+    ! manifest_complete && [ -f "$SETTINGS_FILE" ] && grep -qF "$HOOKS_DIR/context-guard" "$SETTINGS_FILE"
+}
+
+detect_legacy_install() {
+    if legacy_install_wired; then
+        LEGACY_WIRED=true
+    fi
+}
+
+hook_is_replaceable() {
+    hook_is_ours "$1" || $LEGACY_WIRED
+}
+
+looks_like_old_mlx_collector() {
+    grep -qE 'claude-ctx-guard|ctx_guard|context-guard' "$1" 2>/dev/null
+}
+
+remove_owned_file() {
+    local name="$1"
+    [ -e "$HOOKS_DIR/$name" ] || [ -L "$HOOKS_DIR/$name" ] || return 0
+    if hook_is_replaceable "$name"; then
+        rm -f "$HOOKS_DIR/$name"
+        ok "Removed $name"
+    else
+        warn "$HOOKS_DIR/$name is not what we installed; left as is"
+    fi
+}
+
 # ─── Uninstall ────────────────────────────────────────────────────────
 
 settings_module() {
@@ -225,8 +316,8 @@ settings_module() {
 remove_settings_entries() {
     local module
     if module=$(settings_module); then
-        if python3 "$module" --remove "$SETTINGS_FILE"; then
-            ok "Removed hook entries from settings.json"
+        if python3 "$module" --remove "$SETTINGS_FILE" "$HOOKS_DIR"; then
+            ok "Removed hook entries from settings.json (backup saved next to it)"
         else
             warn "settings.json does not parse, so it was left as is; remove the claude-ctx-guard hook entries by hand"
         fi
@@ -236,8 +327,9 @@ remove_settings_entries() {
 }
 
 remove_shared_files() {
+    local file hook
     for file in "${SHARED_FILES[@]}"; do
-        rm -f "$HOOKS_DIR/$file"
+        remove_owned_file "$file"
     done
     rm -f "$HOOKS_DIR"/__pycache__/ctx_guard_*.pyc
     for hook in "${CORE_HOOKS[@]}" mlx-signal-collector; do
@@ -247,56 +339,96 @@ remove_shared_files() {
     rm -rf "$HOOKS_DIR/.ctxwarn-state"
 }
 
-do_uninstall() {
-    info "Uninstalling claude-ctx-guard..."
-
-    # Remove hook scripts we installed
-    for hook in "${CORE_HOOKS[@]}" mlx-signal-collector; do
-        if [ -f "$HOOKS_DIR/$hook" ]; then
-            rm "$HOOKS_DIR/$hook"
-            ok "Removed $hook"
-        fi
+remove_hook_scripts() {
+    local hook
+    for hook in "${CORE_HOOKS[@]}"; do
+        remove_owned_file "$hook"
     done
+}
+
+remove_bin_scripts() {
+    local script
     for script in "${BIN_SCRIPTS[@]}"; do
         if [ -f "$BIN_DIR/$script" ] && grep -q "claude-ctx-guard" "$BIN_DIR/$script"; then
             rm "$BIN_DIR/$script"
             ok "Removed $script"
         fi
     done
-    remove_compiled_hooks
+}
 
-    remove_old_mlx
-
-    # Remove settings.json hook entries (merge-aware removal)
-    if [ -f "$SETTINGS_FILE" ]; then
-        remove_settings_entries
+fetch_uninstall_clone() {
+    if git clone --depth 1 "$REPO_URL" "$CLONE_DIR" 2>/dev/null; then
+        CLONE_FETCHED=true
     fi
-    remove_shared_files
+}
 
-    # Remove state directory
-    if [ -d "$STATE_DIR" ]; then
-        rm -rf "$STATE_DIR"
-        ok "Removed state directory ($STATE_DIR)"
+state_dir_is_safe_to_move() {
+    case "$STATE_DIR" in
+        ""|"/"|"$HOME"|"$HOME/") return 1 ;;
+    esac
+    [ "$(basename "$STATE_DIR")" = "context-guard" ] && [ -d "$STATE_DIR" ] && [ ! -L "$STATE_DIR" ]
+}
+
+retire_state_dir() {
+    [ -e "$STATE_DIR" ] || return 0
+    if ! state_dir_is_safe_to_move; then
+        warn "State directory $STATE_DIR looks unusual; left as is"
+        return 0
     fi
+    if $PURGE; then
+        rm -rf -- "$STATE_DIR"
+        ok "Deleted state directory ($STATE_DIR)"
+        return 0
+    fi
+    local backup
+    backup="$STATE_DIR.removed-$(date +%Y%m%d%H%M%S)"
+    mv "$STATE_DIR" "$backup"
+    ok "Moved state directory (config, logs, learned data) to $backup; delete it by hand or use --purge"
+}
 
-    # Remove tray app and LaunchAgent (macOS only)
-    remove_tray_app
+clean_rc_file() {
+    local rc="$1" kept
+    [ -f "$rc" ] && grep -Eq "$SMART_COMPACT_LINE" "$rc" || return 0
+    cp -p "$rc" "$rc.bak.$(date +%s)"
+    kept=$(mktemp)
+    grep -Ev "$SMART_COMPACT_LINE" "$rc" > "$kept" || true
+    cat "$kept" > "$rc"
+    rm -f "$kept"
+    ok "Removed SMART_COMPACT from $rc (backup saved next to it)"
+}
 
-    # Remove /ctxGuard skill
+clean_shell_profiles() {
+    local rc
+    for rc in "$HOME/.zshrc" "$HOME/.bashrc" "$HOME/.bash_profile"; do
+        clean_rc_file "$rc"
+    done
+}
+
+remove_skill() {
     local skill_dir="$HOME/.claude/skills/ctxGuard"
     if [ -d "$skill_dir" ]; then
         rm -rf "$skill_dir"
         ok "Removed /ctxGuard skill ($skill_dir)"
     fi
+}
 
-    # Remove env var from shell profiles
-    for rc in "$HOME/.zshrc" "$HOME/.bashrc" "$HOME/.bash_profile"; do
-        if [ -f "$rc" ] && grep -q "SMART_COMPACT" "$rc"; then
-            sed -i '' '/SMART_COMPACT/d' "$rc"
-            ok "Removed SMART_COMPACT from $rc"
-        fi
-    done
-
+do_uninstall() {
+    info "Uninstalling claude-ctx-guard..."
+    detect_legacy_install
+    fetch_uninstall_clone
+    remove_hook_scripts
+    remove_bin_scripts
+    remove_compiled_hooks
+    remove_old_mlx
+    if [ -f "$SETTINGS_FILE" ]; then
+        remove_settings_entries
+    fi
+    remove_shared_files
+    retire_state_dir
+    remove_tray_app
+    remove_skill
+    clean_shell_profiles
+    rm -rf "$(dirname "$CLONE_DIR")"
     echo ""
     ok "Uninstall complete. Restart Claude Code to apply."
     exit 0
@@ -308,7 +440,7 @@ remove_old_mlx() {
         rm -f "$LAUNCHD_PLIST"
         ok "Removed old MLX launchd agent"
     fi
-    if [ -e "$HOOKS_DIR/mlx-signal-collector" ] || [ -L "$HOOKS_DIR/mlx-signal-collector" ]; then
+    if [ -f "$HOOKS_DIR/mlx-signal-collector" ] && looks_like_old_mlx_collector "$HOOKS_DIR/mlx-signal-collector"; then
         rm -f "$HOOKS_DIR/mlx-signal-collector"
         ok "Removed old mlx-signal-collector"
     fi
@@ -328,31 +460,30 @@ clone_repo() {
 
 # ─── Install hooks ────────────────────────────────────────────────────
 
+install_hook_file() {
+    local name="$1" mode="$2" target="$HOOKS_DIR/$1"
+    if [ -e "$target" ] && ! hook_is_replaceable "$name"; then
+        warn "$target exists and is not ours; left as is"
+        return 0
+    fi
+    [ -L "$target" ] && rm -f "$target"
+    cp "$CLONE_DIR/hooks/$name" "$target"
+    chmod "$mode" "$target"
+    record_hook "$name"
+}
+
 install_hooks() {
     info "Installing hook scripts..."
     mkdir -p "$HOOKS_DIR"
-
-    # Shared config module (not executable, required by hooks and CLI)
-    cp "$CLONE_DIR/hooks/ctx_guard_config.py" "$HOOKS_DIR/"
-    chmod 644 "$HOOKS_DIR/ctx_guard_config.py"
-    cp "$CLONE_DIR/hooks/ctx_guard_settings.py" "$HOOKS_DIR/"
-    chmod 644 "$HOOKS_DIR/ctx_guard_settings.py"
-    for module in ctx_guard_trim_check.py ctx_guard_compact_points.py ctx_guard_log.py; do
-        cp "$CLONE_DIR/hooks/$module" "$HOOKS_DIR/"
-        chmod 644 "$HOOKS_DIR/$module"
+    local module hook
+    for module in ctx_guard_config.py ctx_guard_settings.py ctx_guard_trim_check.py ctx_guard_compact_points.py ctx_guard_log.py; do
+        install_hook_file "$module" 644
     done
-
     for hook in "${CORE_HOOKS[@]}"; do
-        cp "$CLONE_DIR/hooks/$hook" "$HOOKS_DIR/"
-        chmod +x "$HOOKS_DIR/$hook"
+        install_hook_file "$hook" 755
     done
-
-    # CLI config tool
-    cp "$CLONE_DIR/hooks/claude-ctx-guard-config" "$HOOKS_DIR/"
-    chmod +x "$HOOKS_DIR/claude-ctx-guard-config"
-
+    install_hook_file claude-ctx-guard-config 755
     ok "Core hooks installed"
-
     install_bin_scripts
 }
 
@@ -389,12 +520,11 @@ install_rust_filter() {
 }
 
 remove_compiled_hooks() {
-    if git clone --depth 1 "$REPO_URL" "$CLONE_DIR" 2>/dev/null && load_rust_helpers; then
+    if $CLONE_FETCHED && load_rust_helpers; then
         rust_remove_ours
     else
         warn "Could not fetch the repo, so compiled hooks in $BIN_DIR were left in place (they are no longer wired)"
     fi
-    rm -rf "$(dirname "$CLONE_DIR")"
 }
 
 # ─── Create state directories ────────────────────────────────────────
@@ -677,6 +807,7 @@ main() {
     fi
 
     clone_repo
+    detect_legacy_install
     remove_old_mlx
     install_hooks
     install_rust_filter
