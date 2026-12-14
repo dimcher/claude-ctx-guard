@@ -60,7 +60,7 @@ function releaseSlots(liveIds: string[]): void {
 
 function sessionName(timeline: TimelineData, id: string): string {
   const folder = timeline.session_labels?.[id] ?? id;
-  return folder + ' · ' + id.slice(0, 4);
+  return id.slice(0, 4) + ' · ' + folder;
 }
 
 function whoText(by: CompactionMarker['by']): string {
@@ -314,9 +314,20 @@ function drawEndLabels(c: ChartInstance, series: SessionSeries[]): void {
     ctx.fillStyle = e.s.color;
     ctx.fillRect(x, ys[i] - 1, 10, 2);
     ctx.fillStyle = cssVar('--text-primary');
-    ctx.fillText(e.s.name + '  ' + shortTokens(e.last.y), x + 14, ys[i]);
+    const tokens = shortTokens(e.last.y) + '  ';
+    ctx.fillText(tokens, x + 14, ys[i]);
+    const nameX = x + 14 + ctx.measureText(tokens).width;
+    ctx.fillStyle = cssVar('--text-secondary');
+    ctx.fillText(fitText(ctx, e.s.name, c.width - nameX - 4), nameX, ys[i]);
   });
   ctx.restore();
+}
+
+function fitText(ctx: CanvasRenderingContext2D, text: string, room: number): string {
+  if (ctx.measureText(text).width <= room) return text;
+  let cut = text.length;
+  while (cut > 1 && ctx.measureText(text.slice(0, cut) + '…').width > room) cut--;
+  return text.slice(0, cut) + '…';
 }
 
 /** Reads the module's current data, so an in-place update redraws the overlay too. */

@@ -133,6 +133,7 @@ interface ChartInstance {
   destroy(): void;
   update(mode?: string): void;
   isDatasetVisible(index: number): boolean;
+  width: number;
   ctx: CanvasRenderingContext2D;
   chartArea: { left: number; right: number; top: number; bottom: number };
   data: { datasets: ChartDataset[] };
