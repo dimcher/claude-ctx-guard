@@ -8,6 +8,7 @@ let activityResolution: string = 'hours'; // 'minutes' or 'hours'
 let currentDateFilterDays: number = 1; // 0 = All, otherwise days back from now
 
 /* ── Date Filter ─────────────────────────────────────────────── */
+// eslint-disable-next-line @typescript-eslint/no-unused-vars -- called from HTML onclick
 function setDateFilter(days: number): void {
   currentDateFilterDays = days;
   // Update active button styling
