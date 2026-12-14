@@ -252,6 +252,11 @@ def shell_functions(script, *names):
 CLONE_FUNCTIONS = ("latest_release_tag", "clone_ref", "clone_release")
 
 
+def environment_without_ref_override():
+    """The caller's environment minus CTX_GUARD_REF, so an install run with that override set still tests the default pick."""
+    return {key: value for key, value in os.environ.items() if key != "CTX_GUARD_REF"}
+
+
 class TestCloneLatestRelease(unittest.TestCase):
     def setUp(self):
         self.upstream = Repo(self)
@@ -272,7 +277,7 @@ class TestCloneLatestRelease(unittest.TestCase):
             ["bash", "-c", f'REPO_URL="{url}"\n{source}\nclone_release "{self.work}/out"'],
             capture_output=True,
             text=True,
-            env={**os.environ, **(env or {})},
+            env={**environment_without_ref_override(), **(env or {})},
         )
         marker = self.work / "out" / "marker"
         return result.returncode, marker.read_text().strip() if marker.exists() else ""
