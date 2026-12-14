@@ -24,7 +24,7 @@
     return n >= 1e3 ? Math.round(n / 1e3).toString() + "k" : Math.round(n).toString();
   }
   function sessionColor(id) {
-    if (!slotBySession.has(id)) {
+    if ((slotBySession.get(id) ?? -1) < 0) {
       const used = new Set(slotBySession.values());
       const free = SERIES_DARK.findIndex((_c, i) => !used.has(i));
       slotBySession.set(id, free);
@@ -38,7 +38,7 @@
   }
   function sessionName(timeline, id) {
     const folder = timeline.session_labels?.[id] ?? id;
-    return folder + " \xB7 " + id.slice(0, 4);
+    return id.slice(0, 4) + " \xB7 " + folder;
   }
   function whoText(by) {
     if (by === "auto") return "Claude auto";
@@ -167,7 +167,7 @@
     const xs = points.map((p) => p.x);
     const ys = points.map((p) => p.y ?? 0);
     const now = Date.now();
-    return { minX: xs.length ? Math.min(...xs) : now - 36e5, maxX: Math.max(now, ...xs), maxY: Math.max(0, ...ys) };
+    return { minX: xs.length ? xs.reduce((a, b) => Math.min(a, b)) : now - 36e5, maxX: xs.reduce((a, b) => Math.max(a, b), now), maxY: ys.reduce((a, b) => Math.max(a, b), 0) };
   }
   function yMax(dataMax, stats) {
     const ceiling = stats.thresholds?.ceiling ?? 0;
@@ -255,9 +255,19 @@
       ctx.fillStyle = e.s.color;
       ctx.fillRect(x, ys[i] - 1, 10, 2);
       ctx.fillStyle = cssVar("--text-primary");
-      ctx.fillText(e.s.name + "  " + shortTokens(e.last.y), x + 14, ys[i]);
+      const tokens = shortTokens(e.last.y) + "  ";
+      ctx.fillText(tokens, x + 14, ys[i]);
+      const nameX = x + 14 + ctx.measureText(tokens).width;
+      ctx.fillStyle = cssVar("--text-secondary");
+      ctx.fillText(fitText(ctx, e.s.name, c.width - nameX - 4), nameX, ys[i]);
     });
     ctx.restore();
+  }
+  function fitText(ctx, text, room) {
+    if (ctx.measureText(text).width <= room) return text;
+    let cut = text.length;
+    while (cut > 1 && ctx.measureText(text.slice(0, cut) + "\u2026").width > room) cut--;
+    return text.slice(0, cut) + "\u2026";
   }
   var overlayPlugin = {
     id: "tokenOverlay",
