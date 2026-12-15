@@ -2112,3 +2112,27 @@ class TestSharedStateIsLockedAcrossSessions(unittest.TestCase):
         self.run_two(TRIM_RECORDER)
         pending = json.loads((self.state / "trim-check.json").read_text())["pending"]
         assert len(pending) == 5
+
+
+class TestPresets(unittest.TestCase):
+    def setUp(self):
+        sys.path.insert(
+            0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "hooks")
+        )
+        import ctx_guard_config as m
+
+        self.mod = m
+
+    def test_every_preset_sets_every_field(self):
+        for name, preset in self.mod.PRESETS.items():
+            assert set(preset) == set(self.mod.DEFAULTS), name
+
+    def test_no_two_presets_share_the_same_values(self):
+        values = [tuple(sorted(p.items())) for p in self.mod.PRESETS.values()]
+        assert len(set(values)) == len(values)
+
+    def test_every_preset_value_is_inside_its_validation_range(self):
+        for name, preset in self.mod.PRESETS.items():
+            for key, value in preset.items():
+                bounds = self.mod.VALIDATION[key]
+                assert bounds["min"] <= value <= bounds["max"], (name, key)

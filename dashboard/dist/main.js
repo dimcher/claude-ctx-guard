@@ -369,6 +369,31 @@
     chartKey = "";
   }
 
+  // src/presets.ts
+  var TOLERANCE = 1e-9;
+  function fieldNumber(field) {
+    if (!field || field.invalid || field.raw.trim() === "") return null;
+    const value = Number(field.raw);
+    return Number.isFinite(value) ? value : null;
+  }
+  function coversEveryField(preset, fieldKeys) {
+    return fieldKeys.every((key) => key in preset);
+  }
+  function presetMatches(preset, fields) {
+    return Object.entries(preset).every(([key, expected]) => {
+      const value = fieldNumber(fields[key]);
+      return value !== null && Math.abs(value - expected) < TOLERANCE;
+    });
+  }
+  function matchingPreset(fields, presets) {
+    const fieldKeys = Object.keys(fields);
+    if (fieldKeys.length === 0) return null;
+    for (const [name, preset] of Object.entries(presets)) {
+      if (coversEveryField(preset, fieldKeys) && presetMatches(preset, fields)) return name;
+    }
+    return null;
+  }
+
   // src/main.ts
   var savingsChart = null;
   var idleChart = null;
@@ -780,6 +805,25 @@
     grid.innerHTML = html;
     document.getElementById("config-path-note").textContent = "Config file: " + (data.config_path || "~/.claude/context-guard/config.json");
     showFeedback("", "");
+    highlightMatchingPreset();
+  }
+  function settingFieldStates() {
+    const fields = {};
+    document.querySelectorAll('#settings-grid input[id^="setting-"]').forEach((input) => {
+      fields[input.id.slice("setting-".length)] = { raw: input.value, invalid: input.classList.contains("invalid") };
+    });
+    return fields;
+  }
+  function markPresetButtons(activeName) {
+    document.querySelectorAll(".preset-btn").forEach((btn) => {
+      const isActive = btn.dataset.arg === activeName;
+      btn.classList.toggle("active", isActive);
+      btn.setAttribute("aria-pressed", String(isActive));
+    });
+  }
+  function highlightMatchingPreset() {
+    const presets = _settingsData?.presets || {};
+    markPresetButtons(matchingPreset(settingFieldStates(), presets));
   }
   function validateSetting(input, min, max) {
     const val = parseFloat(input.value);
@@ -789,7 +833,7 @@
       input.classList.remove("invalid");
     }
   }
-  function applyPreset(name, button) {
+  function applyPreset(name) {
     if (!_settingsData || !_settingsData.presets || !_settingsData.presets[name]) return;
     const preset = _settingsData.presets[name];
     for (const [key, value] of Object.entries(preset)) {
@@ -799,8 +843,7 @@
         input.classList.remove("invalid");
       }
     }
-    document.querySelectorAll(".preset-btn").forEach((btn) => btn.classList.remove("active"));
-    button.classList.add("active");
+    highlightMatchingPreset();
     showFeedback('Preset "' + name + '" applied. Click Save to persist.', "warning");
   }
   async function saveSettings() {
@@ -841,8 +884,7 @@
       } else if (!result) {
         showFeedback("Save failed: server returned non-JSON response", "error");
       } else {
-        _settingsData = result;
-        renderSettings(result);
+        await loadSettings();
         const warnings = result.warnings || [];
         if (warnings.length > 0) {
           showFeedback("Saved with warnings: " + warnings.join("; "), "warning");
@@ -883,7 +925,7 @@
       void saveSettings();
     },
     preset: (el) => {
-      applyPreset(el.dataset.arg || "", el);
+      applyPreset(el.dataset.arg || "");
     }
   };
   function handleClick(evt) {
@@ -896,6 +938,7 @@
     const input = evt.target;
     if (input.dataset.min === void 0) return;
     validateSetting(input, Number(input.dataset.min), Number(input.dataset.max));
+    highlightMatchingPreset();
   }
   document.addEventListener("click", handleClick);
   document.getElementById("settings-grid").addEventListener("input", handleSettingInput);
