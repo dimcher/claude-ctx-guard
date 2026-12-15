@@ -1477,8 +1477,8 @@ print_path_hint() {
 
 print_no_python_note() {
     $COMPILED_ONLY || return 0
-    echo "Python 3 was not found: the hooks and the web dashboard run as compiled binaries. ctx-guard,"
-    echo "health-dashboard, context-base and calibrate-thresholds need Python 3; install it and run the"
+    echo "Python 3 was not found: the hooks, context-base and the web dashboard run as compiled binaries."
+    echo "ctx-guard, health-dashboard and calibrate-thresholds need Python 3; install it and run the"
     echo "installer again to get them."
     echo ""
 }
