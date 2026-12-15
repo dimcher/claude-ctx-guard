@@ -588,3 +588,75 @@ class TestDashboardPython(InstalledHome):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestUpdateRestartsDashboardServer(unittest.TestCase):
+    """A running server keeps its old code, so update.sh stops it once server.py changed."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="ctx-guard-restart-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.ours = self.start_server(self.tmp / "ours" / "dashboard")
+        self.other = self.start_server(self.tmp / "other" / "dashboard")
+
+    def start_server(self, folder):
+        folder.mkdir(parents=True)
+        script = folder / "server.py"
+        script.write_text("import time\ntime.sleep(60)\n")
+        process = subprocess.Popen([sys.executable, str(script), "--port", "0"])
+        self.addCleanup(self.stop, process)
+        return process
+
+    def stop(self, process):
+        if process.poll() is None:
+            process.kill()
+        process.wait()
+
+    def restart(self, updated, tray="false"):
+        functions = shell_functions(
+            "update.sh", "dashboard_server_pids", "restart_dashboard_server"
+        )
+        script = "\n".join(
+            [
+                'ok() { echo "$*"; }',
+                "is_windows() { false; }",
+                f"tray_is_running() {{ {tray}; }}",
+                f'DASHBOARD_DIR="{self.tmp / "ours" / "dashboard"}"',
+                f"DASHBOARD_SERVER_UPDATED={updated}",
+                functions,
+                "restart_dashboard_server",
+            ]
+        )
+        return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=20)
+
+    def wait_for_exit(self, process):
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            return None
+        return process.returncode
+
+    def test_changed_server_stops_only_the_installed_copy(self):
+        result = self.restart("true")
+        assert self.wait_for_exit(self.ours) is not None
+        assert self.other.poll() is None
+        assert "ctx-guard dashboard" in result.stdout
+
+    def test_a_process_that_only_names_the_file_keeps_running(self):
+        script = self.tmp / "ours" / "dashboard" / "server.py"
+        editor = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)", str(script)]
+        )
+        self.addCleanup(self.stop, editor)
+        self.restart("true")
+        assert self.wait_for_exit(self.ours) is not None
+        assert editor.poll() is None
+
+    def test_unchanged_server_keeps_running(self):
+        result = self.restart("false")
+        assert self.ours.poll() is None
+        assert result.stdout == ""
+
+    def test_message_says_the_tray_brings_it_back(self):
+        result = self.restart("true", tray="true")
+        assert "the tray starts the new one" in result.stdout
