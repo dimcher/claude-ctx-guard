@@ -12,13 +12,16 @@ pub fn lock_path_for(path: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// Write access, not append: Windows refuses a lock on an append-only handle, and the work
+/// would then run unlocked.
 fn open_lock(path: &Path) -> Option<File> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).ok()?;
     }
     let handle = OpenOptions::new()
         .create(true)
-        .append(true)
+        .truncate(false)
+        .write(true)
         .open(lock_path_for(path))
         .ok()?;
     lock_exclusive(&handle);
