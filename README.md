@@ -11,7 +11,7 @@ See [CHANGELOG.md](CHANGELOG.md) for version history and release notes.
 ## Quick Install
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/dimcher/claude-ctx-guard/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/dimcher/claude-ctx-guard/master/install.sh | bash
 ```
 
 The installer will:
@@ -27,7 +27,7 @@ The installer will:
 Install [Git for Windows](https://git-scm.com/download/win) and [Python 3](https://www.python.org/downloads/windows/) (tick "Add python.exe to PATH"), then run the install command in **Git Bash**, not in CMD or PowerShell:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/dimcher/claude-ctx-guard/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/dimcher/claude-ctx-guard/master/install.sh | bash
 ```
 
 In CMD or PowerShell, `bash` starts WSL instead, so the command fails with "Windows Subsystem for Linux has no installed distributions" when no Linux is installed. Claude Code needs Git Bash too: without it, it runs PowerShell in place of the Bash tool and the Bash hooks never fire.
