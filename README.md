@@ -26,7 +26,7 @@ The installer will:
 
 Python 3 is optional on macOS and Linux. When the installer finds no usable `python3` and `CTX_GUARD_PYTHON` is not set, it installs the compiled hooks (prebuilt, or built with `cargo`) and wires each hook to its binary alone. If not every binary can be installed, it stops with a message to install Python 3 or Rust, and leaves `settings.json` as it was. `update.sh` and the uninstaller follow the same rules.
 
-Without Python you do not get the `ctx-guard` commands (`ctx-guard` prints a short "needs Python 3" note instead), the dashboards (`ctx-guard dashboard`, `health-dashboard`), `context-base`, `calibrate-thresholds`, the test suite in the install check, or the tray app's dashboard. The hooks themselves work the same. Install Python 3 later and run `update.sh` to switch to the full set. Windows still needs Python.
+Without Python you do not get the `ctx-guard` commands (`ctx-guard` prints a short "needs Python 3" note instead; `ctx-guard dashboard` still starts the compiled web dashboard), `health-dashboard`, `context-base`, `calibrate-thresholds` or the test suite in the install check. The hooks themselves work the same. Install Python 3 later and run `update.sh` to switch to the full set. Windows still needs Python.
 
 ### Windows
 
@@ -396,7 +396,7 @@ Add to `~/.claude/settings.json`:
 
 ### Compiled hooks (fast path)
 
-The hooks that run on every tool call pay Python start-up each time. Behavior-identical Rust builds remove most of it. The Rust workspace in `rust/` builds `context-guard-filter`, `context-guard`, `bash-budget`, `output-budget`, `ctxwarn`, `idle-compact` and `ctx-status`, plus `ctx-guard-settings`, which `install.sh`, `update.sh` and the uninstaller use to edit `settings.json` instead of `hooks/ctx_guard_settings.py` when it is installed (`CTX_GUARD_COMPILED=off` makes them use the Python script).
+The hooks that run on every tool call pay Python start-up each time. Behavior-identical Rust builds remove most of it. The Rust workspace in `rust/` builds `context-guard-filter`, `context-guard`, `bash-budget`, `output-budget`, `ctxwarn`, `idle-compact`, `ctx-status` and the web dashboard server `ctx-guard-dashboard`, plus `ctx-guard-settings`, which `install.sh`, `update.sh` and the uninstaller use to edit `settings.json` instead of `hooks/ctx_guard_settings.py` when it is installed (`CTX_GUARD_COMPILED=off` makes them use the Python script).
 
 **`install.sh` and `update.sh` install them** into `~/.claude/scripts/bin/`, from the first source that works:
 
@@ -611,7 +611,7 @@ ctx-guard dashboard --port 9000  # custom port
 python3 dashboard/server.py      # from a git checkout
 ```
 
-`install.sh` and `update.sh` put the dashboard in `~/.claude/scripts/dashboard/` and `ctx-guard` in `~/.claude/scripts/bin/`; Homebrew puts it in its `libexec`. `ctx-guard dashboard` runs the server with the Python the installer recorded. If `~/.claude/scripts/bin` is not on your PATH, `install.sh` adds one line to `~/.zshrc` (bash on macOS: the first of `~/.bash_profile`, `~/.bash_login`, `~/.profile` that exists, else `~/.bash_profile`; bash elsewhere: `~/.bashrc`), backs the file up first, and removes the line again on uninstall. If the file cannot be written, the install goes on and prints the line to add. Open a new terminal after installing. Pass `--no-path` to skip this; for other shells it prints the line to add. You can always run `~/.claude/scripts/bin/ctx-guard dashboard`.
+`install.sh` and `update.sh` put the dashboard in `~/.claude/scripts/dashboard/` and `ctx-guard` in `~/.claude/scripts/bin/`; Homebrew puts it in its `libexec`. `ctx-guard dashboard` runs the compiled server `~/.claude/scripts/bin/ctx-guard-dashboard` when it is installed, else `server.py` with the Python the installer recorded (`CTX_GUARD_COMPILED=off` forces Python). If `~/.claude/scripts/bin` is not on your PATH, `install.sh` adds one line to `~/.zshrc` (bash on macOS: the first of `~/.bash_profile`, `~/.bash_login`, `~/.profile` that exists, else `~/.bash_profile`; bash elsewhere: `~/.bashrc`), backs the file up first, and removes the line again on uninstall. If the file cannot be written, the install goes on and prints the line to add. Open a new terminal after installing. Pass `--no-path` to skip this; for other shells it prints the line to add. You can always run `~/.claude/scripts/bin/ctx-guard dashboard`.
 
 The dashboard shows token usage timelines (input / output / cached) with compaction markers, per-session trajectories for active sessions, hook invocation stats with error rates, an idle-compact funnel (sent → confirmed → skipped with reasons), and a live config editor that validates thresholds before writing. Updates stream via SSE every 5 s; the server binds to localhost only and requires no authentication. See [docs/dashboard.md](docs/dashboard.md) for the full endpoint reference, security model, and development setup.
 

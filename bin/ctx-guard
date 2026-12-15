@@ -128,6 +128,26 @@ def dashboard_python():
     return recorded_python() or sys.executable
 
 
+COMPILED_DASHBOARD = os.path.expanduser("~/.claude/scripts/bin/ctx-guard-dashboard")
+
+
+def dashboard_command(server_script, port):
+    """The compiled server when it is installed and CTX_GUARD_COMPILED is not off, else Python."""
+    compiled = os.environ.get("CTX_GUARD_COMPILED", "") != "off"
+    if compiled and os.path.isfile(COMPILED_DASHBOARD) and os.access(COMPILED_DASHBOARD, os.X_OK):
+        return [COMPILED_DASHBOARD, "--dir", os.path.dirname(server_script), "--port", str(port)]
+    return [dashboard_python(), server_script, "--port", str(port)]
+
+
+def run_dashboard(command, server_script, port):
+    """Run the server; a compiled one that fails hands over to server.py with Python."""
+    returncode = subprocess.run(command).returncode
+    if command[0] != COMPILED_DASHBOARD or returncode <= 0:
+        return returncode
+    print(f"   The compiled server exited with {returncode}; starting {server_script} instead", file=sys.stderr)
+    return subprocess.run([dashboard_python(), server_script, "--port", str(port)]).returncode
+
+
 def cmd_dashboard(args):
     """Start the web dashboard server and open it in the default browser."""
     import webbrowser
@@ -189,7 +209,8 @@ def cmd_dashboard(args):
     except Exception:
         pass  # Port free or not our server — proceed to start
     print(f"📊 Starting ctx-guard dashboard at {url}")
-    print(f"   Server script: {server_script}")
+    command = dashboard_command(server_script, port)
+    print(f"   Server: {command[0] if command[0] == COMPILED_DASHBOARD else server_script}")
     print("   Press Ctrl+C to stop\n")
 
     # Open browser after a short delay so the server is ready
@@ -201,8 +222,7 @@ def cmd_dashboard(args):
     threading.Thread(target=open_browser, daemon=True).start()
 
     try:
-        result = subprocess.run([dashboard_python(), server_script, "--port", str(port)])
-        sys.exit(result.returncode)
+        sys.exit(run_dashboard(command, server_script, port))
     except KeyboardInterrupt:
         print("\nShutting down dashboard.")
         sys.exit(0)

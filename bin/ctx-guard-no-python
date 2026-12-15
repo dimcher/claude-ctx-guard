@@ -1,5 +1,25 @@
 #!/bin/sh
 # claude-ctx-guard: stands in for ctx-guard where no Python 3 was found at install time.
+dashboard_bin="$HOME/.claude/scripts/bin/ctx-guard-dashboard"
+dashboard_dir="$HOME/.claude/scripts/dashboard"
+
+dashboard_port() {
+    port=8765
+    while [ $# -gt 0 ]; do
+        if [ "$1" = --port ] && [ $# -gt 1 ]; then
+            port=$2
+            shift
+        fi
+        shift
+    done
+    echo "$port"
+}
+
+if [ "${1:-}" = dashboard ] && [ "${CTX_GUARD_COMPILED:-}" != off ] && [ -x "$dashboard_bin" ]; then
+    shift
+    exec "$dashboard_bin" --dir "$dashboard_dir" --port "$(dashboard_port "$@")"
+fi
+
 echo "ctx-guard needs Python 3: its commands (status, health, calibrate, base, compact, config, dashboard) are written in Python." >&2
 echo "The hooks themselves run without it. Install Python 3, then run install.sh (or update.sh) again." >&2
 exit 1
