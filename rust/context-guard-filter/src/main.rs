@@ -12,6 +12,7 @@ use regex::bytes::Regex;
 use std::env;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Write};
+use std::sync::OnceLock;
 
 const HOOK: &str = "context-guard-filter";
 const BUDGET: usize = 8000;
@@ -21,9 +22,14 @@ const CHUNK: usize = 65536;
 const MAX_HITS: usize = 20;
 const HIT_LINE_BYTES: usize = 300;
 
-fn alert_regex() -> Regex {
-    Regex::new(r"(?i)\b(error|errors|fail|failed|failure|exception|traceback|fatal|denied|panic|not found|warning)\b")
-        .expect("static regex")
+/// Built on first use, so the common under-budget call never compiles it. ASCII-only (`-u`) to
+/// match the Python twin's bytes regex: Unicode word boundaries and case folding would differ.
+fn alert_regex() -> &'static Regex {
+    static ALERT: OnceLock<Regex> = OnceLock::new();
+    ALERT.get_or_init(|| {
+        Regex::new(r"(?i-u)\b(error|errors|fail|failed|failure|exception|traceback|fatal|denied|panic|not found|warning)\b")
+            .expect("static regex")
+    })
 }
 
 fn utf8_length(byte: u8) -> usize {
@@ -94,7 +100,7 @@ impl<'a> Capped<'a> {
         }
     }
 
-    fn feed(&mut self, data: &[u8], re: &Regex) {
+    fn feed(&mut self, data: &[u8]) {
         self.total += data.len();
         let data = self.pass_head(data);
         if data.is_empty() {
@@ -103,7 +109,7 @@ impl<'a> Capped<'a> {
         if self.overflowed() {
             let mut combined = std::mem::take(&mut self.pending);
             combined.extend_from_slice(&data);
-            self.keep_tail(combined, re);
+            self.keep_tail(combined);
         } else {
             self.pending.extend_from_slice(&data);
         }
@@ -141,32 +147,32 @@ impl<'a> Capped<'a> {
         self.total > BUDGET
     }
 
-    fn keep_tail(&mut self, data: Vec<u8>, re: &Regex) {
+    fn keep_tail(&mut self, data: Vec<u8>) {
         self.tail.extend_from_slice(&data);
         if self.tail.len() > TAIL {
             let cut = char_start_after(&self.tail, self.tail.len() - TAIL);
             let dropped = self.tail[..cut].to_vec();
-            self.scan_middle(&dropped, re);
+            self.scan_middle(&dropped);
             self.tail.drain(..cut);
         }
     }
 
-    fn scan_middle(&mut self, dropped: &[u8], re: &Regex) {
+    fn scan_middle(&mut self, dropped: &[u8]) {
         let mut buf = std::mem::take(&mut self.partial);
         buf.extend_from_slice(dropped);
         let mut lines: Vec<&[u8]> = buf.split(|b| *b == b'\n').collect();
         let unfinished = lines.pop().unwrap_or_default();
         self.partial = unfinished[..unfinished.len().min(HIT_LINE_BYTES)].to_vec();
         for line in lines {
-            if self.hits.len() < MAX_HITS && re.is_match(line) {
-                self.hits
-                    .push(line[..line.len().min(HIT_LINE_BYTES)].to_vec());
+            let shown = &line[..line.len().min(HIT_LINE_BYTES)];
+            if self.hits.len() < MAX_HITS && alert_regex().is_match(shown) {
+                self.hits.push(shown.to_vec());
             }
         }
     }
 
-    fn scan_partial(&mut self, re: &Regex) {
-        if self.hits.len() < MAX_HITS && re.is_match(&self.partial) {
+    fn scan_partial(&mut self) {
+        if self.hits.len() < MAX_HITS && alert_regex().is_match(&self.partial) {
             let mut h = std::mem::take(&mut self.partial);
             h.truncate(HIT_LINE_BYTES);
             self.hits.push(h);
@@ -174,13 +180,13 @@ impl<'a> Capped<'a> {
         self.partial.clear();
     }
 
-    fn finish(&mut self, spill: &str, re: &Regex) -> bool {
+    fn finish(&mut self, spill: &str) -> bool {
         if !self.overflowed() {
             let _ = self.out.write_all(&self.held);
             let _ = self.out.write_all(&self.pending);
             return false;
         }
-        self.scan_partial(re);
+        self.scan_partial();
         let _ = self.out.write_all(&self.note(spill));
         let _ = self.out.write_all(&self.tail);
         true
@@ -220,19 +226,18 @@ fn main() {
 }
 
 fn filter(spill: &str) {
-    let re = alert_regex();
     let stdout = io::stdout();
     let mut out = BufWriter::new(stdout.lock());
     let mut capped = Capped::new(&mut out);
     let mut spill_handle = File::create(spill).ok();
-    copy_input(&mut capped, &mut spill_handle, &re);
-    if !capped.finish(spill, &re) {
+    copy_input(&mut capped, &mut spill_handle);
+    if !capped.finish(spill) {
         let _ = fs::remove_file(spill);
     }
     let _ = out.flush();
 }
 
-fn copy_input(capped: &mut Capped<'_>, spill_handle: &mut Option<File>, re: &Regex) {
+fn copy_input(capped: &mut Capped<'_>, spill_handle: &mut Option<File>) {
     let stdin = io::stdin();
     let mut input = stdin.lock();
     let mut buf = vec![0u8; CHUNK];
@@ -243,7 +248,7 @@ fn copy_input(capped: &mut Capped<'_>, spill_handle: &mut Option<File>, re: &Reg
                 if let Some(h) = spill_handle.as_mut() {
                     let _ = h.write_all(&buf[..n]);
                 }
-                capped.feed(&buf[..n], re);
+                capped.feed(&buf[..n]);
             }
         }
     }
@@ -282,12 +287,11 @@ mod tests {
     use super::*;
 
     fn run_filter(payload: &[u8]) -> String {
-        let re = alert_regex();
         let mut out: Vec<u8> = Vec::new();
         {
             let mut capped = Capped::new(&mut out);
-            capped.feed(payload, &re);
-            capped.finish("spill.txt", &re);
+            capped.feed(payload);
+            capped.finish("spill.txt");
         }
         String::from_utf8_lossy(&out).into_owned()
     }
@@ -308,13 +312,12 @@ mod tests {
     }
 
     fn hits_after(chunks: &[&[u8]]) -> Vec<Vec<u8>> {
-        let re = alert_regex();
         let mut sink: Vec<u8> = Vec::new();
         let mut capped = Capped::new(&mut sink);
         for chunk in chunks {
-            capped.scan_middle(chunk, &re);
+            capped.scan_middle(chunk);
         }
-        capped.scan_partial(&re);
+        capped.scan_partial();
         capped.hits
     }
 
@@ -334,15 +337,65 @@ mod tests {
         assert!(hits[0].starts_with(b"error: bad "));
     }
 
+    #[test]
+    fn a_keyword_right_after_a_non_ascii_letter_is_found_like_in_python() {
+        let hits = hits_after(&["caf\u{e9}error here\n".as_bytes()]);
+        assert_eq!(hits, vec!["caf\u{e9}error here".as_bytes().to_vec()]);
+    }
+
+    #[test]
+    fn a_keyword_past_the_first_300_bytes_of_a_line_is_not_a_hit() {
+        let line = [vec![b'b'; 400], b" fatal late\n".to_vec()].concat();
+        assert!(hits_after(&[&line]).is_empty());
+    }
+
+    #[test]
+    fn a_cut_line_is_not_glued_to_a_later_piece_of_itself() {
+        let first = [vec![b'a'; HIT_LINE_BYTES - 1], b" zzzzz".to_vec()].concat();
+        assert!(hits_after(&[&first, b"error\n"]).is_empty());
+    }
+
+    fn mixed_payload() -> Vec<u8> {
+        let lines = [
+            b"plain line\n".to_vec(),
+            [vec![b'a'; HIT_LINE_BYTES - 1], b" zzzzzerror\n".to_vec()].concat(),
+            [vec![b'b'; 400], b" fatal late\n".to_vec()].concat(),
+            "caf\u{e9}error here\n".as_bytes().to_vec(),
+            b"Error: early\n".to_vec(),
+            ["\u{4e2d}".repeat(150).into_bytes(), b" panic\n".to_vec()].concat(),
+        ]
+        .concat();
+        [
+            vec![b'h'; HEAD],
+            lines.repeat(30),
+            b"\nend\n".to_vec(),
+            vec![b't'; 2500],
+        ]
+        .concat()
+    }
+
+    #[test]
+    fn the_output_is_the_same_however_the_input_is_split() {
+        let payload = mixed_payload();
+        let whole = run_chunks(&[&payload]);
+        for size in [7, 299, 300, 301, 4096, CHUNK] {
+            let chunks: Vec<&[u8]> = payload.chunks(size).collect();
+            assert_eq!(run_chunks(&chunks), whole, "chunk size {size}");
+        }
+        let shown = String::from_utf8_lossy(&whole);
+        assert!(shown.contains("caf\u{e9}error here"));
+        assert!(!shown.contains("zzzzzerror"));
+        assert!(!shown.contains("fatal late"));
+    }
+
     fn run_chunks(chunks: &[&[u8]]) -> Vec<u8> {
-        let re = alert_regex();
         let mut out: Vec<u8> = Vec::new();
         {
             let mut capped = Capped::new(&mut out);
             for chunk in chunks {
-                capped.feed(chunk, &re);
+                capped.feed(chunk);
             }
-            capped.finish("spill.txt", &re);
+            capped.finish("spill.txt");
         }
         out
     }

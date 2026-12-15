@@ -271,6 +271,8 @@ def filter_stream(rng):
         b"\x00",
         b"FATAL panic denied\n",
         b"\n" * 50,
+        "caf\u00e9error \u212aelvin \u017ftop\n".encode(),
+        b"b" * 400 + b" fatal late\n",
     ]
     size = rng.choice([0, 10, 3000, 7999, 8000, 8001, 20000, 200000])
     out = bytearray()
