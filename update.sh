@@ -301,21 +301,47 @@ dashboard_file_is_ours() {
   [ -f "$CLONE_DIR/dashboard/$name" ] && cmp -s "$target" "$CLONE_DIR/dashboard/$name"
 }
 
+DASHBOARD_SERVER_UPDATED=false
+
 sync_dashboard_file() {
-  local file=$1 target="$DASHBOARD_DIR/$1"
+  local file=$1 target="$DASHBOARD_DIR/$1" before=$UPDATED
   if [ -f "$target" ] && ! dashboard_file_is_ours "$file"; then
     warn "dashboard/$file: $target exists and is not ours; left as is"
     return 0
   fi
   sync_file "$CLONE_DIR/dashboard/$file" "$target" 644 "dashboard/$file"
+  [ "$file" = server.py ] && [ "$UPDATED" -gt "$before" ] && DASHBOARD_SERVER_UPDATED=true
   if ! $CHECK_ONLY && ! $DRY_RUN && [ -f "$target" ]; then
     record_dashboard_file "$file"
+  fi
+}
+
+dashboard_server_pids() {
+  pgrep -f -- "$DASHBOARD_DIR/server.py --port" 2>/dev/null || true
+}
+
+tray_is_running() {
+  pgrep -x ctx-guard-desktop >/dev/null 2>&1
+}
+
+restart_dashboard_server() {
+  local pids
+  $DASHBOARD_SERVER_UPDATED || return 0
+  is_windows && return 0
+  pids=$(dashboard_server_pids)
+  [ -n "$pids" ] || return 0
+  kill $pids 2>/dev/null || true
+  if tray_is_running; then
+    ok "dashboard server: stopped the old copy; the tray starts the new one within 2 minutes"
+  else
+    ok "dashboard server: stopped the old copy; run 'ctx-guard dashboard' to start the new one"
   fi
 }
 
 for file in "${DASHBOARD_FILES[@]}"; do
   sync_dashboard_file "$file"
 done
+restart_dashboard_server
 
 RUST_KEY_FILE="$HOME/.claude/context-guard/rust-binaries.key"
 
