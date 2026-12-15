@@ -5,3 +5,4 @@ output-budget
 ctxwarn
 idle-compact
 ctx-status
+ctx-guard-settings

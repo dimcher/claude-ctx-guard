@@ -9,6 +9,7 @@ members = [
     "rust/ctxwarn",
     "rust/idle-compact",
     "rust/ctx-status",
+    "rust/ctx-guard-settings",
 ]
 exclude = [
     "desktop/src-tauri",

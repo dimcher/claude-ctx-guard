@@ -49,6 +49,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctx-guard-settings"
+version = "0.1.0"
+dependencies = [
+ "ctx-guard-common",
+ "libc",
+ "regex",
+]
+
+[[package]]
 name = "ctx-status"
 version = "0.1.0"
 dependencies = [
