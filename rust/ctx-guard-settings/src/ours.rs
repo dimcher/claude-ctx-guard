@@ -17,8 +17,39 @@ fn command_tokens(hook: &Value) -> Vec<String> {
     }
 }
 
+const COMPILED_ONLY_HEAD: [&str; 8] = [
+    "[",
+    "${CTX_GUARD_COMPILED:-}",
+    "!=",
+    "off",
+    "]",
+    "&&",
+    "[",
+    "-x",
+];
+
+/// The binary path when the tokens are exactly the compiled-only command `hook_command` builds.
+fn compiled_only_binary(tokens: &[String]) -> Option<&str> {
+    if tokens.len() != 15 || tokens[..8] != COMPILED_ONLY_HEAD {
+        return None;
+    }
+    let binary = tokens[8].as_str();
+    let ending = format!("{binary};");
+    let tail = ["]", "&&", "exec", ending.as_str(), "exit", "0"];
+    (tokens[9..] == tail).then_some(binary)
+}
+
+/// The script a command runs: the binary of a compiled-only command, else the last token.
 pub fn script_path(hook: &Value) -> String {
-    command_tokens(hook).pop().unwrap_or_default()
+    let mut tokens = command_tokens(hook);
+    if let Some(binary) = compiled_only_binary(&tokens).filter(|binary| !binary.is_empty()) {
+        return binary.to_string();
+    }
+    tokens.pop().unwrap_or_default()
+}
+
+fn has_compiled_only_shape(hook: &Value) -> bool {
+    compiled_only_binary(&command_tokens(hook)).is_some()
 }
 
 fn is_our_script_name(path: &str) -> bool {
@@ -79,7 +110,10 @@ pub fn is_ours(hook: &Value, hooks_dir: Option<&str>) -> bool {
     if !is_our_script_name(&path) {
         return false;
     }
-    has_guarded_shape(hook) || is_known_hooks_dir(&dirname(&path), hooks_dir)
+    if has_guarded_shape(hook) || has_compiled_only_shape(hook) {
+        return true;
+    }
+    is_known_hooks_dir(&dirname(&path), hooks_dir)
 }
 
 pub fn our_script_name(hook: &Value) -> String {
@@ -113,6 +147,13 @@ mod tests {
             &hook("python3 /opt/tools/ctxwarn"),
             Some("/opt/tools")
         ));
+    }
+
+    #[test]
+    fn the_compiled_only_shape_is_ours() {
+        let command = "[ \"${CTX_GUARD_COMPILED:-}\" != off ] && [ -x /b/ctxwarn ] && exec /b/ctxwarn; exit 0";
+        assert!(is_ours(&hook(command), None));
+        assert!(!is_ours(&hook(&command.replace("ctxwarn", "other")), None));
     }
 
     #[test]

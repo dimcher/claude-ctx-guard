@@ -6,7 +6,8 @@
 # Each hook comes from the release asset built for the same sources (matched by content
 # key), else from cargo, else the Python hook runs. CTX_GUARD_BUILD=prebuilt|source|off
 # limits this to one source, or to none. Prebuilt hooks exist for macOS and for Linux on x86_64
-# and arm64; idle-compact drives iTerm2, so it is left out on Linux.
+# and arm64; idle-compact drives iTerm2, so it is left out on Linux. An empty RUST_PYTHON means
+# no Python: the release listing and archive are then read by scripts/prebuilt.sh.
 
 RUST_HELPERS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RUST_MACOS_ONLY=(idle-compact)
@@ -40,7 +41,8 @@ RUST_STALE_DIR="$BIN_DIR/.stale"
 RUST_REPO="dimcher/claude-ctx-guard"
 RUST_RELEASES_API="https://api.github.com/repos/$RUST_REPO/releases?per_page=20"
 RUST_SIGNER_WORKFLOW="$RUST_REPO/.github/workflows/auto-release.yml"
-RUST_PYTHON="${RUST_PYTHON:-python3}"
+RUST_PYTHON="${RUST_PYTHON-python3}"
+source "$RUST_HELPERS_DIR/prebuilt.sh"
 
 rust_sha_tool() {
     if command -v shasum >/dev/null 2>&1; then
@@ -218,10 +220,20 @@ rust_download() {
     curl -fsSL --proto =https --max-time "$3" -o "$2" "$1"
 }
 
+rust_prebuilt_tool() {
+    local action="$1"
+    shift
+    if [ -n "$RUST_PYTHON" ]; then
+        "$RUST_PYTHON" -I "$RUST_HELPERS_DIR/prebuilt.py" "$action" "$@"
+    else
+        "prebuilt_$action" "$@"
+    fi
+}
+
 rust_asset_url() {
     local key="$1" listing="$2"
     rust_download "$RUST_RELEASES_API" "$listing" 30 || { info "Could not list releases" >&2; return 1; }
-    "$RUST_PYTHON" -I "$RUST_HELPERS_DIR/prebuilt.py" find "$listing" "$RUST_REPO" "$(rust_asset_name "$key")" \
+    rust_prebuilt_tool find "$listing" "$RUST_REPO" "$(rust_asset_name "$key")" \
         || { info "No release has prebuilt hooks for these sources" >&2; return 1; }
 }
 
@@ -250,7 +262,7 @@ rust_provenance_ok() {
 }
 
 rust_unpack_prebuilt() {
-    "$RUST_PYTHON" -I "$RUST_HELPERS_DIR/prebuilt.py" extract "$1" "$2" "${RUST_BINARIES[@]}" >/dev/null \
+    rust_prebuilt_tool extract "$1" "$2" "${RUST_BINARIES[@]}" >/dev/null \
         || { warn "The prebuilt hooks archive was rejected"; return 1; }
 }
 

@@ -15,12 +15,18 @@ curl -fsSL https://raw.githubusercontent.com/dimcher/claude-ctx-guard/master/ins
 ```
 
 The installer will:
-1. Check prerequisites (Python 3, git; optionally iTerm2)
+1. Check prerequisites (git; Python 3 if found; optionally iTerm2)
 2. Ask which threshold preset to use (interactive mode)
 3. Copy hook scripts to `~/.claude/scripts/hooks/`
 4. Safely merge hook entries into `~/.claude/settings.json` (backs up first)
 5. Create state directories (`~/.claude/context-guard/signals/`)
 6. Verify the installation (syntax checks, dry-run hooks, test suite)
+
+### Without Python (macOS and Linux)
+
+Python 3 is optional on macOS and Linux. When the installer finds no usable `python3` and `CTX_GUARD_PYTHON` is not set, it installs the compiled hooks (prebuilt, or built with `cargo`) and wires each hook to its binary alone. If not every binary can be installed, it stops with a message to install Python 3 or Rust, and leaves `settings.json` as it was. `update.sh` and the uninstaller follow the same rules.
+
+Without Python you do not get the `ctx-guard` commands (`ctx-guard` prints a short "needs Python 3" note instead), the dashboards (`ctx-guard dashboard`, `health-dashboard`), `context-base`, `calibrate-thresholds`, the test suite in the install check, or the tray app's dashboard. The hooks themselves work the same. Install Python 3 later and run `update.sh` to switch to the full set. Windows still needs Python.
 
 ### Windows
 
