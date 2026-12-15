@@ -413,6 +413,10 @@ settings_tool() {
 
 UPDATE_PYTHON=$(choose_python) || UPDATE_PYTHON=""
 
+compiled_only() {
+  [ -z "$UPDATE_PYTHON" ] && [ -z "${CTX_GUARD_PYTHON:-}" ] && ! is_windows
+}
+
 record_python() {
   mkdir -p "$HOME/.claude/context-guard"
   printf '%s\n' "$UPDATE_PYTHON" > "$HOME/.claude/context-guard/python"
@@ -428,6 +432,10 @@ report_rewire() {
 
 rewire_settings() {
   local status=0
+  if [ -z "$UPDATE_PYTHON" ] && ! compiled_only; then
+    warn "No usable python3 found, so settings.json was not refreshed"
+    return 0
+  fi
   record_python
   if [ -n "$UPDATE_PYTHON" ] && [ ! -f "$HOOKS_DIR/ctx_guard_settings.py" ]; then
     warn "ctx_guard_settings.py missing; run install.sh to wire new hooks into settings.json"
@@ -443,12 +451,12 @@ missing_compiled_hooks() {
   for binary in "${RUST_BINARIES[@]}"; do
     rust_is_ours "$binary" || missing+=("$binary")
   done
-  echo "${missing[*]}"
+  echo "${missing[*]:-}"
 }
 
 require_compiled_hooks() {
   local missing
-  [ -z "$UPDATE_PYTHON" ] || return 0
+  compiled_only || return 0
   missing=$(missing_compiled_hooks)
   [ -n "$missing" ] || return 0
   echo -e "${RED}[FAIL]${NC} Python 3 was not found and these compiled hooks could not be installed: $missing. settings.json was left as is. Install Python 3 or Rust (https://rustup.rs), then run update.sh again" >&2
@@ -467,7 +475,7 @@ refresh_rust_binaries() {
 }
 
 bin_script_source() {
-  if [ -z "$UPDATE_PYTHON" ] && ! is_windows && [ "$1" = ctx-guard ]; then
+  if compiled_only && [ "$1" = ctx-guard ]; then
     echo "$CLONE_DIR/bin/ctx-guard-no-python"
   else
     echo "$CLONE_DIR/bin/$1"

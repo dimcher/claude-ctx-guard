@@ -125,10 +125,17 @@ def copy_checkout(dest):
     git("commit", "-q", "-m", "copy", cwd=dest)
 
 
+def stock_tool(name):
+    """bash is the system one when there is one: macOS ships 3.2, which is what curl | bash runs."""
+    if name == "bash" and Path("/bin/bash").exists():
+        return "/bin/bash"
+    return shutil.which(name)
+
+
 def link_tools(directory):
     directory.mkdir(parents=True)
     for name in TOOLS:
-        found = shutil.which(name)
+        found = stock_tool(name)
         if found:
             (directory / name).symlink_to(found)
     (directory / "git").write_text(FAKE_GIT.replace("{real}", shutil.which("git")))
@@ -333,6 +340,17 @@ class TestUpdateWithoutPython(NoPythonHarness):
         assert all(COMPILED_ONLY.match(command) is None for command in commands)
         assert all(command.endswith(tuple(LISTED)) for command in commands), commands
         assert "needs Python 3" not in (self.bin_dir / "ctx-guard").read_text()
+
+    def test_update_with_a_named_python_that_does_not_run_leaves_settings(self):
+        self.settings.write_text("{}\n")
+        record = self.home / ".claude/context-guard/python"
+        record.write_text("/before/python3\n")
+        env = {**self.env(str(self.tools)), "CTX_GUARD_PYTHON": "/nowhere/python3"}
+        command = [str(self.tools / "bash"), str(self.clone / "update.sh")]
+        result = subprocess.run(command, capture_output=True, text=True, env=env, timeout=300)
+        assert "settings.json was not refreshed" in result.stdout + result.stderr
+        assert self.settings.read_text() == "{}\n"
+        assert record.read_text() == "/before/python3\n"
 
     def test_update_without_binaries_fails_and_leaves_settings(self):
         self.settings.write_text("{}\n")

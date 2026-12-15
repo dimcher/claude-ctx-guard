@@ -868,7 +868,7 @@ missing_compiled_hooks() {
     for binary in "${RUST_BINARIES[@]}"; do
         rust_is_ours "$binary" || missing+=("$binary")
     done
-    echo "${missing[*]}"
+    echo "${missing[*]:-}"
 }
 
 no_python_hint() {
