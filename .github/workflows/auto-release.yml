@@ -2,7 +2,7 @@ name: Auto release
 
 on:
   push:
-    branches: [main]
+    branches: [master]
   workflow_dispatch:
 
 # One release at a time: two quick pushes would otherwise compute the same
@@ -15,7 +15,7 @@ permissions: {}
 
 jobs:
   plan:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
