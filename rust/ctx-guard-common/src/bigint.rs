@@ -1,7 +1,7 @@
 use std::cmp::Ordering;
 
-/// Python's unbounded `int`, limited to what the dashboard does with one: decimal text, add,
-/// subtract, compare, and convert to and from `float` the way CPython rounds.
+/// Python's unbounded `int`, limited to what the compiled tools do with one: decimal text, add,
+/// subtract, multiply by a small number, compare, and convert to and from `float` the way CPython rounds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BigInt {
     negative: bool,
@@ -114,6 +114,16 @@ impl BigInt {
         };
         BigInt {
             negative,
+            magnitude,
+        }
+        .normalized()
+    }
+
+    pub fn mul_small(&self, factor: u64) -> BigInt {
+        let mut magnitude = self.magnitude.clone();
+        mul_add_small(&mut magnitude, factor, 0);
+        BigInt {
+            negative: self.negative,
             magnitude,
         }
         .normalized()
@@ -409,6 +419,16 @@ mod tests {
 
     fn big(text: &str) -> BigInt {
         BigInt::parse(text).unwrap()
+    }
+
+    #[test]
+    fn mul_small_keeps_the_sign_and_carries() {
+        assert_eq!(big("-7").mul_small(86400).to_string(), "-604800");
+        assert_eq!(
+            big("99999999999999999999").mul_small(86400).to_string(),
+            "8639999999999999999913600"
+        );
+        assert_eq!(big("-5").mul_small(0).to_string(), "0");
     }
 
     #[test]

@@ -26,7 +26,7 @@ The installer will:
 
 Python 3 is optional on macOS and Linux. When the installer finds no usable `python3` and `CTX_GUARD_PYTHON` is not set, it installs the compiled hooks (prebuilt, or built with `cargo`) and wires each hook to its binary alone. If not every binary can be installed, it stops with a message to install Python 3 or Rust, and leaves `settings.json` as it was. `update.sh` and the uninstaller follow the same rules.
 
-Without Python you do not get the `ctx-guard` commands (`ctx-guard` prints a short "needs Python 3" note instead; `ctx-guard dashboard` still starts the compiled web dashboard), `health-dashboard`, `context-base`, `calibrate-thresholds` or the test suite in the install check. The hooks themselves work the same. Install Python 3 later and run `update.sh` to switch to the full set. Windows still needs Python.
+Without Python you do not get the `ctx-guard` commands (`ctx-guard` prints a short "needs Python 3" note instead; `ctx-guard dashboard` still starts the compiled web dashboard), `health-dashboard`, `calibrate-thresholds` or the test suite in the install check. The hooks themselves work the same, and `context-base` runs as its compiled binary from `~/.claude/scripts/bin`. Install Python 3 later and run `update.sh` to switch to the full set. Windows still needs Python.
 
 ### Windows
 
