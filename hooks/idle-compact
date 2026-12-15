@@ -1614,7 +1614,7 @@ def main():
         if sys.argv[1:2] == ["--worker"]:
             run_worker(sys.argv[2:9])
         else:
-            run(json.load(sys.stdin))
+            run(json.loads(sys.stdin.buffer.read().decode("utf-8")))
     except Exception as error:
         log({"result": "error", "error": str(error)})
 

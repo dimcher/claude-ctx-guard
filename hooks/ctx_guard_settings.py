@@ -73,9 +73,14 @@ COMPILED = {
 """Hook script name -> compiled binary under ~/.claude/scripts/bin, run instead of the script when present."""
 
 
-def python_call(python, hook, script):
+def python_flags(script):
+    """-X utf8 on Windows, where stdout and files default to the ANSI code page, not UTF-8."""
     flags = " -S" if script in FAST_START_SCRIPTS else ""
-    return f"{shlex.quote(python)}{flags} {hook}"
+    return flags + " -X utf8" if os.name == "nt" else flags
+
+
+def python_call(python, hook, script):
+    return f"{shlex.quote(python)}{python_flags(script)} {hook}"
 
 
 def hook_command(python, hooks_dir, script):
@@ -151,9 +156,15 @@ def is_brew_hooks_dir(normal):
     return normal.endswith("/libexec/hooks") and "claude-ctx-guard" in normal
 
 
+def comparable_dir(directory):
+    """normpath with forward slashes, without case on Windows, where C:\\x and c:/X are one folder."""
+    normal = os.path.normpath(directory).replace("\\", "/")
+    return normal.lower() if os.name == "nt" else normal
+
+
 def is_known_hooks_dir(directory, hooks_dir):
-    normal = os.path.normpath(directory)
-    if hooks_dir and normal == os.path.normpath(hooks_dir):
+    normal = comparable_dir(directory)
+    if hooks_dir and normal == comparable_dir(hooks_dir):
         return True
     return normal.endswith(HOME_HOOKS_DIR_SUFFIX) or is_brew_hooks_dir(normal)
 

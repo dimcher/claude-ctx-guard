@@ -119,7 +119,7 @@ def save_scan_state(path, state):
     tmp = path + ".tmp"
     with open(tmp, "w") as f:
         json.dump(state, f)
-    os.replace(tmp, path)
+    ctx_guard_log.replace_file(tmp, path)
 
 
 def parse_entry(line):
@@ -263,7 +263,7 @@ def publish_signal(sig_path, signal_data):
         tmp = sig_path + ".tmp"
         with open(tmp, "w") as f:
             json.dump(signal_data, f)
-        os.replace(tmp, sig_path)
+        ctx_guard_log.replace_file(tmp, sig_path)
 
 
 def prune_due(stamp_path, now):
@@ -423,7 +423,7 @@ def messages_for(transcript, size, compactions):
 def main():
     start = time.monotonic()
     try:
-        event = json.load(sys.stdin)
+        event = json.loads(sys.stdin.buffer.read().decode("utf-8"))
         transcript = event.get('transcript_path', '')
         budget = remaining_ms(start)
         if budget <= 0:
