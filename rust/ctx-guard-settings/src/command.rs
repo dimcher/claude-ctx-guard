@@ -1,0 +1,144 @@
+use crate::pypath::expand_home;
+use crate::shlex::quote;
+use ctx_guard_common::pyjson::Value;
+
+pub const OUR_SCRIPTS: [&str; 6] = [
+    "context-guard",
+    "ctxwarn",
+    "idle-compact",
+    "bash-budget",
+    "output-budget",
+    "ctx-status",
+];
+
+/// Hooks that run on every prompt or tool call start with `-S` (no site module).
+const FAST_START_SCRIPTS: [&str; 5] = [
+    "context-guard",
+    "ctxwarn",
+    "bash-budget",
+    "output-budget",
+    "ctx-status",
+];
+
+/// context-guard does nothing on Bash when CONTEXT_GUARD_BASH_WRAP=off, so it is not started for Bash.
+pub const READ_ONLY_MATCHER: &str = "Read";
+
+/// Hook script name -> compiled binary under ~/.claude/scripts/bin.
+const COMPILED: [(&str, &str); 6] = [
+    ("context-guard", "context-guard"),
+    ("bash-budget", "bash-budget"),
+    ("output-budget", "output-budget"),
+    ("ctxwarn", "ctxwarn"),
+    ("idle-compact", "idle-compact"),
+    ("ctx-status", "ctx-status"),
+];
+
+pub struct Spec {
+    pub event: &'static str,
+    pub matcher: Option<&'static str>,
+    pub script: &'static str,
+    pub timeout: u32,
+}
+
+pub const HOOK_SPECS: [Spec; 7] = [
+    spec("PreToolUse", Some("Bash|Read"), "context-guard", 30),
+    spec("PostToolUse", Some("Bash"), "bash-budget", 15),
+    spec("PostToolUse", Some("mcp__.*"), "output-budget", 15),
+    spec("SessionStart", Some("compact"), "context-guard", 15),
+    spec("UserPromptSubmit", None, "ctxwarn", 15),
+    spec("UserPromptSubmit", None, "ctx-status", 10),
+    spec("Notification", Some("idle_prompt"), "idle-compact", 15),
+];
+
+const fn spec(
+    event: &'static str,
+    matcher: Option<&'static str>,
+    script: &'static str,
+    timeout: u32,
+) -> Spec {
+    Spec {
+        event,
+        matcher,
+        script,
+        timeout,
+    }
+}
+
+/// `-X utf8` on Windows, where stdout and files default to the ANSI code page, not UTF-8.
+fn python_flags(script: &str) -> String {
+    let flags = if FAST_START_SCRIPTS.contains(&script) {
+        " -S"
+    } else {
+        ""
+    };
+    if cfg!(windows) {
+        format!("{flags} -X utf8")
+    } else {
+        flags.to_string()
+    }
+}
+
+fn python_call(python: &str, hook: &str, script: &str) -> String {
+    format!("{}{} {hook}", quote(python), python_flags(script))
+}
+
+fn compiled_binary(script: &str) -> Option<&'static str> {
+    COMPILED
+        .iter()
+        .find(|(name, _)| *name == script)
+        .map(|(_, binary)| *binary)
+}
+
+fn compiled_prefix(binary: &str) -> String {
+    let home_path = expand_home(&format!(".claude/scripts/bin/{binary}"));
+    let bin_path = quote(&home_path.replace(std::path::MAIN_SEPARATOR, "/"));
+    format!(
+        "[ \"${{CTX_GUARD_COMPILED:-}}\" != off ] && [ -x {bin_path} ] && \
+         {{ {bin_path}; s=$?; [ $s -eq 126 ] || [ $s -eq 127 ] || exit $s; }}; "
+    )
+}
+
+/// Runs the compiled binary when present, else the Python hook; a missing script exits 0.
+pub fn hook_command(python: &str, hooks_dir: &str, script: &str) -> String {
+    let compiled = compiled_binary(script)
+        .map(compiled_prefix)
+        .unwrap_or_default();
+    let hook = quote(&format!("{hooks_dir}/{script}"));
+    format!(
+        "[ -f {hook} ] || exit 0; {compiled}exec {}",
+        python_call(python, &hook, script)
+    )
+}
+
+fn text(value: &str) -> Value {
+    Value::Str(value.to_string())
+}
+
+pub fn build_entry(spec: &Spec, matcher: Option<&str>, hooks_dir: &str, python: &str) -> Value {
+    let mut entry = Vec::new();
+    if let Some(matcher) = matcher.filter(|matcher| !matcher.is_empty()) {
+        entry.push(("matcher".to_string(), text(matcher)));
+    }
+    let command = Value::Dict(vec![
+        ("type".to_string(), text("command")),
+        (
+            "command".to_string(),
+            text(&hook_command(python, hooks_dir, spec.script)),
+        ),
+        ("timeout".to_string(), Value::Int(spec.timeout.to_string())),
+    ]);
+    entry.push(("hooks".to_string(), Value::List(vec![command])));
+    Value::Dict(entry)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::hook_command;
+
+    #[test]
+    fn the_command_quotes_paths_with_spaces() {
+        let command = hook_command("/usr/bin/python3", "/a b/hooks", "ctx-status");
+        assert!(command.starts_with("[ -f '/a b/hooks/ctx-status' ] || exit 0; "));
+        assert!(command.ends_with("; exec /usr/bin/python3 -S '/a b/hooks/ctx-status'"));
+    }
+}
