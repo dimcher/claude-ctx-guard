@@ -6,6 +6,7 @@ pub mod crash;
 pub mod filelock;
 mod fsutil;
 pub mod logfile;
+pub mod md5;
 pub mod pyjson;
 pub use fsutil::{is_truthy, parse_lenient};
 pub mod trim_check;
@@ -20,10 +21,33 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// The user's home like Python's `os.path.expanduser("~")`: `HOME`, else the account database,
+/// else `/`. An empty `HOME` gives `/`, as Python's `"" + "/.claude"` does.
 pub fn home() -> PathBuf {
-    env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/"))
+    match env::var_os("HOME") {
+        Some(value) if value.is_empty() => PathBuf::from("/"),
+        Some(value) => PathBuf::from(value),
+        None => account_home().unwrap_or_else(|| PathBuf::from("/")),
+    }
+}
+
+#[cfg(unix)]
+fn account_home() -> Option<PathBuf> {
+    use std::ffi::CStr;
+    use std::os::unix::ffi::OsStrExt;
+    unsafe {
+        let entry = libc::getpwuid(libc::getuid());
+        if entry.is_null() || (*entry).pw_dir.is_null() {
+            return None;
+        }
+        let dir = CStr::from_ptr((*entry).pw_dir).to_bytes();
+        Some(PathBuf::from(std::ffi::OsStr::from_bytes(dir)))
+    }
+}
+
+#[cfg(not(unix))]
+fn account_home() -> Option<PathBuf> {
+    None
 }
 
 pub fn state_dir() -> PathBuf {

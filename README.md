@@ -390,7 +390,7 @@ Add to `~/.claude/settings.json`:
 
 ### Compiled hooks (fast path)
 
-The hooks that run on every tool call pay Python start-up each time. Behavior-identical Rust builds remove most of it. The Rust workspace in `rust/` builds `context-guard-filter`, `context-guard`, `bash-budget`, `output-budget`, `ctxwarn` and `idle-compact`.
+The hooks that run on every tool call pay Python start-up each time. Behavior-identical Rust builds remove most of it. The Rust workspace in `rust/` builds `context-guard-filter`, `context-guard`, `bash-budget`, `output-budget`, `ctxwarn`, `idle-compact` and `ctx-status`.
 
 **`install.sh` and `update.sh` install them** into `~/.claude/scripts/bin/`, from the first source that works:
 

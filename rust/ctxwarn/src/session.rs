@@ -1,5 +1,5 @@
 //! Which signal file belongs to which session, and which files in the state folders are ours to prune.
-use crate::md5::md5_hex;
+use ctx_guard_common::md5::md5_hex;
 use serde_json::Value;
 
 const KEY_MAX_CHARS: usize = 64;
