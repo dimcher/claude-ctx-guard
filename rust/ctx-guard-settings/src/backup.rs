@@ -43,14 +43,21 @@ fn copy2(source: &str, destination: &str) -> Result<(), Failure> {
             meta.modified()
                 .map_err(|error| Failure::os(&error, source))?,
         );
+    let mode = meta.permissions().mode() & 0o7777;
+    set_mode(destination, mode | 0o200)?;
     File::options()
         .write(true)
         .open(destination)
         .and_then(|file| file.set_times(times))
         .map_err(|error| Failure::os(&error, destination))?;
-    let mode = meta.permissions().mode() & 0o7777;
-    fs::set_permissions(destination, fs::Permissions::from_mode(mode))
-        .map_err(|error| Failure::os(&error, destination))
+    set_mode(destination, mode)
+}
+
+/// The copy is made writable for a moment so its times can be set, as `os.utime` does by path
+/// even on a read-only file.
+fn set_mode(path: &str, mode: u32) -> Result<(), Failure> {
+    fs::set_permissions(path, fs::Permissions::from_mode(mode))
+        .map_err(|error| Failure::os(&error, path))
 }
 
 /// A backup's stamp as Python's `int()` reads it: Unicode digits, leading zeros dropped.

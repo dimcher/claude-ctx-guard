@@ -296,7 +296,9 @@ class SettingsParityTest(unittest.TestCase):
         self.assert_same(symlinked("", dangling=True))
 
     def test_file_mode_is_kept(self):
-        self.assert_both_modes(with_mode(settings_text('{"a": 1}'), 0o600))
+        for mode in (0o600, 0o444, 0o400):
+            with self.subTest(mode=oct(mode)):
+                self.assert_both_modes(with_mode(settings_text('{"a": 1}'), mode))
 
     def test_unparseable(self):
         texts = ("", "{", "{]", "nul", '{"a": 1,}', "\ufeff{}", "{} x", '{"a": "\\x"}', "[1, 2")
@@ -444,6 +446,14 @@ class SettingsParityTest(unittest.TestCase):
             [row[0] for row in side["files"]],
             ["home", "home/.claude", "home/.claude/settings.json"],
         )
+
+    def test_a_path_that_is_not_utf8_is_handed_to_python(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            settings = os.fsencode(scratch) + b"/s\xff.json"
+            argv = [os.fsencode(binary_path(BINARY)), settings, os.fsencode(scratch), b"python3"]
+            result = subprocess.run(argv, capture_output=True)
+            self.assertEqual(result.returncode, 127)
+            self.assertEqual(os.listdir(scratch), [])
 
     def test_fuzz(self):
         generator = random.Random(FUZZ_SEED)

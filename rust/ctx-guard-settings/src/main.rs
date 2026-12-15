@@ -105,9 +105,14 @@ fn exit_status(argv: &[String]) -> i32 {
     }
 }
 
-fn arguments() -> Vec<String> {
+/// Status the install scripts read as "binary unusable", so they run the Python version.
+const HAND_TO_PYTHON: i32 = 127;
+
+/// `None` when an argument is not UTF-8: Python keeps such a path exactly, a lossy copy would
+/// name another file.
+fn arguments() -> Option<Vec<String>> {
     std::env::args_os()
-        .map(|arg| arg.to_string_lossy().into_owned())
+        .map(|arg| arg.into_string().ok())
         .collect()
 }
 
@@ -118,7 +123,9 @@ fn arguments() -> Vec<String> {
 ///        ctx-guard-settings --remove <settings.json> [hooks-dir]
 /// With no arguments it does nothing and exits 0, so the install smoke test can start it.
 fn main() {
-    let argv = arguments();
+    let Some(argv) = arguments() else {
+        std::process::exit(HAND_TO_PYTHON);
+    };
     let status = std::thread::Builder::new()
         .stack_size(BIG_STACK)
         .spawn(move || exit_status(&argv))
