@@ -14,7 +14,7 @@ The filter is *streaming*: it never buffers the whole command output in memory.
 2. **Under budget** — if the total output never exceeds 8000 bytes (`BUDGET`), everything is printed and the spill file is deleted. The command was harmless; nothing is thrown away.
 3. **Over budget** — the middle is diverted:
    - the **last 2000 bytes** (`TAIL`) are kept — endings usually carry the result or the error summary;
-   - up to **20 error-looking lines** from the hidden middle are rescued (matched by the alert regex: `error`, `fail`, `exception`, `traceback`, `fatal`, `denied`, `panic`, `not found`, `warning` — case-insensitive, max 300 bytes per line);
+   - up to **20 error-looking lines** from the hidden middle are rescued (matched by the alert regex: `error`, `fail`, `exception`, `traceback`, `fatal`, `denied`, `panic`, `not found`, `warning` — case-insensitive, ASCII word boundaries). Only the first 300 bytes of a line are shown and only those are checked, so a rescued line always shows its alert word, and the result does not depend on how the output arrived in reads;
    - everything else goes to a **spill file** on disk;
    - a short note is appended telling Claude the total size, and pointing at the spill file so it can `grep` or partially read the part it actually needs.
 4. **Done marker** — a marker file is written last so the surrounding shell wrapper knows when the final print has happened before exiting.
@@ -41,7 +41,7 @@ cp target/release/context-guard-filter ~/.claude/scripts/bin/
 
 ## Dependencies
 
-One crate: `regex` (bytes API) for the alert matcher. Everything else is stdlib.
+One crate: `regex` (bytes API) for the alert matcher, compiled on first use so calls that stay under budget skip it. Everything else is stdlib.
 
 ## Source layout
 
