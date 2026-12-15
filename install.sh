@@ -932,7 +932,7 @@ tray_gh_signed_in() {
 
 tray_attestation_verified() {
     gh attestation verify "$1" --repo "$TRAY_REPO" --signer-workflow "$TRAY_REPO/.github/workflows/auto-release.yml" \
-        --source-ref refs/heads/main --deny-self-hosted-runners >/dev/null 2>&1 \
+        --source-ref refs/heads/master --deny-self-hosted-runners >/dev/null 2>&1 \
         || { warn "The tray app download failed the build provenance check"; return 1; }
 }
 

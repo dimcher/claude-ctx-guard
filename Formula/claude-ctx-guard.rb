@@ -6,7 +6,7 @@ class ClaudeCtxGuard < Formula
   homepage "https://github.com/dimcher/claude-ctx-guard"
   url "https://github.com/dimcher/claude-ctx-guard/archive/refs/tags/vVERSION.tar.gz"
   sha256 "SHA256_OF_THE_TAG_TARBALL"
-  head "https://github.com/dimcher/claude-ctx-guard.git", branch: "main"
+  head "https://github.com/dimcher/claude-ctx-guard.git", branch: "master"
 
   depends_on "python@3"
 
