@@ -118,7 +118,9 @@ def snapshot_state(home):
     if not state.is_dir():
         return {}
     files = sorted(p for p in state.rglob("*") if p.is_file() and not p.name.endswith(".lock"))
-    return {normalize_text(p.relative_to(state).as_posix(), home): snapshot_file(p, home) for p in files}
+    return {
+        normalize_text(p.relative_to(state).as_posix(), home): snapshot_file(p, home) for p in files
+    }
 
 
 class Side:
