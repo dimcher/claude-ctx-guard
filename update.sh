@@ -10,6 +10,26 @@
 
 set -euo pipefail
 
+is_windows() {
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*) return 0 ;;
+  esac
+  return 1
+}
+
+mixed_path() {
+  cygpath -m "$1" 2>/dev/null || printf '%s\n' "$1"
+}
+
+windows_home() {
+  if [ -n "${USERPROFILE:-}" ]; then mixed_path "$USERPROFILE"; else mixed_path "$HOME"; fi
+}
+
+if is_windows; then
+  HOME=$(windows_home)
+  export HOME
+fi
+
 REPO_URL="https://github.com/dimcher/claude-ctx-guard.git"
 HOOKS_DIR="$HOME/.claude/scripts/hooks"
 BIN_DIR="$HOME/.claude/scripts/bin"
@@ -20,6 +40,7 @@ STATE_DIR="$HOME/.claude/context-guard"
 HOOK_MANIFEST="$STATE_DIR/installed-hooks.sha256"
 DASHBOARD_MANIFEST="$STATE_DIR/installed-dashboard.sha256"
 CLONE_DIR=$(mktemp -d)/claude-ctx-guard-update
+is_windows && CLONE_DIR=$(mixed_path "$CLONE_DIR")
 CHECK_ONLY=false
 DRY_RUN=false
 
@@ -67,13 +88,40 @@ clone_release "$CLONE_DIR" 2>/dev/null || {
   echo -e "${RED}[FAIL]${NC} Could not fetch repository" >&2; exit 1
 }
 
-HOOK_NAMES=(idle-compact context-guard context-guard-filter ctxwarn bash-budget output-budget calibrate-thresholds health-dashboard context-base)
+HOOK_NAMES=(idle-compact context-guard context-guard-filter ctxwarn bash-budget output-budget calibrate-thresholds health-dashboard context-base ctx-status)
 OUTDATED=0; UPDATED=0; NEW=0; LEGACY_WIRED=false
+
+python3_works() {
+  python3 -c '' >/dev/null 2>&1
+}
+
+needs_windows_shebang() {
+  is_windows && ! python3_works && head -n 1 "$1" | grep -q '^#!/usr/bin/env python3'
+}
+
+use_windows_shebang() {
+  needs_windows_shebang "$1" || return 0
+  { echo '#!/usr/bin/env python'; tail -n +2 "$1"; } > "$1.tmp"
+  mv "$1.tmp" "$1"
+  chmod 755 "$1"
+}
+
+has_windows_shebang() {
+  head -n 1 "$1" | grep -qx '#!/usr/bin/env python'
+}
+
+same_script() {
+  if needs_windows_shebang "$1" && has_windows_shebang "$2"; then
+    diff -q <(tail -n +2 "$1") <(tail -n +2 "$2") >/dev/null 2>&1
+  else
+    diff -q "$1" "$2" >/dev/null 2>&1
+  fi
+}
 
 sync_file() {
   local remote=$1 local=$2 mode=$3 label=$4
   [ ! -f "$remote" ] && return 0
-  if [ -f "$local" ] && diff -q "$remote" "$local" >/dev/null 2>&1; then
+  if [ -f "$local" ] && same_script "$remote" "$local"; then
     return 0
   fi
   if [ -f "$local" ] && [ "$mode" = 755 ] && ! grep -q "claude-ctx-guard" "$local"; then
@@ -85,6 +133,7 @@ sync_file() {
   if ! $CHECK_ONLY && ! $DRY_RUN; then
     mkdir -p "$(dirname "$local")"
     cp "$remote" "$local"; chmod "$mode" "$local"
+    [ "$mode" = 755 ] && use_windows_shebang "$local"
     ok "$label: updated"; UPDATED=$((UPDATED + 1))
   fi
 }
@@ -272,6 +321,7 @@ RUST_KEY_FILE="$HOME/.claude/context-guard/rust-binaries.key"
 
 rust_sources_changed() {
   local key
+  is_windows && return 1
   [ -x "$CLONE_DIR/scripts/rust-key.sh" ] || return 1
   key=$("$CLONE_DIR/scripts/rust-key.sh" "$CLONE_DIR" 2>/dev/null) || return 1
   [ "$(cat "$RUST_KEY_FILE" 2>/dev/null || true)" != "$key" ]
@@ -283,9 +333,13 @@ if rust_sources_changed; then
 fi
 
 PYTHON_CANDIDATES=(python3.14 python3.13 python3.12 python3.11 python3.10 python3)
+is_windows && PYTHON_CANDIDATES+=(python)
 
 real_interpreter() {
-  "$1" -c 'import sys; print(getattr(sys, "_base_executable", "") or sys.executable)' 2>/dev/null
+  local path
+  path=$("$1" -c 'import sys; print(getattr(sys, "_base_executable", "") or sys.executable)' 2>/dev/null) || return 1
+  [ -n "$path" ] || return 1
+  if is_windows; then mixed_path "$path"; else printf '%s\n' "$path"; fi
 }
 
 recorded_python() {
@@ -340,6 +394,7 @@ rewire_settings() {
 }
 
 refresh_rust_binaries() {
+  is_windows && return 0
   [ -f "$CLONE_DIR/scripts/rust-binaries.sh" ] || return 0
   RUST_PYTHON=$(choose_python) || RUST_PYTHON=python3
   export RUST_PYTHON

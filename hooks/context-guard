@@ -348,7 +348,7 @@ def main():
     if os.environ.get("CONTEXT_GUARD") == "off":
         return
     try:
-        result = decide(without_lone_surrogates(json.load(sys.stdin)))
+        result = decide(without_lone_surrogates(json.loads(sys.stdin.buffer.read().decode("utf-8"))))
     except Exception:
         return
     if result:

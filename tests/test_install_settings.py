@@ -364,6 +364,12 @@ class TestUninstallSettings(unittest.TestCase):
         result = self.run_uninstall_removal({"hooks": {"Notification": [{"hooks": [ours]}]}})
         assert result["hooks"] == {}
 
+    def test_windows_hooks_dir_with_backslashes_is_ours(self):
+        sys.path.insert(0, str(HOOKS_DIR))
+        import ctx_guard_settings
+
+        assert ctx_guard_settings.is_known_hooks_dir(r"C:\Users\x\.claude\scripts\hooks", "")
+
     def test_odd_shapes_survive_uninstall(self):
         result = self.run_uninstall_removal({"hooks": {"Stop": "x"}})
         assert result["hooks"] == {"Stop": "x"}

@@ -149,24 +149,56 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Install into a scratch home from this checkout
+      - name: Make python3 a broken stub, like the Microsoft Store alias on a python.org-only PC
         run: |
+          stub="$RUNNER_TEMP/stub"
+          mkdir -p "$stub"
+          printf '#!/bin/sh\necho "Python was not found" >&2\nexit 9009\n' > "$stub/python3"
+          chmod 755 "$stub/python3"
+          cygpath -w "$stub" >> "$GITHUB_PATH"
+
+      - name: Install from this checkout, with HOME pointing somewhere other than USERPROFILE
+        run: |
+          if python3 -c ''; then echo "python3 stub is not first on PATH"; exit 1; fi
           home="$(cygpath -m "$RUNNER_TEMP")/home"
-          mkdir -p "$home"
+          wrong="$(cygpath -u "$RUNNER_TEMP")/wrong-home"
+          mkdir -p "$home" "$wrong"
           echo "SMOKE_HOME=$home" >> "$GITHUB_ENV"
-          HOME="$home" USERPROFILE="$(cygpath -w "$home")" CTX_GUARD_NO_PATH=1 \
+          HOME="$wrong" USERPROFILE="$(cygpath -w "$home")" CTX_GUARD_NO_PATH=1 \
             CTX_GUARD_REEXEC=1 CTX_GUARD_CLONE_DIR="$GITHUB_WORKSPACE" bash install.sh
+          test -f "$home/.claude/settings.json"
+          test ! -e "$wrong/.claude"
 
       - name: Run every installed hook through bash the way Claude Code does
         run: |
           HOME="$SMOKE_HOME" USERPROFILE="$(cygpath -w "$SMOKE_HOME")" SMOKE_BASH="$(cygpath -m "$(command -v bash)")" \
             python scripts/hook-smoke.py "$SMOKE_HOME/.claude/settings.json"
 
-      - name: Uninstall leaves no hook entries behind
+      - name: The ctx-guard command starts without python3
+        run: |
+          bin="$SMOKE_HOME/.claude/scripts/bin/ctx-guard"
+          test "$(head -n 1 "$bin")" = "#!/usr/bin/env python"
+          HOME="$SMOKE_HOME" USERPROFILE="$(cygpath -w "$SMOKE_HOME")" "$bin" help
+
+      - name: update.sh puts back a missing hook without wiring anything twice
+        env:
+          CTX_GUARD_REF: ${{ github.head_ref || github.ref_name }}
+        run: |
+          rm "$SMOKE_HOME/.claude/scripts/hooks/ctxwarn"
+          export HOME="$(cygpath -u "$SMOKE_HOME")" USERPROFILE="$(cygpath -w "$SMOKE_HOME")"
+          bash update.sh
+          test -f "$SMOKE_HOME/.claude/scripts/hooks/ctxwarn"
+          bash update.sh --check
+          SMOKE_BASH="$(cygpath -m "$(command -v bash)")" \
+            python scripts/hook-smoke.py "$SMOKE_HOME/.claude/settings.json"
+
+      - name: Uninstall leaves no hook entries or hook files behind
         run: |
           HOME="$SMOKE_HOME" USERPROFILE="$(cygpath -w "$SMOKE_HOME")" \
             CTX_GUARD_REEXEC=1 CTX_GUARD_CLONE_DIR="$GITHUB_WORKSPACE" bash install.sh --uninstall
-          ! grep -q "/.claude/scripts/hooks/" "$SMOKE_HOME/.claude/settings.json"
+          test -f "$SMOKE_HOME/.claude/settings.json"
+          if grep -q "/.claude/scripts/hooks/" "$SMOKE_HOME/.claude/settings.json"; then exit 1; fi
+          test ! -e "$SMOKE_HOME/.claude/scripts/hooks/ctxwarn"
 
   lint:
     name: Lint (Rust + Python + Dashboard TS)
