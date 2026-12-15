@@ -3,7 +3,6 @@
 //! Rust port of hooks/ctxwarn (Python). It scans only the new transcript bytes, keeps per-transcript
 //! state under `~/.claude/scripts/hooks/.ctxwarn-state`, publishes signals for the other hooks and
 //! prints a `systemMessage` when a warning is due. Fails open: any problem ends with no output.
-mod md5;
 mod prune;
 mod pyfmt;
 mod scan;

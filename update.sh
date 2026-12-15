@@ -457,8 +457,15 @@ remove_old_mlx_collector() {
   remove_old_signal_files
 }
 
+refresh_version_file() {
+  [ -f "$CLONE_DIR/scripts/version-file.sh" ] || return 0
+  source "$CLONE_DIR/scripts/version-file.sh"
+  write_version_file "$CLONE_DIR"
+}
+
 if ! $CHECK_ONLY && ! $DRY_RUN; then
   remove_old_mlx_collector
+  refresh_version_file
 fi
 
 if [ $OUTDATED -gt 0 ] && ! $CHECK_ONLY && ! $DRY_RUN; then

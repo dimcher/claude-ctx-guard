@@ -1,6 +1,6 @@
 //! The per-transcript scan state file, named by the MD5 of the transcript path.
-use crate::md5::md5_hex;
 use crate::pyfmt::dumps;
+use ctx_guard_common::md5::md5_hex;
 use ctx_guard_common::parse_lenient;
 use serde_json::{json, Map, Value};
 use std::fs;
