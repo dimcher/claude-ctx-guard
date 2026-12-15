@@ -132,11 +132,13 @@ class TestVersion(ParityBase):
         (self.layout.root / "app" / "VERSION").write_bytes(b"  v1.2.3\r\n")
         self.assertIn("claude-ctx-guard v1.2.3**", self.assert_printed())
 
-    def test_version_file_that_is_not_utf8_prints_nothing(self):
-        (self.layout.root / "app" / "VERSION").write_bytes(b"\xff")
-        self.assert_silent()
+    def test_version_file_that_is_not_text_or_is_blank_is_skipped(self):
+        for content in (b"\xff", b" \r\n"):
+            with self.subTest(content=content):
+                (self.layout.root / "app" / "VERSION").write_bytes(content)
+                self.assertIn("**claude-ctx-guard unknown**", self.assert_printed())
 
-    def test_git_describe_wins_when_the_install_is_a_repo(self):
+    def test_git_describe_is_used_until_a_version_file_exists(self):
         app = self.layout.root / "app"
         git = [
             "git",
@@ -153,6 +155,8 @@ class TestVersion(ParityBase):
         subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "x"], check=True)
         subprocess.run([*git, "tag", "v9.9.9"], check=True)
         self.assertIn("claude-ctx-guard v9.9.9**", self.assert_printed())
+        (app / "VERSION").write_text("v1.0.0\n")
+        self.assertIn("claude-ctx-guard v1.0.0**", self.assert_printed())
 
 
 class TestSignals(ParityBase):

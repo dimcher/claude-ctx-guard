@@ -1,5 +1,4 @@
-//! The app version: `git describe` near the install, else a VERSION file, else `unknown`.
-use crate::pynum::{Py, Stop};
+//! The app version: the VERSION file next to the install, else `git describe`, else `unknown`.
 use crate::pystr::strip;
 use crate::textfile::translate_newlines;
 use ctx_guard_common::home;
@@ -60,29 +59,27 @@ fn git_describe(dir: &Path) -> Option<String> {
     (!version.is_empty()).then(|| version.to_string())
 }
 
-/// Bytes that are not UTF-8 make the Python hook's read raise, which it does not catch.
-fn version_file(dir: &Path) -> Py<Option<String>> {
+/// The release name install.sh, update.sh or Homebrew wrote. A file that cannot be read as
+/// UTF-8 text, or holds only whitespace, counts as missing.
+fn version_file(dir: &Path) -> Option<String> {
     let path = dir.join("VERSION");
     if !path.is_file() {
-        return Ok(None);
+        return None;
     }
-    let Ok(bytes) = fs::read(&path) else {
-        return Ok(None);
-    };
-    let text = String::from_utf8(bytes).map_err(|_| Stop)?;
-    Ok(Some(strip(&translate_newlines(&text)).to_string()))
+    let text = String::from_utf8(fs::read(&path).ok()?).ok()?;
+    let version = strip(&translate_newlines(&text)).to_string();
+    (!version.is_empty()).then_some(version)
 }
 
-pub fn read_version() -> Py<String> {
+pub fn read_version() -> String {
     let install = install_dir();
+    if let Some(version) = install.as_deref().and_then(version_file) {
+        return version;
+    }
     let scripts = home().join(".claude/scripts");
     let candidates = install.iter().chain(std::iter::once(&scripts));
-    if let Some(version) = candidates.filter_map(|dir| git_describe(dir)).next() {
-        return Ok(version);
-    }
-    let from_file = match &install {
-        Some(dir) => version_file(dir)?,
-        None => None,
-    };
-    Ok(from_file.unwrap_or_else(|| "unknown".to_string()))
+    candidates
+        .filter_map(|dir| git_describe(dir))
+        .next()
+        .unwrap_or_else(|| "unknown".to_string())
 }

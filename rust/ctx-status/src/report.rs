@@ -21,7 +21,7 @@ pub struct Inputs {
 
 pub fn gather(key: Option<&str>, verbose: bool, now: f64) -> Py<Inputs> {
     let signals = read_signals(key)?;
-    let version = read_version()?;
+    let version = read_version();
     let health = hook_health(&read_text(&state_dir().join("log.jsonl"))?)?;
     let staleness = staleness(signals.as_ref().map(|s| &s.ts), now)?;
     let outcomes = read_text(&state_dir().join("session-outcomes.jsonl"))?;
