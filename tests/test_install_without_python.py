@@ -71,12 +71,15 @@ TOOLS = (
     "true",
     "false",
     "stat",
-    "launchctl",
     "timeout",
 )
 COMPILED_ONLY = re.compile(
     r'^\[ "\$\{CTX_GUARD_COMPILED:-\}" != off \] && \[ -x (\S+) \] && exec \1; exit 0$'
 )
+FAKE_LAUNCHCTL = """#!/bin/sh
+[ "$1" = print ] && exit 113
+exit 0
+"""
 FAKE_GIT = """#!/bin/sh
 case "$1" in
   ls-remote) exit 0 ;;
@@ -140,7 +143,7 @@ def link_tools(directory):
             (directory / name).symlink_to(found)
     (directory / "git").write_text(FAKE_GIT.replace("{real}", shutil.which("git")))
     (directory / "git").chmod(0o755)
-    for name, body in (("curl", FAKE_CURL), ("gh", FAKE_GH)):
+    for name, body in (("curl", FAKE_CURL), ("gh", FAKE_GH), ("launchctl", FAKE_LAUNCHCTL)):
         (directory / name).write_text(body)
         (directory / name).chmod(0o755)
 
