@@ -9,7 +9,7 @@ repos:
         args: ['--maxkb=500']
       - id: check-merge-conflict
       - id: no-commit-to-branch
-        args: ['--branch', 'main']
+        args: ['--branch', 'master']
 
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.9.6
