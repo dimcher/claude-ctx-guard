@@ -394,6 +394,17 @@
     return null;
   }
 
+  // src/liveStatus.ts
+  function openSessionCount(timeline) {
+    const trajectories = timeline.session_trajectories || {};
+    return Object.keys(timeline.session_status || {}).filter((sid) => sid in trajectories && trajectories[sid].length > 0).length;
+  }
+  function liveStatusText(timeline, time) {
+    if (!timeline) return "Live \xB7 " + time;
+    const count = openSessionCount(timeline);
+    return "Live \xB7 " + count + (count === 1 ? " session" : " sessions") + " \xB7 " + time;
+  }
+
   // src/main.ts
   var savingsChart = null;
   var idleChart = null;
@@ -496,7 +507,7 @@
     eventSource.onopen = () => {
       stopPolling();
       statusDot.className = "status-dot live";
-      statusText.textContent = "Live \xB7 " + (/* @__PURE__ */ new Date()).toLocaleTimeString();
+      statusText.textContent = liveStatusText(window.__lastTimeline, (/* @__PURE__ */ new Date()).toLocaleTimeString());
       errorBanner.classList.remove("visible");
     };
     eventSource.onmessage = (event) => {
@@ -505,7 +516,7 @@
         window.__lastStats = data.stats;
         window.__lastTimeline = data.timeline;
         renderData(data.stats, data.timeline);
-        statusText.textContent = "Live \xB7 " + (/* @__PURE__ */ new Date()).toLocaleTimeString();
+        statusText.textContent = liveStatusText(data.timeline, (/* @__PURE__ */ new Date()).toLocaleTimeString());
       } catch (e) {
         console.error("SSE parse error:", e);
       }
@@ -539,7 +550,7 @@
       window.__lastTimeline = timeline;
       renderData(stats, timeline);
       statusDot.className = "status-dot live";
-      statusText.textContent = "Live \xB7 " + (/* @__PURE__ */ new Date()).toLocaleTimeString();
+      statusText.textContent = liveStatusText(timeline, (/* @__PURE__ */ new Date()).toLocaleTimeString());
       errorBanner.classList.remove("visible");
     } catch (e) {
       statusDot.className = "status-dot error";
