@@ -282,7 +282,7 @@ use_compiled_only() {
     COMPILED_ONLY=true
     mkdir -p "$STATE_DIR"
     printf '\n' > "$STATE_DIR/python"
-    info "Python 3 not found: the hooks will run as compiled binaries only, and the ctx-guard command needs Python 3"
+    info "Python 3 not found: the hooks and the ctx-guard command will run as compiled binaries only"
 }
 
 resolve_python() {
@@ -1477,9 +1477,9 @@ print_path_hint() {
 
 print_no_python_note() {
     $COMPILED_ONLY || return 0
-    echo "Python 3 was not found: the hooks and the web dashboard run as compiled binaries. ctx-guard,"
-    echo "health-dashboard, context-base and calibrate-thresholds need Python 3; install it and run the"
-    echo "installer again to get them."
+    echo "Python 3 was not found: the hooks, the web dashboard and the ctx-guard command run as compiled"
+    echo "binaries. A ctx-guard subcommand whose tool has no compiled build says it needs Python 3; install"
+    echo "it and run the installer again to get the full set."
     echo ""
 }
 

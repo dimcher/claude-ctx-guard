@@ -7,7 +7,10 @@ pub mod filelock;
 mod fsutil;
 pub mod logfile;
 pub mod md5;
+pub mod pyerror;
+pub mod pyint;
 pub mod pyjson;
+pub mod pyout;
 pub use fsutil::{is_truthy, parse_lenient};
 pub mod trim_check;
 

@@ -407,7 +407,60 @@ def cmd_help():
     print()
 
 
+COMPILED_CLI = os.path.expanduser("~/.claude/scripts/bin/ctx-guard-cli")
+
+
+RELEASE_STAMP = os.path.expanduser("~/.claude/context-guard/rust-binaries.release")
+
+
+def first_line(path):
+    """The first line of a small text file, stripped, or '' when it cannot be read."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.readline().strip()
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
+def own_release():
+    """This script's release: VERSION beside its folder, or Homebrew's libexec/VERSION."""
+    base = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+    for path in (os.path.join(base, "VERSION"), os.path.join(base, "libexec", "VERSION")):
+        name = first_line(path)
+        if name:
+            return name
+    return ""
+
+
+def compiled_is_same_release():
+    """True when install.sh or update.sh placed the compiled tools for this release."""
+    name = own_release()
+    return bool(name) and first_line(RELEASE_STAMP) == name
+
+
+def hand_over_to_compiled():
+    """Run the compiled CLI in place of this script when it is installed.
+
+    It gets this script's path as argv[0], so it looks for hooks and the dashboard where this
+    script would, and the interpreter in CTX_GUARD_CLI_PYTHON for the Python hooks it still runs.
+    CTX_GUARD_COMPILED=off, or binaries from another release, keep Python. A binary that
+    cannot start leaves Python running.
+    """
+    if os.environ.get("CTX_GUARD_COMPILED", "") == "off":
+        return
+    if not (os.path.isfile(COMPILED_CLI) and os.access(COMPILED_CLI, os.X_OK)):
+        return
+    if not compiled_is_same_release():
+        return
+    env = dict(os.environ, CTX_GUARD_CLI_PYTHON=sys.executable)
+    try:
+        os.execve(COMPILED_CLI, [os.path.abspath(__file__), *sys.argv[1:]], env)
+    except OSError:
+        return
+
+
 def main():
+    hand_over_to_compiled()
     args = sys.argv[1:]
     subcommand = args[0] if args else "dashboard"
     remaining = args[1:]

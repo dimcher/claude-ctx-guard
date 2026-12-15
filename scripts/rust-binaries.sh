@@ -37,6 +37,7 @@ unset rust_listed
 RUST_STATE_DIR="${RUST_STATE_DIR:-$HOME/.claude/context-guard}"
 RUST_MANIFEST="$RUST_STATE_DIR/rust-binaries.sha256"
 RUST_KEY_FILE="$RUST_STATE_DIR/rust-binaries.key"
+RUST_RELEASE_FILE="$RUST_STATE_DIR/rust-binaries.release"
 RUST_STALE_DIR="$BIN_DIR/.stale"
 RUST_REPO="dimcher/claude-ctx-guard"
 RUST_RELEASES_API="https://api.github.com/repos/$RUST_REPO/releases?per_page=20"
@@ -144,6 +145,8 @@ rust_smoke_test() {
         idle-compact)
             printf '{"notification_type":"idle_prompt"}' | rust_run_clean "$scratch" "$path" >/dev/null 2>&1 || status=$?
             [ $status -ne 0 ] || rust_idle_compact_skipped "$scratch" || status=1 ;;
+        ctx-guard-cli)
+            rust_run_clean "$scratch" "$path" help </dev/null >/dev/null 2>&1 || status=$? ;;
         *)
             printf '{}' | rust_run_clean "$scratch" "$path" >/dev/null 2>&1 || status=$? ;;
     esac
@@ -308,6 +311,28 @@ rust_write_key() {
     mv -f "$staged" "$RUST_KEY_FILE"
 }
 
+rust_release_name() {
+    if [ -s "$CLONE_DIR/VERSION" ]; then
+        head -n 1 "$CLONE_DIR/VERSION"
+    else
+        git -C "$CLONE_DIR" describe --tags --always 2>/dev/null
+    fi
+}
+
+# Records the release the installed binaries belong to: they were built from this clone's
+# sources when the recorded key matches its key. bin/ctx-guard and claude-ctx-guard-config hand
+# over to the binaries only while this matches their own VERSION, so a newer Homebrew copy never
+# runs binaries left by an older manual install.
+rust_write_release() {
+    local key name staged
+    key=$(rust_content_key || true)
+    name=$(rust_release_name || true)
+    rm -f "$RUST_RELEASE_FILE"
+    [ -n "$key" ] && [ -n "$name" ] && [ "$(rust_recorded_key || true)" = "$key" ] || return 0
+    staged=$(mktemp "$RUST_STATE_DIR/.rust-binaries-release.XXXXXX") || return 0
+    printf '%s\n' "$name" > "$staged" && mv -f "$staged" "$RUST_RELEASE_FILE"
+}
+
 rust_resolved_mode() {
     local mode
     mode=$(rust_build_mode)
@@ -342,6 +367,7 @@ rust_refresh_binaries() {
     rm -r "$work"
     mv -f "$manifest" "$RUST_MANIFEST"
     [ -z "$key" ] || rust_write_key "$key"
+    rust_write_release
     [ ${#placed[@]} -eq 0 ] || ok "Compiled hooks installed to $BIN_DIR: ${placed[*]}"
     [ ${#kept[@]} -eq 0 ] || ok "Compiled hooks already up to date: ${kept[*]}"
 }
@@ -364,5 +390,5 @@ rust_remove_ours() {
             warn "$BIN_DIR/$name does not match what we installed; left as is"
         fi
     done < "$RUST_MANIFEST"
-    rm -f "$RUST_MANIFEST" "$RUST_KEY_FILE"
+    rm -f "$RUST_MANIFEST" "$RUST_KEY_FILE" "$RUST_RELEASE_FILE"
 }

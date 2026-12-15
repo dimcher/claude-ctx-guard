@@ -464,12 +464,17 @@ require_compiled_hooks() {
   exit 1
 }
 
-refresh_rust_binaries() {
-  is_windows && return 0
-  [ -f "$CLONE_DIR/scripts/rust-binaries.sh" ] || return 0
+load_rust_helpers() {
+  is_windows && return 1
+  [ -f "$CLONE_DIR/scripts/rust-binaries.sh" ] || return 1
+  declare -f rust_write_release >/dev/null && return 0
   RUST_PYTHON=$UPDATE_PYTHON
   export RUST_PYTHON
   source "$CLONE_DIR/scripts/rust-binaries.sh"
+}
+
+refresh_rust_binaries() {
+  load_rust_helpers || return 0
   rust_cargo_available || info "cargo not found, so only prebuilt hooks can be installed; otherwise the Python hooks run"
   local dashboard_before
   dashboard_before=$(compiled_dashboard_sha)
@@ -541,9 +546,18 @@ if ! $CHECK_ONLY && ! $DRY_RUN; then
   refresh_version_file
 fi
 
+record_compiled_release() {
+  load_rust_helpers || return 0
+  rust_write_release
+}
+
 if [ $OUTDATED -gt 0 ] && ! $CHECK_ONLY && ! $DRY_RUN; then
   refresh_rust_binaries
   rewire_settings
+fi
+
+if ! $CHECK_ONLY && ! $DRY_RUN; then
+  record_compiled_release
 fi
 
 echo ""
