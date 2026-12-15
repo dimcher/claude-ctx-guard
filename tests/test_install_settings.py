@@ -25,7 +25,12 @@ EXPECTED_TIMEOUTS = {
 }
 
 
-MERGE_FUNCTIONS = ("helper_backs_up_settings", "backup_settings_for_old_helper", "merge_settings")
+MERGE_FUNCTIONS = (
+    "helper_backs_up_settings",
+    "backup_settings_for_old_helper",
+    "settings_tool",
+    "merge_settings",
+)
 
 
 def merge_settings_function():
@@ -238,6 +243,7 @@ def run_settings_removal(settings_path, hooks_dir, home):
             "warn() { echo WARN; }",
             f'HOOKS_DIR="{hooks_dir}"',
             f'SETTINGS_FILE="{settings_path}"',
+            shell_function("settings_tool"),
             shell_function("settings_module"),
             shell_function("remove_settings_entries"),
             "remove_settings_entries",
@@ -429,6 +435,67 @@ class TestCompiledSwitch(unittest.TestCase):
 
     def test_any_other_value_keeps_the_binary(self):
         assert self.run_hook(CTX_GUARD_COMPILED="on") == "compiled"
+
+
+class TestSettingsTool(unittest.TestCase):
+    """install.sh and update.sh run the ctx-guard-settings binary when it is there, else the
+    Python module, and fall back to Python when the binary cannot be started."""
+
+    ROOT = Path(__file__).parent.parent
+
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: subprocess.run(["rm", "-r", str(self.home)]))
+        self.python = self.home / "fake-python"
+        self.python.write_text('#!/bin/sh\necho "python $*"\n')
+        self.python.chmod(0o755)
+
+    def add_binary(self, status, mode=0o755):
+        binary = self.home / ".claude/scripts/bin/ctx-guard-settings"
+        binary.parent.mkdir(parents=True, exist_ok=True)
+        binary.write_text(f'#!/bin/sh\necho "binary $*"\nexit {status}\n')
+        binary.chmod(mode)
+
+    def function_text(self, script):
+        text = (self.ROOT / script).read_text()
+        return re.search(r"^settings_tool\(\) \{.*?^\}", text, re.S | re.M).group(0)
+
+    def run_tool(self, script, **env):
+        call = f'settings_tool "{self.python}" module.py --remove "a b"'
+        shell = f"set -e\n{self.function_text(script)}\n{call}\n"
+        full_env = {"PATH": os.environ["PATH"], "HOME": str(self.home), **env}
+        result = subprocess.run(["bash", "-c", shell], capture_output=True, text=True, env=full_env)
+        return result.returncode, result.stdout.splitlines()
+
+    def check_all(self, expected, **env):
+        for script in ("install.sh", "update.sh"):
+            with self.subTest(script=script):
+                assert self.run_tool(script, **env) == expected
+
+    def test_python_runs_without_a_binary(self):
+        self.check_all((0, ["python module.py --remove a b"]))
+
+    def test_binary_runs_when_present(self):
+        self.add_binary(0)
+        self.check_all((0, ["binary --remove a b"]))
+
+    def test_binary_failure_is_passed_on(self):
+        self.add_binary(2)
+        self.check_all((2, ["binary --remove a b"]))
+
+    def test_binary_that_cannot_start_falls_back(self):
+        for status in (126, 127):
+            with self.subTest(status=status):
+                self.add_binary(status)
+                self.check_all((0, ["binary --remove a b", "python module.py --remove a b"]))
+
+    def test_switch_off_runs_python(self):
+        self.add_binary(0)
+        self.check_all((0, ["python module.py --remove a b"]), CTX_GUARD_COMPILED="off")
+
+    def test_binary_without_exec_bit_is_skipped(self):
+        self.add_binary(0, mode=0o644)
+        self.check_all((0, ["python module.py --remove a b"]))
 
 
 class TestUpdatePythonChoice(unittest.TestCase):
