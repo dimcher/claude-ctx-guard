@@ -1,7 +1,8 @@
-//! Reading files the way Python's text mode does: strict UTF-8, universal newlines, `readlines`.
+//! Reading files the way Python's text mode does: the locale encoding, universal newlines, `readlines`.
 use crate::pynum::{Py, Stop};
 use crate::pystr::exceeds_digit_limit;
 use ctx_guard_common::pyjson::{parse, ParseError, Value};
+use ctx_guard_common::textmode::decode_locale;
 use std::fs;
 use std::path::Path;
 
@@ -11,12 +12,12 @@ pub enum Text {
     Unreadable,
 }
 
-/// A file Python would read as text. Bytes that are not UTF-8 raise `UnicodeDecodeError`, which
-/// the hook does not catch.
+/// A file Python would read as text. Bytes the locale encoding refuses raise
+/// `UnicodeDecodeError`, which the hook does not catch.
 pub fn read_text(path: &Path) -> Py<Text> {
     match fs::read(path) {
         Err(_) => Ok(Text::Unreadable),
-        Ok(bytes) => String::from_utf8(bytes).map(Text::Read).map_err(|_| Stop),
+        Ok(bytes) => decode_locale(&bytes).map(Text::Read).ok_or(Stop),
     }
 }
 

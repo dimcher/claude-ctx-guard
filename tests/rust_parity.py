@@ -71,7 +71,10 @@ def base_env(home, path=None):
 
 
 def normalize_text(text, home):
-    return MILLIS_PATTERN.sub("<ID>", text.replace(str(home), "<HOME>"))
+    """Windows paths show up with backslashes and, in shell commands, with forward slashes."""
+    for spelling in (str(home), Path(home).as_posix()):
+        text = text.replace(spelling, "<HOME>")
+    return MILLIS_PATTERN.sub("<ID>", text)
 
 
 def normalize_value(value, home):
@@ -115,7 +118,7 @@ def snapshot_state(home):
     if not state.is_dir():
         return {}
     files = sorted(p for p in state.rglob("*") if p.is_file() and not p.name.endswith(".lock"))
-    return {normalize_text(str(p.relative_to(state)), home): snapshot_file(p, home) for p in files}
+    return {normalize_text(p.relative_to(state).as_posix(), home): snapshot_file(p, home) for p in files}
 
 
 class Side:
@@ -168,6 +171,6 @@ class ParityCase(unittest.TestCase):
     maxDiff = None
 
     def assert_parity(self, python, rust):
-        assert rust.returncode == python.returncode, rust.stderr[-500:]
-        assert comparable(rust.stdout) == comparable(python.stdout)
-        assert comparable(rust.state) == comparable(python.state)
+        self.assertEqual(rust.returncode, python.returncode, rust.stderr[-500:])
+        self.assertEqual(comparable(rust.stdout), comparable(python.stdout))
+        self.assertEqual(comparable(rust.state), comparable(python.state))

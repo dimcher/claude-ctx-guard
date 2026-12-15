@@ -66,10 +66,8 @@ fn collect_warnings(settings: &Settings, transcript: &str, key: &str) -> Option<
 
 fn print_warnings(found: &[String]) {
     if !found.is_empty() {
-        println!(
-            "{}",
-            pyfmt::dumps(&json!({"systemMessage": found.join(" ")}))
-        );
+        let message = pyfmt::dumps(&json!({"systemMessage": found.join(" ")}));
+        ctx_guard_common::textmode::print_line(&message);
     }
 }
 

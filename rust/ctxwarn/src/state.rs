@@ -2,6 +2,7 @@
 use crate::pyfmt::dumps;
 use ctx_guard_common::md5::md5_hex;
 use ctx_guard_common::parse_lenient;
+use ctx_guard_common::textmode::decode_locale;
 use serde_json::{json, Map, Value};
 use std::fs;
 use std::io;
@@ -26,8 +27,9 @@ pub fn reset_state() -> State {
 }
 
 pub fn load_state(path: &Path) -> State {
-    let parsed = fs::read_to_string(path)
+    let parsed = fs::read(path)
         .ok()
+        .and_then(|bytes| decode_locale(&bytes))
         .and_then(|text| parse_lenient(&text));
     match parsed {
         Some(Value::Object(map)) => map,

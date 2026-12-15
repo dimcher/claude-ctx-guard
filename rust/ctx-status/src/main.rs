@@ -15,6 +15,7 @@ mod version;
 use ctx_guard_common::crash::guard;
 use ctx_guard_common::now_secs;
 use ctx_guard_common::pyjson::quote;
+use ctx_guard_common::textmode::newlines;
 use std::io::{self, Read, Write};
 
 const HOOK: &str = "ctx-status";
@@ -32,7 +33,7 @@ fn run() {
     }
     if let Some(message) = status_message(&input) {
         let line = format!("{{\"systemMessage\": {}}}\n", quote(&message, true));
-        let _ = io::stdout().write_all(line.as_bytes());
+        let _ = io::stdout().write_all(newlines(&line).as_bytes());
     }
 }
 

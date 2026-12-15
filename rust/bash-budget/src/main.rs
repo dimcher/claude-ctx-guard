@@ -33,7 +33,7 @@ fn run_hook() {
     }
     restrict_file_permissions();
     match run(limit, config::wants_log_only(mode)) {
-        Ok(Some(output)) => println!("{}", output),
+        Ok(Some(output)) => ctx_guard_common::textmode::print_line(&output),
         Ok(None) => {}
         Err(error) => log_failure(&error),
     }

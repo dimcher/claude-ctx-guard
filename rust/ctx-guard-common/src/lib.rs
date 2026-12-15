@@ -9,8 +9,12 @@ pub mod logfile;
 pub mod md5;
 #[cfg(any(windows, test))]
 pub mod ntpath;
+pub mod oserror;
 pub mod pyjson;
-pub use fsutil::{is_truthy, parse_lenient, replace_file};
+pub mod textmode;
+#[cfg(windows)]
+pub use fsutil::win_realpath;
+pub use fsutil::{canonical, is_truthy, parse_lenient, replace_file};
 pub mod trim_check;
 #[cfg(any(windows, test))]
 pub mod winerror;

@@ -1,9 +1,9 @@
 use crate::jsonl::SURROGATE_BASE;
 use crate::Crash;
-use ctx_guard_common::pyjson::{dumps, indented_chunks, Value};
+use ctx_guard_common::pyjson::{dumps, indented_chunks, Value, C_RECURSION_LIMIT};
 
 /// How many containers deep `json.dumps` can go from a request handler before it raises.
-pub const OUTPUT_DEPTH: usize = 9996;
+pub const OUTPUT_DEPTH: usize = C_RECURSION_LIMIT - 4;
 /// How many containers deep `json.dump` into config.json can go before it raises.
 pub const CONFIG_DUMP_DEPTH: usize = 985;
 
@@ -112,7 +112,7 @@ mod tests {
             .stack_size(256 * 1024 * 1024)
             .spawn(|| {
                 let mut value = Value::List(vec![]);
-                for _ in 0..9995 {
+                for _ in 0..super::OUTPUT_DEPTH - 1 {
                     value = Value::List(vec![value]);
                 }
                 let fits = compact(&value).is_ok();

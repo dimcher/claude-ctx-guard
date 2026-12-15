@@ -7,8 +7,42 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// `nt._getfinalpathname`: the path the system opens, with its `\\?\` prefix.
+#[cfg(windows)]
+pub fn final_path(path: &str) -> Result<String, Option<i32>> {
+    fs::canonicalize(path)
+        .map(|found| found.to_string_lossy().into_owned())
+        .map_err(|error| error.raw_os_error())
+}
+
+/// `os.path.realpath(path)` (not strict) in Windows Python.
+#[cfg(windows)]
+pub fn win_realpath(path: &str) -> String {
+    let cwd = std::env::current_dir()
+        .map(|dir| dir.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    crate::ntpath::realpath(path, &cwd, &final_path)
+}
+
+/// `fs::canonicalize` spelled the way Python's `Path.resolve()` spells it: on Windows without
+/// the `\\?\` prefix. Fails when the path does not exist.
+pub fn canonical(path: &Path) -> io::Result<PathBuf> {
+    let found = fs::canonicalize(path)?;
+    Ok(python_spelling(path, found))
+}
+
+#[cfg(windows)]
+fn python_spelling(path: &Path, _found: PathBuf) -> PathBuf {
+    PathBuf::from(win_realpath(&path.to_string_lossy()))
+}
+
+#[cfg(not(windows))]
+fn python_spelling(_path: &Path, found: PathBuf) -> PathBuf {
+    found
+}
+
 pub(crate) fn read_json_object(path: &Path) -> Option<Map<String, Value>> {
-    let text = fs::read_to_string(path).ok()?;
+    let text = crate::textmode::decode_locale(&fs::read(path).ok()?)?;
     match parse_lenient(&text)? {
         Value::Object(map) => Some(map),
         _ => None,

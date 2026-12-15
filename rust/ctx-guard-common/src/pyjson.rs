@@ -5,7 +5,10 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 
-const MAX_DEPTH: usize = 9998;
+/// CPython 3.13's `Py_C_RECURSION_LIMIT`: C code such as the JSON scanner stops there.
+pub const C_RECURSION_LIMIT: usize = if cfg!(windows) { 3000 } else { 10000 };
+
+const MAX_DEPTH: usize = C_RECURSION_LIMIT - 2;
 
 #[derive(Clone)]
 pub enum Value {
@@ -81,7 +84,7 @@ pub struct ParseOptions {
     pub surrogate_base: Option<u32>,
     /// Python's `sys.get_int_max_str_digits()`: a longer integer fails like `int()` does.
     pub int_max_str_digits: Option<usize>,
-    /// How many containers may nest before Python's `RecursionError`; the default is 9998.
+    /// How many containers may nest before Python's `RecursionError`; the default is `MAX_DEPTH`.
     pub max_depth: Option<usize>,
     /// `parse_constant` that raises: `NaN`, `Infinity` and `-Infinity` fail with `"NaN is not allowed"`.
     pub reject_constants: bool,
@@ -872,8 +875,11 @@ mod tests {
     fn nesting_stops_one_level_past_python_3_13() {
         let deep = |n: usize| format!("{}{}", "[".repeat(n), "]".repeat(n));
         let check = move || {
-            assert!(parse(&deep(9998)).is_ok());
-            assert!(matches!(parse(&deep(9999)), Err(ParseError::Depth(_))));
+            assert!(parse(&deep(super::MAX_DEPTH)).is_ok());
+            assert!(matches!(
+                parse(&deep(super::MAX_DEPTH + 1)),
+                Err(ParseError::Depth(_))
+            ));
         };
         std::thread::Builder::new()
             .stack_size(super::DEEP_PARSE_STACK)

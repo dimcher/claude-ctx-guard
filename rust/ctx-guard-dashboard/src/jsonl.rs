@@ -1,6 +1,7 @@
 use crate::Crash;
+use ctx_guard_common::canonical;
 use ctx_guard_common::pyjson::{
-    parse_with, ParseError, ParseOptions, Value, PY_INT_MAX_STR_DIGITS,
+    parse_with, ParseError, ParseOptions, Value, C_RECURSION_LIMIT, PY_INT_MAX_STR_DIGITS,
 };
 use std::fs::File;
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
@@ -11,9 +12,9 @@ use std::sync::Arc;
 pub const SURROGATE_BASE: u32 = 0x10F800;
 
 /// How many containers a JSONL line may nest before `json.loads` raises `RecursionError`.
-pub const LOG_LINE_DEPTH: usize = 9996;
+pub const LOG_LINE_DEPTH: usize = C_RECURSION_LIMIT - 4;
 /// The same for a transcript line, read two frames deeper.
-pub const TRANSCRIPT_LINE_DEPTH: usize = 9994;
+pub const TRANSCRIPT_LINE_DEPTH: usize = C_RECURSION_LIMIT - 6;
 
 /// `bytes.splitlines()`: lines end at `\n`, `\r` or `\r\n`.
 pub fn split_lines(raw: &[u8]) -> Vec<&[u8]> {
@@ -153,8 +154,8 @@ fn parse_records(raw: &[u8]) -> Result<Vec<Value>, Crash> {
 
 /// `_validate_path`: the resolved path, only when it exists inside `root`.
 pub fn validate_path(path: &Path, root: &Path) -> Option<PathBuf> {
-    let resolved = std::fs::canonicalize(path).ok()?;
-    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let resolved = canonical(path).ok()?;
+    let root = canonical(root).unwrap_or_else(|_| root.to_path_buf());
     resolved.starts_with(&root).then_some(resolved)
 }
 

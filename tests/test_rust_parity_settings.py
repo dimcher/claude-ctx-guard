@@ -159,7 +159,7 @@ def snapshot(work, preset):
     for directory, names, files in os.walk(work):
         for name in names + files:
             full = Path(directory) / name
-            relative = mask_name(str(full.relative_to(work)), preset)
+            relative = mask_name(full.relative_to(work).as_posix(), preset)
             rows.append(entry_of(full, relative))
     return sorted(rows, key=repr)
 
@@ -176,9 +176,15 @@ def comparable_stderr(text, code):
     return text
 
 
+def make_writable_and_retry(function, path, _error):
+    """Windows refuses to delete a read-only file, which a failed write can leave behind."""
+    os.chmod(path, 0o700)
+    function(path)
+
+
 def run_side(command, work, setup, argv, hooks_dir, python):
     if work.exists():
-        shutil.rmtree(work)
+        shutil.rmtree(work, onexc=make_writable_and_retry)
     work.mkdir()
     setup(work)
     preset = preset_stamps(work)

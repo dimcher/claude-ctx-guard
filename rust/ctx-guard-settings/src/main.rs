@@ -99,7 +99,7 @@ fn exit_status(argv: &[String]) -> i32 {
     match run(argv) {
         Ok(()) => 0,
         Err(failure) => {
-            eprint!("{}", failure.stderr_text());
+            ctx_guard_common::textmode::print_err(&failure.stderr_text());
             failure.exit_code()
         }
     }

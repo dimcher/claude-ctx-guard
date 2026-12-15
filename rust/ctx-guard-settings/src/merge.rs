@@ -3,6 +3,7 @@ use crate::ours::{is_ours, our_script_name};
 use crate::shlex::is_py_space;
 use crate::surrogates::Surrogates;
 use ctx_guard_common::pyjson::Value;
+use ctx_guard_common::textmode::print_err_line;
 
 /// What every step of a merge or a removal needs to know.
 pub struct Wiring<'a> {
@@ -13,10 +14,10 @@ pub struct Wiring<'a> {
 
 impl Wiring<'_> {
     fn warn_skipped(&self, what: &str) {
-        eprintln!(
+        print_err_line(&format!(
             "ctx_guard_settings: skipped {}: expected a list",
             self.surrogates.display(what)
-        );
+        ));
     }
 }
 

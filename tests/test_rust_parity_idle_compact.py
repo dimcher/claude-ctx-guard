@@ -84,14 +84,14 @@ WORKER_KWARGS = {
 
 def install_fake(name, text):
     path = FAKE_BIN / name
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8")
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
 
 
 install_fake("ps", FAKE_PS)
 install_fake("osascript", FAKE_OSASCRIPT)
 NO_OSASCRIPT_BIN = Path(tempfile.mkdtemp(prefix="idle-compact-noosa-"))
-(NO_OSASCRIPT_BIN / "ps").write_text(FAKE_PS)
+(NO_OSASCRIPT_BIN / "ps").write_text(FAKE_PS, encoding="utf-8")
 (NO_OSASCRIPT_BIN / "ps").chmod(0o755)
 NO_OSASCRIPT_ENV = {"PATH": str(NO_OSASCRIPT_BIN)}
 
