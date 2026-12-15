@@ -33,6 +33,8 @@ The port follows Python 3.13, so the tests run only there. Accepted gaps, not co
   that set in is not followed for floats that compare equal to ints.
 """
 
+import http.server
+import inspect
 import json
 import os
 import random
@@ -588,6 +590,23 @@ def random_line(rng, record):
     return json.dumps(record, ensure_ascii=rng.random() < 0.5)
 
 
+BAD_REQUEST_LINES = {
+    "simple post",
+    "one word",
+    "four words",
+    "bad version",
+    "version letters",
+    "version too new",
+    "version long",
+}
+
+
+def python_sends_headers_for_bad_lines():
+    """From Python 3.13.17, parse_request answers a bad request line with a status line and headers."""
+    source = inspect.getsource(http.server.BaseHTTPRequestHandler.parse_request)
+    return "self.request_version = ''" in source
+
+
 @unittest.skipUnless(ON_PY313, "the dashboard port follows Python 3.13")
 @skip_without(BINARY)
 class DashboardParity(unittest.TestCase):
@@ -618,6 +637,8 @@ class DashboardParity(unittest.TestCase):
     def test_every_get_case(self):
         for name, raw in GET_CASES.items():
             with self.subTest(name):
+                if name in BAD_REQUEST_LINES and not python_sends_headers_for_bad_lines():
+                    self.skipTest("this Python answers a bad request line without a status line")
                 self.assert_same(raw)
 
     def test_live_stream_first_event(self):

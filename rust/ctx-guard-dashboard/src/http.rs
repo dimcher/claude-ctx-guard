@@ -217,6 +217,38 @@ fn check_version(version: &str) -> Version {
     }
 }
 
+/// What `parse_request` rejects in the request line. Python 3.13.17 answers each with a status line and headers.
+fn request_line_problem(words: &[&str], line: &str) -> Option<(u16, String)> {
+    if words.len() >= 3 {
+        let version = words[words.len() - 1];
+        match check_version(version) {
+            Version::Bad => {
+                return Some((400, format!("Bad request version ({})", py_repr(version))))
+            }
+            Version::TooNew(base) => return Some((505, format!("Invalid HTTP version ({base})"))),
+            Version::Fine => {}
+        }
+    }
+    if !(2..=3).contains(&words.len()) {
+        return Some((400, format!("Bad request syntax ({})", py_repr(line))));
+    }
+    if words.len() == 2 && words[0] != "GET" {
+        return Some((
+            400,
+            format!("Bad HTTP/0.9 request type ({})", py_repr(words[0])),
+        ));
+    }
+    None
+}
+
+fn single_leading_slash(path: &str) -> String {
+    if path.starts_with("//") {
+        format!("/{}", path.trim_start_matches('/'))
+    } else {
+        path.to_string()
+    }
+}
+
 /// `handle_one_request` up to the call of the `do_` method.
 pub fn read_request<R: BufRead, W: Write>(reader: &mut R, out: W) -> io::Result<Outcome> {
     let raw = read_line(reader, MAX_LINE + 1)?;
@@ -233,59 +265,29 @@ pub fn read_request<R: BufRead, W: Write>(reader: &mut R, out: W) -> io::Result<
     if words.is_empty() {
         return Ok(Outcome::Finished);
     }
-    let mut with_headers = false;
-    if words.len() >= 3 {
-        let version = words[words.len() - 1];
-        match check_version(version) {
-            Version::Bad => {
-                let message = format!("Bad request version ({})", py_repr(version));
-                send_error(out, false, true, 400, &message, None)?;
-                return Ok(Outcome::Finished);
-            }
-            Version::TooNew(base) => {
-                let message = format!("Invalid HTTP version ({base})");
-                send_error(out, false, true, 505, &message, None)?;
-                return Ok(Outcome::Finished);
-            }
-            Version::Fine => with_headers = true,
-        }
-    }
-    if !(2..=3).contains(&words.len()) {
-        let message = format!("Bad request syntax ({})", py_repr(line));
-        send_error(out, with_headers, true, 400, &message, None)?;
+    if let Some((code, message)) = request_line_problem(&words, line) {
+        send_error(out, true, true, code, &message, None)?;
         return Ok(Outcome::Finished);
     }
-    let (command, path) = (words[0].to_string(), words[1].to_string());
-    if words.len() == 2 && command != "GET" {
-        let message = format!("Bad HTTP/0.9 request type ({})", py_repr(&command));
-        send_error(out, false, true, 400, &message, None)?;
-        return Ok(Outcome::Finished);
-    }
-    let path = if path.starts_with("//") {
-        format!("/{}", path.trim_start_matches('/'))
+    let simple = words.len() == 2;
+    let (command, path) = (words[0].to_string(), single_leading_slash(words[1]));
+    let headers = if simple {
+        Headers { pairs: Vec::new() }
     } else {
-        path
-    };
-    let headers = match read_header_block(reader)? {
-        Ok(block) => parse_headers(&decode_latin1(&block)),
-        Err(failure) => {
-            let (message, explain) = failure.texts();
-            send_error(
-                out,
-                with_headers,
-                command != "HEAD",
-                431,
-                message,
-                Some(explain),
-            )?;
-            return Ok(Outcome::Finished);
+        match read_header_block(reader)? {
+            Ok(block) => parse_headers(&decode_latin1(&block)),
+            Err(failure) => {
+                let (message, explain) = failure.texts();
+                send_error(out, true, command != "HEAD", 431, message, Some(explain))?;
+                return Ok(Outcome::Finished);
+            }
         }
     };
     Ok(Outcome::Request(Request {
         command,
         path,
         headers,
-        simple: !with_headers,
+        simple,
     }))
 }
 
@@ -447,13 +449,24 @@ mod tests {
     }
 
     #[test]
-    fn answers_a_bad_version_with_a_bare_page() {
+    fn answers_a_bad_version_with_a_status_line() {
         let mut out = Vec::new();
         let mut input = Cursor::new(b"GET / HTTP/x\r\n\r\n".to_vec());
         let outcome = read_request(&mut input, &mut out).ok().unwrap();
         assert!(matches!(outcome, Outcome::Finished));
         let text = String::from_utf8(out).unwrap();
-        assert!(text.starts_with("<!DOCTYPE HTML>"));
-        assert!(text.contains("Bad request version ('HTTP/x')"));
+        assert!(text.starts_with("HTTP/1.0 400 Bad request version ('HTTP/x')\r\n"));
+        assert!(text.contains("<!DOCTYPE HTML>"));
+    }
+
+    #[test]
+    fn simple_request_does_not_wait_for_headers() {
+        let mut input = Cursor::new(b"GET /x\r\nHost: evil\r\n\r\n".to_vec());
+        let outcome = read_request(&mut input, Vec::new()).ok().unwrap();
+        let Outcome::Request(request) = outcome else {
+            panic!("no request")
+        };
+        assert!(request.simple);
+        assert_eq!(request.headers.get("host"), None);
     }
 }
