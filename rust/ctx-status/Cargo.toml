@@ -1,0 +1,11 @@
+[package]
+name = "ctx-status"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+ctx-guard-common = { path = "../ctx-guard-common" }
+
+[[bin]]
+name = "ctx-status"
+path = "src/main.rs"

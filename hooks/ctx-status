@@ -23,27 +23,42 @@ STALE_THRESHOLD_SECS = 300  # 5 minutes
 CONFIDENCE_WINDOW_LOG_LINES = 200
 
 
+def read_version_file(repo_dir):
+    """The release name install.sh, update.sh or Homebrew wrote, or None."""
+    version_file = os.path.join(repo_dir, 'VERSION')
+    if not os.path.isfile(version_file):
+        return None
+    try:
+        with open(version_file) as f:
+            return f.read().strip() or None
+    except (OSError, ValueError):
+        return None
+
+
+def git_describe(candidate):
+    try:
+        result = subprocess.run(
+            ['git', 'describe', '--tags', '--always'],
+            capture_output=True, text=True, timeout=2, cwd=candidate,
+        )
+    except Exception:
+        return None
+    if result.returncode == 0 and result.stdout.strip():
+        return result.stdout.strip()
+    return None
+
+
 def read_version():
-    """Try git describe first, then fall back to a VERSION file or 'unknown'."""
+    """The VERSION file next to the hooks first, then git describe, else 'unknown'."""
     hooks_dir = os.path.dirname(os.path.abspath(__file__))
     repo_dir = os.path.dirname(hooks_dir)
+    version = read_version_file(repo_dir)
+    if version:
+        return version
     for candidate in (repo_dir, os.path.expanduser('~/.claude/scripts')):
-        try:
-            result = subprocess.run(
-                ['git', 'describe', '--tags', '--always'],
-                capture_output=True, text=True, timeout=2, cwd=candidate,
-            )
-            if result.returncode == 0 and result.stdout.strip():
-                return result.stdout.strip()
-        except Exception:
-            pass
-    version_file = os.path.join(repo_dir, 'VERSION')
-    if os.path.isfile(version_file):
-        try:
-            with open(version_file) as f:
-                return f.read().strip()
-        except OSError:
-            pass
+        version = git_describe(candidate)
+        if version:
+            return version
     return 'unknown'
 
 

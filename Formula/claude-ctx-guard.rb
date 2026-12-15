@@ -33,6 +33,7 @@ class ClaudeCtxGuard < Formula
     bin.install "bin/ctx-guard" => "ctx-guard"
     chmod 0755, bin/"ctx-guard"
 
+    (libexec/"VERSION").write("v#{version}\n")
     (libexec/"bin").install "bin/shrink", "bin/claude-roomy"
     bin.install_symlink libexec/"bin/claude-roomy"
 
@@ -125,6 +126,16 @@ class ClaudeCtxGuard < Formula
     Pathname.glob(shipped_dir/"*").each { |hook| link_hook(hook, hooks_dir, manifest) }
   end
 
+  def link_version_file(target)
+    unless link_into_libexec?(target) || !(target.exist? || target.symlink?)
+      opoo "#{target} exists and is not ours; left as is"
+      return
+    end
+    target.unlink if target.symlink?
+    target.dirname.mkpath
+    target.make_symlink(libexec/"VERSION")
+  end
+
   def post_install
     hooks_dir = Pathname.new(ENV["HOME"])/".claude/scripts/hooks"
     state_dir = Pathname.new(ENV["HOME"])/".claude/context-guard"
@@ -149,6 +160,8 @@ class ClaudeCtxGuard < Formula
     else
       opoo "#{shrink_target} exists and is not ours; left as is"
     end
+
+    link_version_file(Pathname.new(ENV["HOME"])/".claude/scripts/VERSION")
 
     # Merge hook entries into settings.json (self-contained, no follow-up needed)
     unless system py, (hooks_dir/"ctx_guard_settings.py").to_s, settings_file.to_s, hooks_dir.to_s, py

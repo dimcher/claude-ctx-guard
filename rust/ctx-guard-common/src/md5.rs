@@ -1,4 +1,4 @@
-//! MD5, only to name per-transcript state files the same way the Python hook does.
+//! MD5, only to name per-transcript state and signal files the same way the Python hooks do.
 
 const SHIFTS: [u32; 64] = [
     7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9,
