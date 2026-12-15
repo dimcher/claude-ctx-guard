@@ -38,6 +38,7 @@ fn options(surrogate_base: Option<u32>) -> ParseOptions {
     ParseOptions {
         surrogate_base,
         int_max_str_digits: Some(PY_INT_MAX_STR_DIGITS),
+        ..ParseOptions::default()
     }
 }
 

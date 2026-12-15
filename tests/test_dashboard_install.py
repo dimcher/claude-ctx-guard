@@ -10,6 +10,7 @@ import time
 import unittest
 import urllib.request
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -585,6 +586,109 @@ class TestDashboardPython(InstalledHome):
         module.RECORDED_PYTHON = str(self.home / "missing")
         assert module.dashboard_python() == sys.executable
 
+    def compiled_dashboard(self, mode, switch=""):
+        environment = mock.patch.dict(os.environ, {"CTX_GUARD_COMPILED": switch})
+        environment.start()
+        self.addCleanup(environment.stop)
+        binary = self.home / "ctx-guard-dashboard"
+        binary.write_text("#!/bin/sh\n")
+        binary.chmod(mode)
+        module = self.load_ctx_guard()
+        module.COMPILED_DASHBOARD = str(binary)
+        return module, str(binary)
+
+    def test_dashboard_runs_the_compiled_server_when_it_is_installed(self):
+        module, binary = self.compiled_dashboard(0o755)
+        command = module.dashboard_command("/x/dashboard/server.py", 9001)
+        assert command == [binary, "--dir", "/x/dashboard", "--port", "9001"]
+
+    def test_dashboard_runs_python_when_compiled_is_off(self):
+        module, _ = self.compiled_dashboard(0o755, switch="off")
+        command = module.dashboard_command("/x/dashboard/server.py", 9001)
+        assert command[1:] == ["/x/dashboard/server.py", "--port", "9001"]
+
+    def test_dashboard_runs_python_when_the_binary_is_not_executable(self):
+        module, _ = self.compiled_dashboard(0o644)
+        command = module.dashboard_command("/x/dashboard/server.py", 9001)
+        assert command[1:] == ["/x/dashboard/server.py", "--port", "9001"]
+
+    def run_with_exit(self, compiled_exit):
+        module, binary = self.compiled_dashboard(0o755)
+        calls = []
+
+        def fake_run(command):
+            calls.append(command)
+            return mock.Mock(returncode=compiled_exit if command[0] == binary else 0)
+
+        with mock.patch.object(module.subprocess, "run", fake_run), mock.patch("sys.stderr"):
+            code = module.run_dashboard(
+                [binary, "--dir", "/x/dashboard"], "/x/dashboard/server.py", 9001
+            )
+        return code, calls
+
+    def test_a_failing_compiled_server_hands_over_to_python(self):
+        code, calls = self.run_with_exit(1)
+        assert code == 0
+        assert len(calls) == 2
+        assert calls[1][1:] == ["/x/dashboard/server.py", "--port", "9001"]
+
+    def test_a_compiled_server_that_stops_cleanly_is_not_replaced(self):
+        code, calls = self.run_with_exit(0)
+        assert code == 0
+        assert len(calls) == 1
+
+    def test_a_compiled_server_stopped_by_a_signal_is_not_replaced(self):
+        code, calls = self.run_with_exit(-15)
+        assert code == -15
+        assert len(calls) == 1
+
+
+class TestNoPythonStubDashboard(InstalledHome):
+    """Without Python, `ctx-guard dashboard` still reaches the compiled server."""
+
+    def run_stub(self, *args, env=None):
+        return subprocess.run(
+            ["sh", str(ROOT / "bin" / "ctx-guard-no-python"), *args],
+            env={"HOME": str(self.home), "PATH": "/usr/bin:/bin", **(env or {})},
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+
+    def install_fake_server(self):
+        binary = self.home / ".claude" / "scripts" / "bin" / "ctx-guard-dashboard"
+        binary.parent.mkdir(parents=True, exist_ok=True)
+        binary.write_text('#!/bin/sh\necho "$@"\n')
+        binary.chmod(0o755)
+
+    def test_dashboard_starts_the_compiled_server(self):
+        self.install_fake_server()
+        result = self.run_stub("dashboard", "--port", "9001")
+        folder = self.home / ".claude" / "scripts" / "dashboard"
+        assert result.returncode == 0
+        assert result.stdout == f"--dir {folder} --port 9001\n"
+
+    def test_dashboard_uses_the_default_port(self):
+        self.install_fake_server()
+        assert self.run_stub("dashboard").stdout.endswith("--port 8765\n")
+
+    def test_other_commands_still_need_python(self):
+        self.install_fake_server()
+        result = self.run_stub("status")
+        assert result.returncode == 1
+        assert "needs Python 3" in result.stderr
+
+    def test_dashboard_needs_python_when_compiled_is_off(self):
+        self.install_fake_server()
+        result = self.run_stub("dashboard", env={"CTX_GUARD_COMPILED": "off"})
+        assert result.returncode == 1
+        assert "needs Python 3" in result.stderr
+
+    def test_dashboard_needs_python_without_the_binary(self):
+        result = self.run_stub("dashboard")
+        assert result.returncode == 1
+        assert "needs Python 3" in result.stderr
+
 
 if __name__ == "__main__":
     unittest.main()
@@ -627,7 +731,10 @@ class TestUpdateRestartsDashboardServer(unittest.TestCase):
                 "restart_dashboard_server",
             ]
         )
-        return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=20)
+        environment = {**os.environ, "HOME": str(self.tmp / "home")}
+        return subprocess.run(
+            ["bash", "-c", script], capture_output=True, text=True, timeout=20, env=environment
+        )
 
     def wait_for_exit(self, process):
         try:
@@ -656,6 +763,31 @@ class TestUpdateRestartsDashboardServer(unittest.TestCase):
         result = self.restart("false")
         assert self.ours.poll() is None
         assert result.stdout == ""
+
+    def start_compiled_server(self, folder, bin_dir=None):
+        binary = (
+            bin_dir or self.tmp / "home" / ".claude" / "scripts" / "bin"
+        ) / "ctx-guard-dashboard"
+        binary.parent.mkdir(parents=True, exist_ok=True)
+        binary.write_text(f"#!{sys.executable}\nimport time\ntime.sleep(60)\n")
+        binary.chmod(0o755)
+        process = subprocess.Popen([str(binary), "--dir", str(folder), "--port", "0"])
+        self.addCleanup(self.stop, process)
+        return process
+
+    def test_changed_server_stops_our_compiled_server_whatever_folder_it_serves(self):
+        installed = self.start_compiled_server(self.tmp / "ours" / "dashboard")
+        tray = self.start_compiled_server(
+            self.tmp / "CtxGuard.app" / "Contents" / "Resources" / "dashboard"
+        )
+        other = self.start_compiled_server(
+            self.tmp / "ours" / "dashboard", bin_dir=self.tmp / "elsewhere"
+        )
+        time.sleep(0.3)
+        self.restart("true")
+        assert self.wait_for_exit(installed) is not None
+        assert self.wait_for_exit(tray) is not None
+        assert other.poll() is None
 
     def test_message_says_the_tray_brings_it_back(self):
         result = self.restart("true", tray="true")

@@ -49,6 +49,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctx-guard-dashboard"
+version = "0.1.0"
+dependencies = [
+ "ctx-guard-common",
+ "libc",
+]
+
+[[package]]
 name = "ctx-guard-settings"
 version = "0.1.0"
 dependencies = [
