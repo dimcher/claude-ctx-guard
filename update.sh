@@ -6,7 +6,7 @@
 #   ./update.sh --dry-run    # show what would change without modifying anything
 #
 # One-liner (always gets the latest updater before running):
-#   curl -fsSL https://raw.githubusercontent.com/dimcher/claude-ctx-guard/main/update.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/dimcher/claude-ctx-guard/master/update.sh | bash
 
 set -euo pipefail
 

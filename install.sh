@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # claude-ctx-guard installer
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/dimcher/claude-ctx-guard/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/dimcher/claude-ctx-guard/master/install.sh | bash
 #   ./install.sh                    # interactive (asks which features to enable)
 #   ./install.sh --non-interactive  # defaults: hooks only
 #   ./install.sh --verify           # run test suite against installed copy
