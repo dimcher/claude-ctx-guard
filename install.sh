@@ -364,6 +364,18 @@ remove_owned_file() {
 
 # ─── Uninstall ────────────────────────────────────────────────────────
 
+settings_tool() {
+    local python_bin=$1 module=$2 status
+    local binary="$HOME/.claude/scripts/bin/ctx-guard-settings"
+    shift 2
+    if [ "${CTX_GUARD_COMPILED:-}" != off ] && [ -x "$binary" ]; then
+        status=0
+        "$binary" "$@" || status=$?
+        [ "$status" -eq 126 ] || [ "$status" -eq 127 ] || return "$status"
+    fi
+    "$python_bin" "$module" "$@"
+}
+
 settings_module() {
     local candidate
     for candidate in "$HOOKS_DIR/ctx_guard_settings.py" "$(dirname "$0")/hooks/ctx_guard_settings.py"; do
@@ -393,7 +405,7 @@ remove_settings_entries() {
     local module python_bin
     python_bin=$(uninstall_python) || python_bin=python3
     if module=$(settings_module); then
-        if "$python_bin" "$module" --remove "$SETTINGS_FILE" "$HOOKS_DIR"; then
+        if settings_tool "$python_bin" "$module" --remove "$SETTINGS_FILE" "$HOOKS_DIR"; then
             ok "Removed hook entries from settings.json (backup saved next to it)"
         else
             warn "settings.json does not parse, so it was left as is; remove the claude-ctx-guard hook entries by hand"
@@ -1204,7 +1216,7 @@ merge_settings() {
 
     mkdir -p "$(dirname "$SETTINGS_FILE")"
     backup_settings_for_old_helper
-    if ! "$PYTHON_BIN" "$HOOKS_DIR/ctx_guard_settings.py" "$SETTINGS_FILE" "$HOOKS_DIR" "$PYTHON_BIN"; then
+    if ! settings_tool "$PYTHON_BIN" "$HOOKS_DIR/ctx_guard_settings.py" "$SETTINGS_FILE" "$HOOKS_DIR" "$PYTHON_BIN"; then
         fail "settings.json was not changed: it does not parse as JSON. Fix it, then run the installer again"
     fi
     ok "settings.json updated (a changed file is backed up first)"

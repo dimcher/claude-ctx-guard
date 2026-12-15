@@ -4,3 +4,4 @@ bash-budget
 output-budget
 ctxwarn
 idle-compact
+ctx-guard-settings

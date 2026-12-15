@@ -2,6 +2,7 @@
 //! order, big ints kept as digits, `NaN`/`Infinity` accepted, float text like `repr`.
 //! Positions are counted in code points, as Python counts them.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 
 const MAX_DEPTH: usize = 9998;
@@ -72,24 +73,46 @@ fn may_nest_deeply(text: &str) -> bool {
         > DEEP_NESTING_HINT
 }
 
+/// How [`parse_with`] reads what plain [`parse`] does not keep.
+#[derive(Clone, Copy, Default)]
+pub struct ParseOptions {
+    /// A lone surrogate escape (`\ud800`) is read as `base + (code - 0xD800)`, so it stays
+    /// distinct from every other text. Without a base it becomes U+FFFD.
+    pub surrogate_base: Option<u32>,
+    /// Python's `sys.get_int_max_str_digits()`: a longer integer fails like `int()` does.
+    pub int_max_str_digits: Option<usize>,
+}
+
+pub struct Parsed {
+    pub value: Value,
+    pub lone_surrogates: usize,
+}
+
+/// The limit Python 3.11+ puts on converting decimal text to `int`.
+pub const PY_INT_MAX_STR_DIGITS: usize = 4300;
+
+pub fn parse(text: &str) -> Result<Value, ParseError> {
+    parse_with(text, ParseOptions::default()).map(|parsed| parsed.value)
+}
+
 /// Nesting up to MAX_DEPTH needs more stack than the 8 MB main thread safely has, so input with
 /// many brackets is parsed on a thread with a large stack. Most input never takes this path.
-pub fn parse(text: &str) -> Result<Value, ParseError> {
+pub fn parse_with(text: &str, options: ParseOptions) -> Result<Parsed, ParseError> {
     if !may_nest_deeply(text) {
-        return parse_here(text);
+        return parse_here(text, options);
     }
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .stack_size(DEEP_PARSE_STACK)
-            .spawn_scoped(scope, || parse_here(text))
+            .spawn_scoped(scope, || parse_here(text, options))
             .map_or_else(
-                |_| parse_here(text),
-                |worker| worker.join().unwrap_or_else(|_| parse_here(text)),
+                |_| parse_here(text, options),
+                |worker| worker.join().unwrap_or_else(|_| parse_here(text, options)),
             )
     })
 }
 
-fn parse_here(text: &str) -> Result<Value, ParseError> {
+fn parse_here(text: &str, options: ParseOptions) -> Result<Parsed, ParseError> {
     let chars: Vec<char> = text.chars().collect();
     if chars.first() == Some(&'\u{feff}') {
         return Err(syntax(
@@ -101,8 +124,14 @@ fn parse_here(text: &str) -> Result<Value, ParseError> {
     let mut parser = Parser {
         chars: &chars,
         depth: 0,
+        options,
+        lone_surrogates: Cell::new(0),
     };
-    parser.document()
+    let value = parser.document()?;
+    Ok(Parsed {
+        value,
+        lone_surrogates: parser.lone_surrogates.get(),
+    })
 }
 
 pub fn dumps(value: &Value, ensure_ascii: bool) -> String {
@@ -146,9 +175,147 @@ pub fn quote(text: &str, ensure_ascii: bool) -> String {
     out
 }
 
+/// What `json.dump(value, fp, indent=...)` hands to `fp.write`, chunk by chunk.
+pub struct Chunks {
+    pub pieces: Vec<String>,
+    /// Python's encoder raised `RecursionError` after `pieces`: a container sat deeper than allowed.
+    pub too_deep: bool,
+}
+
+struct ChunkWriter<'a> {
+    indent: &'a str,
+    ensure_ascii: bool,
+    max_depth: usize,
+    pieces: Vec<String>,
+}
+
+/// Chunks as Python's `_make_iterencode` yields them with an indent and `(',', ': ')`.
+/// `max_depth` counts containers from the top, the one that would be past it is not started.
+pub fn indented_chunks(
+    value: &Value,
+    indent: &str,
+    ensure_ascii: bool,
+    max_depth: usize,
+) -> Chunks {
+    let mut writer = ChunkWriter {
+        indent,
+        ensure_ascii,
+        max_depth,
+        pieces: Vec::new(),
+    };
+    let finished = writer.top(value);
+    Chunks {
+        pieces: writer.pieces,
+        too_deep: !finished,
+    }
+}
+
+impl ChunkWriter<'_> {
+    fn scalar(&self, value: &Value) -> Option<String> {
+        match value {
+            Value::List(_) | Value::Dict(_) => None,
+            _ => Some(dumps(value, self.ensure_ascii)),
+        }
+    }
+
+    fn top(&mut self, value: &Value) -> bool {
+        match self.scalar(value) {
+            Some(text) => {
+                self.pieces.push(text);
+                true
+            }
+            None => self.container(value, 0),
+        }
+    }
+
+    fn container(&mut self, value: &Value, level: usize) -> bool {
+        if level >= self.max_depth {
+            return false;
+        }
+        match value {
+            Value::List(items) => self.list(items, level),
+            Value::Dict(pairs) => self.dict(pairs, level),
+            _ => true,
+        }
+    }
+
+    fn newline_indent(&self, level: usize) -> String {
+        format!("\n{}", self.indent.repeat(level))
+    }
+
+    fn list(&mut self, items: &[Value], level: usize) -> bool {
+        if items.is_empty() {
+            self.pieces.push("[]".to_string());
+            return true;
+        }
+        let newline_indent = self.newline_indent(level + 1);
+        let mut buf = format!("[{newline_indent}");
+        for (index, item) in items.iter().enumerate() {
+            if index > 0 {
+                buf = format!(",{newline_indent}");
+            }
+            if !self.item(buf.clone(), item, level + 1) {
+                return false;
+            }
+        }
+        self.close(level, "]");
+        true
+    }
+
+    fn item(&mut self, buf: String, item: &Value, level: usize) -> bool {
+        match self.scalar(item) {
+            Some(text) => {
+                self.pieces.push(buf + &text);
+                true
+            }
+            None => {
+                self.pieces.push(buf);
+                self.container(item, level)
+            }
+        }
+    }
+
+    fn dict(&mut self, pairs: &[(String, Value)], level: usize) -> bool {
+        if pairs.is_empty() {
+            self.pieces.push("{}".to_string());
+            return true;
+        }
+        self.pieces.push("{".to_string());
+        let newline_indent = self.newline_indent(level + 1);
+        for (index, (key, item)) in pairs.iter().enumerate() {
+            let separator = if index == 0 { "" } else { "," };
+            self.pieces.push(format!("{separator}{newline_indent}"));
+            self.pieces.push(quote(key, self.ensure_ascii));
+            self.pieces.push(": ".to_string());
+            if !self.member(item, level + 1) {
+                return false;
+            }
+        }
+        self.close(level, "}");
+        true
+    }
+
+    fn member(&mut self, item: &Value, level: usize) -> bool {
+        match self.scalar(item) {
+            Some(text) => {
+                self.pieces.push(text);
+                true
+            }
+            None => self.container(item, level),
+        }
+    }
+
+    fn close(&mut self, level: usize, bracket: &str) {
+        self.pieces.push(self.newline_indent(level));
+        self.pieces.push(bracket.to_string());
+    }
+}
+
 struct Parser<'a> {
     chars: &'a [char],
     depth: usize,
+    options: ParseOptions,
+    lone_surrogates: Cell<usize>,
 }
 
 fn syntax(chars: &[char], message: &str, pos: usize) -> ParseError {
@@ -270,7 +437,32 @@ impl<'a> Parser<'a> {
             is_float = true;
         }
         let text: String = self.chars[start..pos].iter().collect();
+        if !is_float {
+            self.check_int_digits(&text)?;
+        }
         Ok((number_value(&text, is_float), pos))
+    }
+
+    fn check_int_digits(&self, text: &str) -> Result<(), Fail> {
+        let digits = text.trim_start_matches('-').len();
+        match self.options.int_max_str_digits {
+            Some(limit) if digits > limit => Err(Fail::Error(ParseError::Syntax(format!(
+                "Exceeds the limit ({limit} digits) for integer string conversion: \
+                 value has {digits} digits; use sys.set_int_max_str_digits() to increase the limit"
+            )))),
+            _ => Ok(()),
+        }
+    }
+
+    fn decoded(&self, code: u32) -> char {
+        if !(0xD800..=0xDFFF).contains(&code) {
+            return char::from_u32(code).unwrap_or('\u{FFFD}');
+        }
+        self.lone_surrogates.set(self.lone_surrogates.get() + 1);
+        self.options
+            .surrogate_base
+            .and_then(|base| char::from_u32(base + code - 0xD800))
+            .unwrap_or('\u{FFFD}')
     }
 
     fn exponent_end(&self, pos: usize) -> Option<usize> {
@@ -424,7 +616,7 @@ impl<'a> Parser<'a> {
                 end -= 6;
             }
         }
-        out.push(char::from_u32(code).unwrap_or('\u{FFFD}'));
+        out.push(self.decoded(code));
         Ok(end)
     }
 }
@@ -534,7 +726,8 @@ fn push_unicode_escape(out: &mut String, c: char) {
     }
 }
 
-fn float_repr(number: f64) -> String {
+/// Python's `repr(float)`, with `NaN` and `Infinity` as `json` writes them.
+pub fn float_repr(number: f64) -> String {
     if number.is_nan() {
         return "NaN".to_string();
     }

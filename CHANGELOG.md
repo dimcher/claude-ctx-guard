@@ -5,6 +5,7 @@ All notable changes to claude-ctx-guard are documented here.
 ## [Unreleased]
 
 ### Features
+- `ctx-guard-settings`: a Rust build of `hooks/ctx_guard_settings.py` that writes the same `settings.json` bytes, backups, warnings and exit codes. `install.sh`, `update.sh` and the uninstaller run it from `~/.claude/scripts/bin` when it is there and `CTX_GUARD_COMPILED` is not `off`, and fall back to the Python script when it is missing or cannot start (status 126 or 127). The written hook commands are unchanged.
 - macOS: `install.sh` installs the CtxGuard menu bar app. Each release now carries a universal, ad hoc signed `ctx-guard-tray-macos.zip`, attested like the prebuilt hooks; the installer verifies it, or builds the app with `cargo tauri` when the release has none. It installs to `/Applications` (else `~/Applications`), starts it at login with a LaunchAgent that points at the real path, logs to `~/Library/Logs/ctx-guard-tray.log`, and records a checksum so upgrade and uninstall touch only the app it installed. `--no-tray` skips it.
 - Tray app: the icon stays in the menu bar instead of hiding when no session is active; the tooltip shows the state. Hiding is opt-in with `~/.claude/context-guard/tray-hide-when-idle`. Its health check finds `ctx-guard` in `~/.claude/scripts/bin` when launchd gives it a bare PATH.
 - tests: `scripts/run-tests.py` runs the fast local set and names the modules it skips. `scripts/run-tests.py --all` runs every module in parallel, one process each. CI is unchanged.
