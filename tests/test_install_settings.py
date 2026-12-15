@@ -204,7 +204,7 @@ class TestMergeShapes(unittest.TestCase):
         commands = [h["command"] for e in settings["hooks"]["UserPromptSubmit"] for h in e["hooks"]]
         assert commands == [
             f"[ -f /h/ctxwarn ] || exit 0; {compiled_prefix('ctxwarn')}exec /usr/bin/python3 -S /h/ctxwarn",
-            "[ -f /h/ctx-status ] || exit 0; exec /usr/bin/python3 -S /h/ctx-status",
+            f"[ -f /h/ctx-status ] || exit 0; {compiled_prefix('ctx-status')}exec /usr/bin/python3 -S /h/ctx-status",
         ]
 
     def test_idle_compact_starts_without_s(self):

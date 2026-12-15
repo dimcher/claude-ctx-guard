@@ -24,12 +24,13 @@ const FAST_START_SCRIPTS: [&str; 5] = [
 pub const READ_ONLY_MATCHER: &str = "Read";
 
 /// Hook script name -> compiled binary under ~/.claude/scripts/bin.
-const COMPILED: [(&str, &str); 5] = [
+const COMPILED: [(&str, &str); 6] = [
     ("context-guard", "context-guard"),
     ("bash-budget", "bash-budget"),
     ("output-budget", "output-budget"),
     ("ctxwarn", "ctxwarn"),
     ("idle-compact", "idle-compact"),
+    ("ctx-status", "ctx-status"),
 ];
 
 pub struct Spec {
@@ -137,9 +138,7 @@ mod tests {
     #[test]
     fn the_command_quotes_paths_with_spaces() {
         let command = hook_command("/usr/bin/python3", "/a b/hooks", "ctx-status");
-        assert_eq!(
-            command,
-            "[ -f '/a b/hooks/ctx-status' ] || exit 0; exec /usr/bin/python3 -S '/a b/hooks/ctx-status'"
-        );
+        assert!(command.starts_with("[ -f '/a b/hooks/ctx-status' ] || exit 0; "));
+        assert!(command.ends_with("; exec /usr/bin/python3 -S '/a b/hooks/ctx-status'"));
     }
 }

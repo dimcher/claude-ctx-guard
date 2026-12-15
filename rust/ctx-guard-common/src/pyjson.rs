@@ -726,6 +726,17 @@ fn push_unicode_escape(out: &mut String, c: char) {
     }
 }
 
+/// Python `repr` of a float: `nan`, `inf` and `-inf` where JSON would write `NaN` and `Infinity`.
+pub fn py_float_repr(number: f64) -> String {
+    if number.is_nan() {
+        return "nan".to_string();
+    }
+    if number.is_infinite() {
+        return if number > 0.0 { "inf" } else { "-inf" }.to_string();
+    }
+    float_repr(number)
+}
+
 /// Python's `repr(float)`, with `NaN` and `Infinity` as `json` writes them.
 pub fn float_repr(number: f64) -> String {
     if number.is_nan() {

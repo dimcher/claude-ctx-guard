@@ -639,6 +639,7 @@ do_uninstall() {
     remove_bin_scripts
     remove_dashboard_files
     remove_compiled_hooks
+    remove_installed_version_file
     remove_old_mlx
     if [ -f "$SETTINGS_FILE" ]; then
         remove_settings_entries
@@ -832,6 +833,24 @@ install_rust_filter() {
     info "Installing compiled hooks (${RUST_BINARIES[*]}): prebuilt from the release, else built with cargo..."
     rust_cargo_available || info "cargo not found — without a prebuilt release the Python hooks run. Install with: brew install rust"
     rust_refresh_binaries
+}
+
+load_version_helpers() {
+    [ -f "$CLONE_DIR/scripts/version-file.sh" ] || return 1
+    source "$CLONE_DIR/scripts/version-file.sh"
+}
+
+install_version_file() {
+    load_version_helpers && write_version_file "$CLONE_DIR"
+    return 0
+}
+
+remove_installed_version_file() {
+    if $CLONE_FETCHED && load_version_helpers; then
+        remove_version_file
+    elif [ -e "$HOME/.claude/scripts/VERSION" ]; then
+        warn "Could not fetch the repo, so $HOME/.claude/scripts/VERSION was left in place"
+    fi
 }
 
 remove_compiled_hooks() {
@@ -1441,6 +1460,7 @@ main() {
     detect_legacy_install
     remove_old_mlx
     install_hooks
+    install_version_file
     install_rust_filter
     if $WITH_SKILL || $INTERACTIVE; then
         install_skill
