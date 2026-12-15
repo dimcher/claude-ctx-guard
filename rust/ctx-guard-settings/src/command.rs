@@ -149,13 +149,16 @@ pub fn build_entry(spec: &Spec, matcher: Option<&str>, hooks_dir: &str, python: 
 
 #[cfg(test)]
 mod tests {
-    use super::hook_command;
+    use super::{hook_command, python_flags};
 
     #[test]
     fn the_command_quotes_paths_with_spaces() {
         let command = hook_command("/usr/bin/python3", "/a b/hooks", "ctx-status");
         assert!(command.starts_with("[ -f '/a b/hooks/ctx-status' ] || exit 0; "));
-        assert!(command.ends_with("; exec /usr/bin/python3 -S '/a b/hooks/ctx-status'"));
+        let flags = python_flags("ctx-status");
+        assert!(command.ends_with(&format!(
+            "; exec /usr/bin/python3{flags} '/a b/hooks/ctx-status'"
+        )));
     }
 
     #[test]

@@ -2,14 +2,13 @@ use crate::bigint::BigInt;
 use crate::jsonl::{options, LOG_LINE_DEPTH};
 use crate::num::Num;
 use crate::output::{restore_surrogates, CONFIG_DUMP_DEPTH};
-use crate::pytext::{os_error, os_error_two, parse_number};
+use crate::pytext::{crt_error, os_error, os_error_two, parse_number};
 use crate::Crash;
 use ctx_guard_common::pyjson::{indented_chunks, parse_with, ParseError, Value};
 use std::collections::hash_map::RandomState;
 use std::fs::{self, OpenOptions};
 use std::hash::{BuildHasher, Hasher};
 use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 /// One setting of `hooks/ctx_guard_config.py`.
@@ -413,25 +412,59 @@ fn mkstemp(dir: &Path) -> Result<(fs::File, PathBuf), String> {
     let mut last = String::new();
     for _ in 0..TMP_MAX {
         let path = dir.join(temp_name());
-        let opened = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&path);
-        match opened {
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create_new(true);
+        match private_no_follow(&mut options).open(&path) {
             Ok(file) => return Ok((file, path)),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                last = os_error(&error, &path);
+            Err(error) if name_taken(&error, dir) => {
+                last = crt_error(&error, &path);
             }
-            Err(error) => return Err(os_error(&error, &path)),
+            Err(error) => return Err(crt_error(&error, &path)),
         }
     }
     Err(last)
 }
 
-fn split_path(path: &str) -> (&str, &str) {
+#[cfg(unix)]
+fn private_no_follow(options: &mut OpenOptions) -> &mut OpenOptions {
+    use std::os::unix::fs::OpenOptionsExt;
+    options.mode(0o600).custom_flags(libc::O_NOFOLLOW)
+}
+
+#[cfg(windows)]
+fn private_no_follow(options: &mut OpenOptions) -> &mut OpenOptions {
+    options
+}
+
+#[cfg(unix)]
+fn name_taken(error: &io::Error, _dir: &Path) -> bool {
+    error.kind() == io::ErrorKind::AlreadyExists
+}
+
+/// On Windows `mkstemp` also tries the next name on a `PermissionError` in a folder it can write
+/// to, which is what Windows reports when a folder already has the name. `os.access(dir, W_OK)`
+/// is always true for a folder on Windows, so only being a folder counts.
+#[cfg(windows)]
+fn name_taken(error: &io::Error, dir: &Path) -> bool {
+    let denied = error
+        .raw_os_error()
+        .is_some_and(ctx_guard_common::winerror::is_permission_error);
+    error.kind() == io::ErrorKind::AlreadyExists || (denied && dir.is_dir())
+}
+
+#[cfg(windows)]
+fn split_path(path: &str) -> (String, &str) {
+    ctx_guard_common::ntpath::split(path)
+}
+
+#[cfg(unix)]
+fn split_path(path: &str) -> (String, &str) {
+    let (head, tail) = posix_split(path);
+    (head.to_string(), tail)
+}
+
+#[cfg(any(unix, test))]
+fn posix_split(path: &str) -> (&str, &str) {
     match path.rfind('/') {
         Some(at) => {
             let head = &path[..at + 1];
@@ -449,15 +482,23 @@ fn is_dir(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|m| m.is_dir())
 }
 
+/// The split `os.makedirs` starts from: a trailing separator is split once more.
+fn makedirs_split(text: &str) -> (String, String) {
+    let (head, tail) = split_path(text);
+    if !tail.is_empty() {
+        return (head, tail.to_string());
+    }
+    let (upper, last) = split_path(&head);
+    let last = last.to_string();
+    (upper, last)
+}
+
 /// `os.makedirs(path, exist_ok=True)`; the error comes with the path it was raised on.
 fn makedirs(path: &Path) -> Result<(), (io::Error, PathBuf)> {
     let text = path.to_string_lossy().into_owned();
-    let (mut head, mut tail) = split_path(&text);
-    if tail.is_empty() {
-        (head, tail) = split_path(head);
-    }
-    if !head.is_empty() && !tail.is_empty() && fs::metadata(head).is_err() {
-        match makedirs(Path::new(head)) {
+    let (head, tail) = makedirs_split(&text);
+    if !head.is_empty() && !tail.is_empty() && fs::metadata(&head).is_err() {
+        match makedirs(Path::new(&head)) {
             Err((error, _)) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(failure) => return Err(failure),
             Ok(()) => {}
@@ -505,7 +546,7 @@ fn user_set(paths: &Paths, setting: &Setting) -> Result<Option<Num>, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{split_path, validate, validate_updates};
+    use super::{posix_split, validate, validate_updates};
     use ctx_guard_common::pyjson::Value;
 
     #[test]
@@ -546,9 +587,9 @@ mod tests {
 
     #[test]
     fn splits_paths_like_os_path() {
-        assert_eq!(split_path("/a/b"), ("/a", "b"));
-        assert_eq!(split_path("/a"), ("/", "a"));
-        assert_eq!(split_path("a"), ("", "a"));
-        assert_eq!(split_path("/a//b/"), ("/a//b", ""));
+        assert_eq!(posix_split("/a/b"), ("/a", "b"));
+        assert_eq!(posix_split("/a"), ("/", "a"));
+        assert_eq!(posix_split("a"), ("", "a"));
+        assert_eq!(posix_split("/a//b/"), ("/a//b", ""));
     }
 }

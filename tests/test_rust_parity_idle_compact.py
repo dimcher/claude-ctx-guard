@@ -25,8 +25,11 @@ from rust_parity import (
     binary_path,
     run_pair,
     run_side,
+    skip_on_windows,
     skip_without,
 )
+
+NOT_ON_WINDOWS = "idle-compact drives iTerm2 and is not built for Windows"
 
 FIXED_MTIME = 1_700_000_000
 FAKE_BIN = Path(tempfile.mkdtemp(prefix="idle-compact-fakebin-"))
@@ -173,6 +176,7 @@ def worker_args(
     return args
 
 
+@skip_on_windows(NOT_ON_WINDOWS)
 @skip_without("idle-compact")
 class IdleCompactParity(ParityCase):
     def check(self, payload, setup=None, env=None, args=()):
@@ -1213,6 +1217,7 @@ def wait_for_worker(home, timeout=20.0):
     )
 
 
+@skip_on_windows(NOT_ON_WINDOWS)
 @skip_without("idle-compact")
 class TestDetachedWorker(ParityCase):
     """The hook finds a terminal, detaches a worker, and the worker sends /compact through osascript."""

@@ -22,7 +22,7 @@ import time
 from collections import defaultdict
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-from ctx_guard_settings import COMPILED, UnreadableSettings, load_settings
+from ctx_guard_settings import COMPILED, EXE_SUFFIX, UnreadableSettings, load_settings
 
 STATE_DIR = os.path.expanduser("~/.claude/context-guard")
 LOG_PATH = os.path.join(STATE_DIR, "log.jsonl")
@@ -323,7 +323,7 @@ def read_rust_key():
 def implementation(binary, off):
     if off:
         return "python (CTX_GUARD_COMPILED=off)"
-    if os.access(os.path.join(BIN_DIR, binary), os.X_OK):
+    if os.access(os.path.join(BIN_DIR, binary + EXE_SUFFIX), os.X_OK):
         return "rust"
     return "python (no binary)"
 

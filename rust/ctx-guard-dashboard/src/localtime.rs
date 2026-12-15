@@ -22,12 +22,23 @@ pub enum LocalError {
     Os,
 }
 
-fn localtime(time: libc::time_t) -> Option<Fields> {
+#[cfg(unix)]
+fn local_tm(time: libc::time_t) -> Option<libc::tm> {
     let mut out: libc::tm = unsafe { std::mem::zeroed() };
     let filled = unsafe { libc::localtime_r(&time, &mut out) };
-    if filled.is_null() {
-        return None;
-    }
+    (!filled.is_null()).then_some(out)
+}
+
+/// CPython's `_PyTime_localtime` on Windows calls `localtime_s`, which refuses times before 1970.
+#[cfg(windows)]
+fn local_tm(time: libc::time_t) -> Option<libc::tm> {
+    let mut out: libc::tm = unsafe { std::mem::zeroed() };
+    let failed = unsafe { libc::localtime_s(&mut out, &time) };
+    (failed == 0).then_some(out)
+}
+
+fn localtime(time: libc::time_t) -> Option<Fields> {
+    let out = local_tm(time)?;
     Some(Fields {
         year: out.tm_year as i64 + 1900,
         month: out.tm_mon as i64 + 1,

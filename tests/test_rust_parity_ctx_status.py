@@ -11,7 +11,6 @@ hour, so the two runs a few milliseconds apart read the same text.
 
 import hashlib
 import json
-import os
 import random
 import shutil
 import subprocess
@@ -23,7 +22,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from rust_parity import HOOKS_DIR, STATE_REL, binary_path, skip_without
+from rust_parity import HOOKS_DIR, STATE_REL, base_env, binary_path, skip_without
 
 BINARY = "ctx-status"
 COMMAND = {"prompt": "/ctx-status"}
@@ -35,12 +34,13 @@ def install(root):
     (root / "hooks").mkdir(parents=True)
     (root / "bin").mkdir()
     shutil.copy(HOOKS_DIR / BINARY, root / "hooks" / BINARY)
-    shutil.copy(binary_path(BINARY), root / "bin" / BINARY)
+    shutil.copy(binary_path(BINARY), root / "bin" / binary_path(BINARY).name)
 
 
 def run(command, home, stdin):
-    env = {"HOME": str(home), "PATH": os.environ.get("PATH", "/usr/bin:/bin")}
-    result = subprocess.run(command, input=stdin, capture_output=True, env=env, timeout=30)
+    result = subprocess.run(
+        command, input=stdin, capture_output=True, env=base_env(home), timeout=30
+    )
     return result.returncode, result.stdout.decode()
 
 
@@ -74,7 +74,7 @@ class Layout:
         stdin = encoded(payload)
         app = self.root / "app"
         python = run([sys.executable, str(app / "hooks" / BINARY)], self.home, stdin)
-        rust = run([str(app / "bin" / BINARY)], self.home, stdin)
+        rust = run([str(app / "bin" / binary_path(BINARY).name)], self.home, stdin)
         return python, rust
 
 

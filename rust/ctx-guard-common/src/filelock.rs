@@ -1,8 +1,10 @@
-//! An exclusive `flock` on `<file>.lock`, the same lock the Python hooks take in `ctx_guard_log.locked`.
+//! An exclusive lock on `<file>.lock`, the same lock the Python hooks take in `ctx_guard_log.locked`:
+//! `flock` on macOS and Linux, a lock retried for a few seconds on Windows.
 //! Fail-open: when the lock cannot be opened or taken, the work runs without it.
 use std::fs::{File, OpenOptions};
-use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
+use std::time::{Duration, Instant};
 
 pub fn lock_path_for(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
@@ -19,10 +21,41 @@ fn open_lock(path: &Path) -> Option<File> {
         .append(true)
         .open(lock_path_for(path))
         .ok()?;
+    lock_exclusive(&handle);
+    Some(handle)
+}
+
+/// Takes the lock on an open handle and says whether it is held.
+/// On macOS and Linux this is a blocking `flock`, so it reports true.
+#[cfg(unix)]
+pub fn lock_exclusive(handle: &File) -> bool {
+    use std::os::unix::io::AsRawFd;
     unsafe {
         libc::flock(handle.as_raw_fd(), libc::LOCK_EX);
     }
-    Some(handle)
+    true
+}
+
+#[cfg(windows)]
+const WINDOWS_LOCK_WAIT: Duration = Duration::from_secs(3);
+
+#[cfg(windows)]
+const WINDOWS_LOCK_RETRY: Duration = Duration::from_millis(50);
+
+/// Like `lock_first_byte_windows` in Python: retried while another process holds it, for a few
+/// seconds at most. False when it was not taken.
+#[cfg(windows)]
+pub fn lock_exclusive(handle: &File) -> bool {
+    let deadline = Instant::now() + WINDOWS_LOCK_WAIT;
+    loop {
+        match handle.try_lock() {
+            Ok(()) => return true,
+            Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(WINDOWS_LOCK_RETRY)
+            }
+            Err(_) => return false,
+        }
+    }
 }
 
 /// Runs `body` while holding the lock for `path`, then releases it.

@@ -22,6 +22,8 @@ VOLATILE_KEYS = {"ts"}
 TARGET_PYTHON = (3, 13, 17)
 ON_TARGET_PYTHON = sys.version_info[:3] == TARGET_PYTHON
 MILLIS_PATTERN = re.compile(r"\d{13}-\d+")
+ON_WINDOWS = os.name == "nt"
+EXE_SUFFIX = ".exe" if ON_WINDOWS else ""
 
 
 def mask_error_text(value):
@@ -44,11 +46,28 @@ def comparable(value):
 
 
 def binary_path(name):
-    return BIN_DIR / name
+    return BIN_DIR / f"{name}{EXE_SUFFIX}"
 
 
 def skip_without(name):
     return unittest.skipUnless(binary_path(name).is_file(), f"{name} binary not built")
+
+
+def skip_on_windows(reason):
+    return unittest.skipIf(ON_WINDOWS, f"unix only: {reason}")
+
+
+def windows_env(home):
+    """Windows finds the home folder in USERPROFILE, and Python needs SYSTEMROOT to start."""
+    if not ON_WINDOWS:
+        return {}
+    return {"USERPROFILE": str(home), "SYSTEMROOT": os.environ.get("SYSTEMROOT", r"C:\Windows")}
+
+
+def base_env(home, path=None):
+    """HOME and PATH for a clean run, plus what Windows needs to find the same home."""
+    default_path = os.environ.get("PATH", "/usr/bin:/bin")
+    return {"HOME": str(home), "PATH": path or default_path, **windows_env(home)}
 
 
 def normalize_text(text, home):
@@ -114,9 +133,14 @@ def run_side(command, home, payload, env, args):
     stdin = (
         payload if isinstance(payload, str) else json.dumps(payload) if payload is not None else ""
     )
-    clean_env = {"HOME": str(home), "PATH": os.environ.get("PATH", "/usr/bin:/bin"), **(env or {})}
+    clean_env = {**base_env(home), **(env or {})}
     result = subprocess.run(
-        [*command, *args], input=stdin, capture_output=True, text=True, env=clean_env, timeout=60
+        [*command, *args],
+        input=stdin,
+        capture_output=True,
+        encoding="utf-8",
+        env=clean_env,
+        timeout=60,
     )
     return Side(result, home)
 

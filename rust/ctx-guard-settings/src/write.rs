@@ -4,7 +4,6 @@ use crate::surrogates::Surrogates;
 use ctx_guard_common::pyjson::{indented_chunks, Value};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
 /// Containers `json.dump` can nest from `write_settings` before Python's recursion limit.
 pub const DUMP_MAX_DEPTH: usize = 993;
@@ -26,8 +25,20 @@ pub fn write_settings(path: &str, settings: &Value, surrogates: Surrogates) -> R
     written
 }
 
+#[cfg(unix)]
 fn existing_mode(target: &str) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
     fs::metadata(target).map_or(0o644, |meta| meta.permissions().mode() & 0o777)
+}
+
+/// Windows Python's `st_mode & 0o777` for a file: 0o444 when it is read-only, else 0o666.
+#[cfg(windows)]
+fn existing_mode(target: &str) -> u32 {
+    match fs::metadata(target) {
+        Ok(meta) if meta.permissions().readonly() => 0o444,
+        Ok(_) => 0o666,
+        Err(_) => 0o644,
+    }
 }
 
 /// `os.makedirs(name, exist_ok=True)`.
@@ -66,23 +77,59 @@ fn make_parent(head: &str) -> Result<(), Failure> {
     }
 }
 
+/// `tempfile.mkstemp`: `os.open` with `O_EXCL`, tried under new names while the name is taken.
 fn make_temp(directory: &str) -> Result<(String, File), Failure> {
     let mut attempt = 0u64;
     loop {
-        let candidate = format!("{directory}/.settings.{}.tmp", temp_token(attempt));
-        let opened = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&candidate);
+        let candidate = temp_candidate(directory, &temp_token(attempt));
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        let opened = owner_only(&mut options).open(&candidate);
         match opened {
             Ok(file) => return Ok((candidate, file)),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && attempt < 10000 => {
+            Err(error) if name_taken(&error, directory) && attempt < 10000 => {
                 attempt += 1;
             }
-            Err(error) => return Err(Failure::os(&error, &candidate)),
+            Err(error) => return Err(Failure::crt(&error, &candidate)),
         }
     }
+}
+
+#[cfg(unix)]
+fn name_taken(error: &std::io::Error, _directory: &str) -> bool {
+    error.kind() == std::io::ErrorKind::AlreadyExists
+}
+
+/// On Windows `mkstemp` also tries a new name after a `PermissionError` in a folder it can write
+/// to, because opening a name that is a folder is refused that way.
+#[cfg(windows)]
+fn name_taken(error: &std::io::Error, directory: &str) -> bool {
+    let denied = error
+        .raw_os_error()
+        .is_some_and(ctx_guard_common::winerror::is_permission_error);
+    error.kind() == std::io::ErrorKind::AlreadyExists || (denied && is_dir(directory))
+}
+
+#[cfg(unix)]
+fn temp_candidate(directory: &str, token: &str) -> String {
+    format!("{directory}/.settings.{token}.tmp")
+}
+
+/// `os.path.join(dir, name)` on Windows, as `tempfile.mkstemp` builds its name.
+#[cfg(windows)]
+fn temp_candidate(directory: &str, token: &str) -> String {
+    ctx_guard_common::ntpath::join(directory, &format!(".settings.{token}.tmp"))
+}
+
+#[cfg(unix)]
+fn owner_only(options: &mut OpenOptions) -> &mut OpenOptions {
+    use std::os::unix::fs::OpenOptionsExt;
+    options.mode(0o600)
+}
+
+#[cfg(windows)]
+fn owner_only(options: &mut OpenOptions) -> &mut OpenOptions {
+    options
 }
 
 fn temp_token(attempt: u64) -> String {
@@ -108,7 +155,7 @@ fn write_json(mut file: File, settings: &Value, surrogates: Surrogates) -> Resul
     bytes.extend_from_slice(platform_newlines("\n").as_bytes());
     file.write_all(&bytes)
         .and_then(|()| file.flush())
-        .map_err(|error| Failure::os_bare(&error))
+        .map_err(|error| Failure::crt_bare(&error))
 }
 
 /// A text-mode write on Windows turns `\n` into `\r\n`.
@@ -149,9 +196,21 @@ fn encode_error_text(chars: &[char], start: usize, run: usize, surrogates: Surro
     )
 }
 
+#[cfg(unix)]
 fn set_mode(path: &str, mode: u32) -> Result<(), Failure> {
+    use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(path, fs::Permissions::from_mode(mode))
         .map_err(|error| Failure::os(&error, path))
+}
+
+/// `os.chmod` on Windows: only the owner write bit counts, and it sets or clears read-only.
+#[cfg(windows)]
+fn set_mode(path: &str, mode: u32) -> Result<(), Failure> {
+    let mut permissions = fs::metadata(path)
+        .map_err(|error| Failure::os(&error, path))?
+        .permissions();
+    permissions.set_readonly(mode & 0o200 == 0);
+    fs::set_permissions(path, permissions).map_err(|error| Failure::os(&error, path))
 }
 
 fn replace(source: &str, target: &str) -> Result<(), Failure> {

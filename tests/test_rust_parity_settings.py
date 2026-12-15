@@ -16,7 +16,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from rust_parity import HOOKS_DIR, ON_TARGET_PYTHON, binary_path, skip_without
+from rust_parity import (
+    HOOKS_DIR,
+    ON_TARGET_PYTHON,
+    base_env,
+    binary_path,
+    skip_on_windows,
+    skip_without,
+)
 
 BINARY = "ctx-guard-settings"
 SCRIPT = HOOKS_DIR / "ctx_guard_settings.py"
@@ -112,7 +119,7 @@ def merged_with(python):
     def setup(work):
         home_of(work).mkdir(parents=True)
         argv = substitute(MERGE, work, None, python)
-        env = {"HOME": str(home_of(work)), "PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+        env = base_env(home_of(work))
         subprocess.run([sys.executable, str(SCRIPT), *argv], env=env, check=True)
 
     return setup
@@ -175,7 +182,7 @@ def run_side(command, work, setup, argv, hooks_dir, python):
     work.mkdir()
     setup(work)
     preset = preset_stamps(work)
-    env = {"HOME": str(home_of(work)), "PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+    env = base_env(home_of(work))
     result = subprocess.run(
         command + substitute(argv, work, hooks_dir, python),
         env=env,
@@ -317,6 +324,7 @@ class SettingsParityTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assert_both_modes(settings_text(text))
 
+    @skip_on_windows("making a symlink on Windows needs extra rights")
     def test_symlinked_settings(self):
         self.assert_both_modes(symlinked('{"a": 1}'))
         self.assert_same(symlinked("", dangling=True))
@@ -473,6 +481,7 @@ class SettingsParityTest(unittest.TestCase):
             ["home", "home/.claude", "home/.claude/settings.json"],
         )
 
+    @skip_on_windows("a Windows path is always Unicode, so it cannot hold bytes that are not UTF-8")
     def test_a_path_that_is_not_utf8_is_handed_to_python(self):
         with tempfile.TemporaryDirectory() as scratch:
             settings = os.fsencode(scratch) + b"/s\xff.json"

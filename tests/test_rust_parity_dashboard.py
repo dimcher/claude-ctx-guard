@@ -48,7 +48,14 @@ import time
 import unittest
 from pathlib import Path
 
-from rust_parity import ROOT, binary_path, skip_without
+from rust_parity import (
+    ON_WINDOWS,
+    ROOT,
+    binary_path,
+    skip_on_windows,
+    skip_without,
+    windows_env,
+)
 
 BINARY = "ctx-guard-dashboard"
 FUZZ_CASES = 100
@@ -144,6 +151,7 @@ class Pair:
         env = {
             "HOME": str(layout.home),
             "PATH": "/usr/bin:/bin",
+            **windows_env(layout.home),
             "TZ": "America/New_York",
             "LANG": "en_US.UTF-8",
             "PYTHONDONTWRITEBYTECODE": "1",
@@ -746,8 +754,9 @@ class DashboardParity(unittest.TestCase):
                 with self.subTest(raw[:20]):
                     self.assert_same(raw)
             self.assert_same(POST_CASES["update tokens"])
-            dist.symlink_to("/etc/hosts")
-            self.assert_same(get(b"/dist/main.js"))
+            if not ON_WINDOWS:
+                dist.symlink_to("/etc/hosts")
+                self.assert_same(get(b"/dist/main.js"))
         finally:
             dist.unlink(missing_ok=True)
             index.rmdir()
@@ -817,7 +826,7 @@ class DashboardProcessParity(unittest.TestCase):
     def run_both(self, args):
         with tempfile.TemporaryDirectory() as temp:
             layout = Layout(temp)
-            env = {"HOME": str(layout.home), "PATH": "/usr/bin:/bin"}
+            env = {"HOME": str(layout.home), "PATH": "/usr/bin:/bin", **windows_env(layout.home)}
             python = subprocess.run(
                 [sys.executable, str(layout.dashboard / "server.py"), *args],
                 env=env,
@@ -845,6 +854,7 @@ class DashboardProcessParity(unittest.TestCase):
         self.assertEqual(rust.returncode, python.returncode)
         self.assertIn("invalid int value: 'eighty'", rust.stderr)
 
+    @skip_on_windows("Windows has no SIGTERM: Popen.send_signal kills the process outright")
     def test_sigterm_prints_the_same_and_exits_zero(self):
         with tempfile.TemporaryDirectory() as temp:
             layout = Layout(temp)
@@ -862,7 +872,7 @@ class DashboardProcessParity(unittest.TestCase):
             result = subprocess.run(
                 [str(binary_path(BINARY))],
                 input="{}",
-                env={"HOME": str(layout.home), "PATH": "/usr/bin:/bin"},
+                env={"HOME": str(layout.home), "PATH": "/usr/bin:/bin", **windows_env(layout.home)},
                 capture_output=True,
                 text=True,
                 timeout=10,

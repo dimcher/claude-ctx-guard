@@ -7,9 +7,13 @@ pub mod filelock;
 mod fsutil;
 pub mod logfile;
 pub mod md5;
+#[cfg(any(windows, test))]
+pub mod ntpath;
 pub mod pyjson;
-pub use fsutil::{is_truthy, parse_lenient};
+pub use fsutil::{is_truthy, parse_lenient, replace_file};
 pub mod trim_check;
+#[cfg(any(windows, test))]
+pub mod winerror;
 
 #[cfg(test)]
 mod test_support;
@@ -23,12 +27,45 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The user's home like Python's `os.path.expanduser("~")`: `HOME`, else the account database,
 /// else `/`. An empty `HOME` gives `/`, as Python's `"" + "/.claude"` does.
+#[cfg(unix)]
 pub fn home() -> PathBuf {
     match env::var_os("HOME") {
         Some(value) if value.is_empty() => PathBuf::from("/"),
         Some(value) => PathBuf::from(value),
         None => account_home().unwrap_or_else(|| PathBuf::from("/")),
     }
+}
+
+/// The user's home like Windows Python's `os.path.expanduser("~")`: `USERPROFILE`, else
+/// `HOMEDRIVE` joined to `HOMEPATH`, else `~` itself. `HOME` is not read, as in Python 3.8 and later.
+#[cfg(windows)]
+pub fn home() -> PathBuf {
+    if let Some(profile) = env::var_os("USERPROFILE") {
+        return PathBuf::from(profile);
+    }
+    let Some(home_path) = env::var_os("HOMEPATH") else {
+        return PathBuf::from("~");
+    };
+    let mut joined = env::var_os("HOMEDRIVE")
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    joined.push(home_path);
+    joined
+}
+
+/// `os.path.expanduser("~/" + rel)`: the home with `rel` added the way Python adds it.
+#[cfg(unix)]
+pub fn home_path(rel: &str) -> PathBuf {
+    home().join(rel)
+}
+
+/// `os.path.expanduser("~/" + rel)` on Windows, where Python keeps the `/` after the home.
+#[cfg(windows)]
+pub fn home_path(rel: &str) -> PathBuf {
+    let mut text = home().into_os_string();
+    text.push("/");
+    text.push(rel);
+    PathBuf::from(text)
 }
 
 #[cfg(unix)]
@@ -45,13 +82,8 @@ fn account_home() -> Option<PathBuf> {
     }
 }
 
-#[cfg(not(unix))]
-fn account_home() -> Option<PathBuf> {
-    None
-}
-
 pub fn state_dir() -> PathBuf {
-    home().join(".claude/context-guard")
+    home_path(".claude/context-guard")
 }
 
 pub fn now_secs() -> f64 {

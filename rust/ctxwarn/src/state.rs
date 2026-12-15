@@ -46,7 +46,7 @@ pub fn write_atomically(path: &Path, text: &str) -> io::Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     fs::write(&tmp, text)?;
-    fs::rename(&tmp, path)
+    ctx_guard_common::replace_file(Path::new(&tmp), path)
 }
 
 pub fn number(state: &State, key: &str) -> f64 {
