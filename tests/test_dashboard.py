@@ -967,6 +967,24 @@ class TestHtmlEscaping(unittest.TestCase):
         source = MAIN_TS.read_text()
         assert "escapeHtml(e instanceof Error ? e.message : String(e))" in source
 
+    def test_save_reloads_settings_instead_of_drawing_the_post_reply(self):
+        source = MAIN_TS.read_text()
+        save = source[
+            source.index("async function saveSettings") : source.index("function showFeedback")
+        ]
+        assert "await loadSettings()" in save
+        assert "renderSettings(result)" not in save
+
+    def test_preset_highlight_is_recomputed_on_render_preset_and_input(self):
+        source = MAIN_TS.read_text()
+        for fn, nxt in (
+            ("function renderSettings", "function settingFieldStates"),
+            ("function applyPreset", "async function saveSettings"),
+            ("function handleSettingInput", "document.addEventListener('click'"),
+        ):
+            body = source[source.index(fn) : source.index(nxt)]
+            assert "highlightMatchingPreset()" in body, fn
+
     def test_built_bundle_contains_escape_helper(self):
         bundle = (DASHBOARD_DIR / "dist" / "main.js").read_text()
         assert "function escapeHtml" in bundle

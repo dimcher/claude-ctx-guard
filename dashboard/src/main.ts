@@ -1,4 +1,5 @@
 import { renderTokenChart, resetTokenChart } from './tokenChart';
+import { matchingPreset, type FieldState } from './presets';
 
 /* ── State ──────────────────────────────────────────────────── */
 let savingsChart: ChartInstance | null = null;
@@ -488,6 +489,28 @@ function renderSettings(data: SettingsData): void {
   grid.innerHTML = html;
   document.getElementById('config-path-note')!.textContent = 'Config file: ' + (data.config_path || '~/.claude/context-guard/config.json');
   showFeedback('', '');
+  highlightMatchingPreset();
+}
+
+function settingFieldStates(): Record<string, FieldState> {
+  const fields: Record<string, FieldState> = {};
+  document.querySelectorAll<HTMLInputElement>('#settings-grid input[id^="setting-"]').forEach((input) => {
+    fields[input.id.slice('setting-'.length)] = { raw: input.value, invalid: input.classList.contains('invalid') };
+  });
+  return fields;
+}
+
+function markPresetButtons(activeName: string | null): void {
+  document.querySelectorAll<HTMLElement>('.preset-btn').forEach((btn) => {
+    const isActive = btn.dataset.arg === activeName;
+    btn.classList.toggle('active', isActive);
+    btn.setAttribute('aria-pressed', String(isActive));
+  });
+}
+
+function highlightMatchingPreset(): void {
+  const presets = _settingsData?.presets || {};
+  markPresetButtons(matchingPreset(settingFieldStates(), presets));
 }
 
 function validateSetting(input: HTMLInputElement, min: number, max: number): void {
@@ -499,7 +522,7 @@ function validateSetting(input: HTMLInputElement, min: number, max: number): voi
   }
 }
 
-function applyPreset(name: string, button: HTMLElement): void {
+function applyPreset(name: string): void {
   if (!_settingsData || !_settingsData.presets || !_settingsData.presets[name]) return;
   const preset = _settingsData.presets[name];
   for (const [key, value] of Object.entries(preset)) {
@@ -509,9 +532,7 @@ function applyPreset(name: string, button: HTMLElement): void {
       input.classList.remove('invalid');
     }
   }
-  // Highlight active preset button
-  document.querySelectorAll('.preset-btn').forEach((btn: Element) => btn.classList.remove('active'));
-  button.classList.add('active');
+  highlightMatchingPreset();
   showFeedback('Preset "' + name + '" applied. Click Save to persist.', 'warning');
 }
 
@@ -556,8 +577,7 @@ async function saveSettings(): Promise<void> {
     } else if (!result) {
       showFeedback('Save failed: server returned non-JSON response', 'error');
     } else {
-      _settingsData = result;
-      renderSettings(result);
+      await loadSettings();
       const warnings = result.warnings || [];
       if (warnings.length > 0) {
         showFeedback('Saved with warnings: ' + warnings.join('; '), 'warning');
@@ -588,7 +608,7 @@ const CLICK_ACTIONS: Record<string, (el: HTMLElement) => void> = {
   tab: (el) => { switchTab(el.dataset.arg || ''); },
   resolution: (el) => { setResolution(el.dataset.arg || ''); },
   save: () => { void saveSettings(); },
-  preset: (el) => { applyPreset(el.dataset.arg || '', el); },
+  preset: (el) => { applyPreset(el.dataset.arg || ''); },
 };
 
 function handleClick(evt: MouseEvent): void {
@@ -602,6 +622,7 @@ function handleSettingInput(evt: Event): void {
   const input = evt.target as HTMLInputElement;
   if (input.dataset.min === undefined) return;
   validateSetting(input, Number(input.dataset.min), Number(input.dataset.max));
+  highlightMatchingPreset();
 }
 
 document.addEventListener('click', handleClick);
