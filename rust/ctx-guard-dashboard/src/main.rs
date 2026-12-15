@@ -1,13 +1,10 @@
-mod bigint;
 mod compute;
 mod config;
 mod http;
 mod isotime;
 mod jsonl;
-mod keys;
 mod live;
 mod localtime;
-mod num;
 mod output;
 mod pytext;
 mod routes;
@@ -26,8 +23,8 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 /// Python raised inside a request handler: the connection closes with no answer.
-#[derive(Debug, Clone, Copy)]
-pub struct Crash;
+pub use ctx_guard_common::pynum::Crash;
+use ctx_guard_common::{bigint, pykeys as keys, pynum as num};
 
 const DEFAULT_PORT: u16 = 8765;
 const MIN_PORT: i64 = 1024;

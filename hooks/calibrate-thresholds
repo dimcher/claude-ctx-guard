@@ -12,6 +12,7 @@ Usage:
 """
 import json
 import os
+import subprocess
 import sys
 import time
 from collections import defaultdict
@@ -269,5 +270,34 @@ def log_changes(changes):
     except OSError:
         pass
 
+
+COMPILED_BINARY = os.path.expanduser("~/.claude/scripts/bin/calibrate-thresholds")
+
+
+def compiled_status(binary, args):
+    """The binary's exit status, or None when it cannot start: missing, not executable, an exec
+    failure, or the shell's 126 and 127. A signal death reads as the shell's 128 + signal."""
+    if not (os.path.isfile(binary) and os.access(binary, os.X_OK)):
+        return None
+    try:
+        status = subprocess.run([binary, *args]).returncode
+    except OSError:
+        return None
+    if status < 0:
+        status = 128 - status
+    return None if status in (126, 127) else status
+
+
+def run_compiled():
+    """Hands the run to the compiled binary unless CTX_GUARD_COMPILED is off, the way the hook
+    commands do. Returns only when this script has to do the work itself."""
+    if os.environ.get("CTX_GUARD_COMPILED", "") == "off":
+        return
+    status = compiled_status(COMPILED_BINARY, sys.argv[1:])
+    if status is not None:
+        sys.exit(status)
+
+
 if __name__ == "__main__":
+    run_compiled()
     main()

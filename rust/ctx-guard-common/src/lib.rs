@@ -1,5 +1,6 @@
 //! Shared pieces for the compiled claude-ctx-guard hooks: state paths, the event log,
 //! transcript tail reads. Each helper fails open, because a hook must never block Claude Code.
+pub mod bigint;
 pub mod compact_points;
 pub mod config;
 pub mod crash;
@@ -9,6 +10,13 @@ pub mod logfile;
 pub mod md5;
 pub mod pyjson;
 pub use fsutil::{is_truthy, parse_lenient};
+pub mod pyfmt;
+pub mod pykeys;
+pub mod pynum;
+pub mod pyobj;
+pub mod pystdout;
+pub mod pytext;
+pub mod surrogates;
 pub mod trim_check;
 
 #[cfg(test)]
