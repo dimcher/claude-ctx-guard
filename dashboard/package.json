@@ -8,7 +8,7 @@
     "watch": "esbuild src/main.ts --bundle --format=iife --outfile=dist/main.js --sourcemap --watch",
     "lint": "eslint src/",
     "typecheck": "tsc --noEmit",
-    "test": "esbuild test/presets.test.ts --bundle --platform=node --format=esm --outfile=.test-build/presets.test.mjs && node --test .test-build/presets.test.mjs"
+    "test": "esbuild test/*.test.ts --bundle --platform=node --format=esm --outdir=.test-build && node --test .test-build/"
   },
   "devDependencies": {
     "@typescript-eslint/eslint-plugin": "^8.20.0",
