@@ -314,6 +314,7 @@ sync_dashboard_file() {
 
 dashboard_server_pids() {
   pgrep -f -- "$DASHBOARD_DIR/server.py --port" 2>/dev/null || true
+  pgrep -f -- "ctx-guard-dashboard --dir $DASHBOARD_DIR --port" 2>/dev/null || true
 }
 
 tray_is_running() {
@@ -470,8 +471,23 @@ refresh_rust_binaries() {
   export RUST_PYTHON
   source "$CLONE_DIR/scripts/rust-binaries.sh"
   rust_cargo_available || info "cargo not found, so only prebuilt hooks can be installed; otherwise the Python hooks run"
+  local dashboard_before
+  dashboard_before=$(compiled_dashboard_sha)
   rust_refresh_binaries
   require_compiled_hooks
+  restart_changed_compiled_dashboard "$dashboard_before"
+}
+
+compiled_dashboard_sha() {
+  local binary="$HOME/.claude/scripts/bin/ctx-guard-dashboard"
+  [ -f "$binary" ] && file_sha "$binary"
+  return 0
+}
+
+restart_changed_compiled_dashboard() {
+  [ "$(compiled_dashboard_sha)" != "$1" ] || return 0
+  DASHBOARD_SERVER_UPDATED=true
+  restart_dashboard_server
 }
 
 bin_script_source() {

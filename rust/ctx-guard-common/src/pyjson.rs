@@ -81,6 +81,10 @@ pub struct ParseOptions {
     pub surrogate_base: Option<u32>,
     /// Python's `sys.get_int_max_str_digits()`: a longer integer fails like `int()` does.
     pub int_max_str_digits: Option<usize>,
+    /// How many containers may nest before Python's `RecursionError`; the default is 9998.
+    pub max_depth: Option<usize>,
+    /// `parse_constant` that raises: `NaN`, `Infinity` and `-Infinity` fail with `"NaN is not allowed"`.
+    pub reject_constants: bool,
 }
 
 pub struct Parsed {
@@ -378,11 +382,22 @@ impl<'a> Parser<'a> {
             'n' if self.literal(pos, "null") => Ok((Value::Null, pos + 4)),
             't' if self.literal(pos, "true") => Ok((Value::Bool(true), pos + 4)),
             'f' if self.literal(pos, "false") => Ok((Value::Bool(false), pos + 5)),
-            'N' if self.literal(pos, "NaN") => Ok((Value::Float(f64::NAN), pos + 3)),
-            'I' if self.literal(pos, "Infinity") => Ok((Value::Float(f64::INFINITY), pos + 8)),
-            '-' if self.literal(pos, "-Infinity") => Ok((Value::Float(f64::NEG_INFINITY), pos + 9)),
+            'N' if self.literal(pos, "NaN") => self.constant("NaN", f64::NAN, pos),
+            'I' if self.literal(pos, "Infinity") => self.constant("Infinity", f64::INFINITY, pos),
+            '-' if self.literal(pos, "-Infinity") => {
+                self.constant("-Infinity", f64::NEG_INFINITY, pos)
+            }
             _ => self.number(pos),
         }
+    }
+
+    fn constant(&self, word: &str, number: f64, pos: usize) -> Scan {
+        if self.options.reject_constants {
+            return Err(Fail::Error(ParseError::Syntax(format!(
+                "{word} is not allowed"
+            ))));
+        }
+        Ok((Value::Float(number), pos + word.chars().count()))
     }
 
     fn literal(&self, pos: usize, word: &str) -> bool {
@@ -397,7 +412,7 @@ impl<'a> Parser<'a> {
         pos: usize,
         parse: fn(&mut Parser<'a>, usize) -> Scan,
     ) -> Scan {
-        if self.depth >= MAX_DEPTH {
+        if self.depth >= self.options.max_depth.unwrap_or(MAX_DEPTH) {
             let message = format!(
                 "maximum recursion depth exceeded while decoding a JSON {} from a unicode string",
                 kind

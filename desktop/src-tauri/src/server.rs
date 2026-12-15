@@ -166,11 +166,70 @@ fn pick_python(recorded: Option<String>, dirs: &[PathBuf]) -> String {
     "python3".to_string()
 }
 
-fn spawn_server(python: &str, script: &str) -> std::io::Result<(Child, StderrTail)> {
-    let mut child = Command::new(python)
-        .arg(script)
-        .arg("--port")
-        .arg("8765")
+/// File name of the compiled dashboard server in `~/.claude/scripts/bin`.
+const COMPILED_SERVER: &str = "ctx-guard-dashboard";
+
+/// The compiled server when it is installed and executable and `CTX_GUARD_COMPILED`
+/// is not `off`, else the Python interpreter that runs `server.py`.
+fn server_program() -> String {
+    let compiled = dirs::home_dir().map(|home| {
+        home.join(".claude")
+            .join("scripts")
+            .join("bin")
+            .join(COMPILED_SERVER)
+    });
+    pick_server_program(
+        compiled,
+        std::env::var("CTX_GUARD_COMPILED").ok(),
+        find_python,
+    )
+}
+
+fn pick_server_program(
+    compiled: Option<std::path::PathBuf>,
+    switch: Option<String>,
+    python: impl FnOnce() -> String,
+) -> String {
+    match compiled {
+        Some(path) if switch.as_deref() != Some("off") && is_executable(&path) => {
+            path.to_string_lossy().to_string()
+        }
+        _ => python(),
+    }
+}
+
+#[cfg(unix)]
+fn is_executable(path: &std::path::Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path)
+        .map(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
+}
+
+#[cfg(not(unix))]
+fn is_executable(_path: &std::path::Path) -> bool {
+    false
+}
+
+/// Arguments for `program`: the compiled server is told where the dashboard files are,
+/// the Python one finds them next to `server.py`.
+fn server_args(program: &str, script: &str) -> Vec<String> {
+    let script_path = std::path::Path::new(script);
+    let compiled = std::path::Path::new(program).file_name() == Some(COMPILED_SERVER.as_ref());
+    match script_path.parent() {
+        Some(dir) if compiled => vec![
+            "--dir".to_string(),
+            dir.to_string_lossy().to_string(),
+            "--port".to_string(),
+            "8765".to_string(),
+        ],
+        _ => vec![script.to_string(), "--port".to_string(), "8765".to_string()],
+    }
+}
+
+fn spawn_server(program: &str, script: &str) -> std::io::Result<(Child, StderrTail)> {
+    let mut child = Command::new(program)
+        .args(server_args(program, script))
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()?;
@@ -210,7 +269,7 @@ fn tail_text(tail: &StderrTail) -> String {
 
 fn start_failure_message(python: &str, script: &str, reason: &str, tail: &StderrTail) -> String {
     format!(
-        "Dashboard server {} (python: {}, script: {}). {}",
+        "Dashboard server {} (program: {}, script: {}). {}",
         reason,
         python,
         script,
@@ -236,7 +295,7 @@ pub async fn start_dashboard_server(
 
     let script = find_server_script()
         .ok_or("Could not locate dashboard/server.py. Searched app bundle, Homebrew, and ~/.claude/scripts/")?;
-    let python = find_python();
+    let python = server_program();
 
     log::info!("Starting dashboard server: {} {}", python, script);
 
@@ -380,7 +439,7 @@ async fn restart_server(consecutive_failures: &mut u32) {
     let Some(script) = find_server_script() else {
         return;
     };
-    let python = find_python();
+    let python = server_program();
     log::info!("Restarting dashboard server: {} {}", python, script);
     match spawn_server(&python, &script) {
         Ok((child, _tail)) => {
@@ -459,6 +518,34 @@ mod tests {
         let dir = dir_with(&["python3", "python3.11", "python3.13"]);
         let picked = pick_python(None, std::slice::from_ref(&dir));
         assert_eq!(picked, dir.join("python3.13").to_string_lossy());
+    }
+
+    #[test]
+    fn compiled_server_wins_when_executable() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = dir_with(&["ctx-guard-dashboard"]);
+        let binary = dir.join("ctx-guard-dashboard");
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let picked = pick_server_program(Some(binary.clone()), None, || "py".to_string());
+        assert_eq!(picked, binary.to_string_lossy());
+        let off = pick_server_program(Some(binary), Some("off".to_string()), || "py".to_string());
+        assert_eq!(off, "py");
+    }
+
+    #[test]
+    fn python_runs_when_compiled_server_is_not_executable() {
+        let dir = dir_with(&["ctx-guard-dashboard", "not-executable"]);
+        let binary = dir.join("ctx-guard-dashboard");
+        let picked = pick_server_program(Some(binary), None, || "py".to_string());
+        assert_eq!(picked, "py");
+    }
+
+    #[test]
+    fn compiled_server_gets_the_dashboard_folder() {
+        let args = server_args("/x/bin/ctx-guard-dashboard", "/x/dashboard/server.py");
+        assert_eq!(args, ["--dir", "/x/dashboard", "--port", "8765"]);
+        let args = server_args("/usr/bin/python3", "/x/dashboard/server.py");
+        assert_eq!(args, ["/x/dashboard/server.py", "--port", "8765"]);
     }
 
     #[test]
