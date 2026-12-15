@@ -250,7 +250,7 @@ class TestCtxwarnFuzz(FuzzCase):
 
     def transcript_payload(self, index, text):
         path = self.dir / f"transcript-{index}.jsonl"
-        path.write_text(text, errors="surrogatepass")
+        path.write_text(text, errors="surrogatepass", encoding="utf-8", newline="\n")
         return {"transcript_path": str(path), "hook_event_name": "UserPromptSubmit"}
 
     def test_random_transcripts_match(self):

@@ -57,6 +57,31 @@ def skip_on_windows(reason):
     return unittest.skipIf(ON_WINDOWS, f"unix only: {reason}")
 
 
+LOCALE_DECODE = "Windows Python reads this file in the ANSI code page; the Rust twin reads UTF-8"
+WINDOWS_RECURSION = "Windows CPython stops C recursion at depth 3000, not 10000"
+WINDOWS_ERROR_TEXT = "the error text is worded by Windows Python, not by the Rust twin"
+
+
+def decodes_differently(data):
+    """Bytes that are not UTF-8 read differently on Windows only."""
+    if not ON_WINDOWS:
+        return False
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return True
+    return False
+
+
+def same_line_ends(data):
+    """Windows Python writes "\r\n" in text mode; the Rust twins write "\n" on every OS."""
+    if not ON_WINDOWS or data is None:
+        return data
+    if isinstance(data, bytes):
+        return data.replace(b"\r\n", b"\n")
+    return data.replace("\r\n", "\n")
+
+
 def windows_env(home):
     """Windows finds the home folder in USERPROFILE, and Python needs SYSTEMROOT to start."""
     if not ON_WINDOWS:
@@ -105,7 +130,7 @@ def parse_stdout(text, home):
 
 
 def snapshot_file(path, home):
-    text = path.read_text(errors="ignore")
+    text = path.read_text(encoding="utf-8", errors="ignore")
     if path.suffix == ".jsonl":
         return parse_json_lines(text, home)
     if path.suffix == ".json":

@@ -5,7 +5,6 @@ use crate::output::{restore_surrogates, CONFIG_DUMP_DEPTH};
 use crate::pytext::{crt_error, os_error, os_error_two, parse_number};
 use crate::Crash;
 use ctx_guard_common::pyjson::{indented_chunks, parse_with, ParseError, Value};
-use ctx_guard_common::textmode::{decode_locale, newlines};
 use std::collections::hash_map::RandomState;
 use std::fs::{self, OpenOptions};
 use std::hash::{BuildHasher, Hasher};
@@ -144,7 +143,7 @@ fn load_object(path: &Path) -> Result<Vec<(String, Value)>, String> {
     let Ok(raw) = fs::read(path) else {
         return Ok(Vec::new());
     };
-    let Some(text) = decode_locale(&raw) else {
+    let Ok(text) = String::from_utf8(raw) else {
         return Ok(Vec::new());
     };
     match parse_with(&text, options(LOG_LINE_DEPTH, false)) {
@@ -388,8 +387,7 @@ fn write_config(file: &mut fs::File, config: &Value) -> Result<(), String> {
         return Err("maximum recursion depth exceeded".to_string());
     }
     let text = restore_surrogates(&chunks.pieces.concat()) + "\n";
-    file.write_all(newlines(&text).as_bytes())
-        .map_err(|e| e.to_string())
+    file.write_all(text.as_bytes()).map_err(|e| e.to_string())
 }
 
 const TEMP_CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789_";

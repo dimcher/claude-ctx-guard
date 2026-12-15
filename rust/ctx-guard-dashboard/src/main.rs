@@ -17,7 +17,6 @@ mod values;
 use crate::http::{read_request, Outcome};
 use crate::live::Store;
 use crate::routes::{dispatch, module_path, App};
-use ctx_guard_common::textmode::{print_err_line, print_line};
 use std::io::{BufReader, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::PathBuf;
@@ -95,7 +94,7 @@ fn parse_args(raw: Vec<String>) -> Result<Args, ArgError> {
 const USAGE: &str = "usage: ctx-guard-dashboard [-h] [--port PORT] [--dir DIR]";
 
 fn usage_error(text: &str) -> ExitCode {
-    print_err_line(&format!("{USAGE}\nctx-guard-dashboard: error: {text}"));
+    eprintln!("{USAGE}\nctx-guard-dashboard: error: {text}");
     ExitCode::from(2)
 }
 
@@ -159,10 +158,10 @@ fn serve(app: &'static App, listener: TcpListener) {
 }
 
 fn print_banner(port: u16) {
-    print_line(&format!("Dashboard: http://127.0.0.1:{port}"));
-    print_line(&format!("API:       http://127.0.0.1:{port}/api/stats"));
-    print_line(&format!("SSE:       http://127.0.0.1:{port}/api/live"));
-    print_line("Press Ctrl+C to stop");
+    println!("Dashboard: http://127.0.0.1:{port}");
+    println!("API:       http://127.0.0.1:{port}/api/stats");
+    println!("SSE:       http://127.0.0.1:{port}/api/live");
+    println!("Press Ctrl+C to stop");
 }
 
 fn checked_port(text: Option<&str>) -> Result<u16, ExitCode> {
@@ -178,9 +177,7 @@ fn checked_port(text: Option<&str>) -> Result<u16, ExitCode> {
     match port.to_i64() {
         Some(port) if (MIN_PORT..=MAX_PORT).contains(&port) => Ok(port as u16),
         _ => {
-            print_err_line(&format!(
-                "Error: port must be between {MIN_PORT} and {MAX_PORT}"
-            ));
+            eprintln!("Error: port must be between {MIN_PORT} and {MAX_PORT}");
             Err(ExitCode::from(1))
         }
     }
@@ -195,17 +192,15 @@ fn run_server(args: Args) -> ExitCode {
     let listener = match TcpListener::bind(("127.0.0.1", port)) {
         Ok(listener) => listener,
         Err(error) => {
-            print_err_line(&format!(
-                "Error: cannot listen on 127.0.0.1:{port}: {error}"
-            ));
+            eprintln!("Error: cannot listen on 127.0.0.1:{port}: {error}");
             return ExitCode::from(1);
         }
     };
     install_signal_handlers();
     print_banner(port);
     serve(app, listener);
-    print_line("\nShutting down...");
-    print_line("Server stopped.");
+    println!("\nShutting down...");
+    println!("Server stopped.");
     ExitCode::SUCCESS
 }
 
@@ -222,7 +217,7 @@ fn print_stats_once() -> ExitCode {
     let text = worker.ok().and_then(|w| w.join().ok()).flatten();
     match text {
         Some(text) => {
-            print_line(&text);
+            println!("{text}");
             ExitCode::SUCCESS
         }
         None => ExitCode::from(1),
@@ -236,7 +231,7 @@ fn main() -> ExitCode {
         return print_stats_once();
     }
     if raw.iter().any(|a| a == "-h" || a == "--help") {
-        print_line(USAGE);
+        println!("{USAGE}");
         return ExitCode::SUCCESS;
     }
     match parse_args(raw) {

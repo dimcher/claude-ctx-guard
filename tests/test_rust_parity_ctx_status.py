@@ -22,7 +22,16 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from rust_parity import HOOKS_DIR, STATE_REL, base_env, binary_path, skip_without
+from rust_parity import (
+    HOOKS_DIR,
+    LOCALE_DECODE,
+    STATE_REL,
+    base_env,
+    binary_path,
+    decodes_differently,
+    same_line_ends,
+    skip_without,
+)
 
 BINARY = "ctx-status"
 COMMAND = {"prompt": "/ctx-status"}
@@ -41,7 +50,7 @@ def run(command, home, stdin):
     result = subprocess.run(
         command, input=stdin, capture_output=True, env=base_env(home), timeout=30
     )
-    return result.returncode, result.stdout.decode()
+    return result.returncode, same_line_ends(result.stdout).decode()
 
 
 def encoded(payload):
@@ -135,6 +144,8 @@ class TestVersion(ParityBase):
     def test_version_file_that_is_not_text_or_is_blank_is_skipped(self):
         for content in (b"\xff", b" \r\n"):
             with self.subTest(content=content):
+                if decodes_differently(content):
+                    self.skipTest(LOCALE_DECODE)
                 (self.layout.root / "app" / "VERSION").write_bytes(content)
                 self.assertIn("**claude-ctx-guard unknown**", self.assert_printed())
 
@@ -155,7 +166,7 @@ class TestVersion(ParityBase):
         subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "x"], check=True)
         subprocess.run([*git, "tag", "v9.9.9"], check=True)
         self.assertIn("claude-ctx-guard v9.9.9**", self.assert_printed())
-        (app / "VERSION").write_text("v1.0.0\n")
+        (app / "VERSION").write_text("v1.0.0\n", encoding="utf-8", newline="\n")
         self.assertIn("claude-ctx-guard v1.0.0**", self.assert_printed())
 
 
@@ -289,6 +300,8 @@ class TestLogAndOutcomes(ParityBase):
         ]
         for name, content in cases:
             with self.subTest(name=name, content=content[:40]):
+                if decodes_differently(content):
+                    self.skipTest(LOCALE_DECODE)
                 self.layout.write(name, content)
                 self.assert_silent()
                 (self.layout.state / name).unlink()

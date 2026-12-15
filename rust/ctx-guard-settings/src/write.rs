@@ -2,7 +2,6 @@ use crate::failure::Failure;
 use crate::pypath::{dirname, exists, is_dir, realpath, split};
 use crate::surrogates::Surrogates;
 use ctx_guard_common::pyjson::{indented_chunks, Value};
-use ctx_guard_common::textmode::newlines;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 
@@ -20,18 +19,10 @@ pub fn write_settings(path: &str, settings: &Value, surrogates: Surrogates) -> R
     let written = write_json(file, settings, surrogates)
         .and_then(|()| set_mode(&temp_path, mode))
         .and_then(|()| replace(&temp_path, &target));
-    match written {
-        Err(failure) => Err(discard_temp(&temp_path).err().unwrap_or(failure)),
-        ok => ok,
+    if written.is_err() && exists(&temp_path) {
+        let _ = fs::remove_file(&temp_path);
     }
-}
-
-/// Python's cleanup `os.unlink` raises over the original error when it fails too.
-fn discard_temp(temp_path: &str) -> Result<(), Failure> {
-    if !exists(temp_path) {
-        return Ok(());
-    }
-    fs::remove_file(temp_path).map_err(|error| Failure::os(&error, temp_path))
+    written
 }
 
 #[cfg(unix)]
@@ -152,9 +143,8 @@ fn write_json(mut file: File, settings: &Value, surrogates: Surrogates) -> Resul
     let chunks = indented_chunks(settings, "  ", false, DUMP_MAX_DEPTH);
     let mut bytes = Vec::new();
     for piece in &chunks.pieces {
-        let written = newlines(piece);
-        check_encodable(&written, surrogates)?;
-        bytes.extend_from_slice(written.as_bytes());
+        check_encodable(piece, surrogates)?;
+        bytes.extend_from_slice(piece.as_bytes());
     }
     if chunks.too_deep {
         return Err(Failure::raised(
@@ -162,14 +152,13 @@ fn write_json(mut file: File, settings: &Value, surrogates: Surrogates) -> Resul
             "maximum recursion depth exceeded",
         ));
     }
-    bytes.extend_from_slice(newlines("\n").as_bytes());
+    bytes.push(b'\n');
     file.write_all(&bytes)
         .and_then(|()| file.flush())
         .map_err(|error| Failure::crt_bare(&error))
 }
 
-/// `UnicodeEncodeError` for a lone surrogate, placed within the chunk as the encoder saw it,
-/// after the text-mode newline translation.
+/// `UnicodeEncodeError` for a lone surrogate, placed within the chunk as `fp.write` saw it.
 fn check_encodable(piece: &str, surrogates: Surrogates) -> Result<(), Failure> {
     let chars: Vec<char> = piece.chars().collect();
     let Some(start) = chars.iter().position(|c| surrogates.is_surrogate(*c)) else {

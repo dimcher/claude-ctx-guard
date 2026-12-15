@@ -29,7 +29,7 @@ fn run_hook() {
     }
     restrict_file_permissions();
     match run(mode) {
-        Ok(Some(output)) => ctx_guard_common::textmode::print_line(&output),
+        Ok(Some(output)) => println!("{}", output),
         Ok(None) => {}
         Err(error) => log_failure(&error),
     }

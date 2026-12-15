@@ -2,7 +2,6 @@
 use crate::pystr::strip;
 use crate::textfile::translate_newlines;
 use ctx_guard_common::home;
-use ctx_guard_common::textmode::decode_locale;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -55,19 +54,19 @@ fn git_describe(dir: &Path) -> Option<String> {
     if !status.success() {
         return None;
     }
-    let text = translate_newlines(&decode_locale(&output)?);
+    let text = translate_newlines(&String::from_utf8(output).ok()?);
     let version = strip(&text);
     (!version.is_empty()).then(|| version.to_string())
 }
 
 /// The release name install.sh, update.sh or Homebrew wrote. A file that cannot be read as
-/// text in the locale encoding, or holds only whitespace, counts as missing.
+/// UTF-8 text, or holds only whitespace, counts as missing.
 fn version_file(dir: &Path) -> Option<String> {
     let path = dir.join("VERSION");
     if !path.is_file() {
         return None;
     }
-    let text = decode_locale(&fs::read(&path).ok()?)?;
+    let text = String::from_utf8(fs::read(&path).ok()?).ok()?;
     let version = strip(&translate_newlines(&text)).to_string();
     (!version.is_empty()).then_some(version)
 }

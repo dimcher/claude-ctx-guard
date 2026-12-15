@@ -7,42 +7,26 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// `nt._getfinalpathname`: the path the system opens, with its `\\?\` prefix.
-#[cfg(windows)]
-pub fn final_path(path: &str) -> Result<String, Option<i32>> {
-    fs::canonicalize(path)
-        .map(|found| found.to_string_lossy().into_owned())
-        .map_err(|error| error.raw_os_error())
-}
-
-/// `os.path.realpath(path)` (not strict) in Windows Python.
-#[cfg(windows)]
-pub fn win_realpath(path: &str) -> String {
-    let cwd = std::env::current_dir()
-        .map(|dir| dir.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    crate::ntpath::realpath(path, &cwd, &final_path)
-}
-
-/// `fs::canonicalize` spelled the way Python's `Path.resolve()` spells it: on Windows without
-/// the `\\?\` prefix. Fails when the path does not exist.
+/// `fs::canonicalize`, but a Windows drive path comes back without the `\\?\` prefix.
 pub fn canonical(path: &Path) -> io::Result<PathBuf> {
-    let found = fs::canonicalize(path)?;
-    Ok(python_spelling(path, found))
+    fs::canonicalize(path).map(without_verbatim)
 }
 
 #[cfg(windows)]
-fn python_spelling(path: &Path, _found: PathBuf) -> PathBuf {
-    PathBuf::from(win_realpath(&path.to_string_lossy()))
+fn without_verbatim(path: PathBuf) -> PathBuf {
+    match path.to_str().and_then(|text| text.strip_prefix("\\\\?\\")) {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => path,
+    }
 }
 
 #[cfg(not(windows))]
-fn python_spelling(_path: &Path, found: PathBuf) -> PathBuf {
-    found
+fn without_verbatim(path: PathBuf) -> PathBuf {
+    path
 }
 
 pub(crate) fn read_json_object(path: &Path) -> Option<Map<String, Value>> {
-    let text = crate::textmode::decode_locale(&fs::read(path).ok()?)?;
+    let text = fs::read_to_string(path).ok()?;
     match parse_lenient(&text)? {
         Value::Object(map) => Some(map),
         _ => None,
@@ -188,6 +172,21 @@ pub fn is_truthy(value: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cp1252_state_file_reads_as_unreadable_instead_of_failing() {
+        let dir = tempfile_dir("cp1252");
+        let path = dir.join("state.json");
+        fs::write(&path, b"{\"note\": \"caf\xe9\"}").unwrap();
+        assert!(read_json_object(&path).is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn tempfile_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("fsutil-{name}-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
 
     #[test]
     fn lone_surrogate_escape_that_python_writes_is_read_as_replacement_char() {

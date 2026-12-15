@@ -21,7 +21,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from rust_parity import HOOKS_DIR, binary_path, skip_without
+from rust_parity import HOOKS_DIR, binary_path, same_line_ends, skip_without
 
 BINARY = "context-base"
 SCRIPT = HOOKS_DIR / BINARY
@@ -81,7 +81,7 @@ def run(command, home, cwd):
         "CTX_GUARD_COMPILED": "off",
     }
     result = subprocess.run(command, capture_output=True, env=env, cwd=cwd, timeout=60)
-    return result.returncode, result.stdout
+    return result.returncode, same_line_ends(result.stdout)
 
 
 class Layout:
@@ -642,7 +642,7 @@ class TestDeferred(ParityBase):
 def stub_binary(home, body):
     path = home / ".claude" / "scripts" / "bin" / BINARY
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("#!/bin/sh\n" + body + "\n")
+    path.write_text("#!/bin/sh\n" + body + "\n", encoding="utf-8", newline="\n")
     path.chmod(0o755)
     return path
 

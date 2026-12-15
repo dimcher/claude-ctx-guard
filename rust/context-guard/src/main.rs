@@ -577,7 +577,7 @@ fn run_hook() {
     }
     let result = parse_lenient(&input).and_then(|payload| decide(&payload, &re));
     if let Some(out) = result {
-        ctx_guard_common::textmode::print_line(&out.to_string());
+        println!("{}", out);
     }
 }
 

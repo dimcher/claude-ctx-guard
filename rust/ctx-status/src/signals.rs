@@ -3,7 +3,6 @@ use crate::pynum::{max_zero, num_of, Num, Py, Stop};
 use crate::textfile::parse_json;
 use ctx_guard_common::pyjson::Value;
 use ctx_guard_common::state_dir;
-use ctx_guard_common::textmode::decode_locale;
 use std::fs;
 use std::path::PathBuf;
 
@@ -31,7 +30,7 @@ pub fn read_signals(key: Option<&str>) -> Py<Option<Signals>> {
     let Ok(bytes) = fs::read(signal_path(key)) else {
         return Ok(None);
     };
-    let Some(text) = decode_locale(&bytes) else {
+    let Ok(text) = String::from_utf8(bytes) else {
         return Ok(None);
     };
     match parse_json(&text)? {

@@ -19,8 +19,12 @@ from pathlib import Path
 from rust_parity import (
     HOOKS_DIR,
     ON_TARGET_PYTHON,
+    ON_WINDOWS,
+    WINDOWS_ERROR_TEXT,
+    WINDOWS_RECURSION,
     base_env,
     binary_path,
+    same_line_ends,
     skip_on_windows,
     skip_without,
 )
@@ -151,7 +155,7 @@ def entry_of(full, relative):
     mode = full.stat().st_mode & 0o777
     if full.is_dir():
         return (relative, "dir", mode)
-    return (relative, "file", full.read_bytes(), mode)
+    return (relative, "file", same_line_ends(full.read_bytes()), mode)
 
 
 def snapshot(work, preset):
@@ -196,11 +200,11 @@ def run_side(command, work, setup, argv, hooks_dir, python):
         capture_output=True,
         timeout=120,
     )
-    stderr = result.stderr.decode("utf-8", "backslashreplace")
+    stderr = same_line_ends(result.stderr).decode("utf-8", "backslashreplace")
     return {
         "code": result.returncode,
         "stderr": comparable_stderr(stderr, result.returncode),
-        "stdout": result.stdout,
+        "stdout": same_line_ends(result.stdout),
         "files": snapshot(work, preset),
     }
 
@@ -338,6 +342,8 @@ class SettingsParityTest(unittest.TestCase):
     def test_file_mode_is_kept(self):
         for mode in (0o600, 0o444, 0o400):
             with self.subTest(mode=oct(mode)):
+                if ON_WINDOWS and not mode & 0o200:
+                    self.skipTest(f"cleanup of a read-only temp file: {WINDOWS_ERROR_TEXT}")
                 self.assert_both_modes(with_mode(settings_text('{"a": 1}'), mode))
 
     def test_unparseable(self):
@@ -435,6 +441,7 @@ class SettingsParityTest(unittest.TestCase):
                 self.assert_same(settings_text('{"x": ' + nested(depth) + "}"), REMOVE)
                 self.assert_same(settings_text('{"x": ' + nested(depth, '"\\ud800"') + "}"), REMOVE)
 
+    @unittest.skipIf(ON_WINDOWS, WINDOWS_RECURSION)
     def test_deep_nesting_near_parse_limit(self):
         for depth in (9997, 9998, 9999, 10500):
             with self.subTest(depth=depth):

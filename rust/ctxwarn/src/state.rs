@@ -2,7 +2,6 @@
 use crate::pyfmt::dumps;
 use ctx_guard_common::md5::md5_hex;
 use ctx_guard_common::parse_lenient;
-use ctx_guard_common::textmode::decode_locale;
 use serde_json::{json, Map, Value};
 use std::fs;
 use std::io;
@@ -27,9 +26,8 @@ pub fn reset_state() -> State {
 }
 
 pub fn load_state(path: &Path) -> State {
-    let parsed = fs::read(path)
+    let parsed = fs::read_to_string(path)
         .ok()
-        .and_then(|bytes| decode_locale(&bytes))
         .and_then(|text| parse_lenient(&text));
     match parsed {
         Some(Value::Object(map)) => map,
@@ -85,6 +83,16 @@ fn round_one_decimal(value: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cp1252_state_file_starts_fresh() {
+        let dir = std::env::temp_dir().join(format!("ctxwarn-cp1252-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("state.json");
+        fs::write(&path, b"{\"growth_history\": [], \"note\": \"caf\xe9\"}").unwrap();
+        assert_eq!(load_state(&path), fresh_state());
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     fn with_tokens(values: &[i64]) -> State {
         let entries: Vec<Value> = values

@@ -113,7 +113,9 @@ def compact_boundary():
 
 def write_transcript(home, entries, trailing=""):
     path = home / "t.jsonl"
-    path.write_text("".join(json.dumps(e) + "\n" for e in entries) + trailing)
+    path.write_text(
+        "".join(json.dumps(e) + "\n" for e in entries) + trailing, encoding="utf-8", newline="\n"
+    )
     os.utime(path, (FIXED_MTIME, FIXED_MTIME))
     return str(path)
 
@@ -122,7 +124,7 @@ def state_file(home, name, content):
     state = home / STATE_REL
     state.mkdir(parents=True, exist_ok=True)
     text = content if isinstance(content, str) else json.dumps(content)
-    (state / name).write_text(text)
+    (state / name).write_text(text, encoding="utf-8", newline="\n")
 
 
 def with_transcript(entries, extra=None):
@@ -1284,7 +1286,9 @@ class TestDetachedWorker(ParityCase):
     def test_a_screen_over_the_argument_limit_is_still_sent(self):
         screen_file = Path(tempfile.mkdtemp()) / "screen.txt"
         line = "scrollback line " + "x" * 63 + "\n"
-        screen_file.write_text(line * (SCREEN_BYTES // len(line)) + PROMPT)
+        screen_file.write_text(
+            line * (SCREEN_BYTES // len(line)) + PROMPT, encoding="utf-8", newline="\n"
+        )
         (python, py_calls), (rust, rs_calls) = self.run_both({"FAKE_SCREEN_FILE": str(screen_file)})
         self.assert_parity(python, rust)
         assert self.results(python)[-2:] == ["sent", "compact-missed"]

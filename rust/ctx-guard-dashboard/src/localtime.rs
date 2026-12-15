@@ -179,7 +179,7 @@ pub fn from_timestamp(ts: &Num) -> Result<Fields, Crash> {
     Ok(fields)
 }
 
-/// Windows CPython skips the probe near the epoch, where `localtime_s` refuses negative times.
+/// Windows `localtime_s` refuses negative times, so the probe is skipped near the epoch.
 fn fold_probe(timet: i64, result: i64) -> Result<(), LocalError> {
     if cfg!(windows) && timet - MAX_FOLD_SECONDS <= 0 {
         return Ok(());

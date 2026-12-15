@@ -43,7 +43,11 @@ def bash(command="npm test", event="PreToolUse", **extra):
 def big_read(name="big.txt", **tool_input):
     def build(home):
         path = home / name
-        path.write_text("".join(f"{index} some text here\n" for index in range(6000)))
+        path.write_text(
+            "".join(f"{index} some text here\n" for index in range(6000)),
+            encoding="utf-8",
+            newline="\n",
+        )
         return {
             "hook_event_name": "PreToolUse",
             "tool_name": "Read",
@@ -56,7 +60,9 @@ def big_read(name="big.txt", **tool_input):
 def transcript_payload(lines, command="npm test"):
     def build(home):
         path = home / "transcript.jsonl"
-        path.write_text("".join(json.dumps(line) + "\n" for line in lines))
+        path.write_text(
+            "".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8", newline="\n"
+        )
         return {**bash(command), "transcript_path": str(path)}
 
     return build
@@ -78,7 +84,9 @@ def compact_boundary(uuid="boundary-1", tokens=150000):
 def after_compact_payload(lines):
     def build(home):
         path = home / "transcript.jsonl"
-        path.write_text("".join(json.dumps(line) + "\n" for line in lines))
+        path.write_text(
+            "".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8", newline="\n"
+        )
         return {
             "hook_event_name": "SessionStart",
             "source": "compact",
@@ -119,7 +127,7 @@ def make_filter(executable):
         bin_dir = home / ".claude" / "scripts" / "bin"
         bin_dir.mkdir(parents=True)
         filter_bin = bin_dir / "context-guard-filter"
-        filter_bin.write_text("#!/bin/sh\ncat\n")
+        filter_bin.write_text("#!/bin/sh\ncat\n", encoding="utf-8", newline="\n")
         filter_bin.chmod(0o755 if executable else 0o644)
 
     return setup
@@ -318,7 +326,7 @@ class TestContextGuardParity(ParityCase):
 def start_blocked(command, home, lock_name, payload):
     state = home / STATE_REL
     state.mkdir(parents=True, exist_ok=True)
-    with open(state / lock_name, "a") as lock:
+    with open(state / lock_name, "a", encoding="utf-8", newline="\n") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         process = subprocess.Popen(
             command,
@@ -341,7 +349,7 @@ class TestTailOfHugeLines(ParityCase):
 
     def huge_line_transcript(self, home):
         path = home / "transcript.jsonl"
-        with open(path, "w") as handle:
+        with open(path, "w", encoding="utf-8", newline="\n") as handle:
             for index in range(400):
                 handle.write(
                     json.dumps({"type": "user", "pad": f"{index:05d}" + "x" * 100_000}) + "\n"
