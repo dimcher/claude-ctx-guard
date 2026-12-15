@@ -215,10 +215,13 @@ fn print_stats_once() -> ExitCode {
             output::indented(&stats).ok()
         });
     let text = worker.ok().and_then(|w| w.join().ok()).flatten();
-    if let Some(text) = text {
-        println!("{text}");
+    match text {
+        Some(text) => {
+            println!("{text}");
+            ExitCode::SUCCESS
+        }
+        None => ExitCode::from(1),
     }
-    ExitCode::SUCCESS
 }
 
 fn main() -> ExitCode {

@@ -1,6 +1,7 @@
 #[cfg(not(target_os = "windows"))]
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tauri::AppHandle;
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -11,6 +12,10 @@ use tokio::time::{interval, sleep, Duration};
 /// Global handle to the managed dashboard server process.
 static SERVER_PROCESS: once_cell::sync::Lazy<Arc<Mutex<Option<Child>>>> =
     once_cell::sync::Lazy::new(|| Arc::new(Mutex::new(None)));
+
+/// Set once the compiled server failed to start or stopped answering: from then on
+/// the tray runs `server.py` with Python, until Python itself cannot be started.
+static COMPILED_FAILED: AtomicBool = AtomicBool::new(false);
 
 /// Interval for periodic health checks and session liveness polling (seconds).
 const POLL_INTERVAL_SECS: u64 = 30;
@@ -172,6 +177,9 @@ const COMPILED_SERVER: &str = "ctx-guard-dashboard";
 /// The compiled server when it is installed and executable and `CTX_GUARD_COMPILED`
 /// is not `off`, else the Python interpreter that runs `server.py`.
 fn server_program() -> String {
+    if COMPILED_FAILED.load(Ordering::Relaxed) {
+        return find_python();
+    }
     let compiled = dirs::home_dir().map(|home| {
         home.join(".claude")
             .join("scripts")
@@ -213,11 +221,14 @@ fn is_executable(_path: &std::path::Path) -> bool {
 
 /// Arguments for `program`: the compiled server is told where the dashboard files are,
 /// the Python one finds them next to `server.py`.
+fn is_compiled(program: &str) -> bool {
+    std::path::Path::new(program).file_name() == Some(COMPILED_SERVER.as_ref())
+}
+
 fn server_args(program: &str, script: &str) -> Vec<String> {
     let script_path = std::path::Path::new(script);
-    let compiled = std::path::Path::new(program).file_name() == Some(COMPILED_SERVER.as_ref());
     match script_path.parent() {
-        Some(dir) if compiled => vec![
+        Some(dir) if is_compiled(program) => vec![
             "--dir".to_string(),
             dir.to_string_lossy().to_string(),
             "--port".to_string(),
@@ -295,11 +306,32 @@ pub async fn start_dashboard_server(
 
     let script = find_server_script()
         .ok_or("Could not locate dashboard/server.py. Searched app bundle, Homebrew, and ~/.claude/scripts/")?;
-    let python = server_program();
+    let program = server_program();
+    match start_with(&program, &script).await {
+        Err(error) if is_compiled(&program) => {
+            log::warn!("{}; trying server.py with Python", error);
+            stop_dashboard_server().await;
+            COMPILED_FAILED.store(true, Ordering::Relaxed);
+            start_with(&find_python(), &script)
+                .await
+                .map_err(Into::into)
+        }
+        result => result.map_err(Into::into),
+    }
+}
 
-    log::info!("Starting dashboard server: {} {}", python, script);
+/// Spawn `program` for `script` and wait up to five seconds for it to answer.
+async fn start_with(program: &str, script: &str) -> Result<(), String> {
+    log::info!("Starting dashboard server: {} {}", program, script);
 
-    let (child, tail) = spawn_server(&python, &script)?;
+    let (child, tail) = spawn_server(program, script).map_err(|error| {
+        start_failure_message(
+            program,
+            script,
+            &format!("could not start ({})", error),
+            &Arc::default(),
+        )
+    })?;
     let pid = child.id();
     *SERVER_PROCESS.lock().await = Some(child);
 
@@ -309,7 +341,7 @@ pub async fn start_dashboard_server(
         sleep(Duration::from_secs(1)).await;
         if let Some(status) = server_exit_status().await {
             let reason = format!("exited immediately ({})", status);
-            return Err(start_failure_message(&python, &script, &reason, &tail).into());
+            return Err(start_failure_message(program, script, &reason, &tail));
         }
         if let Ok(true) = check_server_health().await {
             log::info!("Dashboard server is healthy (attempt {})", attempt);
@@ -319,12 +351,11 @@ pub async fn start_dashboard_server(
     }
 
     Err(start_failure_message(
-        &python,
-        &script,
+        program,
+        script,
         "did not become healthy after 5 checks",
         &tail,
-    )
-    .into())
+    ))
 }
 
 /// Check whether the dashboard server is responding on port 8765.
@@ -439,15 +470,33 @@ async fn restart_server(consecutive_failures: &mut u32) {
     let Some(script) = find_server_script() else {
         return;
     };
-    let python = server_program();
-    log::info!("Restarting dashboard server: {} {}", python, script);
-    match spawn_server(&python, &script) {
+    give_up_on_compiled_server();
+    let mut program = server_program();
+    log::info!("Restarting dashboard server: {} {}", program, script);
+    let mut spawned = spawn_server(&program, &script);
+    if spawned.is_err() && COMPILED_FAILED.swap(false, Ordering::Relaxed) {
+        log::warn!(
+            "Could not start {}; going back to the compiled server",
+            program
+        );
+        program = server_program();
+        spawned = spawn_server(&program, &script);
+    }
+    match spawned {
         Ok((child, _tail)) => {
             *SERVER_PROCESS.lock().await = Some(child);
             *consecutive_failures = 0;
             log::info!("Dashboard server restarted successfully");
         }
-        Err(e) => log::error!("Failed to restart dashboard server: {}", e),
+        Err(e) => log::error!("Failed to restart dashboard server {}: {}", program, e),
+    }
+}
+
+/// A compiled server that stopped answering is not started again: Python takes over.
+fn give_up_on_compiled_server() {
+    if is_compiled(&server_program()) {
+        log::warn!("Compiled dashboard server stopped answering; switching to server.py");
+        COMPILED_FAILED.store(true, Ordering::Relaxed);
     }
 }
 

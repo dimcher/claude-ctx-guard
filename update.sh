@@ -314,7 +314,7 @@ sync_dashboard_file() {
 
 dashboard_server_pids() {
   pgrep -f -- "$DASHBOARD_DIR/server.py --port" 2>/dev/null || true
-  pgrep -f -- "ctx-guard-dashboard --dir $DASHBOARD_DIR --port" 2>/dev/null || true
+  pgrep -f -- "$HOME/.claude/scripts/bin/ctx-guard-dashboard --dir " 2>/dev/null || true
 }
 
 tray_is_running() {

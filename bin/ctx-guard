@@ -139,6 +139,15 @@ def dashboard_command(server_script, port):
     return [dashboard_python(), server_script, "--port", str(port)]
 
 
+def run_dashboard(command, server_script, port):
+    """Run the server; a compiled one that fails hands over to server.py with Python."""
+    returncode = subprocess.run(command).returncode
+    if command[0] != COMPILED_DASHBOARD or returncode <= 0:
+        return returncode
+    print(f"   The compiled server exited with {returncode}; starting {server_script} instead", file=sys.stderr)
+    return subprocess.run([dashboard_python(), server_script, "--port", str(port)]).returncode
+
+
 def cmd_dashboard(args):
     """Start the web dashboard server and open it in the default browser."""
     import webbrowser
@@ -213,8 +222,7 @@ def cmd_dashboard(args):
     threading.Thread(target=open_browser, daemon=True).start()
 
     try:
-        result = subprocess.run(command)
-        sys.exit(result.returncode)
+        sys.exit(run_dashboard(command, server_script, port))
     except KeyboardInterrupt:
         print("\nShutting down dashboard.")
         sys.exit(0)

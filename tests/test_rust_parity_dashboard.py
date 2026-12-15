@@ -441,6 +441,10 @@ GET_CASES = {
     "many headers fine": b"GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
     + b"X-A: 1\r\n" * 98
     + b"\r\n",
+    "host hidden after vertical tab": b"GET /api/config HTTP/1.1\r\nX: a\x0bHost: 127.0.0.1:{port}\r\n\r\n",
+    "host hidden after form feed": b"GET /api/config HTTP/1.1\r\nX: a\x0cHost: 127.0.0.1:{port}\r\n\r\n",
+    "host hidden after next line": b"GET /api/config HTTP/1.1\r\nX: a\x85Host: 127.0.0.1:{port}\r\n\r\n",
+    "host hidden after group separator": b"GET /api/config HTTP/1.1\r\nX: a\x1dHost: 127.0.0.1:{port}\r\n\r\n",
 }
 
 POST_CASES = {
@@ -490,6 +494,9 @@ POST_CASES = {
         b"Content-Type: application/json\r\nOrigin: http://localhost:{port}\r\n",
     ),
     "foreign host": b"POST /api/config HTTP/1.1\r\nHost: evil\r\n\r\n",
+    "host hidden after vertical tab": b"POST /api/config HTTP/1.1\r\nX: a\x0bHost: 127.0.0.1:{port}\r\n"
+    b"Content-Type: application/json\r\nContent-Length: 2\r\n\r\n{}",
+    "content type after vertical tab": post(b"{}", b"Content-Type: \x0bapplication/json\r\n"),
 }
 
 

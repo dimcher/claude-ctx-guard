@@ -612,6 +612,36 @@ class TestDashboardPython(InstalledHome):
         command = module.dashboard_command("/x/dashboard/server.py", 9001)
         assert command[1:] == ["/x/dashboard/server.py", "--port", "9001"]
 
+    def run_with_exit(self, compiled_exit):
+        module, binary = self.compiled_dashboard(0o755)
+        calls = []
+
+        def fake_run(command):
+            calls.append(command)
+            return mock.Mock(returncode=compiled_exit if command[0] == binary else 0)
+
+        with mock.patch.object(module.subprocess, "run", fake_run), mock.patch("sys.stderr"):
+            code = module.run_dashboard(
+                [binary, "--dir", "/x/dashboard"], "/x/dashboard/server.py", 9001
+            )
+        return code, calls
+
+    def test_a_failing_compiled_server_hands_over_to_python(self):
+        code, calls = self.run_with_exit(1)
+        assert code == 0
+        assert len(calls) == 2
+        assert calls[1][1:] == ["/x/dashboard/server.py", "--port", "9001"]
+
+    def test_a_compiled_server_that_stops_cleanly_is_not_replaced(self):
+        code, calls = self.run_with_exit(0)
+        assert code == 0
+        assert len(calls) == 1
+
+    def test_a_compiled_server_stopped_by_a_signal_is_not_replaced(self):
+        code, calls = self.run_with_exit(-15)
+        assert code == -15
+        assert len(calls) == 1
+
 
 class TestNoPythonStubDashboard(InstalledHome):
     """Without Python, `ctx-guard dashboard` still reaches the compiled server."""
@@ -701,7 +731,10 @@ class TestUpdateRestartsDashboardServer(unittest.TestCase):
                 "restart_dashboard_server",
             ]
         )
-        return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=20)
+        environment = {**os.environ, "HOME": str(self.tmp / "home")}
+        return subprocess.run(
+            ["bash", "-c", script], capture_output=True, text=True, timeout=20, env=environment
+        )
 
     def wait_for_exit(self, process):
         try:
@@ -731,21 +764,29 @@ class TestUpdateRestartsDashboardServer(unittest.TestCase):
         assert self.ours.poll() is None
         assert result.stdout == ""
 
-    def start_compiled_server(self, folder):
-        binary = self.tmp / "bin" / "ctx-guard-dashboard"
-        binary.parent.mkdir(exist_ok=True)
+    def start_compiled_server(self, folder, bin_dir=None):
+        binary = (
+            bin_dir or self.tmp / "home" / ".claude" / "scripts" / "bin"
+        ) / "ctx-guard-dashboard"
+        binary.parent.mkdir(parents=True, exist_ok=True)
         binary.write_text(f"#!{sys.executable}\nimport time\ntime.sleep(60)\n")
         binary.chmod(0o755)
         process = subprocess.Popen([str(binary), "--dir", str(folder), "--port", "0"])
         self.addCleanup(self.stop, process)
         return process
 
-    def test_changed_server_stops_the_compiled_server_for_the_installed_folder(self):
-        ours = self.start_compiled_server(self.tmp / "ours" / "dashboard")
-        other = self.start_compiled_server(self.tmp / "other" / "dashboard")
+    def test_changed_server_stops_our_compiled_server_whatever_folder_it_serves(self):
+        installed = self.start_compiled_server(self.tmp / "ours" / "dashboard")
+        tray = self.start_compiled_server(
+            self.tmp / "CtxGuard.app" / "Contents" / "Resources" / "dashboard"
+        )
+        other = self.start_compiled_server(
+            self.tmp / "ours" / "dashboard", bin_dir=self.tmp / "elsewhere"
+        )
         time.sleep(0.3)
         self.restart("true")
-        assert self.wait_for_exit(ours) is not None
+        assert self.wait_for_exit(installed) is not None
+        assert self.wait_for_exit(tray) is not None
         assert other.poll() is None
 
     def test_message_says_the_tray_brings_it_back(self):

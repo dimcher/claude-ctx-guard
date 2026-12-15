@@ -327,7 +327,9 @@ fn read_header_block<R: BufRead>(reader: &mut R) -> io::Result<Result<Vec<u8>, H
     }
 }
 
-/// `str.splitlines(keepends=True)`.
+/// Lines with their ends kept, split on `\r\n`, `\r` and `\n` only, as the email
+/// parser's `readlines` does: `str.splitlines` would also split on `\x0b`, `\x0c`
+/// and `\x85` and let a raw client smuggle a header.
 fn split_lines_keep(text: &str) -> Vec<&str> {
     let mut lines = Vec::new();
     let mut start = 0;
@@ -342,7 +344,7 @@ fn split_lines_keep(text: &str) -> Vec<&str> {
                 }
                 _ => at + 1,
             },
-            '\n' | '\x0b' | '\x0c' | '\x1c' | '\x1d' | '\x1e' | '\u{85}' => at + c.len_utf8(),
+            '\n' => at + 1,
             _ => continue,
         };
         lines.push(&text[start..end]);
@@ -433,6 +435,15 @@ mod tests {
         assert_eq!(headers.get("X-Y"), Some("z "));
         let stopped = parse_headers("A: 1\r\nbad line\r\nB: 2\r\n\r\n");
         assert_eq!(stopped.get("B"), None);
+    }
+
+    #[test]
+    fn odd_line_breaks_do_not_start_a_header() {
+        for brk in ["\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\u{85}"] {
+            let headers = parse_headers(&format!("X: a{brk}Host: h\r\n\r\n"));
+            assert_eq!(headers.get("host"), None, "{brk:?}");
+            assert_eq!(headers.get("x"), Some(format!("a{brk}Host: h").as_str()));
+        }
     }
 
     #[test]
