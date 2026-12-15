@@ -2,6 +2,7 @@
 
 Usage: ctx_guard_settings.py <settings.json> <hooks-dir> <python>
        ctx_guard_settings.py --remove <settings.json> [hooks-dir]
+An empty <python> wires each hook to its compiled binary alone, for a system without Python.
 An entry is ours only when it runs one of our scripts from our hooks dir, or has the guarded
 command shape built here. A same-named script anywhere else is left alone.
 Entries that already point at our hooks are replaced, so running it again changes nothing.
@@ -84,18 +85,28 @@ def python_call(python, hook, script):
     return f"{shlex.quote(python)}{python_flags(script)} {hook}"
 
 
+def compiled_bin_path(binary):
+    return shlex.quote(os.path.expanduser(f"~/.claude/scripts/bin/{binary}").replace(os.sep, "/"))
+
+
+def compiled_only_command(bin_path):
+    """Runs the binary and nothing else; without it, or with CTX_GUARD_COMPILED=off, exits 0."""
+    return f'[ "${{CTX_GUARD_COMPILED:-}}" != off ] && [ -x {bin_path} ] && exec {bin_path}; exit 0'
+
+
 def hook_command(python, hooks_dir, script):
     """Runs the compiled binary when present, else the Python hook. Skips a missing
     script with exit 0: Python exits 2 on it, and exit 2 blocks the prompt or tool.
     CTX_GUARD_COMPILED=off forces the Python hook without removing any binary.
     A binary that cannot be started (shell status 126 or 127, with stdin still unread)
-    falls back to the Python hook; any other status from the binary is passed on."""
+    falls back to the Python hook; any other status from the binary is passed on.
+    An empty python gives the compiled-only command."""
     binary = COMPILED.get(script)
+    if binary and not python:
+        return compiled_only_command(compiled_bin_path(binary))
     compiled = ""
     if binary:
-        bin_path = shlex.quote(
-            os.path.expanduser(f"~/.claude/scripts/bin/{binary}").replace(os.sep, "/")
-        )
+        bin_path = compiled_bin_path(binary)
         compiled = (
             f'[ "${{CTX_GUARD_COMPILED:-}}" != off ] && [ -x {bin_path} ] && '
             f"{{ {bin_path}; s=$?; [ $s -eq 126 ] || [ $s -eq 127 ] || exit $s; }}; "
@@ -144,9 +155,22 @@ def command_tokens(hook):
     return split_command(command) if isinstance(command, str) else []
 
 
+COMPILED_ONLY_HEAD = ["[", "${CTX_GUARD_COMPILED:-}", "!=", "off", "]", "&&", "[", "-x"]
+
+
+def compiled_only_binary(tokens):
+    """The binary path when the tokens are exactly the command compiled_only_command() builds."""
+    if len(tokens) != 15 or tokens[:8] != COMPILED_ONLY_HEAD:
+        return None
+    binary = tokens[8]
+    tail = ["]", "&&", "exec", f"{binary};", "exit", "0"]
+    return binary if tokens[9:] == tail else None
+
+
 def script_path(hook):
+    """The script a command runs: the binary of a compiled-only command, else the last token."""
     tokens = command_tokens(hook)
-    return tokens[-1] if tokens else ""
+    return compiled_only_binary(tokens) or (tokens[-1] if tokens else "")
 
 
 def is_our_script_name(path):
@@ -193,13 +217,19 @@ def has_guarded_shape(hook):
     )
 
 
+def has_compiled_only_shape(hook):
+    return compiled_only_binary(command_tokens(hook)) is not None
+
+
 def is_ours(hook, hooks_dir=None):
     if not isinstance(hook, dict):
         return False
     path = script_path(hook)
     if not is_our_script_name(path):
         return False
-    return has_guarded_shape(hook) or is_known_hooks_dir(os.path.dirname(path), hooks_dir)
+    if has_guarded_shape(hook) or has_compiled_only_shape(hook):
+        return True
+    return is_known_hooks_dir(os.path.dirname(path), hooks_dir)
 
 
 def warn_skipped(what):

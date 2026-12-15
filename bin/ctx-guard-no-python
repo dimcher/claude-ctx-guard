@@ -1,0 +1,5 @@
+#!/bin/sh
+# claude-ctx-guard: stands in for ctx-guard where no Python 3 was found at install time.
+echo "ctx-guard needs Python 3: its commands (status, health, calibrate, base, compact, config, dashboard) are written in Python." >&2
+echo "The hooks themselves run without it. Install Python 3, then run install.sh (or update.sh) again." >&2
+exit 1

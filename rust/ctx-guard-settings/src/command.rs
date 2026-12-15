@@ -89,17 +89,33 @@ fn compiled_binary(script: &str) -> Option<&'static str> {
         .map(|(_, binary)| *binary)
 }
 
-fn compiled_prefix(binary: &str) -> String {
+fn compiled_bin_path(binary: &str) -> String {
     let home_path = expand_home(&format!(".claude/scripts/bin/{binary}"));
-    let bin_path = quote(&home_path.replace(std::path::MAIN_SEPARATOR, "/"));
+    quote(&home_path.replace(std::path::MAIN_SEPARATOR, "/"))
+}
+
+fn compiled_prefix(binary: &str) -> String {
+    let bin_path = compiled_bin_path(binary);
     format!(
         "[ \"${{CTX_GUARD_COMPILED:-}}\" != off ] && [ -x {bin_path} ] && \
          {{ {bin_path}; s=$?; [ $s -eq 126 ] || [ $s -eq 127 ] || exit $s; }}; "
     )
 }
 
+/// Runs the binary and nothing else; without it, or with CTX_GUARD_COMPILED=off, exits 0.
+fn compiled_only_command(binary: &str) -> String {
+    let bin_path = compiled_bin_path(binary);
+    format!(
+        "[ \"${{CTX_GUARD_COMPILED:-}}\" != off ] && [ -x {bin_path} ] && exec {bin_path}; exit 0"
+    )
+}
+
 /// Runs the compiled binary when present, else the Python hook; a missing script exits 0.
+/// An empty python gives the compiled-only command.
 pub fn hook_command(python: &str, hooks_dir: &str, script: &str) -> String {
+    if let Some(binary) = compiled_binary(script).filter(|_| python.is_empty()) {
+        return compiled_only_command(binary);
+    }
     let compiled = compiled_binary(script)
         .map(compiled_prefix)
         .unwrap_or_default();
@@ -140,5 +156,13 @@ mod tests {
         let command = hook_command("/usr/bin/python3", "/a b/hooks", "ctx-status");
         assert!(command.starts_with("[ -f '/a b/hooks/ctx-status' ] || exit 0; "));
         assert!(command.ends_with("; exec /usr/bin/python3 -S '/a b/hooks/ctx-status'"));
+    }
+
+    #[test]
+    fn an_empty_python_runs_only_the_binary() {
+        let command = hook_command("", "/a b/hooks", "ctxwarn");
+        assert!(command.starts_with("[ \"${CTX_GUARD_COMPILED:-}\" != off ] && [ -x "));
+        assert!(command.ends_with("/.claude/scripts/bin/ctxwarn; exit 0"));
+        assert!(!command.contains("/a b/hooks"));
     }
 }

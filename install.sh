@@ -42,6 +42,7 @@ CORE_HOOKS=(idle-compact context-guard context-guard-filter ctxwarn bash-budget 
 BIN_SCRIPTS=(shrink claude-roomy ctx-guard)
 SHARED_FILES=(ctx_guard_config.py ctx_guard_settings.py ctx_guard_trim_check.py ctx_guard_compact_points.py ctx_guard_log.py claude-ctx-guard-config)
 PYTHON_BIN=""
+COMPILED_ONLY=false
 STATE_DIR="$HOME/.claude/context-guard"
 SIGNALS_DIR="$STATE_DIR/signals"
 SETTINGS_FILE="$HOME/.claude/settings.json"
@@ -142,8 +143,7 @@ preflight() {
 
     if is_windows; then
         ok "Windows (Git Bash) detected"
-    else
-        command -v python3 >/dev/null 2>&1 || fail "Python 3 is required but not found. Install via: brew install python3"
+    elif command -v python3 >/dev/null 2>&1; then
         ok "Python 3 found: $(python3 --version)"
     fi
     resolve_python
@@ -212,8 +212,8 @@ interactive_setup() {
         echo " 4) Skip — use defaults, configure later with claude-ctx-guard-config"
         read -rp "Choose [1-4, default 2]: " preset_choice
         case "${preset_choice:-2}" in
-            1) write_config '{"idle_compact_tokens":80000,"idle_compact_ceiling":150000,"idle_compact_cache_ratio":0.90,"idle_compact_wait":600}' ;;
-            3) write_config '{"idle_compact_tokens":40000,"idle_compact_ceiling":80000,"idle_compact_cache_ratio":0.75,"idle_compact_wait":120}' ;;
+            1) write_config idle_compact_tokens 80000 idle_compact_ceiling 150000 idle_compact_cache_ratio 0.9 idle_compact_wait 600 ;;
+            3) write_config idle_compact_tokens 40000 idle_compact_ceiling 80000 idle_compact_cache_ratio 0.75 idle_compact_wait 120 ;;
             4) info "Skipping threshold config. Run 'claude-ctx-guard-config wizard' later." ;;
             *) info "Using balanced defaults." ;;
         esac
@@ -224,9 +224,20 @@ interactive_setup() {
     echo ""
 }
 
+config_json() {
+    local separator=""
+    printf '{'
+    while [ $# -ge 2 ]; do
+        printf '%s\n  "%s": %s' "$separator" "$1" "$2"
+        separator=","
+        shift 2
+    done
+    printf '\n}'
+}
+
 write_config() {
     mkdir -p "$STATE_DIR"
-    echo "$1" | "$PYTHON_BIN" -c 'import json,sys; d=json.load(sys.stdin); json.dump(d,open(sys.argv[1],"w"),indent=2)' "$STATE_DIR/config.json"
+    config_json "$@" > "$STATE_DIR/config.json"
     ok "Wrote threshold config to $STATE_DIR/config.json"
 }
 
@@ -263,11 +274,26 @@ python_install_hint() {
     is_windows && printf '. Install Python 3 from https://www.python.org/downloads/windows/ and tick "Add python.exe to PATH"'
 }
 
+compiled_only_allowed() {
+    [ -z "${CTX_GUARD_PYTHON:-}" ] && ! is_windows
+}
+
+use_compiled_only() {
+    COMPILED_ONLY=true
+    mkdir -p "$STATE_DIR"
+    printf '\n' > "$STATE_DIR/python"
+    info "Python 3 not found: the hooks will run as compiled binaries only, and the ctx-guard command needs Python 3"
+}
+
 resolve_python() {
     if [ -n "${CTX_GUARD_PYTHON:-}" ]; then
         PYTHON_BIN=$(real_interpreter "$CTX_GUARD_PYTHON") || PYTHON_BIN=""
     else
         PYTHON_BIN=$(newest_python) || PYTHON_BIN=""
+    fi
+    if [ -z "$PYTHON_BIN" ] && compiled_only_allowed; then
+        use_compiled_only
+        return 0
     fi
     [ -x "$PYTHON_BIN" ] || fail "Could not resolve a python3 interpreter path (got '$PYTHON_BIN')$(python_install_hint)"
     mkdir -p "$STATE_DIR"
@@ -368,11 +394,12 @@ settings_tool() {
     local python_bin=$1 module=$2 status
     local binary="$HOME/.claude/scripts/bin/ctx-guard-settings"
     shift 2
-    if [ "${CTX_GUARD_COMPILED:-}" != off ] && [ -x "$binary" ]; then
+    if { [ -z "$python_bin" ] || [ "${CTX_GUARD_COMPILED:-}" != off ]; } && [ -x "$binary" ]; then
         status=0
         "$binary" "$@" || status=$?
         [ "$status" -eq 126 ] || [ "$status" -eq 127 ] || return "$status"
     fi
+    [ -n "$python_bin" ] || return 127
     "$python_bin" "$module" "$@"
 }
 
@@ -401,18 +428,20 @@ uninstall_python() {
     fi
 }
 
+report_settings_removal() {
+    case "$1" in
+        0) ok "Removed hook entries from settings.json (backup saved next to it)" ;;
+        127) warn "Neither ctx-guard-settings nor Python 3 with ctx_guard_settings.py was found; remove the claude-ctx-guard hook entries from $SETTINGS_FILE by hand" ;;
+        *) warn "settings.json does not parse, so it was left as is; remove the claude-ctx-guard hook entries by hand" ;;
+    esac
+}
+
 remove_settings_entries() {
-    local module python_bin
-    python_bin=$(uninstall_python) || python_bin=python3
-    if module=$(settings_module); then
-        if settings_tool "$python_bin" "$module" --remove "$SETTINGS_FILE" "$HOOKS_DIR"; then
-            ok "Removed hook entries from settings.json (backup saved next to it)"
-        else
-            warn "settings.json does not parse, so it was left as is; remove the claude-ctx-guard hook entries by hand"
-        fi
-    else
-        warn "ctx_guard_settings.py not found; remove the claude-ctx-guard hook entries from $SETTINGS_FILE by hand"
-    fi
+    local module python_bin status=0
+    python_bin=$(uninstall_python) || python_bin=$(command -v python3) || python_bin=""
+    module=$(settings_module) || { module=""; python_bin=""; }
+    settings_tool "$python_bin" "$module" --remove "$SETTINGS_FILE" "$HOOKS_DIR" || status=$?
+    report_settings_removal "$status"
 }
 
 remove_shared_files() {
@@ -638,12 +667,12 @@ do_uninstall() {
     remove_hook_scripts
     remove_bin_scripts
     remove_dashboard_files
-    remove_compiled_hooks
-    remove_installed_version_file
-    remove_old_mlx
     if [ -f "$SETTINGS_FILE" ]; then
         remove_settings_entries
     fi
+    remove_compiled_hooks
+    remove_installed_version_file
+    remove_old_mlx
     remove_shared_files
     remove_tray_app
     retire_state_dir
@@ -734,6 +763,14 @@ use_windows_shebang() {
     chmod 755 "$1"
 }
 
+bin_script_source() {
+    if $COMPILED_ONLY && [ "$1" = ctx-guard ]; then
+        echo "$CLONE_DIR/bin/ctx-guard-no-python"
+    else
+        echo "$CLONE_DIR/bin/$1"
+    fi
+}
+
 install_bin_scripts() {
     mkdir -p "$BIN_DIR"
     local script
@@ -742,7 +779,7 @@ install_bin_scripts() {
             warn "$BIN_DIR/$script exists and is not ours; left as is"
             continue
         fi
-        cp "$CLONE_DIR/bin/$script" "$BIN_DIR/"
+        cp "$(bin_script_source "$script")" "$BIN_DIR/$script"
         chmod 755 "$BIN_DIR/$script"
         use_windows_shebang "$BIN_DIR/$script"
     done
@@ -815,10 +852,35 @@ install_dashboard_files() {
 
 # ─── Optional compiled Rust hooks ─────────────────────────────────────
 
+rust_python() {
+    if $COMPILED_ONLY; then echo ""; else echo "${PYTHON_BIN:-python3}"; fi
+}
+
 load_rust_helpers() {
     [ -f "$CLONE_DIR/scripts/rust-binaries.sh" ] || return 1
-    export RUST_PYTHON="${PYTHON_BIN:-python3}"
+    RUST_PYTHON=$(rust_python)
+    export RUST_PYTHON
     source "$CLONE_DIR/scripts/rust-binaries.sh"
+}
+
+missing_compiled_hooks() {
+    local binary missing=()
+    for binary in "${RUST_BINARIES[@]}"; do
+        rust_is_ours "$binary" || missing+=("$binary")
+    done
+    echo "${missing[*]}"
+}
+
+no_python_hint() {
+    echo "Python 3 was not found, so the hooks can only run compiled. $1. Install Python 3 (brew install python3, or your package manager) or Rust (https://rustup.rs), then run the installer again"
+}
+
+require_compiled_hooks() {
+    local missing
+    $COMPILED_ONLY || return 0
+    missing=$(missing_compiled_hooks)
+    [ -z "$missing" ] || fail "$(no_python_hint "These compiled hooks could not be installed: $missing")"
+    ok "All compiled hooks are in place, so the hooks run without Python"
 }
 
 install_rust_filter() {
@@ -827,12 +889,14 @@ install_rust_filter() {
         return 0
     fi
     if ! load_rust_helpers; then
+        $COMPILED_ONLY && fail "$(no_python_hint "This checkout has no compiled hook sources")"
         info "No compiled hook sources in this checkout — skipping"
         return 0
     fi
     info "Installing compiled hooks (${RUST_BINARIES[*]}): prebuilt from the release, else built with cargo..."
     rust_cargo_available || info "cargo not found — without a prebuilt release the Python hooks run. Install with: brew install rust"
     rust_refresh_binaries
+    require_compiled_hooks
 }
 
 load_version_helpers() {
@@ -1235,10 +1299,13 @@ merge_settings() {
 
     mkdir -p "$(dirname "$SETTINGS_FILE")"
     backup_settings_for_old_helper
-    if ! settings_tool "$PYTHON_BIN" "$HOOKS_DIR/ctx_guard_settings.py" "$SETTINGS_FILE" "$HOOKS_DIR" "$PYTHON_BIN"; then
-        fail "settings.json was not changed: it does not parse as JSON. Fix it, then run the installer again"
-    fi
-    ok "settings.json updated (a changed file is backed up first)"
+    local status=0
+    settings_tool "$PYTHON_BIN" "$HOOKS_DIR/ctx_guard_settings.py" "$SETTINGS_FILE" "$HOOKS_DIR" "$PYTHON_BIN" || status=$?
+    case "$status" in
+        0) ok "settings.json updated (a changed file is backed up first)" ;;
+        127) fail "settings.json was not changed: neither ctx-guard-settings nor Python 3 could run. Install Python 3, then run the installer again" ;;
+        *) fail "settings.json was not changed: it does not parse as JSON. Fix it, then run the installer again" ;;
+    esac
 }
 
 # ─── Self-verification ───────────────────────────────────────────────
@@ -1253,6 +1320,77 @@ dry_run_hooks() {
     rm -r "$scratch"
 }
 
+settings_names_events() {
+    local event
+    for event in PreToolUse PostToolUse UserPromptSubmit Notification; do
+        grep -q "\"$event\"" "$SETTINGS_FILE" || return 1
+    done
+}
+
+settings_has_our_events() {
+    if $COMPILED_ONLY; then
+        settings_names_events
+        return
+    fi
+    "$PYTHON_BIN" -c "
+import json
+with open('$SETTINGS_FILE') as f: s = json.load(f)
+hooks = s.get('hooks', {})
+assert 'PreToolUse' in hooks, 'Missing PreToolUse'
+assert 'PostToolUse' in hooks, 'Missing PostToolUse'
+assert 'UserPromptSubmit' in hooks, 'Missing UserPromptSubmit'
+assert 'Notification' in hooks, 'Missing Notification'
+" 2>/dev/null
+}
+
+smoke_test_compiled_hooks() {
+    local binary
+    if ! load_rust_helpers; then
+        info "No compiled hook helpers in this checkout; skipping the compiled start-up checks"
+        return 0
+    fi
+    for binary in "${RUST_BINARIES[@]}"; do
+        rust_smoke_test "$binary" "$BIN_DIR/$binary" || fail "Compiled $binary failed its start-up check"
+    done
+    ok "Compiled hooks passed their start-up checks"
+}
+
+check_hook_syntax() {
+    local hook
+    if $COMPILED_ONLY; then
+        info "Python 3 not found: skipping the Python syntax check of the hook scripts"
+        return 0
+    fi
+    for hook in "${CORE_HOOKS[@]}"; do
+        if [ -f "$HOOKS_DIR/$hook" ] && ! "$PYTHON_BIN" -m py_compile "$HOOKS_DIR/$hook" 2>/dev/null; then
+            fail "Syntax error in $hook"
+        fi
+    done
+}
+
+run_hook_checks() {
+    if $COMPILED_ONLY; then
+        smoke_test_compiled_hooks
+    else
+        dry_run_hooks
+    fi
+}
+
+run_test_suite() {
+    if is_windows; then
+        info "Test suite skipped on Windows: it targets macOS and Linux"
+    elif $COMPILED_ONLY; then
+        info "Test suite skipped: it needs Python 3"
+    elif [ -d "$CLONE_DIR/tests" ]; then
+        info "Running test suite..."
+        if env -u CTX_GUARD_REF "$PYTHON_BIN" -m unittest discover -s "$CLONE_DIR/tests" -v 2>&1; then
+            ok "All tests passed"
+        else
+            warn "Some tests failed"
+        fi
+    fi
+}
+
 verify_install() {
     info "Verifying installation..."
     local errors=0
@@ -1265,27 +1403,11 @@ verify_install() {
         fi
     done
 
-    # Syntax check all hooks
-    for hook in "${CORE_HOOKS[@]}"; do
-        if [ -f "$HOOKS_DIR/$hook" ]; then
-            if ! "$PYTHON_BIN" -m py_compile "$HOOKS_DIR/$hook" 2>/dev/null; then
-                fail "Syntax error in $hook"
-                ((errors++))
-            fi
-        fi
-    done
+    check_hook_syntax
 
     # Check settings.json has our hooks
     if [ -f "$SETTINGS_FILE" ]; then
-        if ! "$PYTHON_BIN" -c "
-import json
-with open('$SETTINGS_FILE') as f: s = json.load(f)
-hooks = s.get('hooks', {})
-assert 'PreToolUse' in hooks, 'Missing PreToolUse'
-assert 'PostToolUse' in hooks, 'Missing PostToolUse'
-assert 'UserPromptSubmit' in hooks, 'Missing UserPromptSubmit'
-assert 'Notification' in hooks, 'Missing Notification'
-" 2>/dev/null; then
+        if ! settings_has_our_events; then
             fail "settings.json missing hook entries"
             ((errors++))
         fi
@@ -1302,18 +1424,8 @@ assert 'Notification' in hooks, 'Missing Notification'
         fi
     done
 
-    dry_run_hooks
-
-    if is_windows; then
-        info "Test suite skipped on Windows: it targets macOS and Linux"
-    elif [ -d "$CLONE_DIR/tests" ]; then
-        info "Running test suite..."
-        if env -u CTX_GUARD_REF "$PYTHON_BIN" -m unittest discover -s "$CLONE_DIR/tests" -v 2>&1; then
-            ok "All tests passed"
-        else
-            warn "Some tests failed"
-        fi
-    fi
+    run_hook_checks
+    run_test_suite
 
     if [ $errors -eq 0 ]; then
         ok "Installation verified successfully"
@@ -1363,6 +1475,14 @@ print_path_hint() {
     echo ""
 }
 
+print_no_python_note() {
+    $COMPILED_ONLY || return 0
+    echo "Python 3 was not found: the hooks run as compiled binaries. ctx-guard, health-dashboard,"
+    echo "context-base, calibrate-thresholds and the dashboard need Python 3; install it and run the"
+    echo "installer again to get them."
+    echo ""
+}
+
 print_summary() {
     local version
     version=$(installed_version)
@@ -1393,6 +1513,7 @@ print_summary() {
     echo "  ctx-guard dashboard       # open the web dashboard"
     echo ""
     print_path_hint
+    print_no_python_note
     echo "To uninstall:  curl -fsSL .../install.sh | bash -s -- --uninstall"
     echo "Restart Claude Code to activate hooks."
     echo ""
