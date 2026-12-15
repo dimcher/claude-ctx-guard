@@ -36,6 +36,7 @@ EVENTS = ("PreToolUse", "PostToolUse", "SessionStart", "UserPromptSubmit", "Noti
 MERGE = ("{S}", "{H}", "{P}")
 REMOVE = ("--remove", "{S}", "{H}")
 REMOVE_BARE = ("--remove", "{S}")
+COMPILED_ONLY = '[ "${{CTX_GUARD_COMPILED:-}}" != off ] && [ -x {binary} ] && exec {call}; exit 0'
 
 
 def home_of(work):
@@ -105,12 +106,20 @@ def with_mode(setup, mode):
     return wrapped
 
 
-def already_merged(work):
-    """Setup that leaves the settings.json a first Python run writes."""
-    home_of(work).mkdir(parents=True)
-    argv = substitute(MERGE, work, None, "/usr/bin/python3")
-    env = {"HOME": str(home_of(work)), "PATH": os.environ.get("PATH", "/usr/bin:/bin")}
-    subprocess.run([sys.executable, str(SCRIPT), *argv], env=env, check=True)
+def merged_with(python):
+    """Setup that leaves the settings.json a first Python run with this python argument writes."""
+
+    def setup(work):
+        home_of(work).mkdir(parents=True)
+        argv = substitute(MERGE, work, None, python)
+        env = {"HOME": str(home_of(work)), "PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+        subprocess.run([sys.executable, str(SCRIPT), *argv], env=env, check=True)
+
+    return setup
+
+
+already_merged = merged_with("/usr/bin/python3")
+compiled_only_merged = merged_with("")
 
 
 def settings_dir(work):
@@ -270,6 +279,23 @@ class SettingsParityTest(unittest.TestCase):
     def test_rerun_on_current_output_changes_nothing(self):
         side = self.assert_same(already_merged)
         self.assertFalse(any("bak" in row[0] for row in side["files"]))
+
+    def test_an_empty_python_writes_compiled_only_commands(self):
+        self.assert_same(no_settings, python="")
+        self.assert_same(settings_text('{"env": {"CONTEXT_GUARD_BASH_WRAP": "off"}}'), python="")
+
+    def test_compiled_only_rerun_changes_nothing(self):
+        side = self.assert_same(compiled_only_merged, python="")
+        self.assertFalse(any("bak" in row[0] for row in side["files"]))
+
+    def test_switching_between_the_two_command_forms(self):
+        self.assert_same(compiled_only_merged, python="/usr/bin/python3")
+        self.assert_same(already_merged, python="")
+
+    def test_compiled_only_entries_are_removed(self):
+        for argv in (REMOVE, REMOVE_BARE):
+            with self.subTest(argv=argv):
+                self.assert_same(compiled_only_merged, argv)
 
     def test_bash_wrap_off_variants(self):
         for value in ('"off"', '" OFF\\t"', '"on"', "false", "0", '"offf"', "null", '["off"]'):
@@ -473,7 +499,7 @@ class FuzzCase:
         self.hooks_dir = generator.choice(
             [None, "/opt/brew/libexec/hooks", "/x/my hooks", "~/.claude/scripts/hooks"]
         )
-        self.python = generator.choice(["/usr/bin/python3", "python3", "/a b/py'thon"])
+        self.python = generator.choice(["/usr/bin/python3", "python3", "/a b/py'thon", ""])
         self.argv = generator.choice([MERGE, MERGE, REMOVE, REMOVE_BARE])
         self.text = self.document()
         self.stamps = [str(generator.randrange(1, 50)) for _ in range(generator.randrange(0, 8))]
@@ -578,11 +604,16 @@ class FuzzCase:
                 "bash -c '{path}'",
                 'python3 "{path}',
                 "echo hi",
+                COMPILED_ONLY.format(binary="{qpath}", call="{qpath}"),
+                COMPILED_ONLY.format(binary="{path}", call="{path}"),
+                COMPILED_ONLY.format(binary="{qpath}", call="/other/ctxwarn"),
+                COMPILED_ONLY.format(binary="{qpath}", call="{qpath} extra"),
+                COMPILED_ONLY.format(binary="{qpath}", call="{qpath}").replace("exit 0", "exit 1"),
             ]
         )
         path = f"{folder}/{script}"
         quoted = "'" + path.replace("'", "'\"'\"'") + "'"
-        return template.format(path=path, qpath=quoted)
+        return template.replace("{qpath}", quoted).replace("{path}", path)
 
     def value(self, depth):
         kind = self.random.random()

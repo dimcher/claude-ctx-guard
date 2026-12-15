@@ -245,6 +245,7 @@ def run_settings_removal(settings_path, hooks_dir, home):
             f'SETTINGS_FILE="{settings_path}"',
             shell_function("settings_tool"),
             shell_function("settings_module"),
+            shell_function("report_settings_removal"),
             shell_function("remove_settings_entries"),
             "remove_settings_entries",
         ]
@@ -460,17 +461,18 @@ class TestSettingsTool(unittest.TestCase):
         text = (self.ROOT / script).read_text()
         return re.search(r"^settings_tool\(\) \{.*?^\}", text, re.S | re.M).group(0)
 
-    def run_tool(self, script, **env):
-        call = f'settings_tool "{self.python}" module.py --remove "a b"'
+    def run_tool(self, script, python=None, **env):
+        python = self.python if python is None else python
+        call = f'settings_tool "{python}" module.py --remove "a b"'
         shell = f"set -e\n{self.function_text(script)}\n{call}\n"
         full_env = {"PATH": os.environ["PATH"], "HOME": str(self.home), **env}
         result = subprocess.run(["bash", "-c", shell], capture_output=True, text=True, env=full_env)
         return result.returncode, result.stdout.splitlines()
 
-    def check_all(self, expected, **env):
+    def check_all(self, expected, python=None, **env):
         for script in ("install.sh", "update.sh"):
             with self.subTest(script=script):
-                assert self.run_tool(script, **env) == expected
+                assert self.run_tool(script, python, **env) == expected
 
     def test_python_runs_without_a_binary(self):
         self.check_all((0, ["python module.py --remove a b"]))
@@ -496,6 +498,108 @@ class TestSettingsTool(unittest.TestCase):
     def test_binary_without_exec_bit_is_skipped(self):
         self.add_binary(0, mode=0o644)
         self.check_all((0, ["python module.py --remove a b"]))
+
+    def test_without_python_the_binary_runs_even_when_switched_off(self):
+        self.add_binary(0)
+        self.check_all((0, ["binary --remove a b"]), python="", CTX_GUARD_COMPILED="off")
+
+    def test_without_python_or_binary_the_tool_reports_127(self):
+        self.check_all((127, []), python="")
+
+
+class TestCompiledOnlyCommand(unittest.TestCase):
+    """With no Python, a wired hook runs its binary alone and stays quiet when it cannot."""
+
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: subprocess.run(["rm", "-r", str(self.home)]))
+        sys.path.insert(0, str(Path(__file__).parent.parent / "hooks"))
+        import ctx_guard_settings
+
+        self.settings = ctx_guard_settings
+
+    def add_binary(self, status):
+        binary = self.home / ".claude/scripts/bin/bash-budget"
+        binary.parent.mkdir(parents=True, exist_ok=True)
+        binary.write_text(f"#!/bin/sh\necho compiled\nexit {status}\n")
+        binary.chmod(0o755)
+
+    def command(self):
+        old_home = os.environ["HOME"]
+        os.environ["HOME"] = str(self.home)
+        try:
+            return self.settings.hook_command("", "/no/hooks", "bash-budget")
+        finally:
+            os.environ["HOME"] = old_home
+
+    def run_hook(self, **env):
+        full_env = {"PATH": os.environ["PATH"], "HOME": str(self.home), **env}
+        result = subprocess.run(
+            ["sh", "-c", self.command()], capture_output=True, text=True, env=full_env
+        )
+        return result.returncode, result.stdout.strip()
+
+    def test_the_command_has_the_expected_text(self):
+        binary = self.home / ".claude/scripts/bin/bash-budget"
+        expected = (
+            f'[ "${{CTX_GUARD_COMPILED:-}}" != off ] && [ -x {binary} ] && exec {binary}; exit 0'
+        )
+        assert self.command() == expected
+
+    def test_the_binary_runs(self):
+        self.add_binary(0)
+        assert self.run_hook() == (0, "compiled")
+
+    def test_the_binary_status_is_passed_on(self):
+        self.add_binary(2)
+        assert self.run_hook() == (2, "compiled")
+
+    def test_a_missing_binary_exits_quietly(self):
+        assert self.run_hook() == (0, "")
+
+    def test_switch_off_exits_quietly(self):
+        self.add_binary(0)
+        assert self.run_hook(CTX_GUARD_COMPILED="off") == (0, "")
+
+    def test_the_command_is_ours(self):
+        hook = {"type": "command", "command": self.command()}
+        assert self.settings.is_ours(hook, "/no/hooks")
+
+
+class TestConfigJson(unittest.TestCase):
+    """install.sh writes config.json without Python, byte for byte as json.dump(indent=2) did."""
+
+    PRESETS = (
+        {
+            "idle_compact_tokens": 80000,
+            "idle_compact_ceiling": 150000,
+            "idle_compact_cache_ratio": 0.90,
+            "idle_compact_wait": 600,
+        },
+        {
+            "idle_compact_tokens": 40000,
+            "idle_compact_ceiling": 80000,
+            "idle_compact_cache_ratio": 0.75,
+            "idle_compact_wait": 120,
+        },
+    )
+
+    def shell_output(self, preset):
+        args = " ".join(f"{key} {value}" for key, value in preset.items())
+        shell = f"{shell_function('config_json')}\nconfig_json {args}\n"
+        return subprocess.run(["bash", "-c", shell], capture_output=True, text=True).stdout
+
+    def test_both_presets_match_json_dump(self):
+        for preset in self.PRESETS:
+            with self.subTest(preset=preset):
+                assert self.shell_output(preset) == json.dumps(preset, indent=2)
+
+    def test_the_presets_in_install_sh_are_the_documented_ones(self):
+        text = (Path(__file__).parent.parent / "install.sh").read_text()
+        for preset in self.PRESETS:
+            args = " ".join(f"{key} {value}" for key, value in preset.items())
+            with self.subTest(preset=preset):
+                assert f"write_config {args} ;;" in text
 
 
 class TestUpdatePythonChoice(unittest.TestCase):
