@@ -314,6 +314,36 @@ def compaction_markers(
     return sorted(explicit + found, key=lambda m: m["ts"])
 
 
+def _note_last_seen(last_seen: dict[str, float], outcome: dict) -> None:
+    """Any reading counts as activity, also the zero-token ones a session writes right after it compacts."""
+    session_id = outcome.get("session_id", "")
+    ts = outcome.get("ts")
+    if session_id and isinstance(ts, (int, float)):
+        short_id = _short_session_id(session_id)
+        last_seen[short_id] = max(ts, last_seen.get(short_id, ts))
+
+
+def _note_compaction(
+    last_compaction: dict[str, tuple[float, int]], short_id: str, ts, post_tokens
+) -> None:
+    if not isinstance(post_tokens, (int, float)) or post_tokens <= 0:
+        return
+    if short_id not in last_compaction or ts >= last_compaction[short_id][0]:
+        last_compaction[short_id] = (ts, int(post_tokens))
+
+
+def _add_post_compaction_points(
+    trajectories: dict[str, list[dict]], last_compaction: dict[str, tuple[float, int]]
+) -> None:
+    """A compacted session logs zero-token readings until its next reply, so its line would
+    end on the count from before the compaction. End it on the logged post-compaction count
+    instead, unless a real reading came later."""
+    for sid, (ts, post) in last_compaction.items():
+        points = trajectories.get(sid)
+        if points and ts >= points[-1]["ts"] and post < points[-1]["tokens"]:
+            points.append({"ts": ts, "tokens": post})
+
+
 def compute_dashboard_data(log_entries: list[dict], outcomes: list[dict]) -> dict:
     """Compute both stats and timeline in a single pass over outcomes.
 
@@ -346,6 +376,8 @@ def compute_dashboard_data(log_entries: list[dict], outcomes: list[dict]) -> dic
     explicit_marks: list[dict] = []
     session_full_ids: dict[str, str] = {}
     logged_compactions: list[dict] = []
+    session_last_seen: dict[str, float] = {}
+    last_compaction: dict[str, tuple[float, int]] = {}
 
     for o in outcomes:
         ts = o.get("ts")
@@ -354,6 +386,7 @@ def compute_dashboard_data(log_entries: list[dict], outcomes: list[dict]) -> dic
         cwd = o.get("cwd", "")
         is_compacted = is_real_compaction(o)
         post_tokens = o.get("post_tokens")
+        _note_last_seen(session_last_seen, o)
 
         # ── Token timeline + session trajectories ────────────────────────────
         if isinstance(ts, (int, float)) and isinstance(tokens, (int, float)) and tokens > 0:
@@ -377,6 +410,7 @@ def compute_dashboard_data(log_entries: list[dict], outcomes: list[dict]) -> dic
                     explicit_marks.append(
                         {"session_id": short_id, "ts": ts, "before": tokens, "post": post_tokens}
                     )
+                    _note_compaction(last_compaction, short_id, ts, post_tokens)
 
                 # Track latest cwd for label derivation
                 if cwd and (short_id not in session_cwds or ts > session_cwds[short_id][0]):
@@ -579,6 +613,7 @@ def compute_dashboard_data(log_entries: list[dict], outcomes: list[dict]) -> dic
         traj = session_trajectories[sid]
         if len(traj) > 1 and not _is_sorted_by_ts(traj):
             traj.sort(key=lambda x: x["ts"])
+    _add_post_compaction_points(session_trajectories, last_compaction)
 
     # ── Session liveness classification ──────────────────────────────────────
     now = time.time()
@@ -587,7 +622,7 @@ def compute_dashboard_data(log_entries: list[dict], outcomes: list[dict]) -> dic
     for sid, points in session_trajectories.items():
         if points:
             # O(1): last element is most recent since we sorted above
-            last_ts = points[-1]["ts"]
+            last_ts = max(points[-1]["ts"], session_last_seen.get(sid, 0))
             age = now - last_ts
             if age <= LIVE_SESSION_MAX_AGE_SECONDS:
                 live_trajectories[sid] = points
