@@ -1124,6 +1124,60 @@ class TestCompactionMarkers(unittest.TestCase):
         assert self.markers(outcomes) == []
 
 
+class TestSessionTokensAfterCompaction(unittest.TestCase):
+    """The tray shows what a session holds now, not the reading from before it compacted."""
+
+    def timeline(self, outcomes):
+        return server.compute_dashboard_data([], outcomes)["timeline"]
+
+    def tokens_now(self, outcomes):
+        return self.timeline(outcomes)["session_trajectories"]["s1"][-1]["tokens"]
+
+    def reading(self, ago, tokens, session="s1", **extra):
+        return {"ts": time.time() - ago, "session_id": session, "tokens": tokens, **extra}
+
+    def compacted_then_quiet(self):
+        return [
+            self.reading(6400, 152000),
+            self.reading(6360, 152000, compacted=True, decision="sent", post_tokens=26000),
+            self.reading(6300, 0),
+        ]
+
+    def test_compacted_session_shows_post_compaction_tokens(self):
+        assert self.tokens_now(self.compacted_then_quiet()) == 26000
+
+    def test_later_real_reading_wins_over_post_compaction_tokens(self):
+        outcomes = self.compacted_then_quiet() + [self.reading(100, 41000)]
+        assert self.tokens_now(outcomes) == 41000
+
+    def test_session_without_compaction_shows_last_reading(self):
+        outcomes = [self.reading(300, 50000), self.reading(200, 70000)]
+        assert self.tokens_now(outcomes) == 70000
+
+    def test_compaction_without_post_tokens_keeps_last_reading(self):
+        outcomes = [self.reading(300, 152000, compacted=True, decision="sent")]
+        assert self.tokens_now(outcomes) == 152000
+
+    def test_zero_token_reading_keeps_session_active(self):
+        outcomes = self.compacted_then_quiet() + [self.reading(60, 0)]
+        assert self.timeline(outcomes)["session_status"]["s1"] == "active"
+
+    def test_latest_compaction_wins_when_log_is_out_of_order(self):
+        outcomes = [
+            self.reading(500, 150000),
+            self.reading(400, 150000, compacted=True, decision="sent", post_tokens=30000),
+            self.reading(900, 140000, compacted=True, decision="sent", post_tokens=20000),
+        ]
+        assert self.tokens_now(outcomes) == 30000
+
+    def test_marker_after_value_is_unchanged_by_the_added_point(self):
+        markers = self.timeline(self.compacted_then_quiet())["compaction_markers"]
+        assert [(m["before"], m["after"]) for m in markers] == [(152000, 26000)]
+
+    def test_session_idle_without_recent_readings(self):
+        assert self.timeline(self.compacted_then_quiet())["session_status"]["s1"] == "idle"
+
+
 class TestTranscriptCompactions(StateDirTestCase):
     """Compaction markers come from each charted session's transcript when it exists."""
 
