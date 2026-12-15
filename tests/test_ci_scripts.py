@@ -325,11 +325,11 @@ class TestWorkflowSafety(unittest.TestCase):
                 if re.search(r"uses:\s*\S+@[0-9a-f]{40}", line):
                     assert re.search(r"@[0-9a-f]{40} # v\d+(\.\d+)*$", line), (workflow.name, line)
 
-    def test_the_release_plan_runs_only_on_main(self):
+    def test_the_release_plan_runs_only_on_master(self):
         plan = (
             workflow_text("auto-release.yml").split("  plan:\n", 1)[1].split("\n    runs-on", 1)[0]
         )
-        assert "if: github.ref == 'refs/heads/main'" in plan
+        assert "if: github.ref == 'refs/heads/master'" in plan
 
     def test_an_existing_draft_is_found_before_creating_another(self):
         text = workflow_text("auto-release.yml")
