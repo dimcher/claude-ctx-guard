@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -128,10 +129,13 @@ class BinaryInstallHarness(unittest.TestCase):
             + self.key_stub()
             + calls
         )
-        env = {**os.environ, **self.env}
+        env = {**os.environ, **self.base_env(), **self.env}
         result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env)
         assert result.returncode == 0, result.stderr + result.stdout
         return result.stdout + result.stderr
+
+    def base_env(self):
+        return {}
 
     def refresh(self, cargo=True):
         return self.run_helpers("rust_refresh_binaries\n", cargo)
@@ -789,6 +793,150 @@ class TestShaFallback(unittest.TestCase):
         expected = self.run_bash(script, self.with_shasum)
         assert len(expected) == 16
         assert self.run_bash(script, self.without_shasum) == expected
+
+
+class TestPrebuiltBinariesWithoutPython(TestPrebuiltBinaries):
+    """The same prebuilt checks with RUST_PYTHON empty, so scripts/prebuilt.sh reads the
+    release listing and the archive instead of scripts/prebuilt.py."""
+
+    def base_env(self):
+        return {"RUST_PYTHON": ""}
+
+    def publish_releases(self, releases, pretty=False):
+        text = json.dumps(releases, indent=2 if pretty else None)
+        (self.server / "releases.json").write_text(text)
+
+    def release(self, tag, assets, **flags):
+        return {
+            "tag_name": tag,
+            "body": 'notes with "quotes", {braces} and [brackets]',
+            "author": {"login": "x", "name": "draft"},
+            "draft": flags.get("draft", False),
+            "prerelease": flags.get("prerelease", False),
+            "assets": [
+                {
+                    "name": name,
+                    "uploader": {"name": name},
+                    "size": 12,
+                    "browser_download_url": f"{ASSET_PREFIX.replace('v1.000.0', tag)}{name}",
+                }
+                for name in assets
+            ],
+        }
+
+    def test_drafts_and_prereleases_are_skipped(self):
+        self.publish()
+        name = self.asset_name()
+        for pretty in (False, True):
+            with self.subTest(pretty=pretty):
+                shutil.rmtree(self.bin_dir, ignore_errors=True)
+                releases = [
+                    self.release("v9.0.0", [name], draft=True),
+                    self.release("v8.0.0", [name], prerelease=True),
+                    self.release("v1.000.0", ["other.tar.gz", name]),
+                ]
+                self.publish_releases(releases, pretty)
+                self.refresh(cargo=False)
+                assert set(self.versions().values()) == {"prebuilt"}
+                assert any("/v1.000.0/" + name in line for line in self.requests())
+
+    def test_a_listing_without_the_asset_falls_back_to_cargo(self):
+        self.publish()
+        self.publish_releases([self.release("v1.000.0", ["other.tar.gz"])])
+        out = self.refresh()
+        assert "No release has prebuilt hooks" in out
+        assert set(self.versions().values()) == {"new"}
+
+
+class TestShellPrebuiltMatchesPython(unittest.TestCase):
+    """scripts/prebuilt.sh gives the same answers as scripts/prebuilt.py."""
+
+    REPO = "dimcher/claude-ctx-guard"
+    ASSET = "ctx-guard-bin-k-macos.tar.gz"
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, True)
+
+    def run_shell(self, call):
+        script = f'set -euo pipefail\nsource "{ROOT / "scripts/prebuilt.sh"}"\n{call}\n'
+        result = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+        return result.returncode, result.stdout
+
+    def run_python(self, *args):
+        result = subprocess.run(
+            [sys.executable, "-I", str(ROOT / "scripts/prebuilt.py"), *args],
+            capture_output=True,
+            text=True,
+        )
+        return result.returncode, result.stdout
+
+    def find_both(self, releases):
+        listing = self.root / "releases.json"
+        listing.write_text(json.dumps(releases, indent=1))
+        shell = self.run_shell(f'prebuilt_find "{listing}" "{self.REPO}" "{self.ASSET}"')
+        return shell, self.run_python("find", str(listing), self.REPO, self.ASSET)
+
+    def asset(self, url_prefix=ASSET_PREFIX, name=ASSET):
+        return {"name": name, "browser_download_url": url_prefix + name}
+
+    def test_find_answers_match(self):
+        cases = [
+            [],
+            [{"assets": [self.asset()]}],
+            [{"draft": True, "assets": [self.asset()]}, {"assets": [self.asset(name="x")]}],
+            [{"prerelease": True, "assets": [self.asset()]}, {"assets": [self.asset()]}],
+            [{"assets": [self.asset("https://example.com/")]}],
+            [{"assets": [self.asset(), self.asset()]}, {"assets": []}],
+            [{"assets": [{"name": self.ASSET}]}],
+            [{"x": [1, -2.5e3, None, {"assets": [self.asset()]}], "assets": [self.asset()]}],
+        ]
+        for releases in cases:
+            with self.subTest(releases=releases):
+                shell, python = self.find_both(releases)
+                self.assertEqual(shell, python)
+
+    def extract_both(self, files, links=()):
+        archive = self.root / "hooks.tar.gz"
+        archive.write_bytes(tar_bytes(files, links))
+        names = ("ctxwarn", "bash-budget")
+        shell_dest, python_dest = self.root / "shell", self.root / "python"
+        for dest in (shell_dest, python_dest):
+            shutil.rmtree(dest, ignore_errors=True)
+        joined = " ".join(names)
+        shell = self.run_shell(f'prebuilt_extract "{archive}" "{shell_dest}" {joined}')
+        python = self.run_python("extract", str(archive), str(python_dest), *names)
+        return (shell, self.listing(shell_dest)), (python, self.listing(python_dest))
+
+    def listing(self, dest):
+        if not dest.is_dir():
+            return []
+        return sorted((p.name, p.read_bytes(), p.stat().st_mode & 0o777) for p in dest.iterdir())
+
+    def test_extract_answers_match(self):
+        good = {"ctxwarn": b"a\n", "bash-budget": b"b\n"}
+        cases = [
+            ({**good, "SHA256SUMS": sums_for(good)}, ()),
+            ({"ctxwarn": b"a\n", "SHA256SUMS": sums_for({"ctxwarn": b"a\n"})}, ()),
+            ({**good, "SHA256SUMS": sums_for({"ctxwarn": b"a\n"})}, ()),
+            ({**good, "SHA256SUMS": sums_for({**good, "ctxwarn": b"z"})}, ()),
+            (good, ()),
+            ({**good, "SHA256SUMS": sums_for(good), "other": b"x"}, ()),
+            ({**good, "SHA256SUMS": sums_for(good), "./ctxwarn": b"x"}, ()),
+            ({**good, "SHA256SUMS": sums_for(good)}, (("ctxwarn-link", "/etc/passwd"),)),
+            ({**good, "SHA256SUMS": b"  " + sums_for(good) + b"\nbad line\n"}, ()),
+        ]
+        for files, links in cases:
+            with self.subTest(files=sorted(files), links=links):
+                shell, python = self.extract_both(files, links)
+                self.assertEqual(shell, python)
+
+    def test_a_file_that_is_not_an_archive_is_rejected(self):
+        archive = self.root / "hooks.tar.gz"
+        archive.write_bytes(b"not a tar")
+        code, _out = self.run_shell(f'prebuilt_extract "{archive}" "{self.root}/d" ctxwarn')
+        assert code == 1
+        assert not (self.root / "d").exists()
 
 
 if __name__ == "__main__":

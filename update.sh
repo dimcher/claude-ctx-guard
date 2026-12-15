@@ -271,10 +271,6 @@ for hook in "${HOOK_NAMES[@]}" claude-ctx-guard-config; do
   sync_core_hook "$hook"
 done
 
-for script in shrink claude-roomy ctx-guard; do
-  sync_file "$CLONE_DIR/bin/$script" "$BIN_DIR/$script" 755 "$script"
-done
-
 dashboard_manifest_sha() {
   [ -f "$DASHBOARD_MANIFEST" ] || return 0
   awk -v name="$1" '$2 == name {print $1}' "$DASHBOARD_MANIFEST"
@@ -406,40 +402,89 @@ settings_tool() {
   local python_bin=$1 module=$2 status
   local binary="$HOME/.claude/scripts/bin/ctx-guard-settings"
   shift 2
-  if [ "${CTX_GUARD_COMPILED:-}" != off ] && [ -x "$binary" ]; then
+  if { [ -z "$python_bin" ] || [ "${CTX_GUARD_COMPILED:-}" != off ]; } && [ -x "$binary" ]; then
     status=0
     "$binary" "$@" || status=$?
     [ "$status" -eq 126 ] || [ "$status" -eq 127 ] || return "$status"
   fi
+  [ -n "$python_bin" ] || return 127
   "$python_bin" "$module" "$@"
 }
 
-rewire_settings() {
-  local python_bin
-  python_bin=$(choose_python) || { warn "No python3 found, so settings.json was not refreshed"; return 0; }
+UPDATE_PYTHON=$(choose_python) || UPDATE_PYTHON=""
+
+compiled_only() {
+  [ -z "$UPDATE_PYTHON" ] && [ -z "${CTX_GUARD_PYTHON:-}" ] && ! is_windows
+}
+
+record_python() {
   mkdir -p "$HOME/.claude/context-guard"
-  printf '%s\n' "$python_bin" > "$HOME/.claude/context-guard/python"
-  if [ ! -f "$HOOKS_DIR/ctx_guard_settings.py" ]; then
+  printf '%s\n' "$UPDATE_PYTHON" > "$HOME/.claude/context-guard/python"
+}
+
+report_rewire() {
+  case "$1" in
+    0) ok "settings.json hook entries refreshed (a changed file is backed up first)" ;;
+    127) warn "No python3 and no ctx-guard-settings binary found, so settings.json was not refreshed" ;;
+    *) warn "settings.json does not parse, so new hooks (bash-budget, output-budget) are NOT wired; fix it and run update.sh again" ;;
+  esac
+}
+
+rewire_settings() {
+  local status=0
+  if [ -z "$UPDATE_PYTHON" ] && ! compiled_only; then
+    warn "No usable python3 found, so settings.json was not refreshed"
+    return 0
+  fi
+  record_python
+  if [ -n "$UPDATE_PYTHON" ] && [ ! -f "$HOOKS_DIR/ctx_guard_settings.py" ]; then
     warn "ctx_guard_settings.py missing; run install.sh to wire new hooks into settings.json"
     return 0
   fi
   backup_settings_for_old_helper
-  if settings_tool "$python_bin" "$HOOKS_DIR/ctx_guard_settings.py" "$SETTINGS_FILE" "$HOOKS_DIR" "$python_bin"; then
-    ok "settings.json hook entries refreshed (a changed file is backed up first)"
-  else
-    warn "settings.json does not parse, so new hooks (bash-budget, output-budget) are NOT wired; fix it and run update.sh again"
-  fi
+  settings_tool "$UPDATE_PYTHON" "$HOOKS_DIR/ctx_guard_settings.py" "$SETTINGS_FILE" "$HOOKS_DIR" "$UPDATE_PYTHON" || status=$?
+  report_rewire "$status"
+}
+
+missing_compiled_hooks() {
+  local binary missing=()
+  for binary in "${RUST_BINARIES[@]}"; do
+    rust_is_ours "$binary" || missing+=("$binary")
+  done
+  echo "${missing[*]:-}"
+}
+
+require_compiled_hooks() {
+  local missing
+  compiled_only || return 0
+  missing=$(missing_compiled_hooks)
+  [ -n "$missing" ] || return 0
+  echo -e "${RED}[FAIL]${NC} Python 3 was not found and these compiled hooks could not be installed: $missing. settings.json was left as is. Install Python 3 or Rust (https://rustup.rs), then run update.sh again" >&2
+  exit 1
 }
 
 refresh_rust_binaries() {
   is_windows && return 0
   [ -f "$CLONE_DIR/scripts/rust-binaries.sh" ] || return 0
-  RUST_PYTHON=$(choose_python) || RUST_PYTHON=python3
+  RUST_PYTHON=$UPDATE_PYTHON
   export RUST_PYTHON
   source "$CLONE_DIR/scripts/rust-binaries.sh"
   rust_cargo_available || info "cargo not found, so only prebuilt hooks can be installed; otherwise the Python hooks run"
   rust_refresh_binaries
+  require_compiled_hooks
 }
+
+bin_script_source() {
+  if compiled_only && [ "$1" = ctx-guard ]; then
+    echo "$CLONE_DIR/bin/ctx-guard-no-python"
+  else
+    echo "$CLONE_DIR/bin/$1"
+  fi
+}
+
+for script in shrink claude-roomy ctx-guard; do
+  sync_file "$(bin_script_source "$script")" "$BIN_DIR/$script" 755 "$script"
+done
 
 OLD_MLX_PLIST="$HOME/Library/LaunchAgents/com.claude.mlx-signal-collector.plist"
 OLD_SIGNAL_FILES=("$HOME/.claude/context-guard/signals/mlx.json" "$HOME/.claude/context-guard/signals/idle_compact.json")
