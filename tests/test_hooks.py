@@ -1781,6 +1781,56 @@ class TestFilterHitLineCrossingChunks(unittest.TestCase):
         assert hits[0].startswith(b"error: bad ")
         assert len(hits[0]) == self.mod.HIT_LINE_BYTES
 
+    def test_a_keyword_right_after_a_non_ascii_letter_is_found(self):
+        line = "caf\u00e9error here".encode()
+        assert self.hits_after(line + b"\n") == [line]
+
+    def test_a_keyword_past_the_first_300_bytes_of_a_line_is_not_a_hit(self):
+        assert self.hits_after(b"b" * 400 + b" fatal late\n") == []
+
+    def test_a_cut_line_is_not_glued_to_a_later_piece_of_itself(self):
+        first = b"a" * (self.mod.HIT_LINE_BYTES - 1) + b" zzzzz"
+        assert self.hits_after(first, b"error\n") == []
+
+
+class TestFilterOutputDoesNotDependOnReadSizes(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = load_hook("context-guard-filter")
+
+    def shown_for(self, chunks):
+        out = io.BytesIO()
+        capped = self.mod.Capped(out)
+        for chunk in chunks:
+            capped.feed(chunk)
+        capped.finish("spill.txt")
+        return out.getvalue()
+
+    def mixed_payload(self):
+        lines = (
+            b"plain line\n"
+            + b"a" * (self.mod.HIT_LINE_BYTES - 1)
+            + b" zzzzzerror\n"
+            + b"b" * 400
+            + b" fatal late\n"
+            + "caf\u00e9error here\n".encode()
+            + b"Error: early\n"
+            + "\u4e2d".encode() * 150
+            + b" panic\n"
+        )
+        return b"h" * self.mod.HEAD + lines * 30 + b"\nend\n" + b"t" * 2500
+
+    def test_the_output_is_the_same_however_the_input_is_split(self):
+        payload = self.mixed_payload()
+        whole = self.shown_for([payload])
+        for size in (7, 299, 300, 301, 4096, self.mod.CHUNK):
+            chunks = [payload[i : i + size] for i in range(0, len(payload), size)]
+            with self.subTest(size=size):
+                assert self.shown_for(chunks) == whole
+        assert "caf\u00e9error here".encode() in whole
+        assert b"zzzzzerror" not in whole
+        assert b"fatal late" not in whole
+
 
 class TestFilterCutsOnCharacterBoundaries(unittest.TestCase):
     @classmethod

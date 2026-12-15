@@ -116,8 +116,9 @@ class Capped:
         lines = (self.partial + dropped).split(b"\n")
         self.partial = lines.pop()[:HIT_LINE_BYTES]
         for line in lines:
-            if len(self.hits) < MAX_HITS and ALERT.search(line):
-                self.hits.append(line[:HIT_LINE_BYTES])
+            shown = line[:HIT_LINE_BYTES]
+            if len(self.hits) < MAX_HITS and ALERT.search(shown):
+                self.hits.append(shown)
 
     def scan_partial(self):
         if len(self.hits) < MAX_HITS and ALERT.search(self.partial):
