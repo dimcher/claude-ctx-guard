@@ -32,6 +32,8 @@ curl -fsSL https://raw.githubusercontent.com/dimcher/claude-ctx-guard/main/insta
 
 In CMD or PowerShell, `bash` starts WSL instead, so the command fails with "Windows Subsystem for Linux has no installed distributions" when no Linux is installed. Claude Code needs Git Bash too: without it, it runs PowerShell in place of the Bash tool and the Bash hooks never fire.
 
+Update and uninstall the same way, in Git Bash. A `python3` command is not needed: a python.org install with only `python.exe` works. The hooks go into `%USERPROFILE%\.claude`, the folder Claude Code reads, even when Git Bash's `HOME` points somewhere else.
+
 On Windows you get the context warnings, Read and output budgets, stats and the web dashboard. These parts stay macOS only:
 
 - **Auto-compaction and the Compact buttons**: they read and type into an iTerm2 tab. On Windows the idle-compact hook does nothing; Claude Code's own idle compaction runs instead. To make it compact earlier than its default of 200k tokens, set `CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS` in the `env` block of `~/.claude/settings.json`.
