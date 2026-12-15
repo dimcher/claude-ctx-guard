@@ -390,7 +390,7 @@ Add to `~/.claude/settings.json`:
 
 ### Compiled hooks (fast path)
 
-The hooks that run on every tool call pay Python start-up each time. Behavior-identical Rust builds remove most of it. The Rust workspace in `rust/` builds `context-guard-filter`, `context-guard`, `bash-budget`, `output-budget`, `ctxwarn`, `idle-compact` and `ctx-status`.
+The hooks that run on every tool call pay Python start-up each time. Behavior-identical Rust builds remove most of it. The Rust workspace in `rust/` builds `context-guard-filter`, `context-guard`, `bash-budget`, `output-budget`, `ctxwarn`, `idle-compact` and `ctx-status`, plus `ctx-guard-settings`, which `install.sh`, `update.sh` and the uninstaller use to edit `settings.json` instead of `hooks/ctx_guard_settings.py` when it is installed (`CTX_GUARD_COMPILED=off` makes them use the Python script).
 
 **`install.sh` and `update.sh` install them** into `~/.claude/scripts/bin/`, from the first source that works:
 

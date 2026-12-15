@@ -402,6 +402,18 @@ backup_settings_for_old_helper() {
   cp "$SETTINGS_FILE" "${SETTINGS_FILE}.bak.$(date +%s)"
 }
 
+settings_tool() {
+  local python_bin=$1 module=$2 status
+  local binary="$HOME/.claude/scripts/bin/ctx-guard-settings"
+  shift 2
+  if [ "${CTX_GUARD_COMPILED:-}" != off ] && [ -x "$binary" ]; then
+    status=0
+    "$binary" "$@" || status=$?
+    [ "$status" -eq 126 ] || [ "$status" -eq 127 ] || return "$status"
+  fi
+  "$python_bin" "$module" "$@"
+}
+
 rewire_settings() {
   local python_bin
   python_bin=$(choose_python) || { warn "No python3 found, so settings.json was not refreshed"; return 0; }
@@ -412,7 +424,7 @@ rewire_settings() {
     return 0
   fi
   backup_settings_for_old_helper
-  if "$python_bin" "$HOOKS_DIR/ctx_guard_settings.py" "$SETTINGS_FILE" "$HOOKS_DIR" "$python_bin"; then
+  if settings_tool "$python_bin" "$HOOKS_DIR/ctx_guard_settings.py" "$SETTINGS_FILE" "$HOOKS_DIR" "$python_bin"; then
     ok "settings.json hook entries refreshed (a changed file is backed up first)"
   else
     warn "settings.json does not parse, so new hooks (bash-budget, output-budget) are NOT wired; fix it and run update.sh again"
