@@ -140,15 +140,7 @@ fn make_temp(dir: &str) -> Result<(File, String), Crash> {
     ))
 }
 
-fn platform_newlines(text: String) -> String {
-    if cfg!(windows) {
-        text.replace('\n', "\r\n")
-    } else {
-        text
-    }
-}
-
-/// The file text `json.dump(cfg, f, indent=2)` plus `"\n"` writes, or the error it raises.
+/// The text `json.dump(cfg, f, indent=2)` plus `"\n"` writes, or the error it raises. Line ends are `\n` on every OS.
 fn dumped_text(dict: &Dict, max_depth: usize) -> Result<String, Crash> {
     let chunks = indented_chunks(&Value::Dict(dict.clone()), "  ", true, max_depth);
     if chunks.too_deep {
@@ -156,8 +148,7 @@ fn dumped_text(dict: &Dict, max_depth: usize) -> Result<String, Crash> {
             "RecursionError: maximum recursion depth exceeded".into(),
         ));
     }
-    let text = restore_surrogates(&chunks.pieces.concat()) + "\n";
-    Ok(platform_newlines(text))
+    Ok(restore_surrogates(&chunks.pieces.concat()) + "\n")
 }
 
 fn write_and_replace(file: &mut File, temp: &str, target: &str, text: &str) -> Result<(), Crash> {
