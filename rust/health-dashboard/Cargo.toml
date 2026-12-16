@@ -1,0 +1,12 @@
+[package]
+name = "health-dashboard"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+ctx-guard-common = { path = "../ctx-guard-common" }
+libc = { workspace = true }
+
+[[bin]]
+name = "health-dashboard"
+path = "src/main.rs"

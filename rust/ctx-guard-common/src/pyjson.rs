@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 const MAX_DEPTH: usize = 9998;
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Value {
     Null,
     Bool(bool),

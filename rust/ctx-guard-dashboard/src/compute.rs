@@ -371,7 +371,7 @@ impl Outcomes {
 fn same_ts(a: &Numeric, b: &Numeric) -> bool {
     let both_nan =
         matches!((&a.num, &b.num), (Num::Float(x), Num::Float(y)) if x.is_nan() && y.is_nan());
-    both_nan || a.num.eq(&b.num)
+    both_nan || a.num.same_value(&b.num)
 }
 
 fn point_tuple_lt(a: &(Numeric, BigInt), b: &(Numeric, BigInt)) -> bool {

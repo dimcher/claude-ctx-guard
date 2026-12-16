@@ -1,7 +1,10 @@
 use crate::bigint::BigInt;
-use crate::Crash;
-use ctx_guard_common::pyjson::{py_float_repr, Value};
+use crate::pyjson::{py_float_repr, Value};
 use std::cmp::Ordering;
+
+/// Python raised here: the caller stops the way the Python code stops on the exception.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Crash;
 
 /// A Python `int` or `float` as the dashboard's arithmetic sees it; a `bool` arrives as an `int`.
 #[derive(Clone, Debug)]
@@ -68,7 +71,7 @@ impl Num {
         )
     }
 
-    pub fn eq(&self, other: &Num) -> bool {
+    pub fn same_value(&self, other: &Num) -> bool {
         self.compare(other) == Some(Ordering::Equal)
     }
 
@@ -246,7 +249,7 @@ mod tests {
 
     fn sum_text(items: &[Num]) -> String {
         match py_sum(items) {
-            Ok(Num::Float(f)) => ctx_guard_common::pyjson::float_repr(f),
+            Ok(Num::Float(f)) => crate::pyjson::float_repr(f),
             Ok(Num::Int(n)) => n.to_string(),
             Err(_) => "crash".to_string(),
         }
