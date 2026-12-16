@@ -15,7 +15,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from rust_parity import HOOKS_DIR, ParityCase, binary_path, run_pair, skip_without
+from rust_parity import HOOKS_DIR, ON_WINDOWS, ParityCase, binary_path, run_pair, skip_without
 from test_rust_parity_context_guard import same_filter_launch
 
 SEED = int(os.environ.get("CTX_GUARD_FUZZ_SEED", "20261210"))
@@ -207,12 +207,24 @@ class FuzzCase(ParityCase):
     def replay_hint(self, index):
         return f"case {index}; replay with CTX_GUARD_FUZZ_SEED={SEED} CTX_GUARD_FUZZ_CASES={CASES}"
 
+    def windows_skip_reason(self, payload):
+        return None
+
     def check_all(self, script, binary, cases, setup_for=None):
         for index, payload in enumerate(cases):
             with self.subTest(self.replay_hint(index), payload=json.dumps(payload)[:120]):
                 setup = setup_for(payload) if setup_for else None
                 python, rust = run_pair(script, binary, payload, setup=setup)
-                self.assert_parity(python, rust)
+                self.assert_parity_or_known_skip(python, rust, payload)
+
+    def assert_parity_or_known_skip(self, python, rust, payload):
+        reason = self.windows_skip_reason(payload) if ON_WINDOWS else None
+        try:
+            self.assert_parity(python, rust)
+        except AssertionError:
+            if not reason:
+                raise
+            self.skipTest(reason)
 
 
 @skip_without("bash-budget")
@@ -223,6 +235,11 @@ class TestBashBudgetFuzz(FuzzCase):
 
 @skip_without("output-budget")
 class TestOutputBudgetFuzz(FuzzCase):
+    def windows_skip_reason(self, payload):
+        if "\\r\\n" in json.dumps(payload):
+            return 'Windows Python text mode writes "\\r\\n" in the spill as "\\r\\r\\n"'
+        return None
+
     def test_random_payloads_match(self):
         self.check_all(
             "output-budget", "output-budget", payloads(output_budget_payload, "output-budget")

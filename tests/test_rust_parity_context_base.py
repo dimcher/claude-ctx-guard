@@ -21,7 +21,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from rust_parity import HOOKS_DIR, binary_path, same_line_ends, skip_without
+from rust_parity import (
+    HOOKS_DIR,
+    binary_path,
+    same_line_ends,
+    skip_without,
+    utf8_python_env,
+    windows_env,
+)
 
 BINARY = "context-base"
 SCRIPT = HOOKS_DIR / BINARY
@@ -79,6 +86,8 @@ def run(command, home, cwd):
         "HOME": str(home),
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         "CTX_GUARD_COMPILED": "off",
+        **windows_env(home),
+        **utf8_python_env(),
     }
     result = subprocess.run(command, capture_output=True, env=env, cwd=cwd, timeout=60)
     return result.returncode, same_line_ends(result.stdout)

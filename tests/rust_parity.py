@@ -89,6 +89,11 @@ def windows_env(home):
     return {"USERPROFILE": str(home), "SYSTEMROOT": os.environ.get("SYSTEMROOT", r"C:\Windows")}
 
 
+def utf8_python_env():
+    """Windows Python in UTF-8 mode reads files and writes stdout like Python on a unix runner."""
+    return {"PYTHONUTF8": "1"} if ON_WINDOWS else {}
+
+
 def base_env(home, path=None):
     """HOME and PATH for a clean run, plus what Windows needs to find the same home."""
     default_path = os.environ.get("PATH", "/usr/bin:/bin")

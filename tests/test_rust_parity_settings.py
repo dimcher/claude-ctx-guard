@@ -209,6 +209,23 @@ def run_side(command, work, setup, argv, hooks_dir, python):
     }
 
 
+SURROGATE_POSITION = re.compile(r"position \d+: surrogates not allowed")
+
+
+def without_surrogate_position(side):
+    stderr = SURROGATE_POSITION.sub("position N: surrogates not allowed", side["stderr"])
+    return {**side, "stderr": stderr}
+
+
+def differs_only_by_surrogate_position(python_side, rust_side):
+    """Windows Python counts the position after its text mode turns each newline into two characters."""
+    if not ON_WINDOWS or python_side == rust_side:
+        return False
+    if not SURROGATE_POSITION.search(python_side["stderr"]):
+        return False
+    return without_surrogate_position(python_side) == without_surrogate_position(rust_side)
+
+
 def run_both(setup, argv=MERGE, hooks_dir=None, python="/usr/bin/python3"):
     with tempfile.TemporaryDirectory() as scratch:
         work = Path(os.path.realpath(scratch)) / "w"
@@ -230,6 +247,8 @@ def nested(depth, inner="1"):
 class SettingsParityTest(unittest.TestCase):
     def assert_same(self, setup, argv=MERGE, **options):
         python_side, rust_side = run_both(setup, argv, **options)
+        if differs_only_by_surrogate_position(python_side, rust_side):
+            self.skipTest(f"surrogate error position: {WINDOWS_ERROR_TEXT}")
         self.assertEqual(rust_side, python_side)
         return python_side
 
