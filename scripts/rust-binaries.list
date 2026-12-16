@@ -7,4 +7,6 @@ idle-compact
 ctx-status
 ctx-guard-settings
 ctx-guard-dashboard
+claude-ctx-guard-config
+ctx-guard-cli
 context-base

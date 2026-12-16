@@ -278,15 +278,42 @@ class TestInstallWithoutPython(NoPythonHarness):
             )
             assert result.returncode == 0, (command, result.stderr)
 
-    def test_ctx_guard_says_it_needs_python(self):
-        self.publish()
-        self.assert_ok(self.install())
-        result = subprocess.run(
-            [str(self.bin_dir / "ctx-guard"), "status"],
+    def run_ctx_guard(self, *args):
+        return subprocess.run(
+            [str(self.bin_dir / "ctx-guard"), *args],
             capture_output=True,
             text=True,
-            env={"PATH": str(self.tools)},
+            env={"HOME": str(self.home), "PATH": str(self.tools)},
+            timeout=30,
         )
+
+    def test_ctx_guard_runs_the_compiled_cli(self):
+        self.publish()
+        self.assert_ok(self.install())
+        result = self.run_ctx_guard("help")
+        assert result.returncode == 0, result.stderr
+        assert "Usage: ctx-guard <subcommand>" in result.stdout
+
+    def test_install_records_the_release_of_the_binaries(self):
+        self.publish()
+        self.assert_ok(self.install())
+        state = self.home / ".claude/context-guard"
+        assert (state / "rust-binaries.key").exists()
+        assert (state / "rust-binaries.release").read_text().strip()
+
+    def test_ctx_guard_says_it_needs_python_for_a_tool_with_no_compiled_build(self):
+        self.publish()
+        self.assert_ok(self.install())
+        result = self.run_ctx_guard("health")
+        assert result.returncode == 1
+        assert "needs Python 3" in result.stderr
+        assert "Traceback" not in result.stderr
+
+    def test_ctx_guard_without_the_compiled_cli_says_it_needs_python(self):
+        self.publish()
+        self.assert_ok(self.install())
+        (self.bin_dir / "ctx-guard-cli").unlink()
+        result = self.run_ctx_guard("status")
         assert result.returncode == 1
         assert "needs Python 3" in result.stderr
         assert "Traceback" not in result.stderr

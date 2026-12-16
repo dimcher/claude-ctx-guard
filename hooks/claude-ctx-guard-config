@@ -24,6 +24,55 @@ YELLOW = "\033[33m"
 RED = "\033[31m"
 DIM = "\033[2m"
 NC = "\033[0m"
+COMPILED = os.path.expanduser("~/.claude/scripts/bin/claude-ctx-guard-config")
+
+
+RELEASE_STAMP = os.path.expanduser("~/.claude/context-guard/rust-binaries.release")
+
+
+def first_line(path):
+    """The first line of a small text file, stripped, or '' when it cannot be read."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.readline().strip()
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
+def own_release():
+    """This script's release: VERSION beside its folder, or Homebrew's libexec/VERSION."""
+    base = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+    for path in (os.path.join(base, "VERSION"), os.path.join(base, "libexec", "VERSION")):
+        name = first_line(path)
+        if name:
+            return name
+    return ""
+
+
+def compiled_is_same_release():
+    """True when install.sh or update.sh placed the compiled tools for this release."""
+    name = own_release()
+    return bool(name) and first_line(RELEASE_STAMP) == name
+
+
+def hand_over_to_compiled():
+    """Run the compiled twin in place of this script when it is installed.
+
+    CTX_GUARD_COMPILED=off, or binaries from another release, keep Python. A binary that
+    cannot start leaves Python running.
+    """
+    if os.environ.get("CTX_GUARD_COMPILED", "") == "off":
+        return
+    if not (os.path.isfile(COMPILED) and os.access(COMPILED, os.X_OK)):
+        return
+    if os.path.realpath(COMPILED) == os.path.realpath(__file__):
+        return
+    if not compiled_is_same_release():
+        return
+    try:
+        os.execv(COMPILED, [sys.argv[0], *sys.argv[1:]])
+    except OSError:
+        return
 
 
 def cmd_show():
@@ -146,6 +195,7 @@ def cmd_wizard():
 
 
 def main():
+    hand_over_to_compiled()
     args = sys.argv[1:]
     if not args:
         print(__doc__)

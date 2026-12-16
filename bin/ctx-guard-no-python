@@ -1,5 +1,6 @@
 #!/bin/sh
 # claude-ctx-guard: stands in for ctx-guard where no Python 3 was found at install time.
+cli_bin="$HOME/.claude/scripts/bin/ctx-guard-cli"
 dashboard_bin="$HOME/.claude/scripts/bin/ctx-guard-dashboard"
 dashboard_dir="$HOME/.claude/scripts/dashboard"
 
@@ -15,11 +16,15 @@ dashboard_port() {
     echo "$port"
 }
 
+if [ "${CTX_GUARD_COMPILED:-}" != off ] && [ -x "$cli_bin" ]; then
+    exec "$cli_bin" "$@"
+fi
+
 if [ "${1:-}" = dashboard ] && [ "${CTX_GUARD_COMPILED:-}" != off ] && [ -x "$dashboard_bin" ]; then
     shift
     exec "$dashboard_bin" --dir "$dashboard_dir" --port "$(dashboard_port "$@")"
 fi
 
-echo "ctx-guard needs Python 3: its commands (status, health, calibrate, base, compact, config, dashboard) are written in Python." >&2
-echo "The hooks themselves run without it. Install Python 3, then run install.sh (or update.sh) again." >&2
+echo "ctx-guard needs Python 3 here: its compiled build ctx-guard-cli is not installed." >&2
+echo "The hooks themselves run without it. Install Python 3 or Rust, then run install.sh (or update.sh) again." >&2
 exit 1
