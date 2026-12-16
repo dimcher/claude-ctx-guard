@@ -1473,9 +1473,9 @@ print_path_hint() {
 
 print_no_python_note() {
     $COMPILED_ONLY || return 0
-    echo "Python 3 was not found: the hooks, context-base, the web dashboard and the ctx-guard command run"
-    echo "as compiled binaries. A ctx-guard subcommand whose tool has no compiled build says it needs Python 3;"
-    echo "install it and run the installer again to get the full set."
+    echo "Python 3 was not found: the hooks, context-base, claude-ctx-guard-config, the web dashboard and"
+    echo "the ctx-guard command run as compiled binaries. A ctx-guard subcommand whose tool has no compiled"
+    echo "build says it needs Python 3; install it and run the installer again to get the full set."
     echo ""
 }
 
