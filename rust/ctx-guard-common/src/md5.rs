@@ -24,10 +24,10 @@ fn padded(data: &[u8]) -> Vec<u8> {
     message
 }
 
-fn words(block: &[u8]) -> [u32; 16] {
+fn words(block: &[u8; 64]) -> [u32; 16] {
     let mut out = [0u32; 16];
-    for (slot, bytes) in out.iter_mut().zip(block.chunks_exact(4)) {
-        *slot = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    for (slot, bytes) in out.iter_mut().zip(block.as_chunks::<4>().0) {
+        *slot = u32::from_le_bytes(*bytes);
     }
     out
 }
@@ -41,7 +41,7 @@ fn mix(round: usize, b: u32, c: u32, d: u32) -> (u32, usize) {
     }
 }
 
-fn process_block(state: &mut [u32; 4], block: &[u8], constants: &[u32; 64]) {
+fn process_block(state: &mut [u32; 4], block: &[u8; 64], constants: &[u32; 64]) {
     let chunk = words(block);
     let [mut a, mut b, mut c, mut d] = *state;
     for round in 0..64 {
@@ -64,7 +64,7 @@ fn process_block(state: &mut [u32; 4], block: &[u8], constants: &[u32; 64]) {
 pub fn md5_hex(data: &[u8]) -> String {
     let constants = round_constants();
     let mut state = [0x67452301u32, 0xefcdab89, 0x98badcfe, 0x10325476];
-    for block in padded(data).chunks_exact(64) {
+    for block in padded(data).as_chunks::<64>().0 {
         process_block(&mut state, block, &constants);
     }
     state
