@@ -267,12 +267,11 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Dashboard typecheck and lint
+      - name: Dashboard check, test and build
         working-directory: dashboard
         run: |
           npm ci
-          npm run typecheck
-          npm run lint
+          npm run check
           npm test
           npm run build
 

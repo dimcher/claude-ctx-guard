@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { test } from 'vite-plus/test';
 import assert from 'node:assert/strict';
 import { liveStatusText, openSessionCount } from '../src/liveStatus';
 
@@ -26,7 +26,10 @@ test('a session with no status is not counted', () => {
 });
 
 test('status text shows the count and the time', () => {
-  assert.equal(liveStatusText(timeline({ a: 'idle', b: 'idle' }, { a: 1, b: 1 }), '14:06'), 'Live · 2 sessions · 14:06');
+  assert.equal(
+    liveStatusText(timeline({ a: 'idle', b: 'idle' }, { a: 1, b: 1 }), '14:06'),
+    'Live · 2 sessions · 14:06',
+  );
   assert.equal(liveStatusText(timeline({ a: 'idle' }, { a: 1 }), '14:06'), 'Live · 1 session · 14:06');
 });
 
