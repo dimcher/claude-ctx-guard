@@ -12,6 +12,9 @@ const CLEARED_VARS: [&str; 5] = [
     "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
 ];
 
+/// The variable `crate::home` reads: `HOME`, or `USERPROFILE` on Windows.
+const HOME_VAR: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+
 fn fresh_dir() -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "ctx-guard-test-{}-{}",
@@ -25,13 +28,13 @@ fn fresh_dir() -> PathBuf {
 pub(crate) fn with_home<T>(body: impl FnOnce(&Path) -> T) -> T {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = fresh_dir();
-    let old_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", &dir);
+    let old_home = std::env::var_os(HOME_VAR);
+    std::env::set_var(HOME_VAR, &dir);
     CLEARED_VARS.iter().for_each(|v| std::env::remove_var(v));
     let out = body(&dir);
     match old_home {
-        Some(h) => std::env::set_var("HOME", h),
-        None => std::env::remove_var("HOME"),
+        Some(h) => std::env::set_var(HOME_VAR, h),
+        None => std::env::remove_var(HOME_VAR),
     }
     let _ = fs::remove_dir_all(&dir);
     out

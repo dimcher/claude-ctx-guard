@@ -215,11 +215,13 @@ class TestReport(unittest.TestCase):
             "a.jsonl", [assistant(40000), boundary("auto"), summary("s"), assistant(90000)]
         )
         script = str(HOOKS_DIR / "context-base")
+        env = {**os.environ, "CTX_GUARD_COMPILED": "off"}
         as_json = subprocess.run(
             [sys.executable, script, "--projects", self.dir.root, "--json"],
             capture_output=True,
             text=True,
             timeout=20,
+            env=env,
         )
         assert json.loads(as_json.stdout)["after_compact"]["min"] == 90000
         as_text = subprocess.run(
@@ -227,6 +229,7 @@ class TestReport(unittest.TestCase):
             capture_output=True,
             text=True,
             timeout=20,
+            env=env,
         )
         assert "After compact tokens: 1 calls" in as_text.stdout
 

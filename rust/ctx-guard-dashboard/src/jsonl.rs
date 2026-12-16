@@ -4,7 +4,6 @@ use ctx_guard_common::pyjson::{
 };
 use std::fs::File;
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -153,8 +152,8 @@ fn parse_records(raw: &[u8]) -> Result<Vec<Value>, Crash> {
 
 /// `_validate_path`: the resolved path, only when it exists inside `root`.
 pub fn validate_path(path: &Path, root: &Path) -> Option<PathBuf> {
-    let resolved = std::fs::canonicalize(path).ok()?;
-    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let resolved = ctx_guard_common::canonical(path).ok()?;
+    let root = ctx_guard_common::canonical(root).unwrap_or_else(|_| root.to_path_buf());
     resolved.starts_with(&root).then_some(resolved)
 }
 
@@ -170,6 +169,56 @@ pub struct JsonlCache {
 enum Fresh {
     Records(Vec<Value>),
     Nothing,
+}
+
+/// `os.stat(path).st_ino`: what tells a rotated file from the one read before.
+#[cfg(unix)]
+fn file_id(_path: &Path, metadata: &std::fs::Metadata) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    metadata.ino()
+}
+
+/// `st_ino` on Windows: the file index the system keeps for the open file, 0 when it cannot be read.
+#[cfg(windows)]
+fn file_id(path: &Path, _metadata: &std::fs::Metadata) -> u64 {
+    File::open(path)
+        .ok()
+        .and_then(|file| windows_file::index(&file))
+        .unwrap_or(0)
+}
+
+#[cfg(windows)]
+mod windows_file {
+    use std::os::windows::io::AsRawHandle;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct ByHandleFileInformation {
+        attributes: u32,
+        creation_time: [u32; 2],
+        access_time: [u32; 2],
+        write_time: [u32; 2],
+        volume_serial: u32,
+        size_high: u32,
+        size_low: u32,
+        links: u32,
+        index_high: u32,
+        index_low: u32,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetFileInformationByHandle(
+            file: *mut std::ffi::c_void,
+            info: *mut ByHandleFileInformation,
+        ) -> i32;
+    }
+
+    pub fn index(file: &std::fs::File) -> Option<u64> {
+        let mut info = ByHandleFileInformation::default();
+        let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) };
+        (ok != 0).then(|| (u64::from(info.index_high) << 32) | u64::from(info.index_low))
+    }
 }
 
 impl JsonlCache {
@@ -209,11 +258,12 @@ impl JsonlCache {
             Ok(metadata) => metadata,
             Err(error) => return Ok(self.after_error(error.kind())),
         };
-        if self.was_replaced(metadata.ino(), metadata.len()) {
+        let inode = file_id(&resolved, &metadata);
+        if self.was_replaced(inode, metadata.len()) {
             self.offset = 0;
             self.rotated = true;
         }
-        self.inode = Some(metadata.ino());
+        self.inode = Some(inode);
         if metadata.len() <= self.offset {
             return Ok(Fresh::Nothing);
         }

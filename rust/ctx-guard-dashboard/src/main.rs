@@ -103,7 +103,7 @@ fn default_dir() -> PathBuf {
 
 fn dashboard_dir(arg: Option<&str>) -> PathBuf {
     let dir = arg.map(PathBuf::from).unwrap_or_else(default_dir);
-    std::fs::canonicalize(&dir).unwrap_or(dir)
+    ctx_guard_common::canonical(&dir).unwrap_or(dir)
 }
 
 fn make_app(port: u16, dir: PathBuf) -> &'static App {

@@ -8,7 +8,7 @@
 set -euo pipefail
 
 cd "${1:-.}"
-tree=$(git ls-tree -r "${2:-HEAD}" -- rust Cargo.toml Cargo.lock scripts/rust-binaries.list scripts/package-prebuilt.sh scripts/package-prebuilt-linux.sh)
+tree=$(git ls-tree -r "${2:-HEAD}" -- rust Cargo.toml Cargo.lock scripts/rust-binaries.list scripts/package-prebuilt.sh scripts/package-prebuilt-linux.sh scripts/package-prebuilt-windows.sh)
 [ -n "$tree" ] || exit 1
 if command -v shasum >/dev/null 2>&1; then
     printf '%s\n' "$tree" | shasum -a 256 | cut -c1-16
