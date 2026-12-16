@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).parent.parent / "hooks"))
 
 import ctx_guard_log
-from rust_parity import STATE_REL, ParityCase, run_pair, skip_without
+from rust_parity import STATE_REL, ParityCase, run_pair, skip_on_windows, skip_without
 
 BIG = "x" * 30000
 LINE_COUNT = ctx_guard_log.MAX_LOG_BYTES // 40
@@ -74,6 +74,7 @@ class TestLogJsonlRotationParity(RotationParity):
 
 
 @skip_without("idle-compact")
+@skip_on_windows("idle-compact is not built for Windows")
 class TestOutcomesRotationParity(RotationParity):
     def test_an_oversized_outcomes_file_is_cut_to_the_same_bytes(self):
         def setup(home):

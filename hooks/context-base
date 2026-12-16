@@ -30,7 +30,8 @@ TOP_ITEMS = 10
 META_KEYS = {"type", "uuid", "parentUuid", "timestamp", "sessionId", "cwd", "version", "gitBranch",
              "addedNames", "removedNames", "readdedNames", "wireHiddenNames"}
 LOGIN_STUB_SUFFIXES = ("__authenticate", "__complete_authentication")
-COMPILED_BINARY = os.path.expanduser("~/.claude/scripts/bin/context-base")
+EXE_SUFFIX = ".exe" if os.name == "nt" else ""
+COMPILED_BINARY = os.path.expanduser(f"~/.claude/scripts/bin/context-base{EXE_SUFFIX}")
 CANNOT_START = (126, 127)
 
 
