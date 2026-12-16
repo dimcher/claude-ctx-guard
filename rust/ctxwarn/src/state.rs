@@ -46,7 +46,7 @@ pub fn write_atomically(path: &Path, text: &str) -> io::Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     fs::write(&tmp, text)?;
-    fs::rename(&tmp, path)
+    ctx_guard_common::replace_file(Path::new(&tmp), path)
 }
 
 pub fn number(state: &State, key: &str) -> f64 {
@@ -83,6 +83,16 @@ fn round_one_decimal(value: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cp1252_state_file_starts_fresh() {
+        let dir = std::env::temp_dir().join(format!("ctxwarn-cp1252-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("state.json");
+        fs::write(&path, b"{\"growth_history\": [], \"note\": \"caf\xe9\"}").unwrap();
+        assert_eq!(load_state(&path), fresh_state());
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     fn with_tokens(values: &[i64]) -> State {
         let entries: Vec<Value> = values

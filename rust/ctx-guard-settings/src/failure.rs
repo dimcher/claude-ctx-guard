@@ -20,8 +20,19 @@ impl Failure {
         Failure::raised(os_error_kind(error), os_error_text(error, filename))
     }
 
+    /// An error that names no file, as `_winapi.CopyFile2` raises it.
+    #[cfg(windows)]
     pub fn os_bare(error: &io::Error) -> Failure {
         Failure::raised(os_error_kind(error), errno_prefix(error))
+    }
+
+    /// An error from a C runtime call such as `open()`, which Windows Python words with an errno.
+    pub fn crt(error: &io::Error, filename: &str) -> Failure {
+        Failure::raised(os_error_kind(error), crt_error_text(error, filename))
+    }
+
+    pub fn crt_bare(error: &io::Error) -> Failure {
+        Failure::raised(os_error_kind(error), crt_prefix(error))
     }
 
     pub fn os_pair(error: &io::Error, source: &str, target: &str) -> Failure {
@@ -58,6 +69,22 @@ pub fn os_error_text(error: &io::Error, filename: &str) -> String {
     format!("{}: {}", errno_prefix(error), py_repr(filename))
 }
 
+/// `str(OSError)` for a C runtime call, which reports an errno on every system.
+pub fn crt_error_text(error: &io::Error, filename: &str) -> String {
+    format!("{}: {}", crt_prefix(error), py_repr(filename))
+}
+
+#[cfg(unix)]
+fn crt_prefix(error: &io::Error) -> String {
+    errno_prefix(error)
+}
+
+#[cfg(windows)]
+fn crt_prefix(error: &io::Error) -> String {
+    ctx_guard_common::winerror::crt_prefix(error)
+}
+
+#[cfg(unix)]
 fn errno_prefix(error: &io::Error) -> String {
     match error.raw_os_error() {
         Some(code) => format!("[Errno {code}] {}", strerror(code)),
@@ -65,11 +92,13 @@ fn errno_prefix(error: &io::Error) -> String {
     }
 }
 
+#[cfg(unix)]
 fn strerror(code: i32) -> String {
     let message = unsafe { std::ffi::CStr::from_ptr(libc::strerror(code)) };
     message.to_string_lossy().into_owned()
 }
 
+#[cfg(unix)]
 fn os_error_kind(error: &io::Error) -> &'static str {
     match error.raw_os_error() {
         Some(libc::EACCES) | Some(libc::EPERM) => "PermissionError",
@@ -79,6 +108,22 @@ fn os_error_kind(error: &io::Error) -> &'static str {
         Some(libc::ENOTDIR) => "NotADirectoryError",
         _ => "OSError",
     }
+}
+
+/// `str(OSError)` for a Windows API call: `[WinError 5] Access is denied`, with the trailing dot
+/// of the system message dropped as CPython does.
+#[cfg(windows)]
+fn errno_prefix(error: &io::Error) -> String {
+    ctx_guard_common::winerror::win_prefix(error)
+}
+
+/// The `OSError` subclass Windows Python picks, through its Windows error to errno table.
+#[cfg(windows)]
+fn os_error_kind(error: &io::Error) -> &'static str {
+    use ctx_guard_common::winerror::{errno_kind, to_errno};
+    error
+        .raw_os_error()
+        .map_or("OSError", |code| errno_kind(to_errno(code)))
 }
 
 /// `repr(str)`: single quotes unless the text holds one and no double quote.

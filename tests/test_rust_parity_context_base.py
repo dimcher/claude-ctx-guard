@@ -21,7 +21,16 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from rust_parity import HOOKS_DIR, binary_path, skip_without
+from rust_parity import (
+    HOOKS_DIR,
+    ON_WINDOWS,
+    WINDOWS_RECURSION,
+    binary_path,
+    same_line_ends,
+    skip_without,
+    utf8_python_env,
+    windows_env,
+)
 
 BINARY = "context-base"
 SCRIPT = HOOKS_DIR / BINARY
@@ -79,9 +88,11 @@ def run(command, home, cwd):
         "HOME": str(home),
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         "CTX_GUARD_COMPILED": "off",
+        **windows_env(home),
+        **utf8_python_env(),
     }
     result = subprocess.run(command, capture_output=True, env=env, cwd=cwd, timeout=60)
-    return result.returncode, result.stdout
+    return result.returncode, same_line_ends(result.stdout)
 
 
 class Layout:
@@ -370,6 +381,7 @@ class TestCorruptLines(ParityBase):
         )
         self.assert_both_modes()
 
+    @unittest.skipIf(ON_WINDOWS, WINDOWS_RECURSION)
     def test_nesting_depth(self):
         for depth in (9997, 9998, 9999):
             with self.subTest(depth=depth):
@@ -642,7 +654,7 @@ class TestDeferred(ParityBase):
 def stub_binary(home, body):
     path = home / ".claude" / "scripts" / "bin" / BINARY
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("#!/bin/sh\n" + body + "\n")
+    path.write_text("#!/bin/sh\n" + body + "\n", encoding="utf-8", newline="\n")
     path.chmod(0o755)
     return path
 

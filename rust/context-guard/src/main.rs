@@ -18,7 +18,6 @@ use serde_json::{json, Map, Value};
 use std::env;
 use std::fs;
 use std::io::{self, Read as _, Seek, SeekFrom};
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -35,14 +34,21 @@ const TRANSCRIPT_TAIL: usize = 400;
 const TOP_RESULTS: usize = 5;
 const WAIT_TICKS: u32 = 100;
 
-fn home() -> PathBuf {
+#[cfg(unix)]
+fn home_path(rel: &str) -> PathBuf {
     env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/"))
+        .join(rel)
+}
+
+#[cfg(windows)]
+fn home_path(rel: &str) -> PathBuf {
+    ctx_guard_common::home_path(rel)
 }
 
 fn state_dir() -> PathBuf {
-    home().join(".claude/context-guard")
+    home_path(".claude/context-guard")
 }
 
 fn spill_dir() -> PathBuf {
@@ -50,15 +56,18 @@ fn spill_dir() -> PathBuf {
 }
 
 fn filter_hook() -> PathBuf {
-    home().join(".claude/scripts/hooks/context-guard-filter")
+    home_path(".claude/scripts/hooks/context-guard-filter")
 }
 
 fn filter_bin() -> PathBuf {
-    home().join(".claude/scripts/bin/context-guard-filter")
+    home_path(&format!(
+        ".claude/scripts/bin/context-guard-filter{}",
+        env::consts::EXE_SUFFIX
+    ))
 }
 
 fn shrink_cmd() -> PathBuf {
-    home().join(".claude/scripts/bin/shrink")
+    home_path(".claude/scripts/bin/shrink")
 }
 
 fn now_secs() -> f64 {
@@ -154,11 +163,30 @@ fn bash_should_skip(tool_input: &Map<String, Value>, re: &Regex) -> bool {
     command.trim().is_empty()
 }
 
+#[cfg(unix)]
 fn is_executable_file(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
     let Ok(c_path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
         return false;
     };
     path.is_file() && unsafe { libc::access(c_path.as_ptr(), libc::X_OK) } == 0
+}
+
+/// Windows Python's `os.access(path, os.X_OK)` only asks whether the file exists.
+#[cfg(windows)]
+fn is_executable_file(path: &Path) -> bool {
+    path.is_file()
+}
+
+/// A path bash can use as is, like `shell_path` in the Python hook: Git Bash reads C:/x/y.
+#[cfg(unix)]
+fn shell_path(path: &str) -> String {
+    path.to_string()
+}
+
+#[cfg(windows)]
+fn shell_path(path: &str) -> String {
+    path.replace('\\', "/")
 }
 
 fn recorded_python() -> Option<PathBuf> {
@@ -170,7 +198,7 @@ fn recorded_python() -> Option<PathBuf> {
 fn python_command() -> String {
     recorded_python().map_or_else(
         || "python3".to_string(),
-        |path| shell_quote(&path.to_string_lossy()),
+        |path| shell_quote(&shell_path(&path.to_string_lossy())),
     )
 }
 
@@ -178,7 +206,7 @@ fn filter_launch(spill: &str, marker: &str) -> String {
     if is_executable_file(&filter_bin()) {
         return format!(
             "{} {} {}",
-            shell_quote(&filter_bin().to_string_lossy()),
+            shell_quote(&shell_path(&filter_bin().to_string_lossy())),
             spill,
             marker
         );
@@ -186,15 +214,16 @@ fn filter_launch(spill: &str, marker: &str) -> String {
     format!(
         "{} -I {} {} {}",
         python_command(),
-        shell_quote(&filter_hook().to_string_lossy()),
+        shell_quote(&shell_path(&filter_hook().to_string_lossy())),
         spill,
         marker
     )
 }
 
 fn bash_wrapper(command: &str, path: &Path) -> String {
-    let spill = shell_quote(&path.to_string_lossy());
-    let marker = shell_quote(&format!("{}.done", path.to_string_lossy()));
+    let path = shell_path(&path.to_string_lossy());
+    let spill = shell_quote(&path);
+    let marker = shell_quote(&format!("{}.done", path));
     let wait = format!(
         concat!(
             "__cg_wait() {{ __cg_ec=$?; [ -n \"$__cg_done\" ] && return $__cg_ec; __cg_done=1; ",
@@ -526,10 +555,18 @@ fn main() {
     guard(HOOK, run_hook);
 }
 
-fn run_hook() {
+#[cfg(unix)]
+fn owner_only_umask() {
     unsafe {
         libc::umask(0o077);
     }
+}
+
+#[cfg(windows)]
+fn owner_only_umask() {}
+
+fn run_hook() {
+    owner_only_umask();
     if env::var("CONTEXT_GUARD").as_deref() == Ok("off") {
         return;
     }
@@ -614,6 +651,7 @@ mod tests {
         assert!(tail_lines(Path::new("/no/such/file"), 5).is_empty());
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_filter_is_chosen_by_the_exec_bit_and_falls_back_to_python() {
         use std::os::unix::fs::PermissionsExt;
@@ -626,5 +664,28 @@ mod tests {
         assert!(filter_launch("S", "M").starts_with("python3 -I "));
         fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(filter_launch("S", "M").starts_with(&bin.to_string_lossy().into_owned()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_filter_exe_is_chosen_when_present_and_python_runs_without_it() {
+        let home = scratch("home-exe");
+        let bin_dir = home.join(".claude/scripts/bin");
+        fs::create_dir_all(&bin_dir).unwrap();
+        env::set_var("USERPROFILE", &home);
+        assert!(filter_launch("S", "M").starts_with("python3 -I "));
+        write_file(&bin_dir, "context-guard-filter.exe", b"");
+        let launch = filter_launch("S", "M");
+        assert!(launch.contains("/.claude/scripts/bin/context-guard-filter.exe"));
+        assert!(!launch.contains('\\'));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn shell_paths_use_forward_slashes() {
+        assert_eq!(
+            shell_path(r"C:\Users\me/.claude\spill"),
+            "C:/Users/me/.claude/spill"
+        );
     }
 }

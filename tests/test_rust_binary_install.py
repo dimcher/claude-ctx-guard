@@ -27,8 +27,10 @@ def listed_binaries():
 
 
 BINARIES = listed_binaries()
-MACOS_ONLY = ("idle-compact",)
-LINUX_BINARIES = tuple(name for name in BINARIES if name not in MACOS_ONLY)
+NOT_ON_WINDOWS = ("idle-compact",)
+WINDOWS_BINARIES = tuple(name for name in BINARIES if name not in NOT_ON_WINDOWS)
+WINDOWS_FILES = tuple(f"{name}.exe" for name in WINDOWS_BINARIES)
+GIT_BASH = "MINGW64_NT-10.0-26100"
 
 
 IDLE_COMPACT_SKIP_LOG = (
@@ -366,9 +368,27 @@ class TestPrebuiltBinaries(BinaryInstallHarness):
                 shutil.rmtree(self.bin_dir, ignore_errors=True)
                 self.pretend_system("Linux", machine)
                 self.platform = platform
-                self.publish(self.prebuilt_files(names=LINUX_BINARIES))
+                self.publish()
                 self.refresh(cargo=False)
-                assert self.versions() == dict.fromkeys(LINUX_BINARIES, "prebuilt")
+                assert self.versions() == dict.fromkeys(BINARIES, "prebuilt")
+
+    def test_windows_installs_the_exe_asset_and_records_bare_names(self):
+        self.pretend_system(GIT_BASH, "x86_64")
+        self.platform = "windows-x86_64"
+        self.publish(self.prebuilt_files(names=WINDOWS_FILES))
+        self.refresh(cargo=False)
+        assert self.versions() == dict.fromkeys(WINDOWS_FILES, "prebuilt")
+        assert self.manifest_names() == sorted(WINDOWS_BINARIES)
+        assert self.leftovers() == []
+
+    def test_windows_removes_only_its_own_exe_files(self):
+        self.pretend_system(GIT_BASH, "x86_64")
+        self.platform = "windows-x86_64"
+        self.publish(self.prebuilt_files(names=WINDOWS_FILES))
+        self.refresh(cargo=False)
+        (self.bin_dir / "bash-budget").write_text("someone else's tool\n")
+        self.uninstall()
+        assert self.installed() == ["bash-budget"]
 
     def test_linux_does_not_take_the_macos_asset(self):
         self.publish()
@@ -557,7 +577,7 @@ class TestPrebuiltBinaries(BinaryInstallHarness):
 
 
 class TestPlatformBinaries(unittest.TestCase):
-    """idle-compact drives iTerm2, so the Linux installs and assets leave it out."""
+    """idle-compact drives iTerm2, so the Windows installs and assets leave it out."""
 
     def runs_here(self, system, binary):
         fakes = Path(tempfile.mkdtemp())
@@ -569,14 +589,16 @@ class TestPlatformBinaries(unittest.TestCase):
         script = f'export PATH="{fakes}:$PATH"\nsource "{HELPERS}"\nrust_runs_here {binary}\n'
         return subprocess.run(["bash", "-c", script], capture_output=True).returncode == 0
 
-    def test_idle_compact_is_macos_only(self):
+    def test_idle_compact_is_left_out_on_windows_only(self):
         assert self.runs_here("Darwin", "idle-compact")
-        assert not self.runs_here("Linux", "idle-compact")
+        assert self.runs_here("Linux", "idle-compact")
+        assert not self.runs_here(GIT_BASH, "idle-compact")
 
-    def test_the_other_hooks_run_on_linux(self):
-        for binary in LINUX_BINARIES:
-            with self.subTest(binary=binary):
-                assert self.runs_here("Linux", binary)
+    def test_the_other_hooks_run_everywhere(self):
+        for system in ("Darwin", "Linux", GIT_BASH):
+            for binary in WINDOWS_BINARIES:
+                with self.subTest(system=system, binary=binary):
+                    assert self.runs_here(system, binary)
 
 
 class TestContentKey(unittest.TestCase):

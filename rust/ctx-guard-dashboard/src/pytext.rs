@@ -185,7 +185,8 @@ fn is_printable(c: char) -> bool {
 }
 
 /// The C library's text for an error number, as Python's `strerror` shows it.
-pub fn strerror(code: i32) -> String {
+#[cfg(unix)]
+fn strerror(code: i32) -> String {
     unsafe {
         let text = libc::strerror(code);
         if text.is_null() {
@@ -197,19 +198,48 @@ pub fn strerror(code: i32) -> String {
     }
 }
 
+/// The start of `str(OSError)`: `[Errno N] text`.
+#[cfg(unix)]
+fn error_prefix(error: &io::Error) -> String {
+    let code = error.raw_os_error().unwrap_or(0);
+    format!("[Errno {code}] {}", strerror(code))
+}
+
+/// The start of `str(OSError)` for a Windows API call: `[WinError N] text`, without the
+/// trailing dot CPython drops from the system message.
+#[cfg(windows)]
+fn error_prefix(error: &io::Error) -> String {
+    ctx_guard_common::winerror::win_prefix(error)
+}
+
+#[cfg(unix)]
+fn crt_error_prefix(error: &io::Error) -> String {
+    error_prefix(error)
+}
+
+/// A C runtime call such as `open()` reports an errno on Windows too: `[Errno 13] text`.
+#[cfg(windows)]
+fn crt_error_prefix(error: &io::Error) -> String {
+    ctx_guard_common::winerror::crt_prefix(error)
+}
+
 /// `str(OSError)` for an error raised on one path: `[Errno N] text: 'path'`.
 pub fn os_error(error: &io::Error, path: &Path) -> String {
-    let code = error.raw_os_error().unwrap_or(0);
     let shown = py_repr(&path.to_string_lossy());
-    format!("[Errno {code}] {}: {shown}", strerror(code))
+    format!("{}: {shown}", error_prefix(error))
+}
+
+/// `str(OSError)` for `open()` or `os.open` on one path, which Windows Python words with an errno.
+pub fn crt_error(error: &io::Error, path: &Path) -> String {
+    let shown = py_repr(&path.to_string_lossy());
+    format!("{}: {shown}", crt_error_prefix(error))
 }
 
 /// `str(OSError)` for an error raised on two paths, as `os.replace` reports it.
 pub fn os_error_two(error: &io::Error, from: &Path, to: &Path) -> String {
-    let code = error.raw_os_error().unwrap_or(0);
     let from = py_repr(&from.to_string_lossy());
     let to = py_repr(&to.to_string_lossy());
-    format!("[Errno {code}] {}: {from} -> {to}", strerror(code))
+    format!("{}: {from} -> {to}", error_prefix(error))
 }
 
 #[cfg(test)]

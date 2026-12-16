@@ -9,7 +9,15 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from rust_parity import STATE_REL, ParityCase, run_pair, skip_without
+from rust_parity import (
+    ON_WINDOWS,
+    STATE_REL,
+    WINDOWS_ERROR_TEXT,
+    WINDOWS_RECURSION,
+    ParityCase,
+    run_pair,
+    skip_without,
+)
 
 
 def numbered_lines(count):
@@ -33,8 +41,8 @@ def old_spill_files(home):
     spill.mkdir(parents=True)
     stale = spill / "bash-1-1.txt"
     fresh = spill / "bash-2-2.txt"
-    stale.write_text("old")
-    fresh.write_text("fresh")
+    stale.write_text("old", encoding="utf-8", newline="\n")
+    fresh.write_text("fresh", encoding="utf-8", newline="\n")
     (spill / "nested").mkdir()
     long_ago = time.time() - 5 * 24 * 3600
     os.utime(stale, (long_ago, long_ago))
@@ -44,14 +52,16 @@ def old_spill_files(home):
 def spill_is_a_file(home):
     state = home / STATE_REL
     state.mkdir(parents=True)
-    (state / "spill").write_text("not a directory")
+    (state / "spill").write_text("not a directory", encoding="utf-8", newline="\n")
 
 
 def with_transcript(body, version="2.1.339", name="transcript.jsonl"):
     def build(home):
         path = home / name
         path.write_text(
-            json.dumps({"type": "user", "version": version, "message": {"content": "hi"}}) + "\n"
+            json.dumps({"type": "user", "version": version, "message": {"content": "hi"}}) + "\n",
+            encoding="utf-8",
+            newline="\n",
         )
         return {**body, "transcript_path": str(path)}
 
@@ -277,10 +287,12 @@ class TestBashBudgetParity(ParityCase):
                 '{"a": "bad \\x escape"}',
                 "NaN",
                 "[" * 1100 + "]" * 1100,
-                "[" * 9998 + "]" * 9998,
-                "[" * 9999 + "]" * 9999,
             ]
         )
+
+    @unittest.skipIf(ON_WINDOWS, WINDOWS_RECURSION)
+    def test_nesting_at_the_python_parse_limit_fails_open(self):
+        self.check_each(["[" * 9998 + "]" * 9998, "[" * 9999 + "]" * 9999])
 
     def test_valid_json_that_is_not_an_object_logs_an_error(self):
         self.check_each(["[]", "[1]", '"text"', "5", "1.5", "true", "null"])
@@ -335,6 +347,7 @@ class TestBashBudgetParity(ParityCase):
     def test_old_spill_files_are_pruned_and_fresh_ones_kept(self):
         self.check(bash(numbered_lines(2500)), setup=old_spill_files)
 
+    @unittest.skipIf(ON_WINDOWS, f"makedirs over a file: {WINDOWS_ERROR_TEXT}")
     def test_spill_dir_that_is_a_file_logs_the_error(self):
         python = self.check(bash(numbered_lines(2500)), setup=spill_is_a_file)
         assert python.stdout is None
@@ -355,7 +368,7 @@ class TestBashBudgetParity(ParityCase):
     def test_transcript_without_a_version_records_nothing(self):
         def build(home):
             path = home / "plain.jsonl"
-            path.write_text('{"type": "user"}\n')
+            path.write_text('{"type": "user"}\n', encoding="utf-8", newline="\n")
             return {**bash(numbered_lines(2500)), "transcript_path": str(path)}
 
         self.check(build)
@@ -385,7 +398,9 @@ class TestBashBudgetParity(ParityCase):
             }
             for index in range(25)
         ]
-        (state / "trim-check.json").write_text(json.dumps({"pending": pending, "verdicts": {}}))
+        (state / "trim-check.json").write_text(
+            json.dumps({"pending": pending, "verdicts": {}}), encoding="utf-8", newline="\n"
+        )
 
     def test_lone_surrogates_read_as_replacement_characters(self):
         noisy = "".join(f"{index} abc \ud800 Error: x\n" for index in range(2500))

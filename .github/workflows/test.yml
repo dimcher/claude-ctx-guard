@@ -32,7 +32,7 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y --no-install-recommends musl-tools
           rustup target add x86_64-unknown-linux-musl
-          cargo build --release --locked --target x86_64-unknown-linux-musl $(grep -vx idle-compact scripts/rust-binaries.list | sed 's/^/-p /')
+          cargo build --release --locked --target x86_64-unknown-linux-musl
           scripts/package-prebuilt-linux.sh "$(scripts/rust-key.sh .)" dist x86_64-unknown-linux-musl
 
       - name: Time each hook as Python and as Rust
@@ -46,6 +46,35 @@ jobs:
         env:
           CTX_GUARD_CRASH_BIN_DIR: target/crash-test/debug
         run: python3 -m unittest tests.test_rust_crash -v
+
+  rust-windows:
+    name: Rust hooks on Windows (msvc)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Run Rust tests
+        run: cargo test --release --quiet --workspace --exclude idle-compact
+
+      - name: Build release binaries
+        run: cargo build --release --workspace --exclude idle-compact
+
+      - name: Set up the Python the parity tests target
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13.17"
+
+      - name: Run Python vs Rust parity tests
+        run: python -m unittest discover -s tests -p 'test_rust_parity_*.py' -v
+
+      - name: Pack the Windows hooks the way a release does
+        run: |
+          cargo build --release --locked --target x86_64-pc-windows-msvc $(grep -vx idle-compact scripts/rust-binaries.list | sed 's/^/-p /')
+          scripts/package-prebuilt-windows.sh "$(scripts/rust-key.sh .)" dist
 
   changes:
     name: Find what the change touches
@@ -132,12 +161,12 @@ jobs:
         run: |
           python3 -m pip install --quiet pyyaml
           python3 -c "import yaml; [yaml.safe_load(open(f)) for f in ('.github/workflows/auto-release.yml', '.github/workflows/test.yml', '.github/workflows/nightly.yml', '.github/dependabot.yml')]"
-          for f in scripts/next-version.sh scripts/rust-binaries.sh scripts/rust-key.sh scripts/package-prebuilt.sh scripts/package-prebuilt-linux.sh scripts/touches-compiled.sh scripts/report-fuzz-failure.sh scripts/open-or-comment-issue.sh install.sh update.sh; do bash -n "$f"; done
+          for f in scripts/next-version.sh scripts/rust-binaries.sh scripts/rust-key.sh scripts/package-prebuilt.sh scripts/package-prebuilt-linux.sh scripts/package-prebuilt-windows.sh scripts/touches-compiled.sh scripts/report-fuzz-failure.sh scripts/open-or-comment-issue.sh install.sh update.sh; do bash -n "$f"; done
           echo 'YAML and bash syntax OK'
   windows:
     name: Install and run the hooks on Windows (Git Bash)
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     defaults:
       run:
         shell: bash

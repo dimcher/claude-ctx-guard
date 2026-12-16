@@ -48,7 +48,15 @@ import time
 import unittest
 from pathlib import Path
 
-from rust_parity import ROOT, binary_path, skip_without
+from rust_parity import (
+    ON_WINDOWS,
+    ROOT,
+    binary_path,
+    same_line_ends,
+    skip_on_windows,
+    skip_without,
+    windows_env,
+)
 
 BINARY = "ctx-guard-dashboard"
 FUZZ_CASES = 100
@@ -128,7 +136,9 @@ class Layout:
         if bundle.exists():
             shutil.copy(bundle, self.dashboard / "dist" / "main.js")
         else:
-            (self.dashboard / "dist" / "main.js").write_text("console.log('dashboard');\n")
+            (self.dashboard / "dist" / "main.js").write_text(
+                "console.log('dashboard');\n", encoding="utf-8", newline="\n"
+            )
         shutil.copy(ROOT / "hooks" / "ctx_guard_config.py", self.module)
 
     @property
@@ -144,6 +154,7 @@ class Pair:
         env = {
             "HOME": str(layout.home),
             "PATH": "/usr/bin:/bin",
+            **windows_env(layout.home),
             "TZ": "America/New_York",
             "LANG": "en_US.UTF-8",
             "PYTHONDONTWRITEBYTECODE": "1",
@@ -358,7 +369,9 @@ def write_fixtures(layout):
         layout.projects / "-Users-x-projects-alpha" / f"{SESSION}.jsonl", build_transcript(now)
     )
     calibrated = {layout.cwd_key: {"compact_threshold": 5000.9, "ceiling": 10**30}}
-    (layout.state / "calibrated_thresholds.json").write_text(json.dumps(calibrated))
+    (layout.state / "calibrated_thresholds.json").write_text(
+        json.dumps(calibrated), encoding="utf-8", newline="\n"
+    )
 
 
 CRASHING_LOG_LINES = (
@@ -671,7 +684,7 @@ class DashboardParity(unittest.TestCase):
         for port in (self.pair.python_port, self.pair.rust_port):
             self.reset_config(config, config_text)
             answer = masked(exchange(port, raw), port)
-            left = config.read_bytes() if config.exists() else None
+            left = same_line_ends(config.read_bytes()) if config.exists() else None
             mode = config.stat().st_mode & 0o777 if config.exists() else None
             results.append((answer, left, mode))
         self.reset_config(config, None)
@@ -683,7 +696,7 @@ class DashboardParity(unittest.TestCase):
         elif config.exists():
             config.unlink()
         if text is not None:
-            config.write_text(text)
+            config.write_text(text, encoding="utf-8", newline="\n")
 
     def test_every_post_case(self):
         starting = (None, '{"other": [1, {"x": "\\ud83d"}], "idle_compact_wait": 99}\n', "not json")
@@ -711,7 +724,7 @@ class DashboardParity(unittest.TestCase):
         moved = state.with_name("context-guard.moved")
         os.replace(state, moved)
         try:
-            state.write_text("file")
+            state.write_text("file", encoding="utf-8", newline="\n")
             self.assert_same(POST_CASES["update tokens"])
         finally:
             state.unlink()
@@ -727,7 +740,7 @@ class DashboardParity(unittest.TestCase):
         )
         for text in texts:
             with self.subTest(text[:40]):
-                config.write_text(text)
+                config.write_text(text, encoding="utf-8", newline="\n")
                 self.assert_same(get(b"/api/config"))
                 self.assert_same(get(b"/api/stats"))
         config.unlink()
@@ -746,8 +759,9 @@ class DashboardParity(unittest.TestCase):
                 with self.subTest(raw[:20]):
                     self.assert_same(raw)
             self.assert_same(POST_CASES["update tokens"])
-            dist.symlink_to("/etc/hosts")
-            self.assert_same(get(b"/dist/main.js"))
+            if not ON_WINDOWS:
+                dist.symlink_to("/etc/hosts")
+                self.assert_same(get(b"/dist/main.js"))
         finally:
             dist.unlink(missing_ok=True)
             index.rmdir()
@@ -817,7 +831,7 @@ class DashboardProcessParity(unittest.TestCase):
     def run_both(self, args):
         with tempfile.TemporaryDirectory() as temp:
             layout = Layout(temp)
-            env = {"HOME": str(layout.home), "PATH": "/usr/bin:/bin"}
+            env = {"HOME": str(layout.home), "PATH": "/usr/bin:/bin", **windows_env(layout.home)}
             python = subprocess.run(
                 [sys.executable, str(layout.dashboard / "server.py"), *args],
                 env=env,
@@ -845,6 +859,7 @@ class DashboardProcessParity(unittest.TestCase):
         self.assertEqual(rust.returncode, python.returncode)
         self.assertIn("invalid int value: 'eighty'", rust.stderr)
 
+    @skip_on_windows("Windows has no SIGTERM: Popen.send_signal kills the process outright")
     def test_sigterm_prints_the_same_and_exits_zero(self):
         with tempfile.TemporaryDirectory() as temp:
             layout = Layout(temp)
@@ -862,7 +877,7 @@ class DashboardProcessParity(unittest.TestCase):
             result = subprocess.run(
                 [str(binary_path(BINARY))],
                 input="{}",
-                env={"HOME": str(layout.home), "PATH": "/usr/bin:/bin"},
+                env={"HOME": str(layout.home), "PATH": "/usr/bin:/bin", **windows_env(layout.home)},
                 capture_output=True,
                 text=True,
                 timeout=10,

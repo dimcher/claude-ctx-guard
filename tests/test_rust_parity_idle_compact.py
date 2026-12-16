@@ -25,8 +25,11 @@ from rust_parity import (
     binary_path,
     run_pair,
     run_side,
+    skip_on_windows,
     skip_without,
 )
+
+NOT_ON_WINDOWS = "idle-compact drives iTerm2 and is not built for Windows"
 
 FIXED_MTIME = 1_700_000_000
 FAKE_BIN = Path(tempfile.mkdtemp(prefix="idle-compact-fakebin-"))
@@ -81,14 +84,14 @@ WORKER_KWARGS = {
 
 def install_fake(name, text):
     path = FAKE_BIN / name
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8")
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
 
 
 install_fake("ps", FAKE_PS)
 install_fake("osascript", FAKE_OSASCRIPT)
 NO_OSASCRIPT_BIN = Path(tempfile.mkdtemp(prefix="idle-compact-noosa-"))
-(NO_OSASCRIPT_BIN / "ps").write_text(FAKE_PS)
+(NO_OSASCRIPT_BIN / "ps").write_text(FAKE_PS, encoding="utf-8")
 (NO_OSASCRIPT_BIN / "ps").chmod(0o755)
 NO_OSASCRIPT_ENV = {"PATH": str(NO_OSASCRIPT_BIN)}
 
@@ -110,7 +113,9 @@ def compact_boundary():
 
 def write_transcript(home, entries, trailing=""):
     path = home / "t.jsonl"
-    path.write_text("".join(json.dumps(e) + "\n" for e in entries) + trailing)
+    path.write_text(
+        "".join(json.dumps(e) + "\n" for e in entries) + trailing, encoding="utf-8", newline="\n"
+    )
     os.utime(path, (FIXED_MTIME, FIXED_MTIME))
     return str(path)
 
@@ -119,7 +124,7 @@ def state_file(home, name, content):
     state = home / STATE_REL
     state.mkdir(parents=True, exist_ok=True)
     text = content if isinstance(content, str) else json.dumps(content)
-    (state / name).write_text(text)
+    (state / name).write_text(text, encoding="utf-8", newline="\n")
 
 
 def with_transcript(entries, extra=None):
@@ -173,6 +178,7 @@ def worker_args(
     return args
 
 
+@skip_on_windows(NOT_ON_WINDOWS)
 @skip_without("idle-compact")
 class IdleCompactParity(ParityCase):
     def check(self, payload, setup=None, env=None, args=()):
@@ -1213,6 +1219,7 @@ def wait_for_worker(home, timeout=20.0):
     )
 
 
+@skip_on_windows(NOT_ON_WINDOWS)
 @skip_without("idle-compact")
 class TestDetachedWorker(ParityCase):
     """The hook finds a terminal, detaches a worker, and the worker sends /compact through osascript."""
@@ -1279,7 +1286,9 @@ class TestDetachedWorker(ParityCase):
     def test_a_screen_over_the_argument_limit_is_still_sent(self):
         screen_file = Path(tempfile.mkdtemp()) / "screen.txt"
         line = "scrollback line " + "x" * 63 + "\n"
-        screen_file.write_text(line * (SCREEN_BYTES // len(line)) + PROMPT)
+        screen_file.write_text(
+            line * (SCREEN_BYTES // len(line)) + PROMPT, encoding="utf-8", newline="\n"
+        )
         (python, py_calls), (rust, rs_calls) = self.run_both({"FAKE_SCREEN_FILE": str(screen_file)})
         self.assert_parity(python, rust)
         assert self.results(python)[-2:] == ["sent", "compact-missed"]
