@@ -24,7 +24,7 @@ def seed_file(name, text):
     def setup(home):
         state = home / STATE_REL
         state.mkdir(parents=True, exist_ok=True)
-        (state / name).write_text(text)
+        (state / name).write_text(text, encoding="utf-8", newline="\n")
 
     return setup
 
@@ -91,7 +91,9 @@ class TestOutcomesRotationParity(RotationParity):
                         },
                     }
                 )
-                + "\n"
+                + "\n",
+                encoding="utf-8",
+                newline="\n",
             )
 
         def payload(home):

@@ -108,8 +108,10 @@ pub fn probe_from(hidden: &str, shown: &str) -> Option<String> {
         .find(|probe| !probe.trim().is_empty() && !shown.contains(probe.as_str()))
 }
 
+/// Windows paths may mix `\\` and `/`; the spill name is the part after either.
 fn basename(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or("")
+    let separators: &[char] = if cfg!(windows) { &['/', '\\'] } else { &['/'] };
+    path.rsplit(separators).next().unwrap_or("")
 }
 
 fn new_entry(

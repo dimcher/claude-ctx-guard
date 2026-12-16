@@ -128,7 +128,8 @@ def dashboard_python():
     return recorded_python() or sys.executable
 
 
-COMPILED_DASHBOARD = os.path.expanduser("~/.claude/scripts/bin/ctx-guard-dashboard")
+EXE_SUFFIX = ".exe" if os.name == "nt" else ""
+COMPILED_DASHBOARD = os.path.expanduser(f"~/.claude/scripts/bin/ctx-guard-dashboard{EXE_SUFFIX}")
 
 
 def dashboard_command(server_script, port):

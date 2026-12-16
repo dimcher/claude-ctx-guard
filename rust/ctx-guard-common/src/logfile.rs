@@ -39,7 +39,7 @@ fn temp_path_for(path: &Path) -> PathBuf {
 
 fn write_replacing(path: &Path, data: &[u8]) {
     let temp = temp_path_for(path);
-    let result = fs::write(&temp, data).and_then(|_| fs::rename(&temp, path));
+    let result = fs::write(&temp, data).and_then(|_| crate::replace_file(&temp, path));
     if result.is_err() {
         let _ = fs::remove_file(&temp);
     }
