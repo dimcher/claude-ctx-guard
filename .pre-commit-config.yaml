@@ -42,16 +42,9 @@ repos:
         types: [rust]
         pass_filenames: false
 
-      - id: dashboard-typecheck
-        name: dashboard tsc
+      - id: dashboard-check
+        name: dashboard vp check
         language: system
-        entry: bash -c 'cd dashboard && npx tsc --noEmit'
-        files: ^dashboard/src/
-        pass_filenames: false
-
-      - id: dashboard-lint
-        name: dashboard eslint
-        language: system
-        entry: bash -c 'cd dashboard && npx eslint src/'
-        files: ^dashboard/src/
+        entry: bash -c 'cd dashboard && npx vp check'
+        files: ^dashboard/(src|test)/
         pass_filenames: false

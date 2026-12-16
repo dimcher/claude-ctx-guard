@@ -295,7 +295,7 @@ function spreadLabels(ys: number[], top: number, bottom: number): number[] {
     if (k > 0) o.y = Math.max(o.y, order[k - 1].y + LABEL_LINE_PX);
   });
   const overflow = order.length ? Math.max(0, order[order.length - 1].y - bottom) : 0;
-  const placed = new Array<number>(ys.length);
+  const placed = Array.from({ length: ys.length }, () => 0);
   order.forEach((o) => { placed[o.i] = Math.max(top, o.y - overflow); });
   return placed;
 }

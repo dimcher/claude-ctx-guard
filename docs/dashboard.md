@@ -21,10 +21,10 @@ The server binds to **127.0.0.1 only** — it is not reachable from other machin
 dashboard/
 ├── server.py              ← stdlib HTTP server + JSON API + SSE
 ├── index.html             ← self-contained SPA (Chart.js via CDN)
-└── src/main.ts            ← TypeScript client (esbuild → dist/main.js)
+└── src/main.ts            ← TypeScript client (Vite+ → dist/main.js)
 ```
 
-`server.py` has zero runtime dependencies beyond Python 3.10+. The front end bundles with esbuild; Chart.js is loaded from cdnjs at runtime.
+`server.py` has zero runtime dependencies beyond Python 3.10+. The front end builds with Vite+ (`vp`); Chart.js is loaded from cdnjs at runtime.
 
 ## Endpoints
 
@@ -91,10 +91,11 @@ Changes made through `/api/config` take effect on the next hook invocation becau
 ```bash
 cd dashboard
 npm install
-npm run build      # bundle src/main.ts → dist/main.js
+npm run build      # vp build: bundle src/main.ts → dist/main.js
 npm run watch      # rebuild on source changes
-npm run lint       # eslint
-npm run typecheck  # tsc --noEmit
+npm run check      # vp check: format, lint and type check
+npm run format     # vp fmt
+npm test           # vp test
 ```
 
 Tests live in `tests/test_dashboard.py` and cover the JSONL reader, incremental reader, stats computation, API endpoints, SSE streaming, config validation, and security guards. Run them with:
