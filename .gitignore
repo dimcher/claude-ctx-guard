@@ -4,7 +4,6 @@ __pycache__/
 
 # Dashboard build artifacts
 dashboard/node_modules/
-dashboard/.test-build/
 tests/playwright/node_modules/
 tests/playwright/test-results/
 tests/playwright/playwright-report/

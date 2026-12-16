@@ -83,8 +83,11 @@ function formatNumber(n: number | null | undefined): string {
 function formatTime(ts: number | null | undefined): string {
   if (!ts) return '';
   const d = new Date(ts * 1000);
-  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) + ' ' +
-    d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+  return (
+    d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) +
+    ' ' +
+    d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+  );
 }
 
 function getChartColors(): ChartColors {
@@ -176,8 +179,8 @@ async function loadData(): Promise<void> {
 
     if (!statsRes.ok || !timelineRes.ok) throw new Error(`HTTP ${statsRes.status}/${timelineRes.status}`);
 
-    const stats = await statsRes.json() as StatsData;
-    const timeline = await timelineRes.json() as TimelineData;
+    const stats = (await statsRes.json()) as StatsData;
+    const timeline = (await timelineRes.json()) as TimelineData;
 
     window.__lastStats = stats;
     window.__lastTimeline = timeline;
@@ -190,7 +193,8 @@ async function loadData(): Promise<void> {
   } catch (e: unknown) {
     statusDot.className = 'status-dot error';
     statusText.textContent = 'Error';
-    document.getElementById('error-message')!.textContent = 'Failed to load data: ' + (e instanceof Error ? e.message : String(e));
+    document.getElementById('error-message')!.textContent =
+      'Failed to load data: ' + (e instanceof Error ? e.message : String(e));
     errorBanner.classList.add('visible');
   }
 }
@@ -232,11 +236,18 @@ function updateStats(s: StatsData, timeline: TimelineData): void {
   const headerRange = document.getElementById('header-date-range');
   const headerSavings = document.getElementById('header-total-savings');
   if (timeline && timeline.token_timeline && timeline.token_timeline.length > 0) {
-    const timestamps = timeline.token_timeline.map((p: TimelinePoint) => p.ts).filter((t: number) => typeof t === 'number');
+    const timestamps = timeline.token_timeline
+      .map((p: TimelinePoint) => p.ts)
+      .filter((t: number) => typeof t === 'number');
     if (timestamps.length > 0) {
       const minTs = Math.min(...timestamps);
       const maxTs = Math.max(...timestamps);
-      const fmtOpts: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' };
+      const fmtOpts: Intl.DateTimeFormatOptions = {
+        month: 'short',
+        day: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+      };
       const fromStr = new Date(minTs * 1000).toLocaleString(undefined, fmtOpts);
       const toStr = new Date(maxTs * 1000).toLocaleString(undefined, fmtOpts);
       const rangeStr = fromStr + ' — ' + toStr;
@@ -259,14 +270,23 @@ function updateCharts(timeline: TimelineData, stats: StatsData): void {
   const c = getChartColors();
   const commonScales = {
     x: { ticks: { color: c.text, maxTicksLimit: 10, font: { size: 11 } }, grid: { color: c.grid, drawBorder: false } },
-    y: { ticks: { color: c.text, callback: (v: number | string) => formatNumber(typeof v === 'string' ? parseFloat(v) : v), font: { size: 11 } }, grid: { color: c.grid, drawBorder: false } },
+    y: {
+      ticks: {
+        color: c.text,
+        callback: (v: number | string) => formatNumber(typeof v === 'string' ? parseFloat(v) : v),
+        font: { size: 11 },
+      },
+      grid: { color: c.grid, drawBorder: false },
+    },
   };
-  const legendOpts = { labels: { color: c.text, font: { size: 11 }, usePointStyle: true, pointStyleWidth: 8, padding: 16 } };
+  const legendOpts = {
+    labels: { color: c.text, font: { size: 11 }, usePointStyle: true, pointStyleWidth: 8, padding: 16 },
+  };
 
   const hasTokens = timeline.token_timeline.length > 0;
-  document.getElementById("token-chart-wrap")!.style.display = hasTokens ? "" : "none";
-  document.getElementById("token-empty")!.style.display = hasTokens ? "none" : "";
-  if (hasTokens) renderTokenChart(document.getElementById("tokenChart") as HTMLCanvasElement, timeline, stats, c);
+  document.getElementById('token-chart-wrap')!.style.display = hasTokens ? '' : 'none';
+  document.getElementById('token-empty')!.style.display = hasTokens ? 'none' : '';
+  if (hasTokens) renderTokenChart(document.getElementById('tokenChart') as HTMLCanvasElement, timeline, stats, c);
 
   // Savings chart
   const hasSavings = timeline.compact_events.length > 0;
@@ -278,16 +298,20 @@ function updateCharts(timeline: TimelineData, stats: StatsData): void {
       type: 'bar',
       data: {
         labels: timeline.compact_events.map((e: CompactEvent) => formatTime(e.ts)),
-        datasets: [{
-          label: 'Tokens Saved',
-          data: timeline.compact_events.map((e: CompactEvent) => e.saved),
-          backgroundColor: c.green + '99',
-          borderColor: c.green,
-          borderWidth: 1, borderRadius: 4,
-        }],
+        datasets: [
+          {
+            label: 'Tokens Saved',
+            data: timeline.compact_events.map((e: CompactEvent) => e.saved),
+            backgroundColor: c.green + '99',
+            borderColor: c.green,
+            borderWidth: 1,
+            borderRadius: 4,
+          },
+        ],
       },
       options: {
-        responsive: true, maintainAspectRatio: false,
+        responsive: true,
+        maintainAspectRatio: false,
         plugins: { legend: legendOpts },
         scales: commonScales,
       },
@@ -302,19 +326,23 @@ function updateCharts(timeline: TimelineData, stats: StatsData): void {
   if (compactEvents.length > 0) {
     ceTable.style.display = '';
     ceEmpty.style.display = 'none';
-    ceBody.innerHTML = compactEvents.slice().reverse().map((e: CompactEvent) => {
-      const time = new Date(e.ts * 1000).toLocaleTimeString();
-      const savedK = (e.saved / 1000).toFixed(1) + 'k';
-      const beforeK = (e.before / 1000).toFixed(1) + 'k';
-      const afterK = (e.after / 1000).toFixed(1) + 'k';
-      return `<tr>
+    ceBody.innerHTML = compactEvents
+      .slice()
+      .reverse()
+      .map((e: CompactEvent) => {
+        const time = new Date(e.ts * 1000).toLocaleTimeString();
+        const savedK = (e.saved / 1000).toFixed(1) + 'k';
+        const beforeK = (e.before / 1000).toFixed(1) + 'k';
+        const afterK = (e.after / 1000).toFixed(1) + 'k';
+        return `<tr>
         <td>${escapeHtml(time)}</td>
         <td>${escapeHtml(e.session_id || '-')}</td>
         <td>${escapeHtml(beforeK)}</td>
         <td>${escapeHtml(afterK)}</td>
         <td style="color:var(--green,#4ade80);font-weight:600;">-${escapeHtml(savedK)}</td>
       </tr>`;
-    }).join('');
+      })
+      .join('');
   } else {
     ceTable.style.display = 'none';
     ceEmpty.style.display = '';
@@ -340,14 +368,18 @@ function updateCharts(timeline: TimelineData, stats: StatsData): void {
     type: 'doughnut',
     data: {
       labels: idleLabels,
-      datasets: [{
-        data: idleData,
-        backgroundColor: idleColors,
-        borderWidth: 0, hoverOffset: 6,
-      }],
+      datasets: [
+        {
+          data: idleData,
+          backgroundColor: idleColors,
+          borderWidth: 0,
+          hoverOffset: 6,
+        },
+      ],
     },
     options: {
-      responsive: true, maintainAspectRatio: false,
+      responsive: true,
+      maintainAspectRatio: false,
       cutout: '65%',
       plugins: { legend: { ...legendOpts, position: 'bottom' } },
     },
@@ -370,15 +402,21 @@ function updateCharts(timeline: TimelineData, stats: StatsData): void {
         data: displayKeys.map((k: string) => activityData[k][hook] || 0),
         backgroundColor: palette[i % palette.length] + '88',
         borderColor: palette[i % palette.length],
-        borderWidth: 1, borderRadius: 2,
+        borderWidth: 1,
+        borderRadius: 2,
       })),
     },
     options: {
-      responsive: true, maintainAspectRatio: false,
+      responsive: true,
+      maintainAspectRatio: false,
       interaction: { mode: 'index', intersect: false },
       plugins: { legend: { ...legendOpts, maxHeight: 60 } },
       scales: {
-        x: { ...commonScales.x, stacked: true, ticks: { ...commonScales.x.ticks, maxTicksLimit: activityResolution === 'minutes' ? 15 : 12 } },
+        x: {
+          ...commonScales.x,
+          stacked: true,
+          ticks: { ...commonScales.x.ticks, maxTicksLimit: activityResolution === 'minutes' ? 15 : 12 },
+        },
         y: { ...commonScales.y, stacked: true },
       },
     },
@@ -393,25 +431,34 @@ function updateHookTable(hooks: Record<string, HookInfo>): void {
     tbody.innerHTML = '<tr><td colspan="5" class="empty-state">No hook data available</td></tr>';
     return;
   }
-  tbody.innerHTML = sorted.map(([name, info]: [string, HookInfo]) => {
-    const errorRate = info.total > 0 ? (info.errors / info.total * 100) : 0;
-    let badgeClass = 'badge-green', statusText = 'Healthy';
-    if (errorRate > 10) { badgeClass = 'badge-red'; statusText = 'Degraded'; }
-    else if (errorRate > 2) { badgeClass = 'badge-orange'; statusText = 'Warning'; }
-    const errorTooltip = info.last_error
-      ? ` title="${escapeHtml(info.last_error)}" style="cursor:help;border-bottom:1px dotted var(--text-tertiary);"`
-      : '';
-    const errorCell = info.errors > 0 && info.last_error
-      ? `<td${errorTooltip}>${escapeHtml(info.errors)}</td>`
-      : `<td>${escapeHtml(info.errors)}</td>`;
-    return `<tr>
+  tbody.innerHTML = sorted
+    .map(([name, info]: [string, HookInfo]) => {
+      const errorRate = info.total > 0 ? (info.errors / info.total) * 100 : 0;
+      let badgeClass = 'badge-green',
+        statusText = 'Healthy';
+      if (errorRate > 10) {
+        badgeClass = 'badge-red';
+        statusText = 'Degraded';
+      } else if (errorRate > 2) {
+        badgeClass = 'badge-orange';
+        statusText = 'Warning';
+      }
+      const errorTooltip = info.last_error
+        ? ` title="${escapeHtml(info.last_error)}" style="cursor:help;border-bottom:1px dotted var(--text-tertiary);"`
+        : '';
+      const errorCell =
+        info.errors > 0 && info.last_error
+          ? `<td${errorTooltip}>${escapeHtml(info.errors)}</td>`
+          : `<td>${escapeHtml(info.errors)}</td>`;
+      return `<tr>
       <td class="hook-name">${escapeHtml(name)}</td>
       <td>${escapeHtml(formatNumber(info.total))}</td>
       ${errorCell}
       <td>${errorRate.toFixed(1)}%</td>
       <td><span class="badge ${badgeClass}">${statusText}</span></td>
     </tr>`;
-  }).join('');
+    })
+    .join('');
 }
 
 /* ── Tab switching ──────────────────────────────────────────── */
@@ -433,28 +480,30 @@ function switchTab(tabName: string): void {
 let _settingsData: SettingsData | null = null;
 
 const SETTING_LABELS: Record<string, string> = {
-  'idle_compact_tokens': 'Compaction Threshold',
-  'idle_compact_ceiling': 'Context Ceiling',
-  'idle_compact_cache_ratio': 'Cache Skip Ratio',
-  'idle_compact_wait': 'Idle Wait (seconds)',
+  idle_compact_tokens: 'Compaction Threshold',
+  idle_compact_ceiling: 'Context Ceiling',
+  idle_compact_cache_ratio: 'Cache Skip Ratio',
+  idle_compact_wait: 'Idle Wait (seconds)',
 };
 
 const SETTING_DESCS: Record<string, string> = {
-  'idle_compact_tokens': 'Token count at which idle-compact triggers compaction evaluation.',
-  'idle_compact_ceiling': 'Hard upper limit for context tokens before forced compaction.',
-  'idle_compact_cache_ratio': 'Skip compaction when cache ratio exceeds this value (0.0–1.0).',
-  'idle_compact_wait': 'Seconds of user inactivity before idle-compact fires.',
+  idle_compact_tokens: 'Token count at which idle-compact triggers compaction evaluation.',
+  idle_compact_ceiling: 'Hard upper limit for context tokens before forced compaction.',
+  idle_compact_cache_ratio: 'Skip compaction when cache ratio exceeds this value (0.0–1.0).',
+  idle_compact_wait: 'Seconds of user inactivity before idle-compact fires.',
 };
 
 async function loadSettings(): Promise<void> {
   try {
     const resp = await fetch('/api/config');
     if (!resp.ok) throw new Error('Failed to load config');
-    _settingsData = await resp.json() as SettingsData;
+    _settingsData = (await resp.json()) as SettingsData;
     renderSettings(_settingsData);
   } catch (e: unknown) {
     document.getElementById('settings-grid')!.innerHTML =
-      '<div class="setting-card"><p style="color:var(--red)">Failed to load configuration: ' + escapeHtml(e instanceof Error ? e.message : String(e)) + '</p></div>';
+      '<div class="setting-card"><p style="color:var(--red)">Failed to load configuration: ' +
+      escapeHtml(e instanceof Error ? e.message : String(e)) +
+      '</p></div>';
   }
 }
 
@@ -462,22 +511,53 @@ function settingCardHtml(key: string, info: SettingsConfigInfo): string {
   const label = SETTING_LABELS[key] || key;
   const desc = SETTING_DESCS[key] || '';
   const step = key === 'idle_compact_cache_ratio' ? '0.01' : '1';
-  const sourceClass = info.source === 'env' ? 'env' : info.source === 'config.json' ? 'config' : info.source === 'calibrated' ? 'calibrated' : 'default';
+  const sourceClass =
+    info.source === 'env'
+      ? 'env'
+      : info.source === 'config.json'
+        ? 'config'
+        : info.source === 'calibrated'
+          ? 'calibrated'
+          : 'default';
   const inputId = escapeHtml('setting-' + key);
-  return '<div class="setting-card">' +
-    '<label for="' + inputId + '">' + escapeHtml(label) + '</label>' +
-    '<div class="setting-desc">' + escapeHtml(desc) + '</div>' +
-    '<input type="number" id="' + inputId + '" ' +
-      'value="' + escapeHtml(info.value) + '" ' +
-      'step="' + step + '" ' +
-      (info.min != null ? 'min="' + escapeHtml(info.min) + '" ' : '') +
-      (info.max != null ? 'max="' + escapeHtml(info.max) + '" ' : '') +
-      'data-min="' + escapeHtml(info.min || 0) + '" data-max="' + escapeHtml(info.max || 999999) + '" />' +
-    '<div class="setting-meta">' +
-      '<span>Default: ' + escapeHtml(info.default != null ? info.default : '—') + '</span>' +
-      '<span class="setting-source ' + sourceClass + '">' + escapeHtml(info.source) + '</span>' +
+  return (
+    '<div class="setting-card">' +
+    '<label for="' +
+    inputId +
+    '">' +
+    escapeHtml(label) +
+    '</label>' +
+    '<div class="setting-desc">' +
+    escapeHtml(desc) +
     '</div>' +
-  '</div>';
+    '<input type="number" id="' +
+    inputId +
+    '" ' +
+    'value="' +
+    escapeHtml(info.value) +
+    '" ' +
+    'step="' +
+    step +
+    '" ' +
+    (info.min != null ? 'min="' + escapeHtml(info.min) + '" ' : '') +
+    (info.max != null ? 'max="' + escapeHtml(info.max) + '" ' : '') +
+    'data-min="' +
+    escapeHtml(info.min || 0) +
+    '" data-max="' +
+    escapeHtml(info.max || 999999) +
+    '" />' +
+    '<div class="setting-meta">' +
+    '<span>Default: ' +
+    escapeHtml(info.default != null ? info.default : '—') +
+    '</span>' +
+    '<span class="setting-source ' +
+    sourceClass +
+    '">' +
+    escapeHtml(info.source) +
+    '</span>' +
+    '</div>' +
+    '</div>'
+  );
 }
 
 function renderSettings(data: SettingsData): void {
@@ -488,7 +568,8 @@ function renderSettings(data: SettingsData): void {
     html += settingCardHtml(key, info);
   }
   grid.innerHTML = html;
-  document.getElementById('config-path-note')!.textContent = 'Config file: ' + (data.config_path || '~/.claude/context-guard/config.json');
+  document.getElementById('config-path-note')!.textContent =
+    'Config file: ' + (data.config_path || '~/.claude/context-guard/config.json');
   showFeedback('', '');
   highlightMatchingPreset();
 }
@@ -570,10 +651,10 @@ async function saveSettings(): Promise<void> {
     const contentType = resp.headers.get('content-type') || '';
     let result: (SettingsData & { error?: string; message?: string }) | null = null;
     if (contentType.includes('application/json')) {
-      result = await resp.json() as SettingsData & { error?: string; message?: string };
+      result = (await resp.json()) as SettingsData & { error?: string; message?: string };
     }
     if (!resp.ok) {
-      const errorMsg = result?.error || result?.message || ('Server returned HTTP ' + resp.status);
+      const errorMsg = result?.error || result?.message || 'Server returned HTTP ' + resp.status;
       showFeedback(errorMsg, 'error');
     } else if (!result) {
       showFeedback('Save failed: server returned non-JSON response', 'error');
@@ -603,13 +684,27 @@ function showFeedback(msg: string, type: string): void {
 
 /* ── Delegated event handlers ──────────────────────────────── */
 const CLICK_ACTIONS: Record<string, (el: HTMLElement) => void> = {
-  dateFilter: (el) => { setDateFilter(Number(el.dataset.days)); },
-  theme: () => { toggleTheme(); },
-  refresh: () => { void loadData(); },
-  tab: (el) => { switchTab(el.dataset.arg || ''); },
-  resolution: (el) => { setResolution(el.dataset.arg || ''); },
-  save: () => { void saveSettings(); },
-  preset: (el) => { applyPreset(el.dataset.arg || ''); },
+  dateFilter: (el) => {
+    setDateFilter(Number(el.dataset.days));
+  },
+  theme: () => {
+    toggleTheme();
+  },
+  refresh: () => {
+    void loadData();
+  },
+  tab: (el) => {
+    switchTab(el.dataset.arg || '');
+  },
+  resolution: (el) => {
+    setResolution(el.dataset.arg || '');
+  },
+  save: () => {
+    void saveSettings();
+  },
+  preset: (el) => {
+    applyPreset(el.dataset.arg || '');
+  },
 };
 
 function handleClick(evt: MouseEvent): void {
