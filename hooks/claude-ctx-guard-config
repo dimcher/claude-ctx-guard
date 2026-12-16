@@ -24,7 +24,8 @@ YELLOW = "\033[33m"
 RED = "\033[31m"
 DIM = "\033[2m"
 NC = "\033[0m"
-COMPILED = os.path.expanduser("~/.claude/scripts/bin/claude-ctx-guard-config")
+EXE_SUFFIX = ".exe" if os.name == "nt" else ""
+COMPILED = os.path.expanduser(f"~/.claude/scripts/bin/claude-ctx-guard-config{EXE_SUFFIX}")
 
 
 RELEASE_STAMP = os.path.expanduser("~/.claude/context-guard/rust-binaries.release")

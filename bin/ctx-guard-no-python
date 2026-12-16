@@ -1,7 +1,15 @@
 #!/bin/sh
 # claude-ctx-guard: stands in for ctx-guard where no Python 3 was found at install time.
-cli_bin="$HOME/.claude/scripts/bin/ctx-guard-cli"
-dashboard_bin="$HOME/.claude/scripts/bin/ctx-guard-dashboard"
+installed_binary() {
+    if [ -f "$HOME/.claude/scripts/bin/$1.exe" ]; then
+        echo "$HOME/.claude/scripts/bin/$1.exe"
+    else
+        echo "$HOME/.claude/scripts/bin/$1"
+    fi
+}
+
+cli_bin=$(installed_binary ctx-guard-cli)
+dashboard_bin=$(installed_binary ctx-guard-dashboard)
 dashboard_dir="$HOME/.claude/scripts/dashboard"
 
 dashboard_port() {

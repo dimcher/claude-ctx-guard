@@ -610,7 +610,7 @@ def main():
         print_text_report(report)
 
 
-COMPILED_BINARY = os.path.expanduser("~/.claude/scripts/bin/health-dashboard")
+COMPILED_BINARY = os.path.expanduser(f"~/.claude/scripts/bin/health-dashboard{EXE_SUFFIX}")
 
 
 def compiled_status(binary, args):

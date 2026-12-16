@@ -2,7 +2,8 @@
 
 Each side gets its own temp HOME, prepared by the same setup callable, so the state files each
 writes can be compared. Binaries come from CTX_GUARD_RUST_BIN_DIR, else target/release. Test
-classes call skip_without(binary) so the suite still passes where nothing was built.
+classes call skip_without(binary) so the suite still passes where nothing was built, unless
+CTX_GUARD_REQUIRE_BINARIES=1.
 """
 
 import json
@@ -49,8 +50,14 @@ def binary_path(name):
     return BIN_DIR / f"{name}{EXE_SUFFIX}"
 
 
+REQUIRE_BINARIES = os.environ.get("CTX_GUARD_REQUIRE_BINARIES") == "1"
+
+
 def skip_without(name):
-    return unittest.skipUnless(binary_path(name).is_file(), f"{name} binary not built")
+    """With CTX_GUARD_REQUIRE_BINARIES=1 (set in CI) a missing binary fails the tests instead of
+    skipping them, so a build that drops a twin cannot pass green."""
+    present = REQUIRE_BINARIES or binary_path(name).is_file()
+    return unittest.skipUnless(present, f"{name} binary not built")
 
 
 def skip_on_windows(reason):
