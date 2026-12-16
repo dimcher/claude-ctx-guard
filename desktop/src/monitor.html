@@ -279,6 +279,10 @@
   document.getElementById('today').textContent = todayText(timeline);
  }
 
+ function sessionCountText(count) {
+  return count + (count === 1 ? ' session' : ' sessions');
+ }
+
  function setServer(cls, text) {
   document.getElementById('server-dot').className = 'dot ' + cls;
   document.getElementById('server-text').textContent = text;
@@ -293,7 +297,7 @@
  function showFresh(data) {
   lastData = data;
   lastOkAt = Date.now();
-  setServer('ok', 'Server OK');
+  setServer('ok', 'Server OK · ' + sessionCountText(liveSessions(data.timeline || {}).length));
   setNotice('');
   renderSessions(data);
  }

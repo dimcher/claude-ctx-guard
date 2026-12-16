@@ -47,7 +47,7 @@ fn configured_threshold() -> f64 {
 fn state_dir() -> PathBuf {
     match env::var_os("CTXWARN_STATE_DIR") {
         Some(dir) if !dir.is_empty() => PathBuf::from(dir),
-        _ => ctx_guard_common::home().join(".claude/scripts/hooks/.ctxwarn-state"),
+        _ => ctx_guard_common::home_path(".claude/scripts/hooks/.ctxwarn-state"),
     }
 }
 

@@ -2,8 +2,7 @@ use crate::failure::Failure;
 use crate::pypath::{exists, realpath, split};
 use regex::Regex;
 use std::cmp::Ordering;
-use std::fs::{self, File, FileTimes};
-use std::os::unix::fs::PermissionsExt;
+use std::fs;
 
 pub const BACKUP_KEEP: usize = 5;
 
@@ -30,7 +29,10 @@ fn free_backup_name(target: &str) -> String {
 }
 
 /// `shutil.copy2`: the bytes, the permission bits and the access and modification times.
+#[cfg(unix)]
 fn copy2(source: &str, destination: &str) -> Result<(), Failure> {
+    use std::fs::{File, FileTimes};
+    use std::os::unix::fs::PermissionsExt;
     let meta = fs::metadata(source).map_err(|error| Failure::os(&error, source))?;
     File::open(source).map_err(|error| Failure::os(&error, source))?;
     fs::copy(source, destination).map_err(|error| Failure::os(&error, destination))?;
@@ -55,9 +57,65 @@ fn copy2(source: &str, destination: &str) -> Result<(), Failure> {
 
 /// The copy is made writable for a moment so its times can be set, as `os.utime` does by path
 /// even on a read-only file.
+#[cfg(unix)]
 fn set_mode(path: &str, mode: u32) -> Result<(), Failure> {
+    use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(path, fs::Permissions::from_mode(mode))
         .map_err(|error| Failure::os(&error, path))
+}
+
+/// `shutil.copy2` on Windows, where Python hands the copy to the system's `CopyFile2`: the bytes,
+/// the attributes (read-only among them) and the modification time come over together. Its
+/// errors name no file. On access denied Python copies by hand instead, as `copy_by_hand` does.
+#[cfg(windows)]
+fn copy2(source: &str, destination: &str) -> Result<(), Failure> {
+    match fs::copy(source, destination) {
+        Ok(_) => Ok(()),
+        Err(error) if error.raw_os_error() == Some(ERROR_ACCESS_DENIED) => {
+            copy_by_hand(source, destination)
+        }
+        Err(error) => Err(Failure::os_bare(&error)),
+    }
+}
+
+#[cfg(windows)]
+const ERROR_ACCESS_DENIED: i32 = 5;
+
+/// `shutil.copyfile` then `shutil.copystat`: `open()` on each side reports an errno and one name.
+#[cfg(windows)]
+fn copy_by_hand(source: &str, destination: &str) -> Result<(), Failure> {
+    use std::fs::File;
+    let mut reader = File::open(source).map_err(|error| Failure::crt(&error, source))?;
+    let mut writer =
+        File::create(destination).map_err(|error| Failure::crt(&error, destination))?;
+    std::io::copy(&mut reader, &mut writer).map_err(|error| Failure::crt_bare(&error))?;
+    drop(writer);
+    copy_stat(source, destination)
+}
+
+#[cfg(windows)]
+fn copy_stat(source: &str, destination: &str) -> Result<(), Failure> {
+    use std::fs::{File, FileTimes};
+    let meta = fs::metadata(source).map_err(|error| Failure::os(&error, source))?;
+    let times = FileTimes::new()
+        .set_accessed(
+            meta.accessed()
+                .map_err(|error| Failure::os(&error, source))?,
+        )
+        .set_modified(
+            meta.modified()
+                .map_err(|error| Failure::os(&error, source))?,
+        );
+    File::options()
+        .write(true)
+        .open(destination)
+        .and_then(|file| file.set_times(times))
+        .map_err(|error| Failure::os(&error, destination))?;
+    let mut permissions = fs::metadata(destination)
+        .map_err(|error| Failure::os(&error, destination))?
+        .permissions();
+    permissions.set_readonly(meta.permissions().readonly());
+    fs::set_permissions(destination, permissions).map_err(|error| Failure::os(&error, destination))
 }
 
 /// A backup's stamp as Python's `int()` reads it: Unicode digits, leading zeros dropped.

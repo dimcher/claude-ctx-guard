@@ -18,6 +18,7 @@ import glob
 import json
 import os
 import statistics
+import subprocess
 import sys
 import time
 from collections import Counter
@@ -29,6 +30,8 @@ TOP_ITEMS = 10
 META_KEYS = {"type", "uuid", "parentUuid", "timestamp", "sessionId", "cwd", "version", "gitBranch",
              "addedNames", "removedNames", "readdedNames", "wireHiddenNames"}
 LOGIN_STUB_SUFFIXES = ("__authenticate", "__complete_authentication")
+COMPILED_BINARY = os.path.expanduser("~/.claude/scripts/bin/context-base")
+CANNOT_START = (126, 127)
 
 
 def transcript_paths(projects_dir, days):
@@ -288,5 +291,31 @@ def main():
         print_report(report)
 
 
+def compiled_binary():
+    """The installed Rust twin, unless CTX_GUARD_COMPILED=off or it is not an executable file."""
+    if os.environ.get("CTX_GUARD_COMPILED", "") == "off":
+        return None
+    if os.path.isfile(COMPILED_BINARY) and os.access(COMPILED_BINARY, os.X_OK):
+        return COMPILED_BINARY
+    return None
+
+
+def run_compiled():
+    """Exit status of the Rust twin, or None when there is none or it could not start (126/127)."""
+    binary = compiled_binary()
+    if binary is None:
+        return None
+    try:
+        status = subprocess.run([binary, *sys.argv[1:]]).returncode
+    except OSError:
+        return None
+    if status in CANNOT_START:
+        return None
+    return 128 - status if status < 0 else status
+
+
 if __name__ == "__main__":
+    compiled_status = run_compiled()
+    if compiled_status is not None:
+        sys.exit(compiled_status)
     main()

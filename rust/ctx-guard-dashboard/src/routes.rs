@@ -3,7 +3,7 @@ use crate::http::{Reply, Request};
 use crate::jsonl::{options, validate_path, SURROGATE_BASE};
 use crate::live::Store;
 use crate::output::{compact, indented};
-use crate::pytext::{os_error, py_int, py_strip};
+use crate::pytext::{crt_error, py_int, py_strip};
 use crate::url::{parse_days, urlsplit};
 use crate::Crash;
 use ctx_guard_common::pyjson::{parse_with, ParseError, Value};
@@ -178,7 +178,7 @@ impl<W: Write> Handler<'_, W> {
         match std::fs::read(&html) {
             Ok(content) => self.send_file(&content, "text/html; charset=utf-8"),
             Err(error) => {
-                let message = format!("Failed to read dashboard: {}", os_error(&error, &html));
+                let message = format!("Failed to read dashboard: {}", crt_error(&error, &html));
                 self.send_error(500, &message)
             }
         }
@@ -192,7 +192,7 @@ impl<W: Write> Handler<'_, W> {
         match std::fs::read(&resolved) {
             Ok(content) => self.send_file(&content, "application/javascript; charset=utf-8"),
             Err(error) => {
-                let message = format!("Failed to read main.js: {}", os_error(&error, &resolved));
+                let message = format!("Failed to read main.js: {}", crt_error(&error, &resolved));
                 self.send_error(500, &message)
             }
         }
@@ -346,7 +346,7 @@ impl<W: Write> Handler<'_, W> {
         if let Err(error) = std::fs::read(&module) {
             let message = format!(
                 "Failed to load config module: {}",
-                os_error(&error, &module)
+                crt_error(&error, &module)
             );
             return self.send_error(500, &message);
         }

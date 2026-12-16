@@ -2,11 +2,28 @@
 use serde_json::{Map, Value};
 use std::fs;
 use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// `fs::canonicalize`, but a Windows drive path comes back without the `\\?\` prefix.
+pub fn canonical(path: &Path) -> io::Result<PathBuf> {
+    fs::canonicalize(path).map(without_verbatim)
+}
+
+#[cfg(windows)]
+fn without_verbatim(path: PathBuf) -> PathBuf {
+    match path.to_str().and_then(|text| text.strip_prefix("\\\\?\\")) {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => path,
+    }
+}
+
+#[cfg(not(windows))]
+fn without_verbatim(path: PathBuf) -> PathBuf {
+    path
+}
 
 pub(crate) fn read_json_object(path: &Path) -> Option<Map<String, Value>> {
     let text = fs::read_to_string(path).ok()?;
@@ -73,12 +90,54 @@ fn temp_path(dir: &Path, prefix: &str) -> PathBuf {
 }
 
 fn write_new_file(path: &Path, text: &str) -> io::Result<()> {
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)?;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    owner_only(&mut options);
+    let mut file = options.open(path)?;
     file.write_all(text.as_bytes())
+}
+
+#[cfg(unix)]
+fn owner_only(options: &mut fs::OpenOptions) {
+    use std::os::unix::fs::OpenOptionsExt;
+    options.mode(0o600);
+}
+
+#[cfg(not(unix))]
+fn owner_only(_options: &mut fs::OpenOptions) {}
+
+/// `ctx_guard_log.replace_file`: a rename over `target`.
+#[cfg(unix)]
+pub fn replace_file(source: &Path, target: &Path) -> io::Result<()> {
+    fs::rename(source, target)
+}
+
+#[cfg(windows)]
+const REPLACE_TRIES_WINDOWS: u32 = 5;
+
+#[cfg(windows)]
+fn is_permission_error(error: &io::Error) -> bool {
+    error
+        .raw_os_error()
+        .is_some_and(crate::winerror::is_permission_error)
+}
+
+/// `ctx_guard_log.replace_file` on Windows: the rename is tried a few times, because it fails
+/// with a `PermissionError` (access denied, sharing or lock violation) while another process has
+/// `target` open. Rust renames with POSIX semantics where the file system allows it, so it can
+/// succeed over a target held open with delete sharing, where `os.replace` would still fail.
+#[cfg(windows)]
+pub fn replace_file(source: &Path, target: &Path) -> io::Result<()> {
+    let mut attempt = 1;
+    loop {
+        match fs::rename(source, target) {
+            Err(error) if is_permission_error(&error) && attempt < REPLACE_TRIES_WINDOWS => {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            result => return result,
+        }
+    }
 }
 
 /// Writes to a temp file in `dir`, then renames over `target`, so readers never see a partial file.
@@ -113,6 +172,21 @@ pub fn is_truthy(value: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cp1252_state_file_reads_as_unreadable_instead_of_failing() {
+        let dir = tempfile_dir("cp1252");
+        let path = dir.join("state.json");
+        fs::write(&path, b"{\"note\": \"caf\xe9\"}").unwrap();
+        assert!(read_json_object(&path).is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn tempfile_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("fsutil-{name}-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
 
     #[test]
     fn lone_surrogate_escape_that_python_writes_is_read_as_replacement_char() {

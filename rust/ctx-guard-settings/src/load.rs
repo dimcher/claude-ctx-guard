@@ -1,4 +1,4 @@
-use crate::failure::{os_error_text, Failure};
+use crate::failure::{crt_error_text, Failure};
 use crate::pypath::exists;
 use crate::surrogates::{free_window, Surrogates};
 use ctx_guard_common::pyjson::{
@@ -21,7 +21,7 @@ pub fn load_settings(path: &str, extra: &[&str]) -> Result<Loaded, Failure> {
         });
     }
     let unreadable = |detail: String| Failure::Unreadable(format!("{path}: {detail}"));
-    let bytes = std::fs::read(path).map_err(|error| unreadable(os_error_text(&error, path)))?;
+    let bytes = std::fs::read(path).map_err(|error| unreadable(crt_error_text(&error, path)))?;
     let text =
         std::str::from_utf8(&bytes).map_err(|error| unreadable(decode_error(&bytes, &error)))?;
     let loaded = parse_settings(&universal_newlines(text), extra).map_err(|error| match error {

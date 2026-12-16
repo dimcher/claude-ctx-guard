@@ -22,6 +22,8 @@ VOLATILE_KEYS = {"ts"}
 TARGET_PYTHON = (3, 13, 17)
 ON_TARGET_PYTHON = sys.version_info[:3] == TARGET_PYTHON
 MILLIS_PATTERN = re.compile(r"\d{13}-\d+")
+ON_WINDOWS = os.name == "nt"
+EXE_SUFFIX = ".exe" if ON_WINDOWS else ""
 
 
 def mask_error_text(value):
@@ -44,15 +46,65 @@ def comparable(value):
 
 
 def binary_path(name):
-    return BIN_DIR / name
+    return BIN_DIR / f"{name}{EXE_SUFFIX}"
 
 
 def skip_without(name):
     return unittest.skipUnless(binary_path(name).is_file(), f"{name} binary not built")
 
 
+def skip_on_windows(reason):
+    return unittest.skipIf(ON_WINDOWS, f"unix only: {reason}")
+
+
+LOCALE_DECODE = "Windows Python reads this file in the ANSI code page; the Rust twin reads UTF-8"
+WINDOWS_RECURSION = "Windows CPython stops C recursion at depth 3000, not 10000"
+WINDOWS_ERROR_TEXT = "the error text is worded by Windows Python, not by the Rust twin"
+
+
+def decodes_differently(data):
+    """Bytes that are not UTF-8 read differently on Windows only."""
+    if not ON_WINDOWS:
+        return False
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return True
+    return False
+
+
+def same_line_ends(data):
+    """Windows Python writes "\r\n" in text mode; the Rust twins write "\n" on every OS."""
+    if not ON_WINDOWS or data is None:
+        return data
+    if isinstance(data, bytes):
+        return data.replace(b"\r\n", b"\n")
+    return data.replace("\r\n", "\n")
+
+
+def windows_env(home):
+    """Windows finds the home folder in USERPROFILE, and Python needs SYSTEMROOT to start."""
+    if not ON_WINDOWS:
+        return {}
+    return {"USERPROFILE": str(home), "SYSTEMROOT": os.environ.get("SYSTEMROOT", r"C:\Windows")}
+
+
+def utf8_python_env():
+    """Windows Python in UTF-8 mode reads files and writes stdout like Python on a unix runner."""
+    return {"PYTHONUTF8": "1"} if ON_WINDOWS else {}
+
+
+def base_env(home, path=None):
+    """HOME and PATH for a clean run, plus what Windows needs to find the same home."""
+    default_path = os.environ.get("PATH", "/usr/bin:/bin")
+    return {"HOME": str(home), "PATH": path or default_path, **windows_env(home)}
+
+
 def normalize_text(text, home):
-    return MILLIS_PATTERN.sub("<ID>", text.replace(str(home), "<HOME>"))
+    """Windows paths show up with backslashes and, in shell commands, with forward slashes."""
+    for spelling in (str(home), Path(home).as_posix()):
+        text = text.replace(spelling, "<HOME>")
+    return MILLIS_PATTERN.sub("<ID>", text)
 
 
 def normalize_value(value, home):
@@ -83,7 +135,7 @@ def parse_stdout(text, home):
 
 
 def snapshot_file(path, home):
-    text = path.read_text(errors="ignore")
+    text = path.read_text(encoding="utf-8", errors="ignore")
     if path.suffix == ".jsonl":
         return parse_json_lines(text, home)
     if path.suffix == ".json":
@@ -96,7 +148,9 @@ def snapshot_state(home):
     if not state.is_dir():
         return {}
     files = sorted(p for p in state.rglob("*") if p.is_file() and not p.name.endswith(".lock"))
-    return {normalize_text(str(p.relative_to(state)), home): snapshot_file(p, home) for p in files}
+    return {
+        normalize_text(p.relative_to(state).as_posix(), home): snapshot_file(p, home) for p in files
+    }
 
 
 class Side:
@@ -114,9 +168,14 @@ def run_side(command, home, payload, env, args):
     stdin = (
         payload if isinstance(payload, str) else json.dumps(payload) if payload is not None else ""
     )
-    clean_env = {"HOME": str(home), "PATH": os.environ.get("PATH", "/usr/bin:/bin"), **(env or {})}
+    clean_env = {**base_env(home), **(env or {})}
     result = subprocess.run(
-        [*command, *args], input=stdin, capture_output=True, text=True, env=clean_env, timeout=60
+        [*command, *args],
+        input=stdin,
+        capture_output=True,
+        encoding="utf-8",
+        env=clean_env,
+        timeout=60,
     )
     return Side(result, home)
 
@@ -144,6 +203,6 @@ class ParityCase(unittest.TestCase):
     maxDiff = None
 
     def assert_parity(self, python, rust):
-        assert rust.returncode == python.returncode, rust.stderr[-500:]
-        assert comparable(rust.stdout) == comparable(python.stdout)
-        assert comparable(rust.state) == comparable(python.state)
+        self.assertEqual(rust.returncode, python.returncode, rust.stderr[-500:])
+        self.assertEqual(comparable(rust.stdout), comparable(python.stdout))
+        self.assertEqual(comparable(rust.state), comparable(python.state))

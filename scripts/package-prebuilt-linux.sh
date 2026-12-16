@@ -5,7 +5,7 @@
 # Usage: package-prebuilt-linux.sh <key> <out-dir> <target>
 # Writes <out-dir>/ctx-guard-bin-<key>-linux-<arch>.tar.gz holding one binary per hook and
 # SHA256SUMS. Fails if the key does not match the checked-out sources, the target is not for this
-# CPU, or a binary fails its start-up check. idle-compact drives iTerm2, so it is never packed here.
+# CPU, or a binary fails its start-up check.
 
 set -euo pipefail
 
