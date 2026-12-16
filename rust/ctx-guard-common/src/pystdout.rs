@@ -2,11 +2,7 @@ use crate::pynum::Crash;
 use crate::surrogates::held_code;
 use std::io::{self, Write};
 
-/// What `print` writes after each line: Python's text-mode stdout turns `\n` into `\r\n` on
-/// Windows.
-#[cfg(windows)]
-pub const LINE_END: &str = "\r\n";
-#[cfg(not(windows))]
+/// What `print` writes after each line, on every OS: the compiled tools never write `\r\n`.
 pub const LINE_END: &str = "\n";
 
 /// How `sys.stdout` handles a lone surrogate it has to encode.
@@ -55,8 +51,9 @@ fn io_encoding_errors() -> Option<Errors> {
 
 const ESCAPING_LOCALES: [&str; 5] = ["C", "POSIX", "C.UTF-8", "C.utf8", "UTF-8"];
 
-/// CPython's stdio errors: the handler `PYTHONIOENCODING` names wins; else UTF-8 mode, the C or POSIX locale, or a locale CPython
-/// coerces the C locale to, gives `surrogateescape`; any other locale gives `strict`.
+/// CPython's stdio errors: the handler `PYTHONIOENCODING` names wins; else UTF-8 mode, the C or
+/// POSIX locale, or a locale CPython coerces the C locale to, gives `surrogateescape`; any other
+/// locale gives `strict`. Windows has no locale here: stdout is UTF-8 with `surrogateescape`.
 pub fn stdout_errors() -> Errors {
     if let Some(errors) = io_encoding_errors() {
         return errors;
@@ -84,7 +81,7 @@ fn ctype_locale() -> Option<String> {
 
 #[cfg(not(unix))]
 fn ctype_locale() -> Option<String> {
-    Some(String::new())
+    None
 }
 
 /// What one lone surrogate becomes under `errors`, or the `UnicodeEncodeError` it raises.

@@ -31,7 +31,17 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from rust_parity import HOOKS_DIR, STATE_REL, binary_path, skip_without
+from rust_parity import (
+    EXE_SUFFIX,
+    HOOKS_DIR,
+    STATE_REL,
+    binary_path,
+    same_line_ends,
+    skip_on_windows,
+    skip_without,
+    utf8_python_env,
+    windows_env,
+)
 
 BINARY = "health-dashboard"
 SCRIPT = HOOKS_DIR / BINARY
@@ -133,9 +143,15 @@ class Home:
 
 
 def run(command, home, args, env):
-    clean_env = {"HOME": str(home), "PATH": os.environ.get("PATH", "/usr/bin:/bin"), **(env or {})}
+    clean_env = {
+        "HOME": str(home),
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        **windows_env(home),
+        **utf8_python_env(),
+        **(env or {}),
+    }
     result = subprocess.run([*command, *args], capture_output=True, env=clean_env, timeout=60)
-    return result.returncode, masked(result.stdout)
+    return result.returncode, masked(same_line_ends(result.stdout))
 
 
 @skip_without(BINARY)
@@ -333,9 +349,15 @@ class TestSignals(ParityBase):
         ):
             home.signal(name, age)
         (home.state / "signals" / "folder.json").mkdir()
-        (home.state / "signals" / "gone.json").symlink_to(home.state / "missing")
         self.assert_finished()
 
+    @skip_on_windows("creating a symlink needs admin rights on Windows")
+    def test_dangling_symlink(self):
+        self.home.signal("ctxwarn.json", 120)
+        (self.home.state / "signals" / "gone.json").symlink_to(self.home.state / "missing")
+        self.assert_finished()
+
+    @skip_on_windows("Windows file names are UTF-16 and cannot hold a byte that is not UTF-8")
     def test_name_that_is_not_utf8(self):
         signals = self.home.state / "signals"
         signals.mkdir()
@@ -476,9 +498,9 @@ class TestSessions(ParityBase):
 class TestCompiled(ParityBase):
     def test_binaries_present_missing_and_not_executable(self):
         home = self.home
-        home.binary("ctxwarn")
-        home.binary("bash-budget", mode=0o644)
-        (home.root / ".claude" / "scripts" / "bin" / "idle-compact").mkdir()
+        home.binary("ctxwarn" + EXE_SUFFIX)
+        home.binary("bash-budget" + EXE_SUFFIX, mode=0o644)
+        (home.root / ".claude" / "scripts" / "bin" / ("idle-compact" + EXE_SUFFIX)).mkdir()
         home.write(STATE_REL / "rust-binaries.key", "  abc123\n")
         self.assert_finished()
 
@@ -660,6 +682,7 @@ class TestFuzz(ParityBase):
 
 @skip_without(BINARY)
 @unittest.skipUnless(ON_PY313, "the port follows Python 3.13")
+@skip_on_windows("the stub binary is a /bin/sh script, which Windows cannot start")
 class TestHandover(unittest.TestCase):
     """The Python script runs the compiled binary first, the way the hook commands do."""
 

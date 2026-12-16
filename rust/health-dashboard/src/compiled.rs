@@ -50,7 +50,7 @@ fn is_executable(path: &Path) -> bool {
 fn implementation(bin_dir: &Path, binary: &str, off: bool) -> &'static str {
     if off {
         "python (CTX_GUARD_COMPILED=off)"
-    } else if is_executable(&bin_dir.join(binary)) {
+    } else if is_executable(&bin_dir.join(format!("{binary}{}", std::env::consts::EXE_SUFFIX))) {
         "rust"
     } else {
         "python (no binary)"

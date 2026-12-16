@@ -28,7 +28,17 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from rust_parity import HOOKS_DIR, STATE_REL, binary_path, run_pair, skip_without
+from rust_parity import (
+    HOOKS_DIR,
+    STATE_REL,
+    binary_path,
+    run_pair,
+    same_line_ends,
+    skip_on_windows,
+    skip_without,
+    utf8_python_env,
+    windows_env,
+)
 
 BINARY = "calibrate-thresholds"
 SCRIPT = HOOKS_DIR / BINARY
@@ -57,16 +67,22 @@ def raw_side(command, setup, args):
     """Exit code, stdout and the raw state files, for state too deep for the test to parse."""
     home = Path(tempfile.mkdtemp())
     setup(home)
-    env = {"HOME": str(home), "PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+    env = {
+        "HOME": str(home),
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        **windows_env(home),
+        **utf8_python_env(),
+    }
     result = subprocess.run([*command, *args], capture_output=True, env=env, timeout=60)
     state = home / STATE_REL
     files = {
-        p.name: CLOCK_BYTES.sub(rb"\1<NOW>", p.read_bytes())
+        p.name: CLOCK_BYTES.sub(rb"\1<NOW>", same_line_ends(p.read_bytes()))
         for p in sorted(state.iterdir())
         if p.is_file()
     }
     shutil.rmtree(home, ignore_errors=True)
-    return result.returncode, result.stdout.replace(os.fsencode(home), b"<HOME>"), files
+    stdout = same_line_ends(result.stdout).replace(os.fsencode(home), b"<HOME>")
+    return result.returncode, stdout, files
 
 
 def encoded(row):
@@ -98,7 +114,7 @@ def writer(outcomes=None, calibrated=None, extra=None):
             if content is None:
                 path.mkdir(parents=True)
             else:
-                path.write_text(content)
+                path.write_bytes(content.encode())
 
     return setup
 
@@ -117,7 +133,7 @@ class ParityBase(unittest.TestCase):
     maxDiff = None
 
     def pair(self, setup, args=()):
-        return run_pair(BINARY, BINARY, setup=setup, args=args)
+        return run_pair(BINARY, BINARY, setup=setup, env=utf8_python_env(), args=args)
 
     def assert_same(self, setup, args=(), code=0):
         python, rust = self.pair(setup, args)
@@ -354,6 +370,7 @@ class TestFuzz(ParityBase):
 
 @skip_without(BINARY)
 @unittest.skipUnless(ON_PY313, "the port follows Python 3.13")
+@skip_on_windows("the stub binary is a /bin/sh script, which Windows cannot start")
 class TestHandover(unittest.TestCase):
     """The Python script runs the compiled binary first, the way the hook commands do."""
 

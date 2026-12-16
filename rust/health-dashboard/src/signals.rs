@@ -2,6 +2,7 @@ use crate::py::{dict, text};
 use ctx_guard_common::now_secs;
 use ctx_guard_common::pyfmt::fixed;
 use ctx_guard_common::pyjson::Value;
+#[cfg(any(unix, test))]
 use ctx_guard_common::surrogates::placeholder;
 use std::fs;
 use std::path::Path;
@@ -45,6 +46,7 @@ impl Signal {
 
 /// A file name as `os.listdir` decodes it: UTF-8, with each byte that is not part of valid
 /// UTF-8 kept as a lone surrogate (`surrogateescape`).
+#[cfg(any(unix, test))]
 pub fn decode_name(bytes: &[u8]) -> String {
     let mut out = String::new();
     let mut rest = bytes;

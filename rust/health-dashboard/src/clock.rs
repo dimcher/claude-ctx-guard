@@ -15,12 +15,22 @@ fn now_seconds() -> i64 {
 }
 
 #[cfg(unix)]
-fn local_fields(time: i64) -> Option<Fields> {
+fn local_tm(time: i64) -> Option<libc::tm> {
     let mut out: libc::tm = unsafe { std::mem::zeroed() };
     let filled = unsafe { libc::localtime_r(&(time as _), &mut out) };
-    if filled.is_null() {
-        return None;
-    }
+    (!filled.is_null()).then_some(out)
+}
+
+#[cfg(windows)]
+fn local_tm(time: i64) -> Option<libc::tm> {
+    let mut out: libc::tm = unsafe { std::mem::zeroed() };
+    let failed = unsafe { libc::localtime_s(&mut out, &(time as _)) };
+    (failed == 0).then_some(out)
+}
+
+#[cfg(any(unix, windows))]
+fn local_fields(time: i64) -> Option<Fields> {
+    let out = local_tm(time)?;
     Some(Fields {
         year: out.tm_year as i64 + 1900,
         month: out.tm_mon as i64 + 1,
@@ -31,7 +41,7 @@ fn local_fields(time: i64) -> Option<Fields> {
     })
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn local_fields(time: i64) -> Option<Fields> {
     Some(utc_fields(time))
 }

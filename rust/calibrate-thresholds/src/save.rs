@@ -45,15 +45,6 @@ pub fn calibrated_json(calibrated: &[Calibrated]) -> String {
     restore_surrogates(&chunks.pieces.concat())
 }
 
-/// Text written in text mode: Windows Python writes each `\n` as `\r\n`.
-fn text_mode(text: &str) -> String {
-    if cfg!(windows) {
-        text.replace('\n', "\r\n")
-    } else {
-        text.to_string()
-    }
-}
-
 fn tmp_path(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(".tmp");
@@ -66,7 +57,7 @@ pub fn write_calibrated(path: &Path, calibrated: &[Calibrated]) -> Result<(), Cr
         fs::create_dir_all(dir).map_err(|_| Crash)?;
     }
     let tmp = tmp_path(path);
-    fs::write(&tmp, text_mode(&calibrated_json(calibrated))).map_err(|_| Crash)?;
+    fs::write(&tmp, calibrated_json(calibrated)).map_err(|_| Crash)?;
     fs::rename(&tmp, path).map_err(|_| Crash)
 }
 
