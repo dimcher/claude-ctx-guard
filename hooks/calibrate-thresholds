@@ -271,7 +271,8 @@ def log_changes(changes):
         pass
 
 
-COMPILED_BINARY = os.path.expanduser("~/.claude/scripts/bin/calibrate-thresholds")
+EXE_SUFFIX = ".exe" if os.name == "nt" else ""
+COMPILED_BINARY = os.path.expanduser(f"~/.claude/scripts/bin/calibrate-thresholds{EXE_SUFFIX}")
 
 
 def compiled_status(binary, args):

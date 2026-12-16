@@ -408,7 +408,7 @@ def cmd_help():
     print()
 
 
-COMPILED_CLI = os.path.expanduser("~/.claude/scripts/bin/ctx-guard-cli")
+COMPILED_CLI = os.path.expanduser(f"~/.claude/scripts/bin/ctx-guard-cli{EXE_SUFFIX}")
 
 
 RELEASE_STAMP = os.path.expanduser("~/.claude/context-guard/rust-binaries.release")
