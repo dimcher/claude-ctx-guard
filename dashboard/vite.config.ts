@@ -49,6 +49,12 @@ export default defineConfig({
       'typescript/restrict-plus-operands': 'warn',
       'typescript/no-floating-promises': 'warn',
       'typescript/no-confusing-void-expression': 'warn',
+      'typescript/no-unsafe-member-access': 'warn',
+      'typescript/no-unsafe-call': 'warn',
+      'typescript/no-unsafe-return': 'warn',
+      'typescript/no-misused-promises': 'warn',
+      'typescript/await-thenable': 'warn',
+      'typescript/no-unnecessary-type-assertion': 'warn',
     },
   },
 });
