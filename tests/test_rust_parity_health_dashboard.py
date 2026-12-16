@@ -34,7 +34,9 @@ sys.path.insert(0, str(Path(__file__).parent))
 from rust_parity import (
     EXE_SUFFIX,
     HOOKS_DIR,
+    ON_WINDOWS,
     STATE_REL,
+    WINDOWS_RECURSION,
     binary_path,
     same_line_ends,
     skip_on_windows,
@@ -217,6 +219,7 @@ class TestEmptyAndArgs(ParityBase):
         self.home.log(self.home.entry(hook="ctxwarn", result="ok"))
         self.assert_same("--days", "9" * 300)
 
+    @skip_on_windows("a Windows command line is UTF-16 and cannot hold a byte that is not UTF-8")
     def test_days_not_utf8_is_ignored(self):
         self.assert_same(os.fsencode("--days"), b"\xff")
 
@@ -442,6 +445,7 @@ class TestBudgets(ParityBase):
                 self.home.log(self.home.entry(**row))
                 self.assert_crash()
 
+    @unittest.skipIf(ON_WINDOWS, WINDOWS_RECURSION)
     def test_deep_verdict_values_up_to_the_depth_python_reads(self):
         for depth, finished in ((9995, True), (9996, False)):
             with self.subTest(depth=depth):

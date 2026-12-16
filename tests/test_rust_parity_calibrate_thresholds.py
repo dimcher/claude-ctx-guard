@@ -30,7 +30,9 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 from rust_parity import (
     HOOKS_DIR,
+    ON_WINDOWS,
     STATE_REL,
+    WINDOWS_RECURSION,
     binary_path,
     run_pair,
     same_line_ends,
@@ -315,6 +317,7 @@ class TestPrevious(ParityBase):
             with self.subTest(text=text):
                 self.assert_same(writer(project(), text))
 
+    @unittest.skipIf(ON_WINDOWS, WINDOWS_RECURSION)
     def test_deep_previous_value_crashes_the_log_line_after_the_write(self):
         for depth, code in ((9994, 0), (9995, 1)):
             with self.subTest(depth=depth):
