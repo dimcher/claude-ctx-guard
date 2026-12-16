@@ -1,4 +1,5 @@
 use crate::interrupt;
+#[cfg(unix)]
 use crate::paths;
 use ctx_guard_common::pyerror::{class_name, errno_text, py_repr};
 use std::io::{self, Read};
@@ -21,6 +22,7 @@ fn command(argv: &[String]) -> io::Result<Command> {
 }
 
 /// Magic bytes `execve` accepts: a `#!` script, ELF, and Mach-O thin or fat in either byte order.
+#[cfg(any(unix, test))]
 const KNOWN_FORMATS: [&[u8]; 8] = [
     b"#!",
     b"\x7fELF",
@@ -32,10 +34,12 @@ const KNOWN_FORMATS: [&[u8]; 8] = [
     b"\xca\xfe\xba\xbf",
 ];
 
+#[cfg(any(unix, test))]
 fn known_format(head: &[u8]) -> bool {
     KNOWN_FORMATS.iter().any(|magic| head.starts_with(magic))
 }
 
+#[cfg(unix)]
 fn file_head(path: &str) -> Option<Vec<u8>> {
     let mut head = [0u8; 4];
     let read = std::fs::File::open(path)

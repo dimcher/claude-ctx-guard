@@ -101,7 +101,7 @@ fn at_most(value: &Num, limit: f64) -> bool {
 }
 
 pub fn in_range(key: &str, value: &Num) -> bool {
-    bounds(key).map_or(true, |(lo, hi)| at_least(value, lo) && at_most(value, hi))
+    bounds(key).is_none_or(|(lo, hi)| at_least(value, lo) && at_most(value, hi))
 }
 
 fn bound_num(kind: ValueType, limit: f64) -> Num {

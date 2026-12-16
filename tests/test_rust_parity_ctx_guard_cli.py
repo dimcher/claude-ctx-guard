@@ -23,9 +23,17 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from rust_parity import ROOT, binary_path, skip_without
+from rust_parity import (
+    ROOT,
+    binary_path,
+    skip_on_windows,
+    skip_without,
+    utf8_python_env,
+    windows_env,
+)
 
 BINARY = "ctx-guard-cli"
+SHELL_STUBS = "the stub tools and hooks are shell scripts, which Windows cannot start"
 SCRIPT = ROOT / "bin" / "ctx-guard"
 NO_PYTHON_STUB = ROOT / "bin" / "ctx-guard-no-python"
 DEFAULT_STUBS = ("osascript", "launchctl", "pgrep", "pkill", "open")
@@ -122,6 +130,8 @@ def env_for(layout, extra):
         "STUB_LOG": str(layout.log),
         "BROWSER": "browser",
         "LANG": "en_US.UTF-8",
+        **windows_env(layout.home),
+        **utf8_python_env(),
     }
     env.update(extra or {})
     return env
@@ -194,7 +204,7 @@ class Run:
             env=side_env(kind, layout, self.env),
             cwd=str(layout.root),
             capture_output=True,
-            text=True,
+            encoding="utf-8",
             **self.input_args(),
             timeout=self.timeout,
         )
@@ -293,6 +303,7 @@ class TestHelpAndDispatch(ParityCase):
 
 
 @skip_without(BINARY)
+@skip_on_windows(SHELL_STUBS)
 class TestHookSubcommands(ParityCase):
     def test_hook_found_on_path(self):
         for subcommand, hook in HOOK_SUBCOMMANDS:
@@ -396,7 +407,7 @@ class TestHookSubcommands(ParityCase):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             stdin=subprocess.DEVNULL,
-            text=True,
+            encoding="utf-8",
         )
         wait_for_log(layout, "ctx-status", seconds=10)
         time.sleep(0.3)
@@ -406,6 +417,7 @@ class TestHookSubcommands(ParityCase):
 
 
 @skip_without(BINARY)
+@skip_on_windows(SHELL_STUBS)
 class TestCompact(ParityCase):
     def test_compact_sends_the_text(self):
         for body in ("exit 0", "echo said; echo bad >&2; exit 1"):
@@ -454,6 +466,7 @@ sys.exit(int(os.environ.get("REPLY_EXIT", "0")))
 
 
 @skip_without(BINARY)
+@skip_on_windows(SHELL_STUBS)
 class TestCompactSession(ParityCase):
     def test_reply_and_exit_code(self):
         for reply, code in (("  Sent /compact  ", "0"), ("Busy", "3"), ("", "0"), ("", "2")):
@@ -493,6 +506,7 @@ class TestCompactSession(ParityCase):
 
 
 @skip_without(BINARY)
+@skip_on_windows(SHELL_STUBS)
 class TestDashboard(ParityCase):
     def test_bad_port(self):
         for port in ("abc", "1.5", "", "0x10", "1__2"):
@@ -727,6 +741,7 @@ exit 7
 """
 
 
+@skip_on_windows(SHELL_STUBS)
 class TestHandOver(unittest.TestCase):
     """bin/ctx-guard and the no-Python stub run the compiled CLI from ~/.claude/scripts/bin."""
 
@@ -748,7 +763,7 @@ class TestHandOver(unittest.TestCase):
 
     def run_script(self, command, extra=None):
         env = env_for(self.layout, extra)
-        return subprocess.run(command, env=env, capture_output=True, text=True, timeout=30)
+        return subprocess.run(command, env=env, capture_output=True, encoding="utf-8", timeout=30)
 
     def python_script(self):
         return [sys.executable, str(self.layout.app / "bin" / "ctx-guard")]
@@ -812,7 +827,7 @@ class TestHandOver(unittest.TestCase):
         shutil.copy2(NO_PYTHON_STUB, stub)
         env = {**env_for(self.layout, extra), "PATH": "/usr/bin:/bin"}
         return subprocess.run(
-            ["/bin/sh", str(stub), *args], env=env, capture_output=True, text=True
+            ["/bin/sh", str(stub), *args], env=env, capture_output=True, encoding="utf-8"
         )
 
     def test_no_python_stub_hands_over(self):
@@ -833,6 +848,7 @@ class TestHandOver(unittest.TestCase):
 
 
 @skip_without(BINARY)
+@skip_on_windows(SHELL_STUBS)
 class TestCompiledToolsFirst(unittest.TestCase):
     """Only the Rust CLI runs a subcommand's compiled tool from ~/.claude/scripts/bin first."""
 
@@ -849,7 +865,7 @@ class TestCompiledToolsFirst(unittest.TestCase):
         argv, executable = rust_command(self.layout, list(args))
         env = side_env("rust", self.layout, extra)
         return subprocess.run(
-            argv, executable=executable, env=env, capture_output=True, text=True, timeout=30
+            argv, executable=executable, env=env, capture_output=True, encoding="utf-8", timeout=30
         )
 
     def compiled(self, body):
@@ -909,7 +925,7 @@ class TestCompiledToolsFirst(unittest.TestCase):
         env = env_for(self.layout, None)
         argv, executable = rust_command(self.layout, ["compact-session", "s1"])
         result = subprocess.run(
-            argv, executable=executable, env=env, capture_output=True, text=True
+            argv, executable=executable, env=env, capture_output=True, encoding="utf-8"
         )
         self.assertEqual(result.returncode, 1)
         self.assertIn("compact-session needs Python 3", result.stderr)

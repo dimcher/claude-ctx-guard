@@ -18,7 +18,17 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from rust_parity import HOOKS_DIR, STATE_REL, binary_path, skip_without
+from rust_parity import (
+    HOOKS_DIR,
+    ON_WINDOWS,
+    STATE_REL,
+    binary_path,
+    same_line_ends,
+    skip_on_windows,
+    skip_without,
+    utf8_python_env,
+    windows_env,
+)
 
 BINARY = "claude-ctx-guard-config"
 SCRIPT = HOOKS_DIR / BINARY
@@ -45,6 +55,8 @@ def nested(total, key="deep"):
 def clean_env(home, extra):
     env = {k: v for k, v in os.environ.items() if k not in ENV_NAMES}
     env.update({"HOME": str(home), "CTX_GUARD_COMPILED": "off"})
+    env.update(windows_env(home))
+    env.update(utf8_python_env())
     env.update(extra or {})
     return env
 
@@ -55,20 +67,32 @@ def last_line_if_crashed(stderr):
     return stderr
 
 
+def home_spellings(home):
+    """The home as written in text and as Python's repr() writes it inside an error."""
+    text = str(home)
+    return sorted({text, text.replace("\\", "\\\\")}, key=len, reverse=True)
+
+
 def masked(output, home):
-    text = output.decode(errors="replace").replace(str(home), "<HOME>")
+    text = same_line_ends(output).decode(errors="replace")
+    for spelling in home_spellings(home):
+        text = text.replace(spelling, "<HOME>")
     return TEMP_NAME.sub("<TMP>", text)
+
+
+def file_bytes(path, home):
+    return same_line_ends(path.read_bytes()).replace(home, b"<HOME>")
 
 
 def snapshot(state, home):
     if not state.exists():
         return None
     if not state.is_dir():
-        return ("file", state.read_bytes())
+        return ("file", same_line_ends(state.read_bytes()))
     files = {}
     for path in sorted(state.rglob("*")):
-        rel = TEMP_NAME.sub("<TMP>", str(path.relative_to(state)))
-        files[rel] = None if path.is_dir() else path.read_bytes().replace(bytes(home), b"<HOME>")
+        rel = TEMP_NAME.sub("<TMP>", path.relative_to(state).as_posix())
+        files[rel] = None if path.is_dir() else file_bytes(path, home)
     return files
 
 
@@ -125,6 +149,11 @@ class Case:
                 if path.is_dir() and not os.access(path, os.W_OK):
                     path.chmod(0o755)
             shutil.rmtree(root, ignore_errors=True)
+
+
+def can_make_folders_read_only():
+    """Root writes through mode bits, and Windows ignores them on a folder."""
+    return not ON_WINDOWS and os.geteuid() != 0
 
 
 @skip_without(BINARY)
@@ -301,7 +330,7 @@ class ConfigParity(unittest.TestCase):
             shutil.rmtree(home / ".claude")
 
         setups = [state_is_file, claude_is_file, config_is_dir, no_state]
-        if os.geteuid() != 0:
+        if can_make_folders_read_only():
             setups.append(read_only)
         for setup in setups:
             self.cases(
@@ -398,6 +427,7 @@ exit 9
 """
 
 
+@skip_on_windows("the hand-over stub is a shell script, and Windows Python has no real execv")
 class TestHandOver(unittest.TestCase):
     """The Python script runs the compiled twin from ~/.claude/scripts/bin when it is there."""
 
@@ -502,9 +532,7 @@ class TestOutputOrder(unittest.TestCase):
                 env=clean_env(root, None),
                 timeout=30,
             )
-            return result.returncode, traceback_cut(result.stdout.decode()).replace(
-                str(root), "<HOME>"
-            )
+            return result.returncode, traceback_cut(masked(result.stdout, root))
         finally:
             shutil.rmtree(root, ignore_errors=True)
 

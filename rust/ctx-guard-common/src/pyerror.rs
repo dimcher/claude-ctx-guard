@@ -109,8 +109,7 @@ pub fn traceback_line(error: &io::Error, path: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{errno_text, py_repr, traceback_line};
-    use std::io;
+    use super::py_repr;
 
     #[test]
     fn quotes_like_python_repr() {
@@ -123,6 +122,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn formats_os_errors_like_python() {
+        use super::{errno_text, traceback_line};
+        use std::io;
         let error = io::Error::from_raw_os_error(libc::ENOENT);
         assert_eq!(
             errno_text(&error, "/x"),

@@ -57,9 +57,7 @@ pub fn normpath(path: &str) -> String {
     for part in path.split('/') {
         match part {
             "" | "." => {}
-            ".." if lead.is_empty() && parts.last().map_or(true, |p| *p == "..") => {
-                parts.push(part)
-            }
+            ".." if lead.is_empty() && parts.last().is_none_or(|p| *p == "..") => parts.push(part),
             ".." => {
                 parts.pop();
             }
