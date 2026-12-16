@@ -15,6 +15,13 @@ pub mod pyint;
 pub mod pyjson;
 pub mod pyout;
 pub use fsutil::{canonical, is_truthy, parse_lenient, replace_file};
+pub mod pyfmt;
+pub mod pykeys;
+pub mod pynum;
+pub mod pyobj;
+pub mod pystdout;
+pub mod pytext;
+pub mod surrogates;
 pub mod trim_check;
 #[cfg(any(windows, test))]
 pub mod winerror;

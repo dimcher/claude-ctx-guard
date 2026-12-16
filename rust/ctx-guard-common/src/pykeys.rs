@@ -1,6 +1,6 @@
 use crate::bigint::BigInt;
-use crate::Crash;
-use ctx_guard_common::pyjson::{float_repr, Value};
+use crate::pyjson::{float_repr, Value};
+use crate::pynum::Crash;
 use std::collections::HashMap;
 use std::hash::Hash;
 
@@ -146,7 +146,7 @@ fn merge<T>(left: Vec<T>, right: Vec<T>, less: &impl Fn(&T, &T) -> bool) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::{stable_sort, Key, Norm};
-    use ctx_guard_common::pyjson::Value;
+    use crate::pyjson::Value;
 
     #[test]
     fn one_true_and_one_point_zero_are_the_same_key() {

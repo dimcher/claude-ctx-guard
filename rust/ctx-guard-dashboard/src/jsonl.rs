@@ -7,8 +7,7 @@ use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// Where a lone surrogate (`\ud800`..`\udfff`) is kept: the last 2048 code points of plane 16.
-pub const SURROGATE_BASE: u32 = 0x10F800;
+pub use ctx_guard_common::surrogates::SURROGATE_BASE;
 
 /// How many containers a JSONL line may nest before `json.loads` raises `RecursionError`.
 pub const LOG_LINE_DEPTH: usize = 9996;
