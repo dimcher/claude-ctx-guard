@@ -23,6 +23,8 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 from rust_parity import (
     HOOKS_DIR,
+    ON_WINDOWS,
+    WINDOWS_RECURSION,
     binary_path,
     same_line_ends,
     skip_without,
@@ -379,6 +381,7 @@ class TestCorruptLines(ParityBase):
         )
         self.assert_both_modes()
 
+    @unittest.skipIf(ON_WINDOWS, WINDOWS_RECURSION)
     def test_nesting_depth(self):
         for depth in (9997, 9998, 9999):
             with self.subTest(depth=depth):
