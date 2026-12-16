@@ -9,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from rust_parity import ParityCase, run_pair, skip_without
+from rust_parity import ON_WINDOWS, WINDOWS_ERROR_TEXT, ParityCase, run_pair, skip_without
 
 BIG = "x" * 30000
 
@@ -31,8 +31,8 @@ def old_spill_files(home):
     spill.mkdir(parents=True)
     stale = spill / "mcp-1-1-old.txt"
     fresh = spill / "mcp-2-2-fresh.txt"
-    stale.write_text("old")
-    fresh.write_text("fresh")
+    stale.write_text("old", encoding="utf-8", newline="\n")
+    fresh.write_text("fresh", encoding="utf-8", newline="\n")
     (spill / "nested").mkdir()
     long_ago = time.time() - 5 * 24 * 3600
     os.utime(stale, (long_ago, long_ago))
@@ -42,7 +42,7 @@ def old_spill_files(home):
 def spill_is_a_file(home):
     state = home / ".claude" / "context-guard"
     state.mkdir(parents=True)
-    (state / "spill").write_text("not a directory")
+    (state / "spill").write_text("not a directory", encoding="utf-8", newline="\n")
 
 
 @skip_without("output-budget")
@@ -266,6 +266,7 @@ class TestOutputBudgetParity(ParityCase):
     def test_old_spill_files_are_pruned_and_fresh_ones_kept(self):
         self.check(mcp(BIG), setup=old_spill_files)
 
+    @unittest.skipIf(ON_WINDOWS, f"makedirs over a file: {WINDOWS_ERROR_TEXT}")
     def test_spill_path_that_is_a_file_fails_open_with_an_error_log(self):
         self.check(mcp(BIG), setup=spill_is_a_file)
 
@@ -353,7 +354,9 @@ class TestOutputBudgetParity(ParityCase):
         def seed(home):
             state = home / ".claude" / "context-guard"
             state.mkdir(parents=True)
-            (state / "log.jsonl").write_text('{"hook": "other", "event": "x"}\n')
+            (state / "log.jsonl").write_text(
+                '{"hook": "other", "event": "x"}\n', encoding="utf-8", newline="\n"
+            )
 
         self.check(mcp(BIG), setup=seed)
 

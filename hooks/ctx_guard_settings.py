@@ -73,6 +73,8 @@ COMPILED = {
     "ctx-status": "ctx-status",
 }
 """Hook script name -> compiled binary under ~/.claude/scripts/bin, run instead of the script when present."""
+EXE_SUFFIX = ".exe" if os.name == "nt" else ""
+"""The file name ending of a compiled binary. Hook commands leave it out: Git Bash finds x.exe for x."""
 
 
 def python_flags(script):

@@ -884,10 +884,6 @@ require_compiled_hooks() {
 }
 
 install_rust_filter() {
-    if is_windows; then
-        info "Compiled hooks are not built for Windows; the Python hooks run"
-        return 0
-    fi
     if ! load_rust_helpers; then
         $COMPILED_ONLY && fail "$(no_python_hint "This checkout has no compiled hook sources")"
         info "No compiled hook sources in this checkout — skipping"
@@ -1350,7 +1346,7 @@ smoke_test_compiled_hooks() {
         return 0
     fi
     for binary in "${RUST_BINARIES[@]}"; do
-        rust_smoke_test "$binary" "$BIN_DIR/$binary" || fail "Compiled $binary failed its start-up check"
+        rust_smoke_test "$binary" "$BIN_DIR/$(rust_file "$binary")" || fail "Compiled $binary failed its start-up check"
     done
     ok "Compiled hooks passed their start-up checks"
 }
@@ -1477,9 +1473,9 @@ print_path_hint() {
 
 print_no_python_note() {
     $COMPILED_ONLY || return 0
-    echo "Python 3 was not found: the hooks, the web dashboard and the ctx-guard command run as compiled"
-    echo "binaries. A ctx-guard subcommand whose tool has no compiled build says it needs Python 3; install"
-    echo "it and run the installer again to get the full set."
+    echo "Python 3 was not found: the hooks, context-base, the web dashboard and the ctx-guard command run"
+    echo "as compiled binaries. A ctx-guard subcommand whose tool has no compiled build says it needs Python 3;"
+    echo "install it and run the installer again to get the full set."
     echo ""
 }
 

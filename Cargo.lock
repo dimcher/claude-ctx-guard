@@ -30,6 +30,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "context-base"
+version = "0.1.0"
+dependencies = [
+ "ctx-guard-common",
+]
+
+[[package]]
 name = "context-guard"
 version = "0.1.0"
 dependencies = [

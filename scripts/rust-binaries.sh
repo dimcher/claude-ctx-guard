@@ -5,28 +5,44 @@
 #
 # Each hook comes from the release asset built for the same sources (matched by content
 # key), else from cargo, else the Python hook runs. CTX_GUARD_BUILD=prebuilt|source|off
-# limits this to one source, or to none. Prebuilt hooks exist for macOS and for Linux on x86_64
-# and arm64; idle-compact drives iTerm2, so it is left out on Linux. An empty RUST_PYTHON means
-# no Python: the release listing and archive are then read by scripts/prebuilt.sh.
+# limits this to one source, or to none. Prebuilt hooks exist for macOS, for Linux on x86_64
+# and arm64, and for Windows on x86_64 (Git Bash), where each binary ends in .exe. idle-compact
+# drives iTerm2 and is not built for Windows. An empty RUST_PYTHON means no Python: the release
+# listing and archive are then read by scripts/prebuilt.sh.
 
 RUST_HELPERS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-RUST_MACOS_ONLY=(idle-compact)
+RUST_NOT_ON_WINDOWS=(idle-compact)
+
+rust_on_windows() {
+    case "$(uname -s)" in
+        MINGW*|MSYS*|CYGWIN*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
 
 rust_platform() {
     case "$(uname -s) $(uname -m)" in
         Darwin\ *) echo macos ;;
         "Linux x86_64") echo linux-x86_64 ;;
         "Linux aarch64"|"Linux arm64") echo linux-aarch64 ;;
+        MINGW*\ x86_64|MSYS*\ x86_64|CYGWIN*\ x86_64) echo windows-x86_64 ;;
         *) echo "" ;;
     esac
 }
 
 rust_runs_here() {
-    local binary="$1" only
-    [ "$(uname -s)" = Darwin ] && return 0
-    for only in "${RUST_MACOS_ONLY[@]}"; do
-        [ "$binary" != "$only" ] || return 1
+    local binary="$1" skipped
+    rust_on_windows || return 0
+    for skipped in "${RUST_NOT_ON_WINDOWS[@]}"; do
+        [ "$binary" != "$skipped" ] || return 1
     done
+}
+
+RUST_EXE=""
+! rust_on_windows || RUST_EXE=".exe"
+
+rust_file() {
+    echo "$1$RUST_EXE"
 }
 
 RUST_BINARIES=()
@@ -62,13 +78,13 @@ rust_recorded_sha() {
 }
 
 rust_is_ours() {
-    local path="$BIN_DIR/$1" recorded
+    local path="$BIN_DIR/$1$RUST_EXE" recorded
     recorded=$(rust_recorded_sha "$1" || true)
     [ -f "$path" ] && [ -n "$recorded" ] && [ "$(rust_file_sha "$path")" = "$recorded" ]
 }
 
 rust_present() {
-    [ -e "$BIN_DIR/$1" ] || [ -L "$BIN_DIR/$1" ]
+    [ -e "$BIN_DIR/$1$RUST_EXE" ] || [ -L "$BIN_DIR/$1$RUST_EXE" ]
 }
 
 rust_stale_target() {
@@ -84,8 +100,8 @@ rust_move_aside() {
     local binary="$1" reason="$2" target
     mkdir -p "$RUST_STALE_DIR"
     target=$(rust_stale_target "$binary")
-    mv "$BIN_DIR/$binary" "$target"
-    warn "$BIN_DIR/$binary $reason; moved it to $target"
+    mv "$BIN_DIR/$binary$RUST_EXE" "$target"
+    warn "$BIN_DIR/$binary$RUST_EXE $reason; moved it to $target"
 }
 
 rust_set_aside_unplaced() {
@@ -130,10 +146,17 @@ rust_time_limit_prefix() {
 # timeout the binary runs without a limit: its input is closed, so it ends on its own, and failing here
 # would throw away every good binary on such a system.
 rust_run_clean() {
-    local home="$1" limit=()
+    local home="$1" limit=() windows=()
     shift
     while IFS= read -r part; do limit+=("$part"); done < <(rust_time_limit_prefix)
-    env -i HOME="$home" PATH="/usr/bin:/bin" ${limit[@]+"${limit[@]}"} "$@"
+    while IFS= read -r part; do windows+=("$part"); done < <(rust_windows_env "$home")
+    env -i HOME="$home" PATH="/usr/bin:/bin" ${windows[@]+"${windows[@]}"} ${limit[@]+"${limit[@]}"} "$@"
+}
+
+rust_windows_env() {
+    rust_on_windows || return 0
+    echo "USERPROFILE=$(cygpath -w "$1" 2>/dev/null || echo "$1")"
+    echo "SYSTEMROOT=${SYSTEMROOT:-C:\\Windows}"
 }
 
 rust_smoke_test() {
@@ -156,9 +179,9 @@ rust_smoke_test() {
 
 rust_stage_binary() {
     local binary="$1" source_dir="$2" staged
-    [ -f "$source_dir/$binary" ] || return 1
-    staged=$(mktemp "$BIN_DIR/.$binary.XXXXXX") || return 1
-    if cp "$source_dir/$binary" "$staged" && chmod 755 "$staged" \
+    [ -f "$source_dir/$binary$RUST_EXE" ] || return 1
+    staged=$(mktemp "$BIN_DIR/.$binary.XXXXXX$RUST_EXE") || return 1
+    if cp "$source_dir/$binary$RUST_EXE" "$staged" && chmod 755 "$staged" \
         && rust_clear_quarantine "$staged" && rust_smoke_test "$binary" "$staged"; then
         echo "$staged"
         return 0
@@ -173,7 +196,7 @@ rust_place_binary() {
     if rust_present "$binary" && ! rust_is_ours "$binary"; then
         rust_move_aside "$binary" "was not installed by us"
     fi
-    mv -f "$staged" "$BIN_DIR/$binary"
+    mv -f "$staged" "$BIN_DIR/$binary$RUST_EXE"
 }
 
 rust_build_and_place() {
@@ -195,7 +218,7 @@ rust_build_and_place() {
 
 rust_place_prebuilt() {
     local binary="$1" prebuilt_dir="$2"
-    [ -n "$prebuilt_dir" ] && [ -f "$prebuilt_dir/$binary" ] || return 1
+    [ -n "$prebuilt_dir" ] && [ -f "$prebuilt_dir/$binary$RUST_EXE" ] || return 1
     rust_place_binary "$binary" "$prebuilt_dir" \
         || { warn "prebuilt $binary failed its start-up check"; return 1; }
 }
@@ -264,8 +287,17 @@ rust_provenance_ok() {
     return 1
 }
 
+rust_file_names() {
+    local binary
+    for binary in "${RUST_BINARIES[@]}"; do
+        rust_file "$binary"
+    done
+}
+
 rust_unpack_prebuilt() {
-    rust_prebuilt_tool extract "$1" "$2" "${RUST_BINARIES[@]}" >/dev/null \
+    local names=() name
+    while IFS= read -r name; do names+=("$name"); done < <(rust_file_names)
+    rust_prebuilt_tool extract "$1" "$2" "${names[@]}" >/dev/null \
         || { warn "The prebuilt hooks archive was rejected"; return 1; }
 }
 
@@ -355,10 +387,10 @@ rust_refresh_binaries() {
     manifest=$(mktemp "$RUST_STATE_DIR/.rust-binaries.XXXXXX")
     for binary in "${RUST_BINARIES[@]}"; do
         if rust_install_one "$binary" "$mode" "$prebuilt_dir"; then
-            echo "$(rust_file_sha "$BIN_DIR/$binary")  $binary" >> "$manifest"
+            echo "$(rust_file_sha "$BIN_DIR/$binary$RUST_EXE")  $binary" >> "$manifest"
             placed+=("$binary")
         elif rust_keeps_current "$binary" "$mode" "$key"; then
-            echo "$(rust_file_sha "$BIN_DIR/$binary")  $binary" >> "$manifest"
+            echo "$(rust_file_sha "$BIN_DIR/$binary$RUST_EXE")  $binary" >> "$manifest"
             kept+=("$binary")
         else
             rust_set_aside_unplaced "$binary"
@@ -384,10 +416,10 @@ rust_remove_ours() {
     while read -r sha name; do
         rust_safe_name "$name" && rust_present "$name" || continue
         if rust_is_ours "$name"; then
-            rm "$BIN_DIR/$name"
+            rm "$BIN_DIR/$name$RUST_EXE"
             ok "Removed compiled $name"
         else
-            warn "$BIN_DIR/$name does not match what we installed; left as is"
+            warn "$BIN_DIR/$name$RUST_EXE does not match what we installed; left as is"
         fi
     done < "$RUST_MANIFEST"
     rm -f "$RUST_MANIFEST" "$RUST_KEY_FILE" "$RUST_RELEASE_FILE"

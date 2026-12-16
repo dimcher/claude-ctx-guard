@@ -344,7 +344,6 @@ RUST_KEY_FILE="$HOME/.claude/context-guard/rust-binaries.key"
 
 rust_sources_changed() {
   local key
-  is_windows && return 1
   [ -x "$CLONE_DIR/scripts/rust-key.sh" ] || return 1
   key=$("$CLONE_DIR/scripts/rust-key.sh" "$CLONE_DIR" 2>/dev/null) || return 1
   [ "$(cat "$RUST_KEY_FILE" 2>/dev/null || true)" != "$key" ]
@@ -465,7 +464,6 @@ require_compiled_hooks() {
 }
 
 load_rust_helpers() {
-  is_windows && return 1
   [ -f "$CLONE_DIR/scripts/rust-binaries.sh" ] || return 1
   declare -f rust_write_release >/dev/null && return 0
   RUST_PYTHON=$UPDATE_PYTHON
@@ -484,7 +482,8 @@ refresh_rust_binaries() {
 }
 
 compiled_dashboard_sha() {
-  local binary="$HOME/.claude/scripts/bin/ctx-guard-dashboard"
+  local binary
+  binary="$HOME/.claude/scripts/bin/$(rust_file ctx-guard-dashboard)"
   [ -f "$binary" ] && file_sha "$binary"
   return 0
 }

@@ -35,7 +35,8 @@ SPILL_KEEP_SECONDS = 3 * 24 * 3600
 TRANSCRIPT_TAIL = 400
 TOP_RESULTS = 5
 FILTER = os.path.expanduser("~/.claude/scripts/hooks/context-guard-filter")
-FILTER_BIN = os.path.expanduser("~/.claude/scripts/bin/context-guard-filter")
+EXE_SUFFIX = ".exe" if os.name == "nt" else ""
+FILTER_BIN = os.path.expanduser(f"~/.claude/scripts/bin/context-guard-filter{EXE_SUFFIX}")
 WAIT_TICKS = 100
 
 

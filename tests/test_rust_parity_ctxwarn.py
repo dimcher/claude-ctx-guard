@@ -103,12 +103,13 @@ class Workspace:
     def write(self, text, binary=False, keep_baseline=False):
         if self.baseline is None and not keep_baseline:
             self.baseline = (text, binary)
-        mode = "wb" if binary else "w"
-        with open(self.transcript, mode) as handle:
-            handle.write(text)
+        if binary:
+            self.transcript.write_bytes(text)
+        else:
+            self.transcript.write_text(text, encoding="utf-8", newline="\n")
 
     def append(self, text):
-        with open(self.transcript, "a") as handle:
+        with open(self.transcript, "a", encoding="utf-8", newline="\n") as handle:
             handle.write(text)
 
     def payload(self, **extra):
@@ -126,7 +127,7 @@ SESSIONS_REL = "signals/sessions"
 
 def write_aged(path, days):
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("{}")
+    path.write_text("{}", encoding="utf-8", newline="\n")
     stamp = time.time() - days * DAY
     os.utime(path, (stamp, stamp))
 
@@ -141,7 +142,7 @@ def plant_old_files(home):
 def write_config(home, config):
     directory = home / ".claude" / "context-guard"
     directory.mkdir(parents=True, exist_ok=True)
-    (directory / "config.json").write_text(json.dumps(config))
+    (directory / "config.json").write_text(json.dumps(config), encoding="utf-8", newline="\n")
 
 
 @skip_without("ctxwarn")
@@ -552,7 +553,7 @@ class TestCtxwarnParity(ParityCase):
         for command, home in zip(self.commands(), homes):
             directory = home / STATE_REL
             directory.mkdir(parents=True)
-            (directory / name).write_text("{broken")
+            (directory / name).write_text("{broken", encoding="utf-8", newline="\n")
         results = [run_side(c, h, ws.payload(), None, ()) for c, h in zip(self.commands(), homes)]
         assert results[1].stdout == results[0].stdout
         assert snapshot_scan_state(homes[1]) == snapshot_scan_state(homes[0])

@@ -23,7 +23,6 @@ from test_rust_binary_install import FAKE_CURL, FAKE_GH, sums_for
 
 ROOT = Path(__file__).parent.parent
 LISTED = tuple((ROOT / "scripts/rust-binaries.list").read_text().split())
-MACOS_ONLY = ("idle-compact",)
 TOOLS = (
     "bash",
     "sh",
@@ -95,14 +94,8 @@ def platform_name():
     return "linux-aarch64" if platform.machine() in ("aarch64", "arm64") else "linux-x86_64"
 
 
-def platform_binaries():
-    if sys.platform == "darwin":
-        return LISTED
-    return tuple(name for name in LISTED if name not in MACOS_ONLY)
-
-
 def release_binaries_missing():
-    return [name for name in platform_binaries() if not binary_path(name).exists()]
+    return [name for name in LISTED if not binary_path(name).exists()]
 
 
 def git(*args, cwd):
@@ -178,7 +171,7 @@ class NoPythonHarness(unittest.TestCase):
             check=True,
         ).stdout.strip()
         cls.asset = f"ctx-guard-bin-{key}-{platform_name()}.tar.gz"
-        cls.asset_data = asset_bytes(platform_binaries())
+        cls.asset_data = asset_bytes(LISTED)
 
     @classmethod
     def tearDownClass(cls):
@@ -311,7 +304,7 @@ class TestInstallWithoutPython(NoPythonHarness):
     def test_ctx_guard_says_it_needs_python_for_a_tool_with_no_compiled_build(self):
         self.publish()
         self.assert_ok(self.install())
-        result = self.run_ctx_guard("base")
+        result = self.run_ctx_guard("health")
         assert result.returncode == 1
         assert "needs Python 3" in result.stderr
         assert "Traceback" not in result.stderr

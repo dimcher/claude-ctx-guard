@@ -8,4 +8,5 @@ ctx-status
 ctx-guard-settings
 ctx-guard-dashboard
 claude-ctx-guard-config
+context-base
 ctx-guard-cli
