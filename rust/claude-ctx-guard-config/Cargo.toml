@@ -1,0 +1,12 @@
+[package]
+name = "claude-ctx-guard-config"
+version = "0.1.0"
+edition.workspace = true
+
+[[bin]]
+name = "claude-ctx-guard-config"
+path = "src/main.rs"
+
+[dependencies]
+ctx-guard-common = { path = "../ctx-guard-common" }
+libc = { workspace = true }

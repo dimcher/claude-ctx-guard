@@ -10,7 +10,10 @@ pub mod logfile;
 pub mod md5;
 #[cfg(any(windows, test))]
 pub mod ntpath;
+pub mod pyerror;
+pub mod pyint;
 pub mod pyjson;
+pub mod pyout;
 pub use fsutil::{canonical, is_truthy, parse_lenient, replace_file};
 pub mod pyfmt;
 pub mod pykeys;

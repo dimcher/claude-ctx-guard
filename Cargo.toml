@@ -13,6 +13,8 @@ members = [
     "rust/ctx-guard-dashboard",
     "rust/health-dashboard",
     "rust/calibrate-thresholds",
+    "rust/claude-ctx-guard-config",
+    "rust/ctx-guard-cli",
     "rust/context-base",
 ]
 exclude = [
