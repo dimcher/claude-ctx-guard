@@ -22,18 +22,32 @@ const TEMP_CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789_";
 const TEMP_ATTEMPTS: usize = 10000;
 
 /// `os.path.expanduser("~/.claude/context-guard")`: `HOME` with its trailing `/` dropped.
+#[cfg(unix)]
 pub fn state_dir() -> String {
     let home = ctx_guard_common::home();
     let home = home.to_string_lossy();
     format!("{}/.claude/context-guard", home.trim_end_matches('/'))
 }
 
+/// `os.path.expanduser("~/.claude/context-guard")` on Windows, which keeps the home as it is.
+#[cfg(windows)]
+pub fn state_dir() -> String {
+    ctx_guard_common::home_path(".claude/context-guard")
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// `os.path.join(dir, name)`: Windows Python joins with a backslash.
+fn join(dir: &str, name: &str) -> String {
+    format!("{dir}{}{name}", std::path::MAIN_SEPARATOR)
+}
+
 pub fn config_path() -> String {
-    format!("{}/config.json", state_dir())
+    join(&state_dir(), "config.json")
 }
 
 pub fn calibrated_path() -> String {
-    format!("{}/calibrated_thresholds.json", state_dir())
+    join(&state_dir(), "calibrated_thresholds.json")
 }
 
 fn parse_options() -> ParseOptions {
@@ -128,7 +142,7 @@ fn create_options() -> OpenOptions {
 /// `tempfile.mkstemp(dir=dir, suffix=".tmp")`: a fresh `tmpXXXXXXXX.tmp`, private to the user.
 fn make_temp(dir: &str) -> Result<(File, String), Crash> {
     for _ in 0..TEMP_ATTEMPTS {
-        let path = format!("{dir}/tmp{}.tmp", random_name());
+        let path = join(dir, &format!("tmp{}.tmp", random_name()));
         match create_options().open(&path) {
             Ok(file) => return Ok((file, path)),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,

@@ -22,6 +22,8 @@ from rust_parity import (
     HOOKS_DIR,
     ON_WINDOWS,
     STATE_REL,
+    WINDOWS_ERROR_TEXT,
+    WINDOWS_RECURSION,
     binary_path,
     same_line_ends,
     skip_on_windows,
@@ -33,6 +35,7 @@ from rust_parity import (
 BINARY = "claude-ctx-guard-config"
 SCRIPT = HOOKS_DIR / BINARY
 TEMP_NAME = re.compile(r"tmp[a-z0-9_]{8}\.tmp")
+OS_ERROR_TEXT = re.compile(r"\[(WinError|Errno) \d+\]")
 KEYS = (
     "idle_compact_tokens",
     "idle_compact_ceiling",
@@ -151,6 +154,11 @@ class Case:
             shutil.rmtree(root, ignore_errors=True)
 
 
+def without_stderr(outcome):
+    returncode, stdout, _, files = outcome
+    return returncode, stdout, files
+
+
 def can_make_folders_read_only():
     """Root writes through mode bits, and Windows ignores them on a folder."""
     return not ON_WINDOWS and os.geteuid() != 0
@@ -169,6 +177,9 @@ class ConfigParity(unittest.TestCase):
     def same(self, case):
         python = case.run([sys.executable, str(SCRIPT)], sys.executable, self.cwd)
         rust = case.run([str(SCRIPT)], str(binary_path(BINARY)), self.cwd)
+        if ON_WINDOWS and OS_ERROR_TEXT.search(python[2]):
+            self.assertEqual(without_stderr(python), without_stderr(rust))
+            self.skipTest(f"OSError text in stderr: {WINDOWS_ERROR_TEXT}")
         self.assertEqual(python, rust)
         return python
 
@@ -224,10 +235,12 @@ class ConfigParity(unittest.TestCase):
             "",
             "﻿{}",
             b'{"idle_compact_wait": 99, "x": "\xff"}',
-            nested(9998),
-            nested(9999),
         ]
         self.cases([Case(["show"], config=text) for text in configs])
+
+    @unittest.skipIf(ON_WINDOWS, WINDOWS_RECURSION)
+    def test_show_stops_at_the_json_nesting_limit(self):
+        self.cases([Case(["show"], config=nested(total)) for total in (9998, 9999)])
 
     def test_show_reads_calibrated_for_this_folder(self):
         calibrated = [
