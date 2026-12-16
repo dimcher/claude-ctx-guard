@@ -1,5 +1,6 @@
 import { renderTokenChart, resetTokenChart } from './tokenChart';
 import { matchingPreset, type FieldState } from './presets';
+import { liveStatusText } from './liveStatus';
 
 /* ── State ──────────────────────────────────────────────────── */
 let savingsChart: ChartInstance | null = null;
@@ -129,7 +130,7 @@ function connectSSE(): void {
   eventSource.onopen = (): void => {
     stopPolling();
     statusDot.className = 'status-dot live';
-    statusText.textContent = 'Live · ' + new Date().toLocaleTimeString();
+    statusText.textContent = liveStatusText(window.__lastTimeline, new Date().toLocaleTimeString());
     errorBanner.classList.remove('visible');
   };
 
@@ -139,7 +140,7 @@ function connectSSE(): void {
       window.__lastStats = data.stats;
       window.__lastTimeline = data.timeline;
       renderData(data.stats, data.timeline);
-      statusText.textContent = 'Live · ' + new Date().toLocaleTimeString();
+      statusText.textContent = liveStatusText(data.timeline, new Date().toLocaleTimeString());
     } catch (e) {
       console.error('SSE parse error:', e);
     }
@@ -184,7 +185,7 @@ async function loadData(): Promise<void> {
     renderData(stats, timeline);
 
     statusDot.className = 'status-dot live';
-    statusText.textContent = 'Live · ' + new Date().toLocaleTimeString();
+    statusText.textContent = liveStatusText(timeline, new Date().toLocaleTimeString());
     errorBanner.classList.remove('visible');
   } catch (e: unknown) {
     statusDot.className = 'status-dot error';

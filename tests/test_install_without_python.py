@@ -311,7 +311,7 @@ class TestInstallWithoutPython(NoPythonHarness):
     def test_ctx_guard_says_it_needs_python_for_a_tool_with_no_compiled_build(self):
         self.publish()
         self.assert_ok(self.install())
-        result = self.run_ctx_guard("base")
+        result = self.run_ctx_guard("health")
         assert result.returncode == 1
         assert "needs Python 3" in result.stderr
         assert "Traceback" not in result.stderr
