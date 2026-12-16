@@ -3,15 +3,28 @@ import assert from 'node:assert/strict';
 import { matchingPreset, type FieldState } from '../src/presets';
 
 const PRESETS = {
-  conservative: { idle_compact_tokens: 80000, idle_compact_ceiling: 150000, idle_compact_cache_ratio: 0.9, idle_compact_wait: 600 },
-  balanced: { idle_compact_tokens: 60000, idle_compact_ceiling: 120000, idle_compact_cache_ratio: 0.85, idle_compact_wait: 300 },
-  aggressive: { idle_compact_tokens: 40000, idle_compact_ceiling: 80000, idle_compact_cache_ratio: 0.75, idle_compact_wait: 120 },
+  conservative: {
+    idle_compact_tokens: 80000,
+    idle_compact_ceiling: 150000,
+    idle_compact_cache_ratio: 0.9,
+    idle_compact_wait: 600,
+  },
+  balanced: {
+    idle_compact_tokens: 60000,
+    idle_compact_ceiling: 120000,
+    idle_compact_cache_ratio: 0.85,
+    idle_compact_wait: 300,
+  },
+  aggressive: {
+    idle_compact_tokens: 40000,
+    idle_compact_ceiling: 80000,
+    idle_compact_cache_ratio: 0.75,
+    idle_compact_wait: 120,
+  },
 };
 
 function fields(values: Record<string, string>, invalid: string[] = []): Record<string, FieldState> {
-  return Object.fromEntries(
-    Object.entries(values).map(([key, raw]) => [key, { raw, invalid: invalid.includes(key) }]),
-  );
+  return Object.fromEntries(Object.entries(values).map(([key, raw]) => [key, { raw, invalid: invalid.includes(key) }]));
 }
 
 function asText(preset: Record<string, number>): Record<string, string> {

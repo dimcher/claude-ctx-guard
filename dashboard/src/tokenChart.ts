@@ -99,7 +99,10 @@ function withoutRepeats(points: SeriesPoint[]): SeriesPoint[] {
 }
 
 function medianGap(points: SeriesPoint[]): number {
-  const gaps = points.slice(1).map((p: SeriesPoint, i: number) => p.x - points[i].x).sort((a: number, b: number) => a - b);
+  const gaps = points
+    .slice(1)
+    .map((p: SeriesPoint, i: number) => p.x - points[i].x)
+    .sort((a: number, b: number) => a - b);
   return gaps.length ? gaps[Math.floor(gaps.length / 2)] : 0;
 }
 
@@ -143,8 +146,14 @@ function buildSeries(timeline: TimelineData): SessionSeries[] {
 }
 
 function fallbackSeries(timeline: TimelineData): SessionSeries[] {
-  const points = timeline.token_timeline.map((p: TimelinePoint) => ({ x: p.ts * 1000, y: p.tokens, role: 'reading' as const }));
-  return [{ id: 'all', name: 'Context tokens', color: sessionColor('all'), points: withGapBreaks(points), markers: [] }];
+  const points = timeline.token_timeline.map((p: TimelinePoint) => ({
+    x: p.ts * 1000,
+    y: p.tokens,
+    role: 'reading' as const,
+  }));
+  return [
+    { id: 'all', name: 'Context tokens', color: sessionColor('all'), points: withGapBreaks(points), markers: [] },
+  ];
 }
 
 function pointRadius(p: SeriesPoint): number {
@@ -215,7 +224,11 @@ function dataExtent(series: SessionSeries[]): { minX: number; maxX: number; maxY
   const xs = points.map((p: SeriesPoint) => p.x);
   const ys = points.map((p: SeriesPoint) => p.y ?? 0);
   const now = Date.now();
-  return { minX: xs.length ? xs.reduce((a, b) => Math.min(a, b)) : now - 3600000, maxX: xs.reduce((a, b) => Math.max(a, b), now), maxY: ys.reduce((a, b) => Math.max(a, b), 0) };
+  return {
+    minX: xs.length ? xs.reduce((a, b) => Math.min(a, b)) : now - 3600000,
+    maxX: xs.reduce((a, b) => Math.max(a, b), now),
+    maxY: ys.reduce((a, b) => Math.max(a, b), 0),
+  };
 }
 
 function yMax(dataMax: number, stats: StatsData): number {
@@ -225,7 +238,9 @@ function yMax(dataMax: number, stats: StatsData): number {
 
 function tooltipTitle(items: TooltipItem[]): string {
   const raw = items[0]?.raw as SeriesPoint | undefined;
-  return raw ? new Date(raw.x).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
+  return raw
+    ? new Date(raw.x).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+    : '';
 }
 
 function tooltipLabel(item: TooltipItem): string {
@@ -277,7 +292,9 @@ function drawLatestCompactionLabels(c: ChartInstance, series: SessionSeries[]): 
     if (!m) return;
     const x = c.scales.x.getPixelForValue(m.ts * 1000);
     const y = Math.max(chartArea.top + 10, c.scales.y.getPixelForValue(m.before) - 12);
-    const clash = taken.some((t: { x: number; y: number }) => Math.abs(t.x - x) < 70 && Math.abs(t.y - y) < LABEL_LINE_PX);
+    const clash = taken.some(
+      (t: { x: number; y: number }) => Math.abs(t.x - x) < 70 && Math.abs(t.y - y) < LABEL_LINE_PX,
+    );
     if (clash || x < chartArea.left || x > chartArea.right) return;
     ctx.fillText(markerSummary(m), x, y);
     taken.push({ x, y });
@@ -296,16 +313,23 @@ function spreadLabels(ys: number[], top: number, bottom: number): number[] {
   });
   const overflow = order.length ? Math.max(0, order[order.length - 1].y - bottom) : 0;
   const placed = Array.from({ length: ys.length }, () => 0);
-  order.forEach((o) => { placed[o.i] = Math.max(top, o.y - overflow); });
+  order.forEach((o) => {
+    placed[o.i] = Math.max(top, o.y - overflow);
+  });
   return placed;
 }
 
 /** Each line is named at its end, so the reader does not match colors against a legend. */
 function drawEndLabels(c: ChartInstance, series: SessionSeries[]): void {
   const { ctx, chartArea } = c;
-  const shown = visibleSeries(c, series).map((s: SessionSeries) => ({ s, last: lastReading(s) }))
+  const shown = visibleSeries(c, series)
+    .map((s: SessionSeries) => ({ s, last: lastReading(s) }))
     .filter((e): e is { s: SessionSeries; last: SeriesPoint } => e.last !== undefined);
-  const ys = spreadLabels(shown.map((e) => c.scales.y.getPixelForValue(e.last.y ?? 0)), chartArea.top + 6, chartArea.bottom);
+  const ys = spreadLabels(
+    shown.map((e) => c.scales.y.getPixelForValue(e.last.y ?? 0)),
+    chartArea.top + 6,
+    chartArea.bottom,
+  );
   ctx.save();
   ctx.font = '11px ' + cssVar('--font-mono');
   ctx.textBaseline = 'middle';
@@ -359,13 +383,19 @@ function chartOptions(series: SessionSeries[], stats: StatsData, c: ChartColors)
     plugins: {
       legend: { labels: { color: c.text, font: { size: 11 }, usePointStyle: true, pointStyle: 'line', padding: 16 } },
       tooltip: {
-        backgroundColor: 'rgba(0,0,0,0.85)', padding: 10, cornerRadius: 6, titleFont: { size: 12 }, bodyFont: { size: 11 },
+        backgroundColor: 'rgba(0,0,0,0.85)',
+        padding: 10,
+        cornerRadius: 6,
+        titleFont: { size: 12 },
+        bodyFont: { size: 11 },
         callbacks: { title: tooltipTitle, label: tooltipLabel },
       },
     },
     scales: {
       x: {
-        type: 'linear', min: extent.minX, max: extent.maxX,
+        type: 'linear',
+        min: extent.minX,
+        max: extent.maxX,
         afterBuildTicks: (axis: { min: number; max: number; ticks: Array<{ value: number }> }): void => {
           axis.ticks = niceTicks(axis.min, axis.max).map((value: number) => ({ value }));
         },
@@ -373,7 +403,8 @@ function chartOptions(series: SessionSeries[], stats: StatsData, c: ChartColors)
         grid: { color: c.grid },
       },
       y: {
-        min: 0, max: yMax(extent.maxY, stats),
+        min: 0,
+        max: yMax(extent.maxY, stats),
         ticks: { color: c.text, font: { size: 11 }, callback: (v: number | string) => shortTokens(Number(v)) },
         grid: { color: c.grid },
       },
@@ -415,7 +446,12 @@ function updateInPlace(live: ChartInstance, series: SessionSeries[], stats: Stat
 }
 
 /** Draws the per-session token chart; updates in place while the same sessions are shown. */
-export function renderTokenChart(canvas: HTMLCanvasElement, timeline: TimelineData, stats: StatsData, c: ChartColors): void {
+export function renderTokenChart(
+  canvas: HTMLCanvasElement,
+  timeline: TimelineData,
+  stats: StatsData,
+  c: ChartColors,
+): void {
   const series = seriesFor(timeline);
   const key = keyFor(series);
   drawn = { series, stats };

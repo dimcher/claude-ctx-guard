@@ -972,16 +972,16 @@
 	}
 	var _settingsData = null;
 	var SETTING_LABELS = {
-		"idle_compact_tokens": "Compaction Threshold",
-		"idle_compact_ceiling": "Context Ceiling",
-		"idle_compact_cache_ratio": "Cache Skip Ratio",
-		"idle_compact_wait": "Idle Wait (seconds)"
+		idle_compact_tokens: "Compaction Threshold",
+		idle_compact_ceiling: "Context Ceiling",
+		idle_compact_cache_ratio: "Cache Skip Ratio",
+		idle_compact_wait: "Idle Wait (seconds)"
 	};
 	var SETTING_DESCS = {
-		"idle_compact_tokens": "Token count at which idle-compact triggers compaction evaluation.",
-		"idle_compact_ceiling": "Hard upper limit for context tokens before forced compaction.",
-		"idle_compact_cache_ratio": "Skip compaction when cache ratio exceeds this value (0.0–1.0).",
-		"idle_compact_wait": "Seconds of user inactivity before idle-compact fires."
+		idle_compact_tokens: "Token count at which idle-compact triggers compaction evaluation.",
+		idle_compact_ceiling: "Hard upper limit for context tokens before forced compaction.",
+		idle_compact_cache_ratio: "Skip compaction when cache ratio exceeds this value (0.0–1.0).",
+		idle_compact_wait: "Seconds of user inactivity before idle-compact fires."
 	};
 	async function loadSettings() {
 		try {

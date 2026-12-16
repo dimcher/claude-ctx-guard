@@ -126,7 +126,10 @@ interface Window {
 
 // Chart.js is loaded via CDN UMD bundle at runtime
 declare const Chart: {
-  new (ctx: HTMLCanvasElement | string | CanvasRenderingContext2D | null, config: Record<string, unknown>): ChartInstance;
+  new (
+    ctx: HTMLCanvasElement | string | CanvasRenderingContext2D | null,
+    config: Record<string, unknown>,
+  ): ChartInstance;
 };
 
 interface ChartInstance {
