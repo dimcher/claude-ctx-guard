@@ -188,11 +188,12 @@ fn join(directory: &str, name: &str) -> String {
     }
 }
 
+/// The oldest backup is the settings from before the first install, so it is always kept.
 fn prune_backups(target: &str) -> Result<(), Failure> {
     let mut backups = existing_backups(target)?;
     backups.sort();
-    let surplus = backups.len().saturating_sub(BACKUP_KEEP);
-    for (_, old) in backups.into_iter().take(surplus) {
+    let surplus = backups.len().saturating_sub(BACKUP_KEEP + 1);
+    for (_, old) in backups.into_iter().skip(1).take(surplus) {
         fs::remove_file(&old).map_err(|error| Failure::os(&error, &old))?;
     }
     Ok(())

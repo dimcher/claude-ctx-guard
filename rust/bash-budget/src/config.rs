@@ -1,4 +1,5 @@
 //! Mode switches and the harness output limit, read from the environment like the Python hook.
+use ctx_guard_common::hookenv::context_guard_off;
 use std::env;
 
 const DEFAULT_HARNESS_LIMIT: i128 = 30000;
@@ -14,17 +15,10 @@ fn env_text(name: &str) -> Option<String> {
     env::var_os(name).map(|value| value.to_string_lossy().into_owned())
 }
 
-fn is_python_space(c: char) -> bool {
-    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
-}
-
-pub fn python_strip(text: &str) -> &str {
-    text.trim_matches(is_python_space)
-}
+pub use ctx_guard_common::pyint::py_strip as python_strip;
 
 pub fn mode() -> Mode {
-    let guard = env_text("CONTEXT_GUARD").unwrap_or_default();
-    if python_strip(&guard).to_lowercase() == "off" {
+    if context_guard_off() {
         return Mode::Off;
     }
     let value = env_text("BASH_BUDGET").unwrap_or_else(|| "trim".to_string());

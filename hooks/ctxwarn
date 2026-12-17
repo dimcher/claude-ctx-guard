@@ -7,7 +7,6 @@ compaction warnings, with no cooldowns.
 """
 import hashlib
 import json
-import math
 import os
 import re
 import sys
@@ -15,30 +14,45 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
+import ctx_guard_hook
 import ctx_guard_log
+import ctx_guard_transcript
 
 
-def env_int(name, default):
-    """An integer from the environment; a missing or invalid value gives the default."""
-    try:
-        return int(os.environ.get(name, ''))
-    except ValueError:
-        return default
+env_int = ctx_guard_hook.env_int
+DEFAULT_THRESHOLD = 60000
+DEFAULT_CEILING = 120000
 
 
-DEFAULT_THRESHOLD = env_int('CTXWARN_TOKENS', 60000)
+def warn_tokens_from_env():
+    """CTXWARN_TOKENS when it is a positive whole number, else None."""
+    value = ctx_guard_hook.ascii_int(os.environ.get('CTXWARN_TOKENS', ''))
+    return value if value is not None and value > 0 else None
 
 
-def get_threshold():
-    """Resolve warning threshold via shared config (env > config.json > calibrated > default)."""
+def shared_threshold():
+    """idle_compact_tokens from the shared config chain (env > config.json > calibrated > default)."""
     try:
         import ctx_guard_config
         value, _source = ctx_guard_config.resolve("idle_compact_tokens")
-        if value:
-            return value
+        return value or DEFAULT_THRESHOLD
     except Exception:
-        pass
-    return DEFAULT_THRESHOLD
+        return DEFAULT_THRESHOLD
+
+
+def get_threshold():
+    """CTXWARN_TOKENS first, so the warning can sit apart from idle-compact; else idle-compact's own threshold."""
+    return warn_tokens_from_env() or shared_threshold()
+
+
+def growth_ceiling():
+    """idle_compact_ceiling from the shared config chain, the same value idle-compact uses."""
+    try:
+        import ctx_guard_config
+        value, _source = ctx_guard_config.resolve("idle_compact_ceiling")
+        return value or DEFAULT_CEILING
+    except Exception:
+        return DEFAULT_CEILING
 
 
 THRESHOLD = get_threshold()
@@ -50,6 +64,7 @@ SESSION_SIGNALS_DIR = os.path.join(SIGNALS_DIR, 'sessions')
 SESSION_KEY_MAX_CHARS = 64
 SESSION_KEY_UNSAFE = re.compile(r'[^A-Za-z0-9_-]')
 STATE_FILE_NAME = re.compile(r'^[0-9a-f]{32}$')
+STATE_TEMP_NAME = re.compile(r'^(\.[0-9a-f]{32}\.[0-9]+|[0-9a-f]{32})\.tmp$')
 STATE_MAX_AGE_SECONDS = 14 * 24 * 3600
 SIGNAL_MAX_AGE_SECONDS = 3 * 24 * 3600
 PRUNE_INTERVAL_SECONDS = 24 * 3600
@@ -64,42 +79,8 @@ def remaining_ms(start):
     return max(0, HOOK_TIME_BUDGET_MS - elapsed)
 
 
-I64_MIN, I64_MAX = -2 ** 63, 2 ** 63 - 1
-
-
-def clamp_i64(value):
-    return max(I64_MIN, min(I64_MAX, value))
-
-
-def token_count(usage, key):
-    """A count that is not a finite number reads as 0; a float is cut toward zero, like the compiled hook."""
-    value = usage.get(key)
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return 0
-    if isinstance(value, int) and abs(value) > sys.float_info.max:
-        return 0
-    if isinstance(value, float) and not math.isfinite(value):
-        return 0
-    return clamp_i64(int(value))
-
-
-def context_size(usage):
-    keys = ('input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens')
-    return clamp_i64(sum(token_count(usage, key) for key in keys))
-
-
-def usage_of(entry):
-    message = entry.get('message') if isinstance(entry, dict) else None
-    usage = message.get('usage') if isinstance(message, dict) else None
-    return usage if isinstance(usage, dict) else None
-
-
 def last_usage_size(line):
-    try:
-        usage = usage_of(json.loads(line))
-    except ValueError:
-        return None
-    return context_size(usage) if usage else None
+    return ctx_guard_transcript.usage_total(ctx_guard_transcript.parse_entry(line))
 
 
 def load_scan_state(path):
@@ -115,11 +96,23 @@ def load_scan_state(path):
 
 
 def save_scan_state(path, state):
+    """Writes through a temp name of this process's own, so two prompts at once never share one temp file."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(state, f)
-    ctx_guard_log.replace_file(tmp, path)
+    tmp = ctx_guard_log.temp_path_for(path)
+    try:
+        with open(tmp, "w") as f:
+            json.dump(state, f)
+        ctx_guard_log.replace_file(tmp, path)
+    except BaseException:
+        discard(tmp)
+        raise
+
+
+def discard(path):
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
 
 
 def parse_entry(line):
@@ -303,7 +296,8 @@ def prune_stale(directory, max_age, is_ours):
 
 
 def is_state_file(name):
-    return bool(STATE_FILE_NAME.match(name))
+    """A scan state file, or a temp file a killed hook left behind."""
+    return bool(STATE_FILE_NAME.match(name) or STATE_TEMP_NAME.match(name))
 
 
 def is_session_signal(name):
@@ -365,7 +359,7 @@ def build_adaptive_warnings(size, compactions, state, transcript):
     # Growth-based warning
     growth_rate, samples = compute_growth_rate(state)
     if growth_rate > 3000 and samples >= 3 and not is_category_cooled_down(cooldowns, "growth"):
-        ceiling = env_int("IDLE_COMPACT_CEILING", 120000)
+        ceiling = growth_ceiling()
         remaining = max(0, ceiling - size)
         turns_left = int(remaining / growth_rate) if growth_rate > 0 else 999
         warnings.append(
@@ -424,7 +418,11 @@ def main():
     start = time.monotonic()
     try:
         event = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+        if not isinstance(event, dict):
+            return
         transcript = event.get('transcript_path', '')
+        if not isinstance(transcript, str):
+            transcript = ''
         budget = remaining_ms(start)
         if budget <= 0:
             return
@@ -439,7 +437,7 @@ def main():
             found = build_adaptive_warnings(size, compactions, state, transcript)
         else:
             found = messages_for(transcript, size, compactions)
-    except (OSError, ValueError):
+    except Exception:
         return
     if found:
         print(json.dumps({'systemMessage': ' '.join(found)}))

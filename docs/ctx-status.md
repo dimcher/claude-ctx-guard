@@ -9,16 +9,19 @@ A UserPromptSubmit hook that responds to `/ctx-status` with a one-line summary o
 /ctx-status --verbose  # adds per-hook breakdown and idle-compact stats
 ```
 
+The prompt must start with the word `/ctx-status`, with only white space before it. A longer word
+such as `/ctx-statusfoo` is not the command. `--verbose` must be a separate word after it.
+
 ## Output fields
 
 | Field | Source | Description |
 |-------|--------|-------------|
 | Version | `git describe --tags --always` or `VERSION` file | Installed version string |
 | Confidence | Computed (0–100) | Derived from hook error rates and signal freshness |
-| Signal age | `signals/ctxwarn.json` → `ts` | How old the latest ctxwarn reading is |
-| Context size | `signals/ctxwarn.json` → `tokens` | Current token count (input + cache) |
-| Growth rate | `signals/ctxwarn.json` → `growth.rate_per_turn` | Tokens added per turn (rolling average) |
-| Compactions | `signals/ctxwarn.json` → `compactions` | Number of compaction boundaries seen |
+| Signal age | session signal → `ts` | How old this session's latest ctxwarn reading is |
+| Context size | session signal → `tokens` | Current token count (input + cache) |
+| Growth rate | session signal → `growth.rate_per_turn` | Tokens added per turn (rolling average); 0 when `growth` is not an object |
+| Compactions | session signal → `compactions` | Number of compaction boundaries seen |
 | Hook health | `log.jsonl` last 200 lines | Per-hook error counts; flags hooks with >5% error rate |
 | Idle-compact stats | `session-outcomes.jsonl` last 50 records | Compact/skip/lost/error breakdown (verbose only) |
 
@@ -51,11 +54,14 @@ Signal age is shown as:
 
 | File | Purpose |
 |------|---------|
-| `~/.claude/context-guard/signals/sessions/<session_id>.json` | Token count, compactions, growth, timestamp for this session (falls back to `signals/ctxwarn.json` when the session has none yet) |
+| `~/.claude/context-guard/signals/sessions/<key>.json` | Token count, compactions, growth, timestamp for this session. The key is the cleaned `session_id`, or the MD5 of `transcript_path` when there is no id. A session with no file yet shows "no data for this session yet" |
+| `~/.claude/context-guard/signals/ctxwarn.json` | Read only when the event names no session. It holds whichever session wrote last, so it is never shown for a named session |
 | `~/.claude/context-guard/log.jsonl` | Hook health (last 200 lines) |
 | `~/.claude/context-guard/session-outcomes.jsonl` | Idle-compact decisions (last 50 lines) |
 
-All reads are fail-open: missing or unparseable files produce graceful fallbacks, never errors.
+All reads are fail-open: missing or unparseable files produce graceful fallbacks, never errors. A
+log line that is JSON but not an object (`null`, a list, a number) is skipped. Any other failure
+prints nothing.
 
 ## Registration
 
@@ -69,6 +75,6 @@ Coexists with `ctxwarn` on the same event. Uses `-S` (no site module) for fast s
 
 ## Design notes
 
-- Responds only when the prompt is exactly `/ctx-status` or starts with `/ctx-status --verbose`. All other prompts pass through with zero cost.
+- Responds only when the first word of the prompt is `/ctx-status`. All other prompts pass through with zero cost.
 - Returns output via `systemMessage` so Claude sees it and can respond naturally.
-- No compiled binary planned: this hook runs only on explicit user invocation, so Python startup cost is acceptable.
+- The compiled `ctx-status` binary in `rust/ctx-status` gives the same output; the parity tests in `tests/test_rust_parity_ctx_status.py` check that.

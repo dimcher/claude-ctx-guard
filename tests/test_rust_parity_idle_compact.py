@@ -557,6 +557,17 @@ class TestAutoCalibrate(IdleCompactParity):
             for _ in range(count)
         )
 
+    def test_enough_new_outcomes_start_a_run_until_the_switch_is_off(self):
+        def extra(home):
+            state_file(home, "session-outcomes.jsonl", self.outcomes(12))
+            state_file(home, "python", sys.executable)
+
+        setup = with_transcript([usage(30000)], extra)
+        unset = self.check(idle_payload, setup, env={"IDLE_COMPACT_AUTO_CALIBRATE": ""})
+        assert "auto-calibrate" in self.results(unset)
+        off = self.check(idle_payload, setup, env={"IDLE_COMPACT_AUTO_CALIBRATE": " OFF "})
+        assert "auto-calibrate" not in self.results(off)
+
     def test_recent_calibration_blocks_a_new_run(self):
         def extra(home):
             state_file(home, "calibrated_thresholds.json", {})

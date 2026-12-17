@@ -189,10 +189,11 @@ fn clamp(setting: &Setting, value: Num) -> Num {
     }
 }
 
-/// `from_env`: the environment value cast with `int()` or `float()`, range unchecked.
+/// `from_env`: the ASCII environment value cast with `int()` or `float()`; `None` when out of range.
 pub fn from_env(setting: &Setting) -> Option<Num> {
     let raw = std::env::var_os(setting.env)?;
-    parse_number(raw.to_str()?, setting.is_float)
+    let text = raw.to_str().filter(|text| text.is_ascii())?;
+    parse_number(text, setting.is_float).filter(|value| in_range(setting, value))
 }
 
 /// `from_config_json`; `Err` where reading config.json raises.

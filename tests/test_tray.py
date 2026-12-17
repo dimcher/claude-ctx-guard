@@ -5,6 +5,7 @@ import os
 import re
 import types
 import unittest
+import urllib.request
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -31,6 +32,7 @@ cmd_tray = _cli.cmd_tray
 TRAY_APP_PATH = _cli.TRAY_APP_PATH
 
 
+@patch.object(_cli.sys, "platform", "darwin")
 class TestTrayStatus(unittest.TestCase):
     """Tests for 'ctx-guard tray status'."""
 
@@ -45,7 +47,7 @@ class TestTrayStatus(unittest.TestCase):
         mock_resp.__enter__ = lambda s: s
         mock_resp.__exit__ = MagicMock(return_value=False)
 
-        with patch("urllib.request.urlopen", return_value=mock_resp):
+        with patch.object(urllib.request, "urlopen", return_value=mock_resp):
             cmd_tray(["status"])
 
         self.assertEqual(mock_run.call_count, 2)
@@ -63,7 +65,7 @@ class TestTrayStatus(unittest.TestCase):
         mock_resp.__enter__ = lambda s: s
         mock_resp.__exit__ = MagicMock(return_value=False)
 
-        with patch("urllib.request.urlopen", return_value=mock_resp):
+        with patch.object(urllib.request, "urlopen", return_value=mock_resp):
             cmd_tray(["status"])
 
         self.assertEqual(mock_run.call_count, 2)
@@ -84,12 +86,13 @@ class TestTrayStatus(unittest.TestCase):
         launchctl_result = MagicMock(returncode=0)
         mock_run.side_effect = [pgrep_result, launchctl_result]
 
-        with patch("urllib.request.urlopen", side_effect=ConnectionRefusedError):
+        with patch.object(urllib.request, "urlopen", side_effect=ConnectionRefusedError):
             cmd_tray(["status"])
 
         self.assertEqual(mock_run.call_count, 2)
 
 
+@patch.object(_cli.sys, "platform", "darwin")
 class TestTrayStart(unittest.TestCase):
     """Tests for 'ctx-guard tray start'."""
 
@@ -129,6 +132,7 @@ class TestTrayStart(unittest.TestCase):
         self.assertEqual(ctx.exception.code, 1)
 
 
+@patch.object(_cli.sys, "platform", "darwin")
 class TestTrayStop(unittest.TestCase):
     """Tests for 'ctx-guard tray stop'."""
 
@@ -156,14 +160,16 @@ class TestTrayStop(unittest.TestCase):
         mock_run.assert_called_once()
 
 
+@patch.object(_cli.sys, "platform", "darwin")
 class TestTrayInstall(unittest.TestCase):
     """Tests for 'ctx-guard tray install'."""
 
+    @patch("os.path.isdir", return_value=True)
     @patch("subprocess.run")
     @patch("subprocess.check_output", return_value="/opt/homebrew\n")
     @patch("shutil.copy2")
     @patch("os.path.isfile")
-    def test_install_success(self, mock_isfile, mock_copy2, mock_check_output, mock_run):
+    def test_install_success(self, mock_isfile, mock_copy2, mock_check_output, mock_run, _isdir):
         """Plist found and bootstrap succeeds."""
         mock_isfile.return_value = True
         bootstrap_result = MagicMock(returncode=0, stderr="", stdout="")
@@ -175,12 +181,13 @@ class TestTrayInstall(unittest.TestCase):
         mock_run.assert_called_once()
         self.assertIn("bootstrap", mock_run.call_args[0][0])
 
+    @patch("os.path.isdir", return_value=True)
     @patch("subprocess.run")
     @patch("subprocess.check_output", return_value="/opt/homebrew\n")
     @patch("shutil.copy2")
     @patch("os.path.isfile", return_value=True)
     def test_install_bootstrap_failure_warns(
-        self, mock_isfile, mock_copy2, mock_check_output, mock_run
+        self, mock_isfile, mock_copy2, mock_check_output, mock_run, _isdir
     ):
         """Plist copied but bootstrap fails — should warn, not claim success."""
         bootstrap_result = MagicMock(returncode=1, stderr="permission denied", stdout="")
@@ -190,15 +197,28 @@ class TestTrayInstall(unittest.TestCase):
 
         mock_copy2.assert_called_once()
 
+    @patch("os.path.isdir", return_value=True)
     @patch("subprocess.check_output", return_value="/opt/homebrew\n")
     @patch("os.path.isfile", return_value=False)
-    def test_install_no_plist_found(self, mock_isfile, mock_check_output):
+    def test_install_no_plist_found(self, mock_isfile, mock_check_output, _isdir):
         """No plist in any candidate location — should exit with error."""
         with self.assertRaises(SystemExit) as ctx:
             cmd_tray(["install"])
         self.assertEqual(ctx.exception.code, 1)
 
+    @patch("shutil.copy2")
+    @patch("os.path.isfile", return_value=True)
+    @patch("os.path.isdir", return_value=False)
+    def test_install_without_the_app_stops_before_copying_the_plist(
+        self, _isdir, _isfile, mock_copy2
+    ):
+        with self.assertRaises(SystemExit) as ctx:
+            cmd_tray(["install"])
+        self.assertEqual(ctx.exception.code, 1)
+        mock_copy2.assert_not_called()
 
+
+@patch.object(_cli.sys, "platform", "darwin")
 class TestTrayUninstall(unittest.TestCase):
     """Tests for 'ctx-guard tray uninstall'."""
 
@@ -227,6 +247,7 @@ class TestTrayUninstall(unittest.TestCase):
         self.assertEqual(mock_run.call_count, 2)
 
 
+@patch.object(_cli.sys, "platform", "darwin")
 class TestTrayDefaultAction(unittest.TestCase):
     """Tests for default action when no argument is given."""
 
@@ -237,7 +258,7 @@ class TestTrayDefaultAction(unittest.TestCase):
         launchctl_result = MagicMock(returncode=1)
         mock_run.side_effect = [pgrep_result, launchctl_result]
 
-        with patch("urllib.request.urlopen", side_effect=ConnectionRefusedError):
+        with patch.object(urllib.request, "urlopen", side_effect=ConnectionRefusedError):
             cmd_tray([])
 
         for c in mock_run.call_args_list:

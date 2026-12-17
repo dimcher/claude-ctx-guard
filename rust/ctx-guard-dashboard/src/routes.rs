@@ -34,6 +34,7 @@ const SECURITY_HEADERS: [(&str, &str); 4] = [
     ),
 ];
 
+const MAX_BODY_BYTES: i64 = 64 * 1024;
 const SSE_INTERVAL: Duration = Duration::from_secs(5);
 
 /// What every request handler shares.
@@ -80,6 +81,7 @@ fn phrase(code: u16) -> &'static str {
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        413 => "Content Too Large",
         415 => "Unsupported Media Type",
         _ => "Internal Server Error",
     }
@@ -333,6 +335,9 @@ impl<W: Write> Handler<'_, W> {
         };
         if length.is_negative() || length.is_zero() {
             return self.send_error(400, "Empty request body");
+        }
+        if length > crate::bigint::BigInt::from_i64(MAX_BODY_BYTES) {
+            return self.send_error(413, "Request body too large");
         }
         let length = length.to_i64().ok_or(Stop::Crash)? as usize;
         let data = match read_body(reader, length)? {

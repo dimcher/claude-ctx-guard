@@ -554,6 +554,13 @@
 		const count = openSessionCount(timeline);
 		return "Live · " + count + (count === 1 ? " session" : " sessions") + " · " + time;
 	}
+	// src/streamFallback.ts
+	var STREAM_GRACE_MS = 5e3;
+	/** Milliseconds until a failing live stream should give way to polling; 0 means start now. */
+	function pollingDelayMs(failingSince, now, streamClosed, graceMs = STREAM_GRACE_MS) {
+		if (streamClosed) return 0;
+		return Math.max(0, failingSince + graceMs - now);
+	}
 	// src/dom.ts
 	/** Returns the element with this id, or throws a clear error when the page does not have it. */
 	function requireElement(id, root = document) {
@@ -566,6 +573,8 @@
 	var idleChart = null;
 	var activityChart = null;
 	var eventSource = null;
+	var streamFailingSince = null;
+	var graceTimer = null;
 	var activityResolution = "hours";
 	var currentDateFilterDays = 1;
 	function setDateFilter(days) {
@@ -579,8 +588,8 @@
 		return currentDateFilterDays > 0 ? "?days=" + currentDateFilterDays : "";
 	}
 	function reloadForDateFilter() {
+		connectSSE();
 		if (pollTimer) loadData();
-		else connectSSE();
 	}
 	function renderData(stats, timeline) {
 		updateStats(stats, timeline);
@@ -652,8 +661,27 @@
 		requireElement("res-hours").style.borderColor = res === "hours" ? "var(--accent)" : "";
 		if (window.__lastTimeline && window.__lastStats) updateCharts(window.__lastTimeline, window.__lastStats);
 	}
-	function connectSSE() {
+	function clearGraceTimer() {
+		if (graceTimer) clearTimeout(graceTimer);
+		graceTimer = null;
+	}
+	function closeStream() {
+		clearGraceTimer();
+		streamFailingSince = null;
 		if (eventSource) eventSource.close();
+		eventSource = null;
+	}
+	function checkFailingStream(source) {
+		if (source !== eventSource || streamFailingSince === null) return;
+		const delay = pollingDelayMs(streamFailingSince, Date.now(), source.readyState === EventSource.CLOSED);
+		if (delay === 0) fallbackToPolling();
+		else if (!graceTimer) graceTimer = setTimeout(() => {
+			graceTimer = null;
+			checkFailingStream(source);
+		}, delay);
+	}
+	function connectSSE() {
+		closeStream();
 		const statusDot = requireElement("status-dot");
 		const statusText = requireElement("status-text");
 		const errorBanner = requireElement("error-banner");
@@ -662,6 +690,8 @@
 		const source = new EventSource("/api/live" + dateFilterQuery());
 		eventSource = source;
 		source.onopen = () => {
+			clearGraceTimer();
+			streamFailingSince = null;
 			stopPolling();
 			statusDot.className = "status-dot live";
 			statusText.textContent = liveStatusText(window.__lastTimeline, (/* @__PURE__ */ new Date()).toLocaleTimeString());
@@ -679,12 +709,12 @@
 			}
 		};
 		source.onerror = () => {
-			statusDot.className = "status-dot error";
-			statusText.textContent = "Reconnecting…";
-			if (source.readyState === EventSource.CLOSED) {
-				statusText.textContent = "Disconnected — using polling";
-				fallbackToPolling();
+			if (!pollTimer) {
+				statusDot.className = "status-dot error";
+				statusText.textContent = "Reconnecting…";
 			}
+			if (streamFailingSince === null) streamFailingSince = Date.now();
+			checkFailingStream(source);
 		};
 	}
 	var pollTimer = null;
@@ -717,10 +747,15 @@
 		if (pollTimer) clearInterval(pollTimer);
 		pollTimer = null;
 	}
-	function fallbackToPolling() {
-		stopPolling();
+	function pollOnce() {
+		if (eventSource && eventSource.readyState === EventSource.CLOSED) connectSSE();
 		loadData();
-		pollTimer = setInterval(loadData, 3e4);
+	}
+	function fallbackToPolling() {
+		if (pollTimer) return;
+		requireElement("status-text").textContent = "Disconnected — using polling";
+		loadData();
+		pollTimer = setInterval(pollOnce, 3e4);
 	}
 	function updateStats(s, timeline) {
 		const set = (id, val) => {
@@ -1194,7 +1229,7 @@
 	connectSSE();
 	document.addEventListener("visibilitychange", () => {
 		if (document.hidden) {
-			if (eventSource) eventSource.close();
+			closeStream();
 			stopPolling();
 		} else connectSSE();
 	});

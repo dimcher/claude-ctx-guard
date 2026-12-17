@@ -70,13 +70,9 @@ pub fn parse_json(text: &str) -> Py<Option<Value>> {
     }
 }
 
-/// A parsed log line. A line that is JSON but not an object makes Python's `entry.get` raise.
+/// A parsed log line, or `None` for a line that is not a JSON object, so a null or list line is skipped.
 pub fn entry(line: &str) -> Py<Option<Value>> {
-    match parse_json(line)? {
-        Some(value @ Value::Dict(_)) => Ok(Some(value)),
-        Some(_) => Err(Stop),
-        None => Ok(None),
-    }
+    Ok(parse_json(line)?.filter(|value| matches!(value, Value::Dict(_))))
 }
 
 #[cfg(test)]
@@ -96,7 +92,8 @@ mod tests {
     fn json_errors_skip_but_deep_nesting_stops() {
         assert!(matches!(parse_json("{"), Ok(None)));
         assert!(matches!(parse_json(&"[".repeat(20000)), Err(Stop)));
-        assert!(matches!(entry("[1]"), Err(Stop)));
+        assert!(matches!(entry("[1]"), Ok(None)));
+        assert!(matches!(entry("null"), Ok(None)));
         assert!(matches!(entry(" {\"a\": 1} "), Ok(Some(_))));
     }
 }

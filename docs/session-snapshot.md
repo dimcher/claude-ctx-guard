@@ -18,7 +18,7 @@ The `session-snapshot` hook closes this gap by recording the latest token count 
    - `session_id`: Unique session identifier (a payload without one writes nothing)
    - `cwd`: Working directory
 3. **Token extraction**: Reads the last ~2 MB of the transcript and takes the latest main-thread usage entry (sidechain and synthetic entries are skipped). The total is `input_tokens + cache_creation_input_tokens + cache_read_input_tokens`, the same formula as every other hook; `output_tokens` is not counted. If a compact marker (`compact_boundary` or `isCompactSummary`) comes after the last usage, the count is `0`.
-4. **Recording**: The first Stop of a session appends a record to `~/.claude/context-guard/session-outcomes.jsonl`; later Stops of the same session rewrite the file with that record replaced (other records are kept as they are):
+4. **Recording**: The first Stop of a session appends a record to `~/.claude/context-guard/session-outcomes.jsonl`; later Stops of the same session rewrite the file with that record replaced (other records are kept as they are). Both happen under the file's lock, the rewrite goes through a temp file and a rename, and a file over 1 MB is cut to its newest 512 KB of whole lines, the same rule as `log.jsonl`:
    ```json
    {
      "ts": 1797017505.92,
@@ -52,38 +52,21 @@ The hook **fails open** — any error is silently ignored so session teardown is
 | No session id in payload | Skips recording | `result: "no-session-id"` |
 | No usage data in transcript tail | Records `tokens: 0` | `result: "recorded", tokens: 0` |
 | JSON parse error on stdin | Exits immediately | Nothing logged |
-| `ctx_guard_log` module missing | Falls back to direct file append | Still works |
+| `ctx_guard_log` or `ctx_guard_transcript` module missing | Writes nothing | Nothing logged |
 
 ## Installation
 
-This hook is **not wired by `install.sh`**: it is not in `HOOK_SPECS`, so installing, updating or uninstalling never touches it. Add it by hand.
+`install.sh` and `update.sh` copy the script and wire it under the `Stop` event with a 10 second timeout, and uninstall takes the entry out again. It is in `HOOK_SPECS` in `hooks/ctx_guard_settings.py` like the other hooks.
 
-### Manual Registration
+It has no compiled build, so an install without Python 3 leaves it out; the other hooks still run.
 
-Add to `~/.claude/settings.json` under the `Stop` event:
+If you added the hook to `settings.json` by hand before it was wired, remove that entry. It looked like this:
 
 ```json
-{
-  "hooks": {
-    "Stop": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "[ -f ~/.claude/scripts/hooks/session-snapshot ] && exec python3 -S ~/.claude/scripts/hooks/session-snapshot || exit 0",
-            "timeout": 10
-          }
-        ]
-      }
-    ]
-  }
-}
+"command": "[ -f ~/.claude/scripts/hooks/session-snapshot ] && exec python3 -S ~/.claude/scripts/hooks/session-snapshot || exit 0"
 ```
 
-The script must be executable:
-```bash
-chmod +x ~/.claude/scripts/hooks/session-snapshot
-```
+The installer does not recognise that hand-written form as its own, so leaving it in runs the hook twice on every turn. That is harmless (each run replaces the same record) but wasted work.
 
 ## Relationship to idle-compact
 
@@ -126,7 +109,7 @@ tail -1 ~/.claude/context-guard/log.jsonl | python3 -m json.tool
 
 No environment variables or configuration options. The hook is intentionally minimal — it either records a snapshot or silently does nothing.
 
-To disable, remove the `Stop` hook entry from `settings.json` or delete the script file.
+To turn it off, remove its `Stop` entry from `settings.json` or delete the script (the wired command exits quietly when the script is gone). Either one comes back on the next install or update.
 
 ## File Locations
 

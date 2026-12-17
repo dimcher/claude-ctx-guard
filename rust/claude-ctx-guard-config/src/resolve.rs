@@ -26,7 +26,7 @@ fn lookup(table: &[(&'static str, &'static str)], key: &str) -> Option<&'static 
 
 fn from_env(key: &str, kind: ValueType) -> Option<Num> {
     let raw = env::var_os(lookup(&ENV_MAP, key)?)?;
-    cast_text(kind, raw.to_str()?)
+    cast_text(kind, raw.to_str()?).filter(|value| in_range(key, value))
 }
 
 fn from_config_json(key: &str, kind: ValueType) -> Result<Option<Num>, Crash> {

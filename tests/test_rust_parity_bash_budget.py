@@ -104,9 +104,16 @@ class TestBashBudgetParity(ParityCase):
         self.check(bash("x" * 8000))
         self.assert_trimmed(self.check(bash("x" * 8001)))
 
-    def test_two_streams_over_budget_together_but_each_short_are_left_alone(self):
-        python = self.check(bash("a" * 4500, "b" * 4500))
-        assert python.stdout is None
+    def test_two_streams_over_budget_together_share_one_view(self):
+        python = self.check_cut(bash("a" * 4500, "b" * 4500))
+        updated = python.stdout["hookSpecificOutput"]["updatedToolOutput"]
+        assert updated["stdout"].startswith("a" * 1500 + "\n[bash-budget:")
+        assert updated["stderr"].startswith("b" * 1500 + "\n[bash-budget:")
+
+    def test_a_short_stream_beside_a_long_one_is_kept_whole(self):
+        python = self.check_cut(bash("a" * 9000, "b" * 300))
+        assert python.stdout["hookSpecificOutput"]["updatedToolOutput"]["stderr"] == "b" * 300
+        self.check(bash("a" * 4000, "b" * 3900))
 
     def test_stdout_over_budget_is_cut_and_spilled(self):
         python = self.check(bash(numbered_lines(2500)))

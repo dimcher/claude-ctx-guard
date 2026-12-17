@@ -27,6 +27,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 import ctx_guard_log
+import ctx_guard_transcript
 
 try:
     from ctx_guard_config import resolve as _cfg_resolve
@@ -242,23 +243,8 @@ def is_compact_marker(entry):
     return entry.get("type") == "system" and entry.get("subtype") == "compact_boundary"
 
 
-def usage_total(entry):
-    message = entry.get("message") or {}
-    usage = message.get("usage")
-    if not usage or entry.get("isSidechain") or message.get("model") == "<synthetic>":
-        return None
-    total = (
-        usage.get("input_tokens", 0)
-        + usage.get("cache_creation_input_tokens", 0)
-        + usage.get("cache_read_input_tokens", 0)
-    )
-    return total or None
-
-
-def cache_creation(entry):
-    usage = (entry.get("message") or {}).get("usage") or {}
-    creation = usage.get("cache_creation")
-    return creation if isinstance(creation, dict) else {}
+usage_total = ctx_guard_transcript.usage_total
+cache_hit_ratio = ctx_guard_transcript.cache_hit_ratio
 
 
 def uses_long_cache(path):
@@ -270,28 +256,13 @@ def uses_long_cache(path):
             continue
         if is_compact_marker(entry):
             break
-        creation = cache_creation(entry)
-        long_writes += creation.get("ephemeral_1h_input_tokens", 0) or 0
-        short_writes += creation.get("ephemeral_5m_input_tokens", 0) or 0
+        long_count, short_count = ctx_guard_transcript.cache_creation_counts(entry)
+        long_writes += long_count
+        short_writes += short_count
         seen += 1
         if seen >= CACHE_TTL_SCAN_USAGES:
             break
     return long_writes > 0 and short_writes == 0
-
-
-def cache_hit_ratio(entry):
-    message = entry.get("message") or {}
-    usage = message.get("usage")
-    if not usage or entry.get("isSidechain") or message.get("model") == "<synthetic>":
-        return 0.0
-    total = (
-        usage.get("input_tokens", 0)
-        + usage.get("cache_creation_input_tokens", 0)
-        + usage.get("cache_read_input_tokens", 0)
-    )
-    if not total:
-        return 0.0
-    return usage.get("cache_read_input_tokens", 0) / total
 
 
 def context_tokens(path):

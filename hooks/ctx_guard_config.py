@@ -2,7 +2,8 @@
 
 Used by both hook scripts and the CLI config tool. Resolution order:
 env var > config.json > calibrated_thresholds.json (per-project) > hardcoded
-default. Fails open on any error.
+default. An env var or config.json value outside the key's VALIDATION range is skipped for the
+next source. Fails open on any error.
 """
 
 import json
@@ -142,15 +143,29 @@ def clamp(key, value):
     return value
 
 
-def from_env(key):
-    env_name = ENV_MAP.get(key)
-    env_val = os.environ.get(env_name) if env_name else None
-    if env_val is None:
+def env_number(key, raw):
+    """Environment text cast to the key's type; None for text that is not an ASCII number.
+
+    Python's int() and float() also read digits from other scripts; the compiled hooks do not.
+    """
+    if not raw.isascii():
         return None
     try:
-        return TYPES.get(key, str)(env_val), "env"
+        return TYPES.get(key, str)(raw)
     except (ValueError, TypeError):
         return None
+
+
+def from_env(key):
+    """The key's environment value, or None when it is unset, not a number or outside the key's range."""
+    env_name = ENV_MAP.get(key)
+    raw = os.environ.get(env_name) if env_name else None
+    if raw is None:
+        return None
+    value = env_number(key, raw)
+    if value is None or not in_range(key, value):
+        return None
+    return value, "env"
 
 
 def from_config_json(key):

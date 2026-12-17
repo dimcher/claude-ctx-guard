@@ -4,7 +4,8 @@
 #   curl -fsSL https://raw.githubusercontent.com/dimcher/claude-ctx-guard/master/install.sh | bash
 #   ./install.sh                    # interactive (asks which features to enable)
 #   ./install.sh --non-interactive  # defaults: hooks only
-#   ./install.sh --verify           # run test suite against installed copy
+#   ./install.sh --verify           # check the installed copy and run the test suite
+#   ./install.sh --with-skill       # also install the /ctxGuard skill
 #   ./install.sh --uninstall        # remove hooks and hook config; state is moved aside
 #   ./install.sh --uninstall --purge  # same, and delete the state directory
 #   ./install.sh --no-path          # do not add ~/.claude/scripts/bin to PATH in the shell rc file
@@ -38,9 +39,10 @@ HOOKS_DIR="$HOME/.claude/scripts/hooks"
 BIN_DIR="$HOME/.claude/scripts/bin"
 DASHBOARD_DIR="$HOME/.claude/scripts/dashboard"
 DASHBOARD_FILES=(server.py index.html dist/main.js dist/main.js.map)
-CORE_HOOKS=(idle-compact context-guard context-guard-filter ctxwarn bash-budget output-budget calibrate-thresholds health-dashboard context-base ctx-status)
+CORE_HOOKS=()
+SHARED_MODULES=()
+HOOK_TOOLS=()
 BIN_SCRIPTS=(shrink claude-roomy ctx-guard)
-SHARED_FILES=(ctx_guard_config.py ctx_guard_settings.py ctx_guard_trim_check.py ctx_guard_compact_points.py ctx_guard_log.py claude-ctx-guard-config)
 PYTHON_BIN=""
 COMPILED_ONLY=false
 STATE_DIR="$HOME/.claude/context-guard"
@@ -48,7 +50,11 @@ SIGNALS_DIR="$STATE_DIR/signals"
 SETTINGS_FILE="$HOME/.claude/settings.json"
 HOOK_MANIFEST="$STATE_DIR/installed-hooks.sha256"
 DASHBOARD_MANIFEST="$STATE_DIR/installed-dashboard.sha256"
-SMART_COMPACT_LINE='^[[:space:]]*(export[[:space:]]+)?SMART_COMPACT[A-Za-z0-9_]*([[:space:]]*=|[[:space:]]*$)'
+SKILL_DIR="$HOME/.claude/skills/ctxGuard"
+SKILL_MANIFEST="$STATE_DIR/installed-skill.sha256"
+CREATED_DIRS_FILE="$STATE_DIR/created-dirs"
+SMART_COMPACT_LINE='^[[:space:]]*export[[:space:]]+SMART_COMPACT=observe[[:space:]]*$'
+VERIFY_ERRORS=0
 CLONE_FETCHED=false
 LEGACY_WIRED=false
 LAUNCHD_PLIST="$HOME/Library/LaunchAgents/com.claude.mlx-signal-collector.plist"
@@ -351,16 +357,12 @@ hook_is_ours() {
     [ -f "$HOOKS_DIR/$1" ] && { matches_manifest "$1" || matches_clone "$1" || links_into_brew_hooks "$1"; }
 }
 
-manifest_complete() {
-    local name
-    [ -f "$HOOK_MANIFEST" ] || return 1
-    for name in "${CORE_HOOKS[@]}"; do
-        [ -n "$(manifest_sha "$name")" ] || return 1
-    done
+manifest_present() {
+    [ -s "$HOOK_MANIFEST" ]
 }
 
 legacy_install_wired() {
-    ! manifest_complete && [ -f "$SETTINGS_FILE" ] && grep -qF "$HOOKS_DIR/context-guard" "$SETTINGS_FILE"
+    ! manifest_present && [ -f "$SETTINGS_FILE" ] && grep -qF "$HOOKS_DIR/context-guard" "$SETTINGS_FILE"
 }
 
 detect_legacy_install() {
@@ -377,6 +379,18 @@ looks_like_old_mlx_collector() {
     grep -qE 'claude-ctx-guard|ctx_guard|context-guard' "$1" 2>/dev/null
 }
 
+hook_left_alone() {
+    { [ -e "$HOOKS_DIR/$1" ] || [ -L "$HOOKS_DIR/$1" ]; } && ! hook_is_replaceable "$1"
+}
+
+kept_hook_names() {
+    local name kept=""
+    for name in $(owned_scripts); do
+        hook_left_alone "$name" && kept="$kept $name"
+    done
+    printf '%s' "${kept# }"
+}
+
 remove_owned_file() {
     local name="$1"
     [ -e "$HOOKS_DIR/$name" ] || [ -L "$HOOKS_DIR/$name" ] || return 0
@@ -386,6 +400,53 @@ remove_owned_file() {
     else
         warn "$HOOKS_DIR/$name is not what we installed; left as is"
     fi
+}
+
+hook_list_file() {
+    local candidate
+    for candidate in "$CLONE_DIR/scripts/hooks.list" "$(dirname "$0")/scripts/hooks.list"; do
+        if [ -f "$candidate" ]; then
+            echo "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
+add_listed_name() {
+    case "$1" in
+        module) SHARED_MODULES+=("$2") ;;
+        hook) CORE_HOOKS+=("$2") ;;
+        tool) HOOK_TOOLS+=("$2") ;;
+    esac
+}
+
+load_hook_lists() {
+    local list kind name
+    list=$(hook_list_file) || return 1
+    CORE_HOOKS=()
+    SHARED_MODULES=()
+    HOOK_TOOLS=()
+    while read -r kind name _; do
+        add_listed_name "$kind" "$name"
+    done < "$list"
+}
+
+require_hook_lists() {
+    load_hook_lists || fail "scripts/hooks.list was not found in $CLONE_DIR"
+}
+
+listed_names() {
+    printf '%s\n' ${SHARED_MODULES[@]+"${SHARED_MODULES[@]}"} ${CORE_HOOKS[@]+"${CORE_HOOKS[@]}"} ${HOOK_TOOLS[@]+"${HOOK_TOOLS[@]}"}
+}
+
+manifest_names() {
+    [ -f "$HOOK_MANIFEST" ] || return 0
+    awk 'NF >= 2 {print $2}' "$HOOK_MANIFEST"
+}
+
+owned_names() {
+    { listed_names; manifest_names; } | awk 'NF && !seen[$0]++'
 }
 
 # ─── Uninstall ────────────────────────────────────────────────────────
@@ -440,26 +501,40 @@ remove_settings_entries() {
     local module python_bin status=0
     python_bin=$(uninstall_python) || python_bin=$(command -v python3) || python_bin=""
     module=$(settings_module) || { module=""; python_bin=""; }
-    settings_tool "$python_bin" "$module" --remove "$SETTINGS_FILE" "$HOOKS_DIR" || status=$?
+    CTX_GUARD_KEEP_HOOKS=$(kept_hook_names) settings_tool "$python_bin" "$module" --remove "$SETTINGS_FILE" "$HOOKS_DIR" || status=$?
     report_settings_removal "$status"
 }
 
-remove_shared_files() {
-    local file hook
-    for file in "${SHARED_FILES[@]}"; do
-        remove_owned_file "$file"
-    done
+owned_modules() {
+    owned_names | grep '\.py$' || true
+}
+
+owned_scripts() {
+    owned_names | grep -v '\.py$' || true
+}
+
+remove_hook_caches() {
+    local hook
     rm -f "$HOOKS_DIR"/__pycache__/ctx_guard_*.pyc
-    for hook in "${CORE_HOOKS[@]}" mlx-signal-collector; do
+    for hook in $(owned_scripts) mlx-signal-collector; do
         rm -f "$HOOKS_DIR/__pycache__/${hook}"cpython-*.pyc
     done
     rmdir "$HOOKS_DIR/__pycache__" 2>/dev/null || true
+}
+
+remove_shared_files() {
+    local file
+    for file in $(owned_modules); do
+        remove_owned_file "$file"
+    done
+    remove_hook_caches
     rm -rf "$HOOKS_DIR/.ctxwarn-state"
 }
 
 remove_hook_scripts() {
     local hook
-    for hook in "${CORE_HOOKS[@]}"; do
+    [ -n "$(owned_names)" ] || warn "No hook list or install record found, so hook scripts in $HOOKS_DIR were left in place"
+    for hook in $(owned_scripts); do
         remove_owned_file "$hook"
     done
 }
@@ -638,32 +713,155 @@ remove_path_line() {
     ok "Removed the ctx-guard PATH line from $rc (backup saved next to it)"
 }
 
+shell_rc_candidates() {
+    printf '%s\n' "${ZDOTDIR:-$HOME}/.zshrc" "$HOME/.zshrc" "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile" \
+        | awk '!seen[$0]++'
+}
+
 remove_path_lines() {
     local rc
-    for rc in "${ZDOTDIR:-$HOME}/.zshrc" "$HOME/.zshrc" "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
+    while IFS= read -r rc; do
         remove_path_line "$rc"
-    done
+    done < <(shell_rc_candidates)
 }
 
 clean_shell_profiles() {
     local rc
-    for rc in "$HOME/.zshrc" "$HOME/.bashrc" "$HOME/.bash_profile"; do
+    while IFS= read -r rc; do
         clean_rc_file "$rc"
+    done < <(shell_rc_candidates)
+}
+
+skill_recorded_sha() {
+    [ -f "$SKILL_MANIFEST" ] || return 0
+    awk '$2 == "SKILL.md" {print $1}' "$SKILL_MANIFEST"
+}
+
+skill_links_into_brew() {
+    local target
+    target=$(readlink "$SKILL_DIR/SKILL.md" 2>/dev/null) || return 1
+    case "$target" in
+        */claude-ctx-guard/*libexec/skills/ctxGuard/SKILL.md) return 0 ;;
+    esac
+    return 1
+}
+
+skill_matches_record() {
+    local recorded
+    recorded=$(skill_recorded_sha)
+    [ -n "$recorded" ] && [ -f "$SKILL_DIR/SKILL.md" ] && [ "$(file_sha "$SKILL_DIR/SKILL.md")" = "$recorded" ]
+}
+
+shipped_skill_list() {
+    local candidate
+    for candidate in "$CLONE_DIR/scripts/shipped-skills.sha256" "$(dirname "$0")/scripts/shipped-skills.sha256"; do
+        if [ -f "$candidate" ]; then
+            echo "$candidate"
+            return 0
+        fi
     done
+    return 1
+}
+
+skill_sha_was_shipped() {
+    local list
+    list=$(shipped_skill_list) || return 1
+    awk -v sha="$1" '$1 == sha { found = 1 } END { exit !found }' "$list"
+}
+
+skill_blob_in_clone_history() {
+    local blob
+    [ -e "$CLONE_DIR/.git" ] || return 1
+    blob=$(git hash-object "$1" 2>/dev/null) || return 1
+    git -C "$CLONE_DIR" log --all --raw --no-abbrev --format= -- skills/ctxGuard/SKILL.md 2>/dev/null \
+        | awk -v blob="$blob" '$4 == blob { found = 1 } END { exit !found }'
+}
+
+skill_matches_shipped_version() {
+    local target="$SKILL_DIR/SKILL.md"
+    [ -f "$target" ] && [ ! -L "$target" ] || return 1
+    cmp -s "$CLONE_DIR/skills/ctxGuard/SKILL.md" "$target" && return 0
+    skill_sha_was_shipped "$(file_sha "$target")" || skill_blob_in_clone_history "$target"
+}
+
+skill_is_ours() {
+    skill_matches_record || skill_links_into_brew || skill_matches_shipped_version
+}
+
+record_skill() {
+    mkdir -p "$STATE_DIR"
+    printf '%s  %s\n' "$(file_sha "$SKILL_DIR/SKILL.md")" SKILL.md > "$SKILL_MANIFEST"
+}
+
+newest_skill_backup() {
+    local backup newest=""
+    for backup in "$SKILL_DIR"/SKILL.md.bak.*; do
+        [ -f "$backup" ] && newest="$backup"
+    done
+    printf '%s' "$newest"
+}
+
+restore_skill_backup() {
+    local backup
+    backup=$(newest_skill_backup)
+    [ -n "$backup" ] || return 0
+    mv "$backup" "$SKILL_DIR/SKILL.md"
+    ok "Put back the SKILL.md that was there before install ($backup)"
 }
 
 remove_skill() {
-    local skill_dir="$HOME/.claude/skills/ctxGuard"
-    if [ -d "$skill_dir" ]; then
-        rm -rf "$skill_dir"
-        ok "Removed /ctxGuard skill ($skill_dir)"
+    local target="$SKILL_DIR/SKILL.md"
+    [ -e "$target" ] || [ -L "$target" ] || return 0
+    if skill_is_ours; then
+        rm -f "$target"
+        ok "Removed /ctxGuard skill ($SKILL_DIR)"
+        restore_skill_backup
+        rmdir "$SKILL_DIR" 2>/dev/null || true
+    else
+        warn "$target is not the copy we installed (or was changed since); left as is"
     fi
+}
+
+record_created_dir() {
+    [ -d "$1" ] && return 0
+    mkdir -p "$STATE_DIR"
+    printf '%s\n' "$1" >> "$CREATED_DIRS_FILE"
+}
+
+record_created_dirs() {
+    local dir
+    for dir in "$HOME/.claude/scripts" "$HOOKS_DIR" "$BIN_DIR" "$HOME/.claude/skills" "$SKILL_DIR"; do
+        record_created_dir "$dir"
+    done
+}
+
+created_dirs_deepest_first() {
+    [ -f "$CREATED_DIRS_FILE" ] || return 0
+    awk 'NF && !seen[$0]++ { print length($0) "\t" $0 }' "$CREATED_DIRS_FILE" | sort -rn | cut -f2-
+}
+
+remove_created_dir() {
+    case "$1" in
+        "$HOME/.claude/"*) ;;
+        *) return 0 ;;
+    esac
+    if rmdir "$1" 2>/dev/null; then
+        ok "Removed empty directory $1"
+    fi
+}
+
+remove_created_dirs() {
+    local dir
+    while IFS= read -r dir; do
+        remove_created_dir "$dir"
+    done < <(created_dirs_deepest_first)
 }
 
 do_uninstall() {
     info "Uninstalling claude-ctx-guard..."
     detect_legacy_install
     fetch_uninstall_clone
+    load_hook_lists || true
     remove_hook_scripts
     remove_bin_scripts
     remove_dashboard_files
@@ -675,8 +873,9 @@ do_uninstall() {
     remove_old_mlx
     remove_shared_files
     remove_tray_app
-    retire_state_dir
     remove_skill
+    remove_created_dirs
+    retire_state_dir
     clean_shell_profiles
     remove_path_lines
     remove_clone_root
@@ -724,29 +923,40 @@ clone_repo() {
 
 # ─── Install hooks ────────────────────────────────────────────────────
 
-install_hook_file() {
+place_hook_file() {
     local name="$1" mode="$2" target="$HOOKS_DIR/$1"
-    if [ -e "$target" ] && ! hook_is_replaceable "$name"; then
-        warn "$target exists and is not ours; left as is"
-        return 0
-    fi
     [ -L "$target" ] && rm -f "$target"
     cp "$CLONE_DIR/hooks/$name" "$target"
     chmod "$mode" "$target"
     record_hook "$name"
 }
 
+install_hook_file() {
+    local name="$1" mode="$2" target="$HOOKS_DIR/$1"
+    if [ ! -f "$CLONE_DIR/hooks/$name" ]; then
+        info "$name is listed but not in this release; skipped"
+        return 0
+    fi
+    if [ ! -e "$target" ] || hook_is_replaceable "$name"; then
+        place_hook_file "$name" "$mode"
+    else
+        warn "$target exists and is not ours; left as is, and its settings.json entry is not changed"
+    fi
+}
+
+install_listed_files() {
+    local mode="$1" name
+    shift
+    for name in "$@"; do
+        install_hook_file "$name" "$mode"
+    done
+}
+
 install_hooks() {
     info "Installing hook scripts..."
     mkdir -p "$HOOKS_DIR"
-    local module hook
-    for module in ctx_guard_config.py ctx_guard_settings.py ctx_guard_trim_check.py ctx_guard_compact_points.py ctx_guard_log.py; do
-        install_hook_file "$module" 644
-    done
-    for hook in "${CORE_HOOKS[@]}"; do
-        install_hook_file "$hook" 755
-    done
-    install_hook_file claude-ctx-guard-config 755
+    install_listed_files 644 ${SHARED_MODULES[@]+"${SHARED_MODULES[@]}"}
+    install_listed_files 755 ${CORE_HOOKS[@]+"${CORE_HOOKS[@]}"} ${HOOK_TOOLS[@]+"${HOOK_TOOLS[@]}"}
     ok "Core hooks installed"
     install_bin_scripts
 }
@@ -923,10 +1133,16 @@ remove_compiled_hooks() {
 
 # ─── Create state directories ────────────────────────────────────────
 
+skill_needs_backup() {
+    local target="$SKILL_DIR/SKILL.md"
+    [ -e "$target" ] || [ -L "$target" ] || return 1
+    cmp -s "$1" "$target" && return 1
+    ! skill_is_ours
+}
+
 install_skill() {
     local skill_src="$CLONE_DIR/skills/ctxGuard/SKILL.md"
-    local skill_dir="$HOME/.claude/skills/ctxGuard"
-    local skill_target="$skill_dir/SKILL.md"
+    local skill_target="$SKILL_DIR/SKILL.md"
 
     if [ ! -f "$skill_src" ]; then
         warn "Skill file not found at $skill_src — skipping /ctxGuard skill installation"
@@ -934,14 +1150,19 @@ install_skill() {
     fi
 
     info "Installing /ctxGuard skill..."
-    mkdir -p "$skill_dir"
+    mkdir -p "$SKILL_DIR"
 
+    if skill_needs_backup "$skill_src"; then
+        backup_file "$skill_target" || fail "Could not back up $skill_target"
+        warn "$skill_target was not our copy; saved it next to the new one as SKILL.md.bak.*"
+    fi
     if [ -L "$skill_target" ] || [ -f "$skill_target" ]; then
         rm -f "$skill_target"
     fi
 
     cp "$skill_src" "$skill_target"
-    ok "/ctxGuard skill installed at $skill_dir"
+    record_skill
+    ok "/ctxGuard skill installed at $SKILL_DIR"
 }
 
 create_dirs() {
@@ -1296,7 +1517,7 @@ merge_settings() {
     mkdir -p "$(dirname "$SETTINGS_FILE")"
     backup_settings_for_old_helper
     local status=0
-    settings_tool "$PYTHON_BIN" "$HOOKS_DIR/ctx_guard_settings.py" "$SETTINGS_FILE" "$HOOKS_DIR" "$PYTHON_BIN" || status=$?
+    CTX_GUARD_KEEP_HOOKS=$(kept_hook_names) settings_tool "$PYTHON_BIN" "$HOOKS_DIR/ctx_guard_settings.py" "$SETTINGS_FILE" "$HOOKS_DIR" "$PYTHON_BIN" || status=$?
     case "$status" in
         0) ok "settings.json updated (a changed file is backed up first)" ;;
         127) fail "settings.json was not changed: neither ctx-guard-settings nor Python 3 could run. Install Python 3, then run the installer again" ;;
@@ -1328,27 +1549,36 @@ settings_has_our_events() {
         settings_names_events
         return
     fi
-    "$PYTHON_BIN" -c "
-import json
-with open('$SETTINGS_FILE') as f: s = json.load(f)
-hooks = s.get('hooks', {})
-assert 'PreToolUse' in hooks, 'Missing PreToolUse'
-assert 'PostToolUse' in hooks, 'Missing PostToolUse'
-assert 'UserPromptSubmit' in hooks, 'Missing UserPromptSubmit'
-assert 'Notification' in hooks, 'Missing Notification'
-" 2>/dev/null
+    "$PYTHON_BIN" -c '
+import json, sys
+with open(sys.argv[1]) as f:
+    hooks = json.load(f).get("hooks", {})
+missing = [e for e in ("PreToolUse", "PostToolUse", "UserPromptSubmit", "Notification") if e not in hooks]
+sys.exit(1 if missing else 0)
+' "$SETTINGS_FILE" 2>/dev/null
+}
+
+verify_failed() {
+    echo -e "${RED}[FAIL]${NC} $*"
+    VERIFY_ERRORS=$((VERIFY_ERRORS + 1))
 }
 
 smoke_test_compiled_hooks() {
-    local binary
+    local binary before=$VERIFY_ERRORS
     if ! load_rust_helpers; then
         info "No compiled hook helpers in this checkout; skipping the compiled start-up checks"
         return 0
     fi
     for binary in "${RUST_BINARIES[@]}"; do
-        rust_smoke_test "$binary" "$BIN_DIR/$(rust_file "$binary")" || fail "Compiled $binary failed its start-up check"
+        rust_smoke_test "$binary" "$BIN_DIR/$(rust_file "$binary")" || verify_failed "Compiled $binary failed its start-up check"
     done
-    ok "Compiled hooks passed their start-up checks"
+    if [ "$VERIFY_ERRORS" -eq "$before" ]; then
+        ok "Compiled hooks passed their start-up checks"
+    fi
+}
+
+hook_compiles() {
+    "$PYTHON_BIN" -c 'import sys; compile(open(sys.argv[1], "rb").read(), sys.argv[1], "exec")' "$1" 2>/dev/null
 }
 
 check_hook_syntax() {
@@ -1357,9 +1587,10 @@ check_hook_syntax() {
         info "Python 3 not found: skipping the Python syntax check of the hook scripts"
         return 0
     fi
-    for hook in "${CORE_HOOKS[@]}"; do
-        if [ -f "$HOOKS_DIR/$hook" ] && ! "$PYTHON_BIN" -m py_compile "$HOOKS_DIR/$hook" 2>/dev/null; then
-            fail "Syntax error in $hook"
+    for hook in ${CORE_HOOKS[@]+"${CORE_HOOKS[@]}"}; do
+        hook_left_alone "$hook" && continue
+        if [ -f "$HOOKS_DIR/$hook" ] && ! hook_compiles "$HOOKS_DIR/$hook"; then
+            verify_failed "Syntax error in $hook"
         fi
     done
 }
@@ -1372,6 +1603,11 @@ run_hook_checks() {
     fi
 }
 
+run_suite_without_installer_settings() {
+    env -u CTX_GUARD_REF -u CTX_GUARD_BUILD -u CTX_GUARD_CLONE_DIR -u CTX_GUARD_CLONE_ROOT -u CTX_GUARD_REEXEC \
+        -u CTX_GUARD_NO_TRAY -u CTX_GUARD_NO_PATH -u CTX_GUARD_COMPILED "$@"
+}
+
 run_test_suite() {
     if is_windows; then
         info "Test suite skipped on Windows: it targets macOS and Linux"
@@ -1379,54 +1615,53 @@ run_test_suite() {
         info "Test suite skipped: it needs Python 3"
     elif [ -d "$CLONE_DIR/tests" ]; then
         info "Running test suite..."
-        if env -u CTX_GUARD_REF "$PYTHON_BIN" -m unittest discover -s "$CLONE_DIR/tests" -v 2>&1; then
+        if run_suite_without_installer_settings "$PYTHON_BIN" -m unittest discover -s "$CLONE_DIR/tests" -v 2>&1; then
             ok "All tests passed"
         else
-            warn "Some tests failed"
+            verify_failed "Some tests failed"
         fi
     fi
 }
 
+check_hooks_executable() {
+    local hook
+    for hook in ${CORE_HOOKS[@]+"${CORE_HOOKS[@]}"}; do
+        [ -f "$CLONE_DIR/hooks/$hook" ] || continue
+        hook_left_alone "$hook" && continue
+        [ -x "$HOOKS_DIR/$hook" ] || verify_failed "Hook not executable: $HOOKS_DIR/$hook"
+    done
+}
+
+check_settings_wired() {
+    if [ ! -f "$SETTINGS_FILE" ]; then
+        verify_failed "settings.json not found"
+    elif ! settings_has_our_events; then
+        verify_failed "settings.json missing hook entries"
+    fi
+}
+
+check_state_dirs() {
+    local dir
+    for dir in "$STATE_DIR" "$SIGNALS_DIR"; do
+        [ -d "$dir" ] || verify_failed "Missing directory: $dir"
+    done
+}
+
 verify_install() {
     info "Verifying installation..."
-    local errors=0
-
-    # Check all hooks are executable
-    for hook in "${CORE_HOOKS[@]}"; do
-        if [ ! -x "$HOOKS_DIR/$hook" ]; then
-            fail "Hook not executable: $HOOKS_DIR/$hook"
-            ((errors++))
-        fi
-    done
-
+    VERIFY_ERRORS=0
+    check_hooks_executable
     check_hook_syntax
-
-    # Check settings.json has our hooks
-    if [ -f "$SETTINGS_FILE" ]; then
-        if ! settings_has_our_events; then
-            fail "settings.json missing hook entries"
-            ((errors++))
-        fi
-    else
-        fail "settings.json not found"
-        ((errors++))
-    fi
-
-    # Check state directories
-    for dir in "$STATE_DIR" "$SIGNALS_DIR"; do
-        if [ ! -d "$dir" ]; then
-            fail "Missing directory: $dir"
-            ((errors++))
-        fi
-    done
-
+    check_settings_wired
+    check_state_dirs
     run_hook_checks
-    run_test_suite
-
-    if [ $errors -eq 0 ]; then
+    if $VERIFY_ONLY; then
+        run_test_suite
+    fi
+    if [ "$VERIFY_ERRORS" -eq 0 ]; then
         ok "Installation verified successfully"
     else
-        fail "$errors verification check(s) failed"
+        fail "$VERIFY_ERRORS verification check(s) failed"
     fi
 }
 
@@ -1496,6 +1731,7 @@ print_summary() {
     echo "  ✓ calibrate-thresholds (cross-session calibration)"
     echo "  ✓ health-dashboard (system health reporting)"
     echo "  ✓ context-base     (what fills the context at start and after a compact)"
+    $COMPILED_ONLY || echo "  ✓ session-snapshot (Stop token snapshots for the dashboard)"
     echo ""
     echo "State directory:  $STATE_DIR"
     echo "Settings file:    $SETTINGS_FILE"
@@ -1569,13 +1805,16 @@ main() {
 
     if $VERIFY_ONLY; then
         clone_repo
+        require_hook_lists
         verify_install
         exit 0
     fi
 
     clone_repo
+    require_hook_lists
     detect_legacy_install
     remove_old_mlx
+    record_created_dirs
     install_hooks
     install_version_file
     install_rust_filter

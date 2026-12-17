@@ -127,9 +127,11 @@ class TestPerSessionSignals(unittest.TestCase):
         assert "Context: 90k tokens" in status_message({"session_id": "session-a"})
         assert "Context: 1k tokens" in status_message({"session_id": "session-b"})
 
-    def test_ctx_status_for_a_session_without_a_signal_yet_reads_the_shared_one(self):
+    def test_ctx_status_for_a_session_without_a_signal_yet_shows_no_data(self):
         run_ctxwarn(make_transcript(self.dir, "a.jsonl", 90000), "session-a")
-        assert "Context: 90k tokens" in status_message({"session_id": "brand-new"})
+        message = status_message({"session_id": "brand-new"})
+        assert "no data for this session yet" in message
+        assert "90k" not in message
 
     def test_ctx_status_without_a_session_reads_the_shared_signal(self):
         run_ctxwarn(make_transcript(self.dir, "a.jsonl", 90000), "session-a")

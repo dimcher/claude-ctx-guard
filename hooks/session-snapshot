@@ -5,12 +5,12 @@ Meant for the Stop hook event, which fires after every assistant turn. The
 first Stop of a session appends a record; later Stops replace that record in
 place, so the file holds one line per session with its latest token count.
 The dashboard plots these for every session, not just those where idle-compact
-fired. Not wired by install: add it to settings.json by hand.
+fired. install.sh wires it as a Stop hook.
 
-Fails open: any error is silently ignored so the turn is never blocked.
+Fails open: any error is silently ignored so the turn is never blocked, and without the
+shared modules beside it the hook does nothing.
 Never prints to stdout (no hook response needed for Stop).
 """
-import contextlib
 import json
 import os
 import sys
@@ -22,45 +22,18 @@ STATE_DIR = os.path.expanduser("~/.claude/context-guard")
 SESSION_OUTCOMES_PATH = os.path.join(STATE_DIR, "session-outcomes.jsonl")
 LOG_PATH = os.path.join(STATE_DIR, "log.jsonl")
 
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
 try:
-    sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
     import ctx_guard_log
-
-    def append_outcome(line):
-        ctx_guard_log.append_line(SESSION_OUTCOMES_PATH, line)
-
-    def append_log(line):
-        ctx_guard_log.append_line(LOG_PATH, line)
-
-    def replace_outcomes(data):
-        ctx_guard_log.write_replacing(SESSION_OUTCOMES_PATH, data)
-
-    def locked_outcomes():
-        return ctx_guard_log.locked(SESSION_OUTCOMES_PATH)
+    import ctx_guard_transcript
+    SHARED_MODULES_LOADED = True
 except ImportError:
-    def _direct_append(path, line):
-        try:
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, "ab") as f:
-                f.write(line.encode("utf-8", "replace") + b"\n")
-        except OSError:
-            pass
+    SHARED_MODULES_LOADED = False
 
-    def append_outcome(line):
-        _direct_append(SESSION_OUTCOMES_PATH, line)
 
-    def append_log(line):
-        _direct_append(LOG_PATH, line)
-
-    def locked_outcomes():
-        return contextlib.nullcontext()
-
-    def replace_outcomes(data):
-        try:
-            with open(SESSION_OUTCOMES_PATH, "wb") as f:
-                f.write(data)
-        except OSError:
-            pass
+def append_log(line):
+    ctx_guard_log.append_line(LOG_PATH, line)
 
 
 def read_tail_lines(path, max_bytes=TAIL_BYTES):
@@ -96,21 +69,6 @@ def is_compact_marker(entry):
     return entry.get("type") == "system" and entry.get("subtype") == "compact_boundary"
 
 
-def usage_total(entry):
-    message = entry.get("message")
-    if not isinstance(message, dict):
-        return None
-    usage = message.get("usage")
-    if not isinstance(usage, dict) or entry.get("isSidechain") or message.get("model") == "<synthetic>":
-        return None
-    total = (
-        usage.get("input_tokens", 0)
-        + usage.get("cache_creation_input_tokens", 0)
-        + usage.get("cache_read_input_tokens", 0)
-    )
-    return total or None
-
-
 def context_tokens(path):
     """Context size of the latest main-thread call, or 0 when a compact came after it."""
     for line in reversed(list(read_tail_lines(path))):
@@ -119,7 +77,7 @@ def context_tokens(path):
             continue
         if is_compact_marker(entry):
             return 0
-        total = usage_total(entry)
+        total = ctx_guard_transcript.usage_total(entry)
         if total is not None:
             return total
     return 0
@@ -151,7 +109,14 @@ def replace_own_record(lines, session_id, record):
     kept = [raw for raw in lines if raw and not is_own_record(raw, session_id)]
     kept.append(json.dumps(record).encode("utf-8", "replace"))
     data = b"\n".join(kept) + b"\n"
-    replace_outcomes(data)
+    ctx_guard_log.write_replacing(SESSION_OUTCOMES_PATH, within_size_limit(data))
+
+
+def within_size_limit(data):
+    """The newest lines of `data` when it is over the shared log limit, so the file stays bounded like the other logs."""
+    if len(data) <= ctx_guard_log.MAX_LOG_BYTES:
+        return data
+    return ctx_guard_log.newest_lines(data, ctx_guard_log.KEEP_LOG_BYTES)
 
 
 def append_outcome_held(line):
@@ -166,11 +131,12 @@ def append_outcome_held(line):
 
 def save_snapshot(session_id, record):
     """Returns True when this call created the session's record, False when it replaced an earlier one."""
-    with locked_outcomes():
+    with ctx_guard_log.locked(SESSION_OUTCOMES_PATH):
         lines = read_outcome_lines()
         if has_own_record(lines, session_id):
             replace_own_record(lines, session_id, record)
             return False
+        ctx_guard_log.trim_if_large(SESSION_OUTCOMES_PATH)
         append_outcome_held(json.dumps(record))
     return True
 
@@ -193,6 +159,8 @@ def log_result(result, session_id, **fields):
 
 def main():
     try:
+        if not SHARED_MODULES_LOADED:
+            return
         payload = json.loads(sys.stdin.buffer.read().decode("utf-8"))
         if isinstance(payload, dict):
             snapshot(payload)

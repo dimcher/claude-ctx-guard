@@ -201,10 +201,11 @@ class NextVersionTests(unittest.TestCase):
             wf = fh.read()
         assert "bump_minor()" not in wf
 
-    def test_ci_runs_release_version_tests(self):
+    def test_ci_runs_every_test_module_including_release_version(self):
         with open(os.path.join(REPO, ".github/workflows/test.yml")) as fh:
             ci = fh.read()
-        assert "tests.test_release_version" in ci
+        assert "python3 scripts/run-tests.py --all" in ci
+        assert os.path.isfile(os.path.join(REPO, "tests", "test_release_version.py"))
 
     # --- script hygiene ---
 
@@ -226,7 +227,22 @@ case "$1" in
     mkdir -p "$last/.git"
     cp "$FAKE_FORMULA" "$last/claude-ctx-guard.rb"
     ;;
+  rev-parse)
+    if [ "$2" = --abbrev-ref ]; then echo "${FAKE_BRANCH:-master}"; else echo abc123; fi
+    ;;
+  status)
+    [ -z "${FAKE_DIRTY:-}" ] || echo " M install.sh"
+    ;;
+  ls-remote)
+    case "$*" in
+      *refs/tags/*) [ -z "${FAKE_REMOTE_TAG:-}" ] || echo "def456	refs/tags/v1.2.3" ;;
+      *) echo "${FAKE_REMOTE_HEAD:-abc123}	refs/heads/master" ;;
+    esac
+    ;;
   push)
+    case "$*" in
+      *refs/heads/*) [ -z "${FAKE_TAP_PUSH_FAILS:-}" ] || exit 1 ;;
+    esac
     [ -z "$dir" ] || cp "$dir/claude-ctx-guard.rb" "$FAKE_OUT/pushed.rb" 2>/dev/null || true
     ;;
 esac
@@ -273,7 +289,7 @@ class ReleaseScriptTests(unittest.TestCase):
             (self.fakes / name).write_text(body)
             (self.fakes / name).chmod(0o755)
 
-    def release(self, mode="ok", version="1.2.3"):
+    def release(self, mode="ok", version="1.2.3", manual=True, **fake):
         env = {
             **os.environ,
             "PATH": f"{self.fakes}:{os.environ['PATH']}",
@@ -283,10 +299,16 @@ class ReleaseScriptTests(unittest.TestCase):
             "FAKE_FORMULA": str(self.root / "formula.rb"),
             "FAKE_CURL_MODE": mode,
             "FETCH_PAUSE": "0",
+            **fake,
         }
+        flags = ["--manual"] if manual else []
         return subprocess.run(
-            ["bash", RELEASE_SH, version, "msg"], capture_output=True, text=True, env=env
+            ["bash", RELEASE_SH, *flags, version, "msg"], capture_output=True, text=True, env=env
         )
+
+    def tag_was_pushed(self):
+        log = self.out / "git.log"
+        return log.exists() and "push origin refs/tags/v1.2.3" in log.read_text()
 
     def git_log(self):
         return (self.out / "git.log").read_text()
@@ -341,6 +363,41 @@ class ReleaseScriptTests(unittest.TestCase):
 
     def test_script_passes_bash_n(self):
         assert subprocess.run(["bash", "-n", RELEASE_SH]).returncode == 0
+
+    def test_without_manual_it_points_to_the_workflow_and_touches_nothing(self):
+        result = self.release(manual=False)
+        assert result.returncode != 0
+        assert "gh workflow run auto-release.yml" in result.stderr
+        assert not (self.out / "git.log").exists()
+
+    def test_a_branch_other_than_master_is_refused_before_tagging(self):
+        result = self.release(FAKE_BRANCH="feature")
+        assert result.returncode != 0
+        assert not self.tag_was_pushed()
+
+    def test_uncommitted_changes_are_refused_before_tagging(self):
+        result = self.release(FAKE_DIRTY="1")
+        assert result.returncode != 0
+        assert "uncommitted" in result.stderr
+        assert not self.tag_was_pushed()
+
+    def test_a_head_that_is_not_pushed_is_refused_before_tagging(self):
+        result = self.release(FAKE_REMOTE_HEAD="fff999")
+        assert result.returncode != 0
+        assert not self.tag_was_pushed()
+
+    def test_a_tag_that_exists_only_on_origin_is_refused(self):
+        result = self.release(FAKE_REMOTE_TAG="1")
+        assert result.returncode != 0
+        assert "already exists on origin" in result.stderr
+        assert not self.tag_was_pushed()
+
+    def test_a_failed_tap_push_says_how_to_finish_by_hand(self):
+        result = self.release(FAKE_TAP_PUSH_FAILS="1")
+        assert result.returncode != 0
+        digest = hashlib.sha256(TARBALL_BODY).hexdigest()
+        assert digest in result.stderr
+        assert "git push origin --delete v1.2.3" in result.stderr
 
 
 if __name__ == "__main__":

@@ -5,6 +5,8 @@
 #   ./update.sh --check      # check if update available (exit 0 = up to date, 1 = outdated)
 #   ./update.sh --dry-run    # show what would change without modifying anything
 #
+# The /ctxGuard skill is refreshed only when install.sh put it there and it was not edited since.
+#
 # One-liner (always gets the latest updater before running):
 #   curl -fsSL https://raw.githubusercontent.com/dimcher/claude-ctx-guard/master/update.sh | bash
 
@@ -39,6 +41,8 @@ SETTINGS_FILE="$HOME/.claude/settings.json"
 STATE_DIR="$HOME/.claude/context-guard"
 HOOK_MANIFEST="$STATE_DIR/installed-hooks.sha256"
 DASHBOARD_MANIFEST="$STATE_DIR/installed-dashboard.sha256"
+SKILL_DIR="$HOME/.claude/skills/ctxGuard"
+SKILL_MANIFEST="$STATE_DIR/installed-skill.sha256"
 CLONE_DIR=$(mktemp -d)/claude-ctx-guard-update
 is_windows && CLONE_DIR=$(mixed_path "$CLONE_DIR")
 CHECK_ONLY=false
@@ -53,6 +57,7 @@ for arg in "$@"; do
   case "$arg" in
     --check)   CHECK_ONLY=true ;;
     --dry-run) DRY_RUN=true ;;
+    *)         warn "Unknown argument: $arg (ignored; use --check or --dry-run)" ;;
   esac
 done
 
@@ -88,8 +93,40 @@ clone_release "$CLONE_DIR" 2>/dev/null || {
   echo -e "${RED}[FAIL]${NC} Could not fetch repository" >&2; exit 1
 }
 
-HOOK_NAMES=(idle-compact context-guard context-guard-filter ctxwarn bash-budget output-budget calibrate-thresholds health-dashboard context-base ctx-status)
+run_release_updater() {
+  local status=0
+  info "This release has no scripts/hooks.list, so its own update.sh does the update"
+  bash "$CLONE_DIR/update.sh" "$@" || status=$?
+  exit "$status"
+}
+
+[ -f "$CLONE_DIR/scripts/hooks.list" ] || run_release_updater "$@"
+
+HOOK_NAMES=()
+SHARED_MODULES=()
+HOOK_TOOLS=()
 OUTDATED=0; UPDATED=0; NEW=0; LEGACY_WIRED=false
+
+add_listed_name() {
+  case "$1" in
+    module) SHARED_MODULES+=("$2") ;;
+    hook) HOOK_NAMES+=("$2") ;;
+    tool) HOOK_TOOLS+=("$2") ;;
+  esac
+}
+
+load_hook_lists() {
+  local kind name
+  while read -r kind name _; do
+    add_listed_name "$kind" "$name"
+  done < "$CLONE_DIR/scripts/hooks.list"
+}
+
+load_hook_lists
+
+will_write() {
+  ! $CHECK_ONLY && ! $DRY_RUN
+}
 
 python3_works() {
   python3 -c '' >/dev/null 2>&1
@@ -168,16 +205,16 @@ matches_manifest() {
   [ -n "$recorded" ] && [ "$(file_sha "$HOOKS_DIR/$1")" = "$recorded" ]
 }
 
-manifest_complete() {
-  local name
-  [ -f "$HOOK_MANIFEST" ] || return 1
-  for name in "${HOOK_NAMES[@]}"; do
-    [ -n "$(manifest_sha "$name")" ] || return 1
-  done
+manifest_present() {
+  [ -s "$HOOK_MANIFEST" ]
+}
+
+in_manifest() {
+  [ -n "$(manifest_sha "$1")" ]
 }
 
 legacy_install_wired() {
-  ! manifest_complete && [ -f "$SETTINGS_FILE" ] && grep -qF "$HOOKS_DIR/context-guard" "$SETTINGS_FILE"
+  ! manifest_present && [ -f "$SETTINGS_FILE" ] && grep -qF "$HOOKS_DIR/context-guard" "$SETTINGS_FILE"
 }
 
 links_into_brew_hooks() {
@@ -216,11 +253,20 @@ record_when_current() {
 }
 
 skip_foreign_hook() {
-  warn "$1: $HOOKS_DIR/$1 exists and is not ours; left as is"
+  if in_manifest "$1"; then
+    warn "$1: $HOOKS_DIR/$1 was changed since it was installed; left as is"
+  else
+    warn "$1: $HOOKS_DIR/$1 exists and is not ours; left as is, and its settings.json entry is not changed"
+  fi
 }
 
 sync_module() {
   local name=$1
+  [ -f "$CLONE_DIR/hooks/$name" ] || return 0
+  if links_into_brew_hooks "$name"; then
+    skip_brew_hook "$name"
+    return 0
+  fi
   if ! hook_may_be_replaced "$name"; then
     skip_foreign_hook "$name"
     return 0
@@ -263,13 +309,69 @@ sync_core_hook() {
 
 detect_legacy_install
 
-for module in ctx_guard_config.py ctx_guard_settings.py ctx_guard_trim_check.py ctx_guard_compact_points.py ctx_guard_log.py; do
+for module in ${SHARED_MODULES[@]+"${SHARED_MODULES[@]}"}; do
   sync_module "$module"
 done
 
-for hook in "${HOOK_NAMES[@]}" claude-ctx-guard-config; do
+for hook in ${HOOK_NAMES[@]+"${HOOK_NAMES[@]}"} ${HOOK_TOOLS[@]+"${HOOK_TOOLS[@]}"}; do
   sync_core_hook "$hook"
 done
+
+skill_recorded_sha() {
+  [ -f "$SKILL_MANIFEST" ] || return 0
+  awk '$2 == "SKILL.md" {print $1}' "$SKILL_MANIFEST"
+}
+
+record_skill() {
+  printf '%s  %s\n' "$(file_sha "$SKILL_DIR/SKILL.md")" SKILL.md > "$SKILL_MANIFEST"
+}
+
+skill_sha_was_shipped() {
+  local list="$CLONE_DIR/scripts/shipped-skills.sha256"
+  [ -f "$list" ] || return 1
+  awk -v sha="$1" '$1 == sha { found = 1 } END { exit !found }' "$list"
+}
+
+skill_blob_in_clone_history() {
+  local blob
+  [ -e "$CLONE_DIR/.git" ] || return 1
+  blob=$(git hash-object "$1" 2>/dev/null) || return 1
+  git -C "$CLONE_DIR" log --all --raw --no-abbrev --format= -- skills/ctxGuard/SKILL.md 2>/dev/null \
+    | awk -v blob="$blob" '$4 == blob { found = 1 } END { exit !found }'
+}
+
+skill_is_a_shipped_copy() {
+  local target="$SKILL_DIR/SKILL.md" recorded
+  recorded=$(skill_recorded_sha)
+  [ -n "$recorded" ] && [ "$(file_sha "$target")" = "$recorded" ] && return 0
+  skill_sha_was_shipped "$(file_sha "$target")" || skill_blob_in_clone_history "$target"
+}
+
+skill_left_alone() {
+  local target="$SKILL_DIR/SKILL.md"
+  [ -f "$target" ] && [ ! -L "$target" ] || return 0
+  skill_is_a_shipped_copy && return 1
+  if [ -n "$(skill_recorded_sha)" ]; then
+    warn "skill: $target was changed since it was installed; left as is"
+  else
+    warn "skill: $target is not ours; left as is"
+  fi
+}
+
+sync_skill() {
+  local remote="$CLONE_DIR/skills/ctxGuard/SKILL.md" target="$SKILL_DIR/SKILL.md"
+  [ -f "$remote" ] || return 0
+  skill_left_alone && return 0
+  cmp -s "$remote" "$target" && return 0
+  warn "skill: outdated"
+  OUTDATED=$((OUTDATED + 1))
+  will_write || return 0
+  cp "$remote" "$target"
+  record_skill
+  ok "skill: updated"; UPDATED=$((UPDATED + 1))
+}
+
+sync_skill
 
 dashboard_manifest_sha() {
   [ -f "$DASHBOARD_MANIFEST" ] || return 0
@@ -430,6 +532,18 @@ report_rewire() {
   esac
 }
 
+hook_left_alone() {
+  [ -e "$HOOKS_DIR/$1" ] && ! links_into_brew_hooks "$1" && ! hook_may_be_replaced "$1"
+}
+
+kept_hook_names() {
+  local hook kept=""
+  for hook in ${HOOK_NAMES[@]+"${HOOK_NAMES[@]}"}; do
+    hook_left_alone "$hook" && kept="$kept $hook"
+  done
+  printf '%s' "${kept# }"
+}
+
 rewire_settings() {
   local status=0
   if [ -z "$UPDATE_PYTHON" ] && ! compiled_only; then
@@ -442,7 +556,7 @@ rewire_settings() {
     return 0
   fi
   backup_settings_for_old_helper
-  settings_tool "$UPDATE_PYTHON" "$HOOKS_DIR/ctx_guard_settings.py" "$SETTINGS_FILE" "$HOOKS_DIR" "$UPDATE_PYTHON" || status=$?
+  CTX_GUARD_KEEP_HOOKS=$(kept_hook_names) settings_tool "$UPDATE_PYTHON" "$HOOKS_DIR/ctx_guard_settings.py" "$SETTINGS_FILE" "$HOOKS_DIR" "$UPDATE_PYTHON" || status=$?
   report_rewire "$status"
 }
 

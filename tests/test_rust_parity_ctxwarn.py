@@ -216,13 +216,27 @@ class TestCtxwarnParity(ParityCase):
 
     def test_env_threshold_override(self):
         ws = Workspace(self)
-        ws.write(usage_line(5000))
-        assert self.check(ws.payload(), env={"IDLE_COMPACT_TOKENS": "4000"}).stdout is not None
+        ws.write(usage_line(15000))
+        assert self.check(ws.payload(), env={"IDLE_COMPACT_TOKENS": "12000"}).stdout is not None
 
-    def test_ctxwarn_tokens_env_is_a_fallback_only(self):
+    def test_an_out_of_range_env_threshold_is_ignored(self):
+        ws = Workspace(self)
+        ws.write(usage_line(5000))
+        assert self.check(ws.payload(), env={"IDLE_COMPACT_TOKENS": "4000"}).stdout is None
+
+    def test_ctxwarn_tokens_env_comes_before_the_shared_threshold(self):
         ws = Workspace(self)
         ws.write(usage_line(70000))
-        self.check(ws.payload(), env={"CTXWARN_TOKENS": "80000"})
+        assert self.check(ws.payload(), env={"CTXWARN_TOKENS": "80000"}).stdout is None
+        lower = {"CTXWARN_TOKENS": "4000", "IDLE_COMPACT_TOKENS": "100000"}
+        assert "Context is 70K" in self.message_of(self.check(ws.payload(), env=lower))
+
+    def test_a_bad_ctxwarn_tokens_env_falls_back_to_the_shared_threshold(self):
+        ws = Workspace(self)
+        ws.write(usage_line(70000))
+        for bad in ("abc", "-5", "0", "\u0664\u0660\u0660\u0660"):
+            with self.subTest(bad=bad):
+                assert self.check(ws.payload(), env={"CTXWARN_TOKENS": bad}).stdout is not None
 
     def test_config_json_threshold(self):
         ws = Workspace(self)
@@ -604,6 +618,24 @@ class TestCtxwarnParity(ParityCase):
         side = self.check(ws.payload(session_id="now"), setup=plant_old_files)
         assert "signals/sessions/old.json" not in side.state
         assert "signals/sessions/young.json" in side.state
+
+    def test_old_temp_files_left_by_a_killed_hook_are_pruned(self):
+        ws = Workspace(self)
+        ws.write(usage_line(5000))
+        orphans = (f".{GOOD_HEX}.4242.tmp", f"{GOOD_HEX}.tmp")
+
+        def plant(home):
+            for name in (*orphans, "keep.tmp"):
+                write_aged(home / STATE_REL / name, 20)
+
+        homes = self.homes()
+        for command, home in zip(self.commands(), homes):
+            plant(home)
+            run_side(command, home, ws.payload(), None, ())
+        for home in homes:
+            left = {p.name for p in (home / STATE_REL).iterdir()}
+            assert not left & set(orphans), left
+            assert "keep.tmp" in left
 
     def test_pruning_waits_a_day_after_the_stamp(self):
         ws = Workspace(self)
