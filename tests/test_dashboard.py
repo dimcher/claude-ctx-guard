@@ -1662,3 +1662,95 @@ class TestTranscriptCompactions(StateDirTestCase):
     def test_internal_keys_stay_out_of_the_api(self):
         data = server.live_dashboard_data([], self.outcomes())
         assert set(data) == {"stats", "timeline"}
+
+
+def recall_row(event, **fields):
+    return {"ts": 1797000000.1, "hook": "recall", "event": event, **fields}
+
+
+class TestRecallStats(StateDirTestCase):
+    def recall(self, entries):
+        return server.compute_stats(entries, [])["recall"]
+
+    def test_empty_log_gives_zeros_and_null_hit_rate(self):
+        assert self.recall([]) == {
+            "index_runs": 0,
+            "chunks_indexed": 0,
+            "injections": 0,
+            "misses": 0,
+            "errors": 0,
+            "hit_rate": None,
+            "chars_injected": 0,
+            "est_tokens_injected": 0,
+            "sessions_with_recall": 0,
+        }
+
+    def test_other_hooks_do_not_count(self):
+        entries = [{"ts": 1.0, "hook": "idle-compact", "event": "recall_inject", "chars": 40}]
+        assert self.recall(entries)["injections"] == 0
+
+    def test_mixed_rows_are_summed(self):
+        entries = [
+            recall_row("recall_index", session_id="a", compacts=1, chunks=42, spills=3),
+            recall_row("recall_index", session_id="b", chunks=8),
+            recall_row("recall_inject", session_id="a", snippets=2, chars=5120, top_score=3.2),
+            recall_row("recall_inject", session_id="a", chars=1000),
+            recall_row("recall_inject", session_id="b", chars=3),
+            recall_row("recall_miss", session_id="a"),
+            recall_row("recall_error", session_id="a", stage="index"),
+        ]
+        assert self.recall(entries) == {
+            "index_runs": 2,
+            "chunks_indexed": 50,
+            "injections": 3,
+            "misses": 1,
+            "errors": 1,
+            "hit_rate": 75.0,
+            "chars_injected": 6123,
+            "est_tokens_injected": 1531,
+            "sessions_with_recall": 2,
+        }
+
+    def test_bad_fields_and_rows_are_skipped(self):
+        entries = [
+            recall_row("recall_index", chunks="many"),
+            recall_row("recall_index", chunks=True),
+            recall_row("recall_inject", session_id=7, chars=2.5),
+            recall_row("recall_inject", session_id="", chars=-4),
+            recall_row("recall_inject", chars=10**30),
+            recall_row(5),
+            recall_row("recall_other"),
+            {"ts": 1.0, "hook": "recall"},
+        ]
+        recall = self.recall(entries)
+        assert recall["index_runs"] == 2
+        assert recall["chunks_indexed"] == 0
+        assert recall["injections"] == 3
+        assert recall["chars_injected"] == 0
+        assert recall["sessions_with_recall"] == 0
+
+    def test_hit_rate_is_null_without_inject_or_miss_rows(self):
+        assert self.recall([recall_row("recall_index", chunks=3)])["hit_rate"] is None
+
+    def test_error_rows_are_counted_and_ignore_other_fields(self):
+        entries = [
+            recall_row("recall_error", session_id="a"),
+            recall_row("recall_error"),
+            recall_row("recall_error", stage=5),
+        ]
+        assert self.recall(entries)["errors"] == 3
+
+    def test_hit_rate_is_zero_with_only_misses(self):
+        assert self.recall([recall_row("recall_miss")])["hit_rate"] == 0.0
+
+    def test_window_drops_old_recall_rows(self):
+        now = time.time()
+        self.write_jsonl(
+            "log.jsonl",
+            [
+                {**recall_row("recall_inject", session_id="a", chars=400), "ts": now - 5 * 86400},
+                {**recall_row("recall_inject", session_id="b", chars=800), "ts": now - 60},
+            ],
+        )
+        assert server.compute_stats(*server.load_window(1))["recall"]["chars_injected"] == 800
+        assert server.compute_stats(*server.load_window(0))["recall"]["chars_injected"] == 1200

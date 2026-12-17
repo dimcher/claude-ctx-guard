@@ -48,6 +48,9 @@ Top-level KPIs computed in a single pass over both log files:
 - **Idle-compact funnel**: sent → confirmed → skipped, with skip-reason counts (`skipped-cache`, `activity-during-wait`, `screen-not-safe`, `no-transcript`, `needs-compact`, `queued`)
 - **Cache ratio** timeline (sampled on `skipped-cache` events)
 
+### Recall card
+Summarizes the recall hook's rows in the selected date range: injections, hit rate (injections as a percent of injections plus misses, shown as a dash when there are none), estimated tokens added (characters / 4) and index runs, plus a small "N errors" line when the hook logged failures (`recall_error`). `/api/stats` carries the same numbers in a `recall` block, along with `chunks_indexed`, `misses`, `errors`, `chars_injected` and `sessions_with_recall`. The card reads "No recall yet" until the hook has logged something.
+
 ### Token timeline chart
 Time-series line chart of input, output, and cached tokens across all live sessions. Compaction events appear as amber dashed vertical markers. A date-frame selector filters to 24 h, 3 d, or 7 d windows. Hover tooltips show exact values; keyboard navigation moves between points.
 

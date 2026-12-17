@@ -568,6 +568,39 @@
 		if (!el) throw new Error("Missing element #" + id);
 		return el;
 	}
+	// src/recallCard.ts
+	var NO_RECALL_TEXT = "No recall yet";
+	/** True when the recall block holds nothing worth showing. */
+	function isRecallEmpty(recall) {
+		if (!recall) return true;
+		return recall.injections === 0 && recall.misses === 0 && recall.index_runs === 0 && recall.errors === 0;
+	}
+	function hitRateText(rate) {
+		return rate === null ? "Hit rate: —" : "Hit rate: " + String(rate) + "%";
+	}
+	function errorsText(errors) {
+		if (errors <= 0) return "";
+		return String(errors) + (errors === 1 ? " error" : " errors");
+	}
+	/** The text for each line of the Recall card; `format` shortens big numbers. */
+	function recallCardView(recall, format) {
+		if (!recall || isRecallEmpty(recall)) return {
+			value: NO_RECALL_TEXT,
+			hitRate: "",
+			tokens: "",
+			indexRuns: "",
+			errors: "",
+			empty: true
+		};
+		return {
+			value: format(recall.injections),
+			hitRate: hitRateText(recall.hit_rate),
+			tokens: format(recall.est_tokens_injected) + " tokens added",
+			indexRuns: format(recall.index_runs) + (recall.index_runs === 1 ? " index run" : " index runs"),
+			errors: errorsText(recall.errors),
+			empty: false
+		};
+	}
 	// src/main.ts
 	var savingsChart = null;
 	var idleChart = null;
@@ -757,6 +790,15 @@
 		loadData();
 		pollTimer = setInterval(pollOnce, 3e4);
 	}
+	function updateRecallCard(set, recall) {
+		const view = recallCardView(recall, formatNumber);
+		set("stat-recall", view.value);
+		set("stat-recall-hit-rate", view.hitRate);
+		set("stat-recall-tokens", view.tokens);
+		set("stat-recall-index", view.indexRuns);
+		set("stat-recall-errors", view.errors);
+		requireElement("recall-card").classList.toggle("stat-card-empty", view.empty);
+	}
 	function updateStats(s, timeline) {
 		const set = (id, val) => {
 			const el = requireElement(id);
@@ -773,6 +815,7 @@
 		set("stat-idle-detail", s.idle_compact.confirmed + "/" + s.idle_compact.sent + " confirmed");
 		set("stat-total-savings", formatNumber(s.compaction.total_savings));
 		set("stat-avg-savings", "Max: " + formatNumber(s.compaction.max_savings));
+		updateRecallCard(set, s.recall);
 		const rangeEl = requireElement("date-range-indicator");
 		const rangeText = requireElement("date-range-text");
 		const headerRange = document.getElementById("header-date-range");
