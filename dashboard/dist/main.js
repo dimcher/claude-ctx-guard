@@ -19,6 +19,8 @@
 	var GAP_FACTOR = 3;
 	var LABEL_LINE_PX = 14;
 	var END_LABEL_ROOM_PX = 170;
+	var DROP_DOTS = [0, 5];
+	var DROP_RING_PX = 8;
 	var NICE_STEPS_MIN = [
 		5,
 		10,
@@ -87,7 +89,10 @@
 			role: "reading"
 		}));
 	}
-	/** A compaction is two exact points: the size it started at and the size it left. */
+	/**
+	* A compaction is two exact points: the size it started at and the size it left.
+	* The null between them keeps Chart.js from drawing the drop; the overlay draws it dotted.
+	*/
 	function compactionPoints(m) {
 		const top = {
 			x: m.ts * 1e3,
@@ -96,12 +101,19 @@
 			role: "before"
 		};
 		if (m.after == null) return [top];
-		return [top, {
-			x: m.ts * 1e3 + 1,
-			y: m.after,
-			marker: m,
-			role: "after"
-		}];
+		return [
+			top,
+			{
+				x: m.ts * 1e3 + .5,
+				y: null
+			},
+			{
+				x: m.ts * 1e3 + 1,
+				y: m.after,
+				marker: m,
+				role: "after"
+			}
+		];
 	}
 	function withoutRepeats(points) {
 		return points.filter((p, i) => {
@@ -274,6 +286,33 @@
 		ctx.fillText(name + " " + shortTokens(value), chartArea.right - 4, y - 4);
 		ctx.restore();
 	}
+	function drawDrop(c, m) {
+		if (m.after == null) return;
+		const { ctx } = c;
+		const x = c.scales.x.getPixelForValue(m.ts * 1e3);
+		ctx.beginPath();
+		ctx.moveTo(x, c.scales.y.getPixelForValue(m.before) + DROP_RING_PX);
+		ctx.lineTo(x, c.scales.y.getPixelForValue(m.after));
+		ctx.stroke();
+	}
+	/** Each compaction drop is drawn as a line of round dots, so it reads apart from the token trend. */
+	function drawCompactionDrops(c, series) {
+		const { ctx, chartArea } = c;
+		ctx.save();
+		ctx.beginPath();
+		ctx.rect(chartArea.left, chartArea.top, chartArea.right - chartArea.left, chartArea.bottom - chartArea.top);
+		ctx.clip();
+		ctx.lineWidth = 2.5;
+		ctx.lineCap = "round";
+		ctx.setLineDash(DROP_DOTS);
+		visibleSeries(c, series).forEach((s) => {
+			ctx.strokeStyle = s.color;
+			s.markers.forEach((m) => {
+				drawDrop(c, m);
+			});
+		});
+		ctx.restore();
+	}
 	function latestMarker(s) {
 		return s.markers.length ? s.markers[s.markers.length - 1] : void 0;
 	}
@@ -354,6 +393,7 @@
 			if (!drawn) return;
 			drawReferenceLine(c, drawn.stats.thresholds?.threshold, "Threshold");
 			drawReferenceLine(c, drawn.stats.thresholds?.ceiling, "Ceiling");
+			drawCompactionDrops(c, drawn.series);
 			drawLatestCompactionLabels(c, drawn.series);
 			drawEndLabels(c, drawn.series);
 		}
