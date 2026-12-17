@@ -22,15 +22,15 @@ The installer will:
 5. Create state directories (`~/.claude/context-guard/signals/`)
 6. Verify the installation (hooks executable, syntax checks, settings wired, dry-run hooks). The test suite runs only with `--verify`
 
-### Without Python (macOS and Linux)
+### Without Python
 
-Python 3 is optional on macOS and Linux. When the installer finds no usable `python3` and `CTX_GUARD_PYTHON` is not set, it installs the compiled hooks (prebuilt, or built with `cargo`) and wires each hook to its binary alone. If not every binary can be installed, it stops with a message to install Python 3 or Rust, and leaves `settings.json` as it was. `update.sh` and the uninstaller follow the same rules.
+Python 3 is optional on macOS, Linux and Windows. When the installer finds no usable `python3` and `CTX_GUARD_PYTHON` is not set, it installs the compiled hooks (prebuilt, or built with `cargo`) and wires each hook to its binary alone. If not every binary can be installed, it stops with a message to install Python 3 or Rust, and leaves `settings.json` as it was. `update.sh` and the uninstaller follow the same rules.
 
-Without Python, `ctx-guard` runs as the compiled `ctx-guard-cli` when it was built, and each subcommand runs its compiled tool; `ctx-guard base` and `ctx-guard config` run the compiled `context-base` and `claude-ctx-guard-config`. A subcommand with no compiled tool prints a short "needs Python 3" note. Without the compiled CLI, `ctx-guard` prints that note (`ctx-guard dashboard` still starts the compiled web dashboard), while `context-base` runs as its compiled binary from `~/.claude/scripts/bin`. You also do not get `health-dashboard`, `calibrate-thresholds` or the test suite in the install check. The hooks themselves work the same. Install Python 3 later and run `update.sh` to switch to the full set. Windows still needs Python.
+Without Python, `ctx-guard` runs as the compiled `ctx-guard-cli` when it was built, and each subcommand runs its compiled tool; `ctx-guard base` and `ctx-guard config` run the compiled `context-base` and `claude-ctx-guard-config`. A subcommand with no compiled tool prints a short "needs Python 3" note. Without the compiled CLI, `ctx-guard` prints that note (`ctx-guard dashboard` still starts the compiled web dashboard), while `context-base` runs as its compiled binary from `~/.claude/scripts/bin`. You also do not get `health-dashboard`, `calibrate-thresholds` or the test suite in the install check. The hooks themselves work the same. Install Python 3 later and run `update.sh` to switch to the full set.
 
 ### Windows
 
-Install [Python 3](https://www.python.org/downloads/windows/) (tick "Add python.exe to PATH"), then paste this into CMD, PowerShell, Windows Terminal or the Win+R box:
+Python 3 is optional (see Without Python above). For the full set of tools, install [Python 3](https://www.python.org/downloads/windows/) first and tick "Add python.exe to PATH". Then paste this into CMD, PowerShell, Windows Terminal or the Win+R box:
 
 ```
 powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/dimcher/claude-ctx-guard/master/install.ps1 | iex"
@@ -46,14 +46,14 @@ curl -fsSL https://raw.githubusercontent.com/dimcher/claude-ctx-guard/master/ins
 
 Do not run that one in CMD or PowerShell: there `bash` starts WSL, and it fails with "Windows Subsystem for Linux has no installed distributions" when no Linux is installed.
 
-To uninstall, run `install.ps1` with `--uninstall` (`.\install.ps1 --uninstall`, or set `CTX_GUARD_INSTALL_ARGS=--uninstall` before the one-line command). Running it again updates. A `python3` command is not needed: a python.org install with only `python.exe` works. The hooks go into `%USERPROFILE%\.claude`, the folder Claude Code reads, even when Git Bash's `HOME` points somewhere else.
+To uninstall, run `install.ps1` with `--uninstall` (`.\install.ps1 --uninstall`, or set `CTX_GUARD_INSTALL_ARGS=--uninstall` before the one-line command). Running it again updates. Without Python the compiled hooks do all the work. A `python3` command is not needed: a python.org install with only `python.exe` works. The hooks go into `%USERPROFILE%\.claude`, the folder Claude Code reads, even when Git Bash's `HOME` points somewhere else.
 
 On Windows you get the context warnings, Read and output budgets, stats and the web dashboard. These parts stay macOS only:
 
 - **Auto-compaction and the Compact buttons**: they read and type into an iTerm2 tab. On Windows the idle-compact hook does nothing; Claude Code's own idle compaction runs instead. To make it compact earlier than its default of 200k tokens, set `CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS` in the `env` block of `~/.claude/settings.json`.
 - **The menu bar app**.
 
-The compiled hooks do install on Windows, as `.exe` files from the release (or built with cargo), for every hook but idle-compact. Python is still needed for the rest of the tools.
+The compiled hooks do install on Windows, as `.exe` files from the release (or built with cargo), for every hook but idle-compact. Without Python, idle-compact stays wired and exits at once, since it has no Windows build.
 
 Inside WSL it works the same way, as long as Claude Code also runs inside WSL. The native Windows app does not read hooks installed in WSL.
 
