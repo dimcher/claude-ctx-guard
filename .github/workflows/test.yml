@@ -110,7 +110,7 @@ jobs:
     name: Pack prebuilt hooks (macOS)
     needs: changes
     if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.compiled == 'true'
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -135,7 +135,7 @@ jobs:
       matrix:
         os: [ubuntu-latest]
         python-version: ["3.10", "3.11", "3.12", "3.13"]
-        include: ${{ fromJSON((github.event_name != 'pull_request' || needs.changes.outputs.installer == 'true') && '[{"os":"macos-latest","python-version":"3.12"}]' || '[]') }}
+        include: ${{ fromJSON((github.event_name != 'pull_request' || needs.changes.outputs.installer == 'true') && '[{"os":"macos-15","python-version":"3.12"}]' || '[]') }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
