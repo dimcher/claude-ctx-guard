@@ -32,6 +32,21 @@ pub fn key_names() -> Vec<&'static str> {
     DEFAULTS.iter().map(|(key, _)| *key).collect()
 }
 
+/// The idle-compact keys: the only ones the presets and the wizard cover.
+const TUNING_KEYS: [&str; 4] = [
+    "idle_compact_tokens",
+    "idle_compact_ceiling",
+    "idle_compact_cache_ratio",
+    "idle_compact_wait",
+];
+
+pub fn tuning_key_names() -> Vec<&'static str> {
+    key_names()
+        .into_iter()
+        .filter(|key| TUNING_KEYS.contains(key))
+        .collect()
+}
+
 pub fn default_value(key: &str) -> Option<Num> {
     DEFAULTS
         .iter()
@@ -177,7 +192,7 @@ pub fn preset(name: &str) -> Option<Vec<(&'static str, Num)>> {
         "aggressive" => [40000.0, 80000.0, 0.75, 120.0],
         _ => return None,
     };
-    let keys = key_names();
+    let keys = tuning_key_names();
     Some(
         keys.iter()
             .zip(values)
@@ -218,7 +233,7 @@ mod tests {
         assert!(validate("idle_compact_cache_ratio", "nan").is_ok());
         assert_eq!(
             validate("nope", "1"),
-            Err("Unknown key 'nope'. Valid keys: idle_compact_cache_ratio, idle_compact_ceiling, idle_compact_tokens, idle_compact_wait".into())
+            Err("Unknown key 'nope'. Valid keys: idle_compact_cache_ratio, idle_compact_ceiling, idle_compact_tokens, idle_compact_wait, recall_enabled, recall_max_chars, recall_max_snippets, recall_prompts".into())
         );
     }
 

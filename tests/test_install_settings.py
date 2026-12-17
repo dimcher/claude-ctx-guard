@@ -217,6 +217,7 @@ class TestMergeShapes(unittest.TestCase):
         assert commands == [
             f"[ -f /h/ctxwarn ] || exit 0; {compiled_prefix('ctxwarn')}exec /usr/bin/python3 -S /h/ctxwarn",
             f"[ -f /h/ctx-status ] || exit 0; {compiled_prefix('ctx-status')}exec /usr/bin/python3 -S /h/ctx-status",
+            "[ -f /h/recall ] || exit 0; exec /usr/bin/python3 -S /h/recall",
         ]
 
     def test_idle_compact_starts_without_s(self):
@@ -1735,7 +1736,7 @@ class TestOrderIsKept(unittest.TestCase):
 
     def test_two_of_our_entries_on_one_event_keep_their_order_around_a_user_entry(self):
         base = self.module.merge_hooks({}, "/h", "/opt/py")
-        warn, status = base["hooks"]["UserPromptSubmit"]
+        warn, status, _recall = base["hooks"]["UserPromptSubmit"]
         settings = {"hooks": {"UserPromptSubmit": [warn, user_entry("/mid"), status]}}
         commands = self.commands(
             self.module.merge_hooks(settings, "/h", "/opt/py"), "UserPromptSubmit"
@@ -1870,7 +1871,7 @@ class TestCompiledFallback(unittest.TestCase):
             for e in merged_settings["hooks"]["UserPromptSubmit"]
             for h in e["hooks"]
         ]
-        assert scripts == ["/other/ctxwarn", "/other/ctx-status"]
+        assert scripts == ["/other/ctxwarn", "/other/ctx-status", "/other/recall"]
 
     def test_the_old_exec_shape_is_still_recognised_and_replaced(self):
         import ctx_guard_settings
@@ -1883,7 +1884,7 @@ class TestCompiledFallback(unittest.TestCase):
         commands = [
             h["command"] for e in merged_settings["hooks"]["UserPromptSubmit"] for h in e["hooks"]
         ]
-        assert old not in commands and len(commands) == 2
+        assert old not in commands and len(commands) == 3
 
 
 FORMULA = ROOT / "Formula/claude-ctx-guard.rb"

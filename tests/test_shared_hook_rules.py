@@ -52,7 +52,14 @@ def commands_for(name):
     return commands
 
 
-HOOK_SETTING_PREFIXES = ("CONTEXT_GUARD", "IDLE_COMPACT", "CTXWARN", "BASH_", "OUTPUT_BUDGET")
+HOOK_SETTING_PREFIXES = (
+    "CONTEXT_GUARD",
+    "IDLE_COMPACT",
+    "CTXWARN",
+    "BASH_",
+    "OUTPUT_BUDGET",
+    "RECALL",
+)
 
 
 def env_without_hook_settings():
@@ -456,6 +463,14 @@ COVERED_BY_IDLE_COMPACT_TESTS = {
 }
 
 
+COVERED_BY_RECALL_TESTS = {
+    "RECALL_ENABLED": ("test_recall.TestSettings.test_the_switch_turns_the_hook_off",),
+    "RECALL_PROMPTS": ("test_recall.TestSettings.test_prompts_setting_sets_the_window",),
+    "RECALL_MAX_SNIPPETS": ("test_recall.TestSettings.test_snippet_setting_caps_the_excerpts",),
+    "RECALL_MAX_CHARS": ("test_recall.TestSettings.test_char_setting_caps_the_text",),
+}
+
+
 def documented_env_vars():
     readme = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
     table = readme.split("### Environment Variables", 1)[1].split("\n### ", 1)[0]
@@ -473,7 +488,9 @@ class TestEveryDocumentedEnvVarChangesBehaviour(HomeCase):
         return {side: result.stdout for side, result in self.run_each(name, payload_for, env)}
 
     def test_every_documented_variable_has_a_check(self):
-        assert documented_env_vars() == set(ENV_CHANGES) | set(COVERED_BY_IDLE_COMPACT_TESTS)
+        assert documented_env_vars() == set(ENV_CHANGES) | set(COVERED_BY_IDLE_COMPACT_TESTS) | set(
+            COVERED_BY_RECALL_TESTS
+        )
 
     def test_setting_the_variable_changes_what_the_hook_does(self):
         for variable, ((name, payload_for), env) in ENV_CHANGES.items():
@@ -488,8 +505,8 @@ class TestEveryDocumentedEnvVarChangesBehaviour(HomeCase):
             with self.subTest(variable=variable):
                 assert len({output.strip() == "" for output in after.values()}) == 1
 
-    def test_idle_compact_variables_point_at_real_tests(self):
-        for variable, names in COVERED_BY_IDLE_COMPACT_TESTS.items():
+    def test_idle_compact_and_recall_variables_point_at_real_tests(self):
+        for variable, names in {**COVERED_BY_IDLE_COMPACT_TESTS, **COVERED_BY_RECALL_TESTS}.items():
             for dotted in names:
                 with self.subTest(variable=variable, test=dotted):
                     assert test_exists(dotted)
