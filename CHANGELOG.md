@@ -46,7 +46,7 @@ All notable changes to claude-ctx-guard are documented here.
 
 ### Fixes
 - bash-budget and output-budget (Python, Windows): the spill file is written as-is. Before, text mode turned each `\r\n` in the output into `\r\r\n` and each `\n` into `\r\n`, so the Python spill differed from the Rust one.
-- idle-compact (Rust): with `IDLE_COMPACT_DEBUG` set, the Rust port now logs `ceiling-floor-applied` like the Python hook when a learned or window compact point would have lowered the ceiling. `effective_ceiling` loses a `min`/`max` step that never changed the result; the ceiling is the same as before.
+- idle-compact: with `IDLE_COMPACT_DEBUG` set, `ceiling-floor-applied` is now logged once per idle prompt instead of twice, and the Rust port logs it too (it never did). Its `floor_value` is the ceiling used. The ceiling itself does not change.
 - idle-compact: an `IDLE_COMPACT_MIN_GAIN` above 80000 is no longer cut to 80000 once the session has a base. Scaling for large bases still stops at 80000 or the configured value, whichever is higher. The Python hook and the Rust port behave the same.
 - idle-compact (Rust): the 90%-of-ceiling bypass now compares as a float like the Python hook, so a ceiling that does not divide evenly (such as 150001) no longer skips the gain check one token early. The gain rules live in a pure `rules.rs` with proptest property tests.
 - Panel: the iTerm2 tab lookup now asks the iTerm2 app that owns the session's terminal (found by walking up the parent processes), so a second iTerm2 copy with no windows no longer causes "Could not find this session's iTerm2 tab". If the chain is broken it uses the only running iTerm2, or asks each running one (read-only) which has the terminal, and only then falls back to the app named `iTerm2`.

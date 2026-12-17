@@ -120,15 +120,14 @@ def effective_ceiling(threshold, ceiling):
     A learned or window compact point never lowers it: a trigger measured on short sessions must not
     collapse the safety net of long ones. The result is max(configured, threshold + margin), so idle-compact
     can lose the race to Claude Code's own compact when the configured ceiling is above that point."""
-    raised = max(ceiling, threshold + CEILING_MARGIN_TOKENS)
-    trigger = autocompact_trigger()
-    if trigger is not None:
-        log_unused_trigger(trigger, raised, threshold, ceiling)
-    return raised
+    return max(ceiling, threshold + CEILING_MARGIN_TOKENS)
 
 
-def log_unused_trigger(trigger, raised, threshold, ceiling):
+def log_unused_trigger(threshold, ceiling, raised):
     """With IDLE_COMPACT_DEBUG set, log a compact point that would have lowered the ceiling."""
+    trigger = autocompact_trigger()
+    if trigger is None:
+        return
     capped = trigger - CEILING_MARGIN_TOKENS
     if capped < raised and os.environ.get("IDLE_COMPACT_DEBUG"):
         log({"result": "ceiling-floor-applied", "trigger": trigger,
@@ -1538,8 +1537,9 @@ def run(payload):
     tokens = context_tokens(path) if path else 0
     measure_regret(path, payload.get("session_id"))
     threshold, threshold_source = _resolve_threshold_with_source()
-    ceiling, _ceiling_source = _resolve_ceiling_with_source()
-    ceiling = effective_ceiling(threshold, ceiling)
+    configured_ceiling, _ceiling_source = _resolve_ceiling_with_source()
+    ceiling = effective_ceiling(threshold, configured_ceiling)
+    log_unused_trigger(threshold, configured_ceiling, ceiling)
     outcome_kwargs = {
         "threshold": threshold,
         "ceiling": ceiling,
