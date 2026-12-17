@@ -1,3 +1,4 @@
+"use strict";
 (function() {
 	// src/tokenChart.ts
 	var SERIES_DARK = [
