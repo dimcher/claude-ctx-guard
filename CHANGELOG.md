@@ -43,6 +43,7 @@ All notable changes to claude-ctx-guard are documented here.
 - ctxwarn's cache-drop and slow-response warnings. They read a signal file that only the smart score wrote, so they could not fire. The growth, size and compaction warnings stay. `CTXWARN_SMART_THRESHOLD` is gone.
 
 ### Fixes
+- Releases: when one build is missing (such as the macOS tray app), the release still gets every archive that was built, with its provenance. Before, one missing file meant nothing was uploaded.
 - Tray and dashboard: a session that just compacted showed its token count from before the compaction ("152k · Over ceiling · compact pending") until its next reply, and looked idle while it worked. The server now ends the session's line on the logged post-compaction count, and the zero-token readings a session writes right after a compaction count as activity. The tray app needs no rebuild.
 - `update.sh` stops the running dashboard server when it updated `server.py`, so the new code takes effect. The tray starts the new copy within two minutes; without the tray, run `ctx-guard dashboard`. It matches only `~/.claude/scripts/dashboard/server.py --port`.
 - Tray panel: each session card has its own Compact button. It types `/compact` into that session's iTerm2 tab, only when its prompt is empty, and says why when it does not. New `ctx-guard compact-session ID` does the same from the shell.
