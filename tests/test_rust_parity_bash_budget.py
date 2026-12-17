@@ -32,6 +32,12 @@ def long_text(prefix_lines=400, middle="", suffix_lines=400):
     return numbered_lines(prefix_lines) + middle + numbered_lines(suffix_lines)
 
 
+def note_rows(python, stream="stdout"):
+    text = python.stdout["hookSpecificOutput"]["updatedToolOutput"][stream]
+    after_header = text.split("lines after it:]\n", 1)[1]
+    return after_header.split("\n\n", 1)[0].split("\n")
+
+
 def noisy_middle(count):
     return "".join(f"line {index} Error: thing {index} failed\n" for index in range(count))
 
@@ -175,6 +181,52 @@ class TestBashBudgetParity(ParityCase):
     def test_error_words_match_on_word_boundaries_and_ignore_case(self):
         middle = "terror\nFAILED\nerrors found\nno Warning here\nundenied\nDENIED access\nnot  found\nNot Found\nfailures\n"
         self.check_cut(bash(long_text(400, middle, 400)))
+
+    def test_lean_error_keeps_the_two_lines_after_it(self):
+        middle = (
+            "error: ./././Foo.lean:3:8: type mismatch\n  rfl\nhas type\n  ?a = ?a : Prop\n"
+            "warning: ./././Bar.lean:9:0: declaration uses 'sorry'\n\nnext\n"
+        )
+        python = self.check_cut(bash(long_text(400, middle, 400)))
+        shown = json.dumps(python.stdout)
+        kept = "- error: ./././Foo.lean:3:8: type mismatch\\n  rfl\\n  has type\\n- warning"
+        assert kept in shown
+        assert "?a = ?a" not in shown
+
+    def test_lines_after_hits_stop_at_a_blank_line_and_at_ten_in_all(self):
+        middle = "".join(f"fatal {index}\n  more {index}\n\n  gone {index}\n" for index in range(3))
+        middle += "".join(f"error {index}\nafter {index}a\nafter {index}b\n" for index in range(8))
+        python = self.check_cut(bash(long_text(400, middle, 400)))
+        expected = []
+        for index in range(3):
+            expected += [f"- fatal {index}", f"  more {index}"]
+        for index in range(3):
+            expected += [f"- error {index}", f"  after {index}a", f"  after {index}b"]
+        expected += ["- error 3", "  after 3a"] + [f"- error {index}" for index in range(4, 8)]
+        assert note_rows(python) == expected
+
+    def test_lines_after_a_hit_are_stripped_and_capped_at_200_characters(self):
+        middle = "error here\n   \t" + "q" * 300 + "  \n" + "é" * 250 + "\n"
+        python = self.check_cut(bash(long_text(400, middle, 400)))
+        assert note_rows(python) == ["- error here", "  " + "q" * 200, "  " + "é" * 200]
+
+    def test_windows_line_endings_end_the_lines_after_a_hit_at_a_blank_line(self):
+        middle = "error a\r\n  ctx1\r\n\r\n  gone\r\nerror b\r\nx\r\n"
+        python = self.check_cut(bash(long_text(400, middle, 400)))
+        assert note_rows(python) == ["- error a", "  ctx1", "- error b", "  x", "  0 abcdef"]
+
+    def test_a_hit_right_after_a_hit_is_listed_as_a_hit(self):
+        middle = "error one\nfatal two\nafter two\n"
+        python = self.check_cut(bash(long_text(400, middle, 400)))
+        assert note_rows(python) == ["- error one", "- fatal two", "  after two", "  0 abcdef"]
+
+    def test_the_twenty_first_hit_ends_the_list_after_the_twentieth_keeps_its_lines(self):
+        middle = "".join(f"error {index}\n" for index in range(20))
+        middle += "after twentieth\nerror 20\nafter twenty-first\n"
+        python = self.check_cut(bash(long_text(400, middle, 400)))
+        assert note_rows(python) == [f"- error {index}" for index in range(20)] + [
+            "  after twentieth"
+        ]
 
     def test_error_in_the_visible_head_or_tail_is_not_repeated(self):
         self.check_cut(bash("error at top\n" + numbered_lines(1500) + "fatal at end\n"))
