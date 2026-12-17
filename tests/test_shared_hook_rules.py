@@ -478,8 +478,8 @@ COVERED_BY_RECALL_TESTS = {
 
 
 def documented_env_vars():
-    readme = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
-    table = readme.split("### Environment Variables", 1)[1].split("\n### ", 1)[0]
+    page = (Path(__file__).parent.parent / "docs" / "configuration.md").read_text(encoding="utf-8")
+    table = page.split("### Environment Variables", 1)[1].split("\n### ", 1)[0]
     return {line.split("`")[1] for line in table.splitlines() if line.startswith("| `")}
 
 

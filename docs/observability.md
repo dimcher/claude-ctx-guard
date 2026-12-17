@@ -1,0 +1,128 @@
+# Observability
+
+Logs, health reports, the web dashboard, the menu bar app and the commands you type in Claude Code.
+
+## Log File
+
+All hooks write to `~/.claude/context-guard/log.jsonl`:
+
+```json
+{"ts": 1796487725.3, "hook": "idle-compact", "result": "skipped", "tokens": 45000, "would_compact": false}
+{"ts": 1796487725.4, "hook": "context-guard", "event": "read", "path": "/large/file.txt", "bytes": 120000}
+```
+
+Both `log.jsonl` and `session-outcomes.jsonl` stay small on their own. When a file passes 1 MB, the next write cuts it down to its newest lines (about half a MB) first. Old lines are gone for good, so a `grep` over the log only sees recent history. The health dashboard and the calibration read what is left, and the calibration weights old sessions low anyway.
+
+## Signals Store
+
+ctxwarn writes its latest reading to `~/.claude/context-guard/signals/ctxwarn.json`:
+
+```json
+{"ts": ..., "tokens": 45000, "compactions": 0, "growth": {"rate_per_turn": 3200, "samples": 12}}
+```
+
+## Health check (`health-dashboard`)
+
+`health-dashboard` (or `--json`) reads the log and session outcomes and prints hook timing, decision counts and anomalies. One anomaly, `hook_failing`, fires when 3 or more of a hook's last 10 log lines are errors. That catches a hook that logs its decision and then crashes on every run, which otherwise looks normal.
+
+An Idle-Compact Sends section shows whether compacts really happen: how many idle-compact workers ended as sent, compact-confirmed, compact-missed, screen-not-safe (by failed check, with the top busy matches) and so on, the confirm rate (confirms that pair with a sent line in the window, over the sends), and the median and longest time from sent to confirmed. If nothing was sent but the screen check refused, it prints one plain line with the biggest reason. Anything unnamed is counted as `other`, with its top result texts listed. `paused-after-misses` counts only the worker's line, not the same line logged for each idle prompt. It uses the same `--days` window.
+
+It also shows each hook's error rate, and a Compiled Hooks section: whether each hook runs as Rust or Python (and why Python: no binary, or `CTX_GUARD_COMPILED=off`), and the content key of the installed binaries.
+
+```bash
+~/.claude/scripts/hooks/health-dashboard
+~/.claude/scripts/hooks/health-dashboard --json
+```
+
+## Web dashboard
+
+The page on the dashboard itself is [dashboard.md](dashboard.md).
+
+A browser-based observability UI that reads the same JSONL logs and presents them in real time:
+
+```bash
+ctx-guard dashboard              # http://127.0.0.1:8765, opens the browser
+ctx-guard dashboard --port 9000  # custom port
+python3 dashboard/server.py      # from a git checkout
+```
+
+`install.sh` and `update.sh` put the dashboard in `~/.claude/scripts/dashboard/` and `ctx-guard` in `~/.claude/scripts/bin/`; Homebrew puts it in its `libexec`. `ctx-guard dashboard` runs the compiled server `~/.claude/scripts/bin/ctx-guard-dashboard` when it is installed, else `server.py` with the Python the installer recorded (`CTX_GUARD_COMPILED=off` forces Python). If `~/.claude/scripts/bin` is not on your PATH, `install.sh` adds one line to `~/.zshrc` (bash on macOS: the first of `~/.bash_profile`, `~/.bash_login`, `~/.profile` that exists, else `~/.bash_profile`; bash elsewhere: `~/.bashrc`), backs the file up first, and removes the line again on uninstall. If the file cannot be written, the install goes on and prints the line to add. Open a new terminal after installing. Pass `--no-path` to skip this; for other shells it prints the line to add. You can always run `~/.claude/scripts/bin/ctx-guard dashboard`.
+
+The dashboard shows token usage timelines (input / output / cached) with compaction markers, per-session trajectories for active sessions, hook invocation stats with error rates, an idle-compact funnel (sent → confirmed → skipped with reasons), and a live config editor that validates thresholds before writing. Updates stream via SSE every 5 s; the server binds to localhost only and requires no authentication. See [docs/dashboard.md](dashboard.md) for the full endpoint reference, security model, and development setup.
+
+## Menu bar app (macOS)
+
+On macOS, `install.sh` also installs `CtxGuard.app`, a menu bar icon that opens the dashboard. It takes the prebuilt app from the release it installs and checks it with `gh attestation verify`, like the prebuilt hooks (without a signed-in `gh`, set `CTX_GUARD_ALLOW_UNVERIFIED=1` to accept it unverified). When the release has no app and `cargo tauri` is installed (`cargo install tauri-cli --locked`), it builds the app instead. The app goes to `/Applications`, or to `~/Applications` when `/Applications` cannot be written, and a LaunchAgent starts it at login. Its log is `~/Library/Logs/ctx-guard-tray.log`.
+
+The installer records the app's checksum in `~/.claude/context-guard/installed-tray.sha256`. An upgrade replaces only that app; a `CtxGuard.app` it did not install is moved to `~/.claude/context-guard/.stale/`, and uninstall leaves it in place. The icon stays in the menu bar and its tooltip says whether a session is active. To hide it while no session is active, create `~/.claude/context-guard/tray-hide-when-idle`. `ctx-guard tray status|start|stop` manages the running app.
+
+## What fills the context (`context-base`)
+
+See also [context-base.md](context-base.md).
+
+The hooks above cap what a tool adds. Most of the context after a compact is not tool output, though: it is what Claude Code attaches again (skill list, invoked skills, deferred tool list, instructions). `context-base` reads the transcripts and shows it:
+
+```bash
+~/.claude/scripts/hooks/context-base            # last 7 days
+~/.claude/scripts/hooks/context-base --days 14 --json
+```
+
+It reports the tokens on the first call of each session and on the first call after each compact (by trigger), the average estimated tokens per attachment type after a compact, the invoked skills attached again most, and the deferred tools per MCP server, with the servers that are listed but not connected. Token counts per attachment are estimates (characters / 4); the session-start and after-compact numbers are the real usage from the API.
+
+## Does the compact really happen
+
+After the worker types `/compact`, it keeps watching the transcript for the compact boundary line. If the line shows up it logs `compact-confirmed`. If not, it logs `compact-missed`. If the session has left its terminal by then, it logs `compact-unconfirmed` instead and does not count a miss. Each worker outcome in `session-outcomes.jsonl` is written after this check, so `compacted` is true only for a confirmed compact.
+
+A miss more than 24 hours after the last one starts the count again at 1. Three misses in a row pause idle-compact for 24 hours. A `paused` line (with `until`) is logged when the pause starts. While it lasts, each idle prompt that would compact logs `paused-after-misses` and starts no worker. A worker that was already waiting checks the pause again just before it types, and logs `paused-after-misses` instead of typing. When the 24 hours are over, the miss count resets. A confirmed compact also resets the count. The count lives in `idle-compact.json` under the `_confirm` key.
+
+To try idle-compact without typing anything, set `IDLE_COMPACT=shadow`. The decision, the queue, the wait and the screen check all run as usual, and the log shows `would-send` where `sent` would be. A shadow run marks the idle period `shadow` in `idle-compact.json`, so it stops a re-queue but does not count as a compact and does not lengthen the wait. `calibrate-thresholds` ignores outcomes with decision `would-send`, `compact-missed`, `compact-unconfirmed`, `paused-after-misses`, `worker-error` or `worker-error-after-send`.
+
+If the worker fails before it writes its outcome (a transcript read, osascript or state lock error), it writes one with `compacted` false and decision `worker-error`, so the pending record never stays open. The error line is still logged. If the error comes after `/compact` was typed, the outcome is `compacted` true with decision `worker-error-after-send` (sent, not confirmed); it counts no miss, and `calibrate-thresholds` ignores it. A worker killed by a signal, or a Rust panic, writes no outcome and leaves the decision-time record pending: the crash guard in the Rust build only logs the panic and runs around the whole hook, so the worker never gets to record anything. To clean those up, each idle prompt checks the end of `session-outcomes.jsonl` first. A pending record of a session that has no worker outcome after it, and that is older than the longest a worker can run (the longest idle wait with backoff, plus the confirm window, plus 10 minutes), is closed with `compacted` false and decision `worker-lost`. Closing only appends a line, under the same lock as `idle-compact.json`, and does nothing when no record is that old. `calibrate-thresholds` ignores `worker-lost` the same way it ignores `worker-error`. The close is best effort: a laptop that slept, or a lowered wait setting, can close a worker that later still writes its own outcome. That does no harm, because `calibrate-thresholds` ignores `worker-lost`. When the idle period is already claimed and no worker is queued, the hook writes its own outcome right away with `compacted` false and decision `already-handled` (ignored by `calibrate-thresholds` too), so its pending record never takes the answer meant for another one.
+
+`IDLE_COMPACT=off` stops new compacts. It does not stop a worker that is already waiting to send one. To cancel that worker too:
+
+```bash
+pkill -f 'idle-compact --worker'
+```
+
+When the worker sees background work on screen, it logs `screen-not-safe` with `failed_check: background-work` and `busy_match`, the text that matched (for example `2 shells`).
+
+Background work is this session's own: `esc to interrupt`, a count like `2 shells` or `1 agent`, the `↓ to manage` hint, or a `◯ name` row in the agent list. A subagent with no shell shows only the last two. The footer's `← N agents` pill is ignored, because it counts other Claude Code sessions on the machine.
+
+The prompt counts as empty when the `❯` line has nothing after it, or only the grey hint a fresh prompt shows, like `Try "how does <filepath> work?"`. Anything else on that line is `prompt-not-empty`, and the log keeps the first 80 characters of it.
+
+## User Commands
+
+Type these in any Claude Code prompt to interact with claude-ctx-guard directly.
+
+### `/ctx-status` — Quick health check
+
+Shows context size, version, compaction count, signal staleness, confidence score, and hook health in one line:
+
+```
+/ctx-status
+→ claude-ctx-guard v0.606.9 · Confidence: 95% (high) · Signal: 12s ago
+  Context: 42k tokens (+~500/turn) · Compactions: 1 · Hooks: all healthy
+```
+
+Add `--verbose` for per-hook error breakdown and idle-compact decision stats:
+
+```
+/ctx-status --verbose
+```
+
+Confidence is a 0–100 score derived from recent hook error rates and signal freshness. Stale signals (>5 min) or hooks with >5% error rate reduce it.
+
+### `/ctxGuard` — Unified command dispatcher
+
+A single entry point for all interactive operations. It is a Claude Code skill: Homebrew links it, and `install.sh` copies it with `--with-skill` or `--interactive`. `update.sh` refreshes it only when the installer put it there and it was not edited since. Automatic hooks (context-guard, bash-budget, output-budget, idle-compact, ctxwarn) stay on their native events and are not affected.
+
+| Subcommand | Description |
+|-----------|-------------|
+| `/ctxGuard status` | Same as `/ctx-status` (default when no subcommand given) |
+| `/ctxGuard health` | Full health dashboard with timing, anomalies, send outcomes |
+| `/ctxGuard calibrate` | Re-run threshold calibration |
+| `/ctxGuard base` | Show what fills the context at start and after compacts |
+| `/ctxGuard compact` | Trigger manual compaction without waiting for idle |
+| `/ctxGuard config` | View or set configuration values |
+| `/ctxGuard help` | List all subcommands with descriptions |
