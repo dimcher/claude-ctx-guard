@@ -11,6 +11,9 @@ export default defineConfig({
       name: 'ctxGuardDashboard',
       fileName: () => 'main.js',
     },
+    rolldownOptions: {
+      output: { strict: true },
+    },
   },
   test: {
     include: ['test/**/*.test.ts'],
@@ -27,7 +30,7 @@ export default defineConfig({
     ignorePatterns: ['dist/**', 'index.html', 'package-lock.json'],
   },
   lint: {
-    ignorePatterns: ['dist/**', 'test/**', 'vite.config.ts'],
+    ignorePatterns: ['dist/**'],
     options: {
       typeAware: true,
       typeCheck: true,
