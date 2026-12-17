@@ -36,6 +36,7 @@ import inspect
 import json
 import os
 import random
+import re
 import shutil
 import signal
 import socket
@@ -227,7 +228,7 @@ def exchange(port, raw, read_event=False):
 
 def masked(answer, port):
     """The answer with the port, Date, Server and generated_at stamps masked."""
-    text = answer.replace(str(port).encode(), b"<PORT>")
+    text = re.sub(rb"(?<![0-9.])" + str(port).encode() + rb"(?![0-9])", b"<PORT>", answer)
     lines = []
     head, sep, body = text.partition(b"\r\n\r\n")
     if not text.startswith(b"HTTP/"):
@@ -890,6 +891,120 @@ class DashboardEnvParity(unittest.TestCase):
                         self.assertEqual(rust, python)
                 finally:
                     pair.stop()
+
+
+FAKE_SESSION_PS = """#!/bin/sh
+[ -f "$FAKE_PS_PROCS/$4" ] && cat "$FAKE_PS_PROCS/$4"
+exit 0
+"""
+LIVE_CLAUDE_PS = "00:30 /usr/local/bin/claude\n"
+REPLACED_SESSION_PID = 5101
+BUSY_SESSION_PID = 5102
+DEAD_SESSION_PID = 5103
+BUSY_OLD_SESSION = "old-session-id-1"
+
+
+def write_session_file(layout, pid, current, former=(), status=None):
+    folder = layout.home / ".claude" / "sessions"
+    folder.mkdir(parents=True, exist_ok=True)
+    body = {
+        "pid": pid,
+        "sessionId": current,
+        "startedAt": int((time.time() - 30) * 1000),
+        "formerNames": [{"name": "x", "sessionId": sid} for sid in former],
+    }
+    if status:
+        body["status"] = status
+    (folder / f"{pid}.json").write_text(json.dumps(body), encoding="utf-8", newline="\n")
+
+
+REUSED_PS = "00:30 /bin/zsh\n"
+
+
+def session_fake_bin(live_pids, reused_pids=()):
+    folder = Path(tempfile.mkdtemp(prefix="dashboard-fakeps-"))
+    procs = folder / "procs"
+    procs.mkdir()
+    (folder / "ps").write_text(FAKE_SESSION_PS, encoding="utf-8", newline="\n")
+    (folder / "ps").chmod(0o755)
+    for pid in live_pids:
+        (procs / str(pid)).write_text(LIVE_CLAUDE_PS, encoding="utf-8", newline="\n")
+    for pid in reused_pids:
+        (procs / str(pid)).write_text(REUSED_PS, encoding="utf-8", newline="\n")
+    return {"PATH": f"{folder}:/usr/bin:/bin", "FAKE_PS_PROCS": str(procs)}
+
+
+@unittest.skipUnless(ON_PY313, "the dashboard port follows Python 3.13")
+@skip_without(BINARY)
+class DashboardSessionFilesParity(unittest.TestCase):
+    """Ended and busy sessions come from Claude Code's live-session files."""
+
+    maxDiff = None
+
+    def timeline(self, with_files, live_pids, reused_pids=(), saved=None):
+        with tempfile.TemporaryDirectory() as temp:
+            layout = Layout(temp)
+            write_fixtures(layout)
+            if with_files:
+                self.write_files(layout)
+            if saved is not None:
+                (layout.state / "ended-sessions.json").write_text(json.dumps(saved))
+            pair = Pair(layout, session_fake_bin(live_pids, reused_pids))
+            try:
+                raw = get(b"/api/timeline")
+                python = masked(exchange(pair.python_port, raw), pair.python_port)
+                rust = masked(exchange(pair.rust_port, raw), pair.rust_port)
+            finally:
+                pair.stop()
+            self.written = self.read_saved(layout)
+        self.assertEqual(rust, python)
+        return json.loads(python.partition(b"\r\n\r\n")[2])
+
+    def read_saved(self, layout):
+        path = layout.state / "ended-sessions.json"
+        return json.loads(path.read_text()) if path.exists() else None
+
+    def write_files(self, layout):
+        write_session_file(layout, REPLACED_SESSION_PID, "brand-new-session", [SESSION])
+        write_session_file(layout, BUSY_SESSION_PID, BUSY_OLD_SESSION, status="busy")
+        write_session_file(layout, DEAD_SESSION_PID, "another-new-one", [OTHER_SESSION])
+
+    @skip_on_windows("the fake ps is a shell script, and Windows has no ps")
+    def test_a_replaced_session_is_dropped_and_a_busy_one_is_active(self):
+        live = [REPLACED_SESSION_PID, BUSY_SESSION_PID]
+        status = self.timeline(True, live)["session_status"]
+        self.assertNotIn(SESSION[:12], status)
+        self.assertEqual(status[BUSY_OLD_SESSION[:12]], "active")
+        self.assertIn(OTHER_SESSION[:12], status)
+
+    @skip_on_windows("the fake ps is a shell script, and Windows has no ps")
+    def test_a_pid_reused_by_another_program_does_not_drop_the_session(self):
+        status = self.timeline(True, [BUSY_SESSION_PID], reused_pids=[REPLACED_SESSION_PID])
+        self.assertIn(SESSION[:12], status["session_status"])
+
+    @skip_on_windows("the fake ps is a shell script, and Windows has no ps")
+    def test_a_detected_ended_id_is_saved(self):
+        self.timeline(True, [REPLACED_SESSION_PID])
+        self.assertIn(SESSION, self.written)
+
+    def test_a_saved_id_stays_dropped_without_any_process(self):
+        saved = {SESSION: int(time.time())}
+        status = self.timeline(False, [], saved=saved)["session_status"]
+        self.assertNotIn(SESSION[:12], status)
+
+    def test_a_saved_id_older_than_a_day_is_not_dropped(self):
+        saved = {SESSION: int(time.time()) - 25 * 3600}
+        status = self.timeline(False, [], saved=saved)["session_status"]
+        self.assertIn(SESSION[:12], status)
+
+    def test_without_live_processes_nothing_changes(self):
+        status = self.timeline(True, [])["session_status"]
+        self.assertIn(SESSION[:12], status)
+        self.assertNotIn(BUSY_OLD_SESSION[:12], status)
+
+    def test_a_missing_sessions_folder_changes_nothing(self):
+        status = self.timeline(False, [REPLACED_SESSION_PID])["session_status"]
+        self.assertIn(SESSION[:12], status)
 
 
 @unittest.skipUnless(ON_PY313, "the dashboard port follows Python 3.13")

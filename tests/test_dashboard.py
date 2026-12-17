@@ -45,6 +45,11 @@ class StateDirTestCase(unittest.TestCase):
             self.addCleanup(patcher.stop)
         server._caches.clear()
         self.addCleanup(server._caches.clear)
+        self.sessions_dir = self.state_dir / "claude-sessions"
+        patcher = mock.patch.object(server, "_sessions_dir", return_value=str(self.sessions_dir))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        server._session_state_cache.update(key=None, at=0.0)
 
     def write_jsonl(self, name, rows, mode="w"):
         path = self.state_dir / name
@@ -1335,6 +1340,167 @@ class TestSessionTokensAfterCompaction(unittest.TestCase):
 
     def test_session_idle_without_recent_readings(self):
         assert self.timeline(self.compacted_then_quiet())["session_status"]["s1"] == "idle"
+
+
+class TestSessionFileLiveness(StateDirTestCase):
+    STARTED = 1_800_000_000.0
+
+    def timeline(self, outcomes):
+        return server.compute_timeline([], outcomes)
+
+    def reading(self, ago, tokens, session):
+        return {"ts": time.time() - ago, "session_id": session, "tokens": tokens}
+
+    def write(self, pid, current, former=(), status=None):
+        self.sessions_dir.mkdir(exist_ok=True)
+        body = {
+            "pid": pid,
+            "sessionId": current,
+            "startedAt": self.STARTED * 1000,
+            "formerNames": [{"name": "n", "sessionId": sid} for sid in former],
+        }
+        if status:
+            body["status"] = status
+        (self.sessions_dir / f"{pid}.json").write_text(json.dumps(body))
+
+    def status(self, outcomes, alive=(7001, 7002), command="claude"):
+        def facts(pid):
+            if pid not in alive:
+                return None
+            return {"started": self.STARTED, "command": command}
+
+        server._session_state_cache.update(key=None, at=0.0)
+        with mock.patch.object(server, "_session_process_facts", side_effect=facts):
+            return self.timeline(outcomes)["session_status"]
+
+    def test_a_replaced_session_of_a_live_process_is_dropped(self):
+        self.write(7001, "new-session-id-1", ["old-session-id-1"])
+        outcomes = [self.reading(60, 90000, "old-session-id-1")]
+        assert "old-session-" not in self.status(outcomes)
+
+    def test_a_replaced_session_is_kept_when_the_process_is_dead(self):
+        self.write(7001, "new-session-id-1", ["old-session-id-1"])
+        outcomes = [self.reading(60, 90000, "old-session-id-1")]
+        assert self.status(outcomes, alive=())["old-session-"] == "active"
+
+    def test_a_reused_pid_that_is_not_claude_drops_nothing(self):
+        self.write(7001, "new-session-id-1", ["old-session-id-1"])
+        outcomes = [self.reading(60, 90000, "old-session-id-1")]
+        assert "old-session-" in self.status(outcomes, command="zsh")
+
+    def test_a_busy_session_is_active_however_old_its_last_reading(self):
+        self.write(7001, "busy-session-id-1", status="busy")
+        outcomes = [self.reading(3 * 3600, 90000, "busy-session-id-1")]
+        assert self.status(outcomes)["busy-session"] == "active"
+
+    def test_a_busy_session_beyond_the_live_window_is_still_listed(self):
+        self.write(7001, "busy-session-id-1", status="busy")
+        outcomes = [self.reading(6 * 3600, 90000, "busy-session-id-1")]
+        assert self.status(outcomes)["busy-session"] == "active"
+
+    def test_an_idle_status_keeps_the_age_rule(self):
+        self.write(7001, "idle-session-id-1", status="idle")
+        outcomes = [self.reading(3 * 3600, 90000, "idle-session-id-1")]
+        assert self.status(outcomes)["idle-session"] == "idle"
+
+    def test_a_busy_status_with_a_dead_process_is_ignored(self):
+        self.write(7001, "busy-session-id-1", status="busy")
+        outcomes = [self.reading(3 * 3600, 90000, "busy-session-id-1")]
+        assert self.status(outcomes, alive=())["busy-session"] == "idle"
+
+    def test_a_missing_folder_changes_nothing(self):
+        outcomes = [self.reading(3 * 3600, 90000, "plain-session-id-1")]
+        assert self.status(outcomes)["plain-sessio"] == "idle"
+
+    def test_a_bad_file_changes_nothing(self):
+        self.sessions_dir.mkdir()
+        (self.sessions_dir / "1.json").write_text("{nope")
+        outcomes = [self.reading(60, 90000, "plain-session-id-1")]
+        assert self.status(outcomes)["plain-sessio"] == "active"
+
+    def ended_file(self):
+        return self.state_dir / "ended-sessions.json"
+
+    def test_an_ended_id_stays_dropped_after_the_replacing_process_exits(self):
+        self.write(7001, "new-session-id-1", ["old-session-id-1"])
+        outcomes = [self.reading(60, 90000, "old-session-id-1")]
+        assert "old-session-" not in self.status(outcomes)
+        assert list(json.loads(self.ended_file().read_text())) == ["old-session-id-1"]
+        assert "old-session-" not in self.status(outcomes, alive=())
+
+    def test_a_saved_id_older_than_a_day_is_shown_again(self):
+        self.ended_file().write_text(json.dumps({"old-session-id-1": int(time.time()) - 25 * 3600}))
+        outcomes = [self.reading(60, 90000, "old-session-id-1")]
+        assert self.status(outcomes, alive=())["old-session-"] == "active"
+
+    def test_an_id_that_is_current_again_is_forgotten(self):
+        self.ended_file().write_text(json.dumps({"old-session-id-1": int(time.time())}))
+        self.write(7001, "old-session-id-1")
+        outcomes = [self.reading(60, 90000, "old-session-id-1")]
+        assert self.status(outcomes)["old-session-"] == "active"
+        assert json.loads(self.ended_file().read_text()) == {}
+
+    def test_a_bad_saved_file_changes_nothing(self):
+        self.ended_file().write_text("{nope")
+        outcomes = [self.reading(60, 90000, "old-session-id-1")]
+        assert self.status(outcomes, alive=())["old-session-"] == "active"
+
+    def test_no_file_is_written_when_nothing_ended(self):
+        outcomes = [self.reading(60, 90000, "old-session-id-1")]
+        self.status(outcomes, alive=())
+        assert not self.ended_file().exists()
+
+    def test_ps_failures_mean_no_facts(self):
+        for error in (subprocess.TimeoutExpired(["ps"], 5), ValueError("x"), FileNotFoundError()):
+            with mock.patch.object(server.subprocess, "run", side_effect=error):
+                assert server._session_process_facts(7001) is None
+
+    def test_ps_runs_with_a_timeout_and_replacement_decoding(self):
+        done = subprocess.CompletedProcess([], 0, stdout="00:30 /bin/claude\n", stderr="")
+        with mock.patch.object(server.subprocess, "run", return_value=done) as run:
+            assert server._session_process_facts(7001)["command"] == "claude"
+        assert run.call_args.kwargs["timeout"] == 5
+        assert run.call_args.kwargs["errors"] == "replace"
+
+    def test_a_refresh_holds_the_lock(self):
+        seen = []
+
+        def refresh(directory, now):
+            seen.append(server._session_state_lock.locked())
+            return (frozenset(), frozenset())
+
+        server._session_state_cache.update(key=None, at=0.0)
+        with mock.patch.object(server, "_refresh_session_state", side_effect=refresh):
+            server._session_state()
+        assert seen == [True]
+
+    def test_a_second_caller_gets_the_last_value_while_a_refresh_runs(self):
+        last = (frozenset({"old"}), frozenset())
+        started, release = threading.Event(), threading.Event()
+
+        def slow_refresh(directory, now):
+            started.set()
+            release.wait(10)
+            return (frozenset(), frozenset())
+
+        server._session_state_cache.update(key=server._sessions_dir(), at=0.0, value=last)
+        with mock.patch.object(server, "_refresh_session_state", side_effect=slow_refresh):
+            first = threading.Thread(target=server._session_state)
+            first.start()
+            assert started.wait(10)
+            begun = time.monotonic()
+            assert server._session_state() == last
+            assert time.monotonic() - begun < 1
+            release.set()
+            first.join(10)
+
+    def test_the_folder_is_read_once_inside_the_cache_window(self):
+        self.write(7001, "busy-session-id-1", status="busy")
+        outcomes = [self.reading(3 * 3600, 90000, "busy-session-id-1")]
+        self.status(outcomes)
+        (self.sessions_dir / "7001.json").unlink()
+        with mock.patch.object(server, "_session_process_facts", return_value=None):
+            assert self.timeline(outcomes)["session_status"]["busy-session"] == "active"
 
 
 class TestTranscriptCompactions(StateDirTestCase):

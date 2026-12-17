@@ -4,6 +4,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -327,7 +328,10 @@ class TestScreenTravelsThroughAFile(unittest.TestCase):
             seen["exists_during"] = bool(path) and os.path.exists(path)
             return subprocess.CompletedProcess(argv, 0, stdout="sent\n", stderr="")
 
-        with patch.object(self.mod.subprocess, "run", side_effect=fake_run):
+        with (
+            patch.object(self.mod, "iterm_app_path", return_value="/Apps/iTerm.app"),
+            patch.object(self.mod.subprocess, "run", side_effect=fake_run),
+        ):
             result = self.mod.run_iterm("/dev/ttys001", action, expected)
         return result, seen
 
@@ -357,10 +361,265 @@ class TestScreenTravelsThroughAFile(unittest.TestCase):
             paths.append(argv[5])
             raise subprocess.TimeoutExpired(argv, 10)
 
-        with patch.object(self.mod.subprocess, "run", side_effect=failing_run):
+        with (
+            patch.object(self.mod, "iterm_app_path", return_value=""),
+            patch.object(self.mod.subprocess, "run", side_effect=failing_run),
+        ):
             with self.assertRaises(subprocess.TimeoutExpired):
                 self.mod.run_iterm("/dev/ttys001", "send", "❯")
         assert not os.path.exists(paths[0])
+
+    def test_the_app_path_is_the_last_argument(self):
+        _, seen = self.run_with_stub("read", "")
+        assert seen["argv"][6] == "/Apps/iTerm.app"
+        assert len(seen["argv"]) == 7
+
+
+PS_TABLE = """    1     0 ??       /sbin/launchd
+  100     1 ??       /Users/me/Applications/iTerm.app/Contents/MacOS/iTerm2
+  101   100 ??       /usr/libexec/iTermServer-3.6
+  102   101 ttys004  /usr/bin/login
+  103   102 ttys004  claude
+  200     1 ??       /Applications/iTerm.app/Contents/MacOS/iTerm2
+  300     1 ttys009  /usr/bin/tmux
+  bad line
+"""
+
+
+class TestWhichITermOwnsTheTty(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with patch.dict(os.environ, {"IDLE_COMPACT": "off"}):
+            cls.mod = load_hook("idle-compact")
+
+    def app_path(self, tty, table=PS_TABLE):
+        done = subprocess.CompletedProcess([], 0, stdout=table, stderr="")
+        with patch.object(self.mod.subprocess, "run", return_value=done):
+            return self.mod.iterm_app_path(tty)
+
+    def test_the_bundle_up_the_parent_chain_is_chosen(self):
+        assert self.app_path("/dev/ttys004") == "/Users/me/Applications/iTerm.app"
+
+    def test_a_chain_that_misses_iterm_gives_no_path(self):
+        assert self.app_path("/dev/ttys009") == ""
+
+    def test_an_unknown_tty_gives_no_path(self):
+        assert self.app_path("/dev/ttys777") == ""
+
+    def test_a_parent_loop_ends(self):
+        assert self.app_path("/dev/ttys1", "5 6 ttys1 a\n6 5 ttys1 b\n") == ""
+
+    def test_a_missing_ps_gives_no_path(self):
+        with patch.object(self.mod.subprocess, "run", side_effect=FileNotFoundError):
+            assert self.mod.iterm_app_path("/dev/ttys004") == ""
+
+    def test_a_ps_timeout_gives_no_path(self):
+        timeout = subprocess.TimeoutExpired(["ps"], 5)
+        with patch.object(self.mod.subprocess, "run", side_effect=timeout):
+            assert self.mod.iterm_app_path("/dev/ttys004") == ""
+
+    def test_undecodable_ps_output_gives_no_path(self):
+        with patch.object(self.mod.subprocess, "run", side_effect=ValueError("bad")):
+            assert self.mod.iterm_app_path("/dev/ttys004") == ""
+
+    def test_ps_is_called_with_a_timeout_and_replacement_decoding(self):
+        done = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+        with patch.object(self.mod.subprocess, "run", return_value=done) as run:
+            self.mod.iterm_app_path("/dev/ttys004")
+        assert run.call_args.kwargs["timeout"] == 5
+        assert run.call_args.kwargs["errors"] == "replace"
+
+    def test_the_tty_matches_with_or_without_the_dev_prefix(self):
+        table = self.mod.parse_process_table(PS_TABLE)
+        assert self.mod.bundle_for_tty(table, "ttys004") == "/Users/me/Applications/iTerm.app"
+        assert self.mod.bundle_for_tty(table, "/dev/ttys004") == "/Users/me/Applications/iTerm.app"
+
+    def locate(self, table_text, probe_yes=()):
+        table = self.mod.parse_process_table(table_text)
+        with patch.object(
+            self.mod, "bundle_has_tty", side_effect=lambda bundle, tty: bundle in probe_yes
+        ):
+            return self.mod.locate_bundle("/dev/ttys004", table)
+
+    def test_a_broken_chain_with_one_running_bundle_uses_it(self):
+        table = "100 1 ?? /A/iTerm.app/Contents/MacOS/iTerm2\n102 999 ttys004 /usr/bin/login\n"
+        assert self.locate(table) == ("/A/iTerm.app", "single")
+
+    def test_a_broken_chain_with_several_bundles_probes_each(self):
+        table = (
+            "100 1 ?? /A/iTerm.app/Contents/MacOS/iTerm2\n"
+            "101 1 ?? /B/iTerm.app/Contents/MacOS/iTerm2\n"
+            "102 999 ttys004 /usr/bin/login\n"
+        )
+        assert self.locate(table, probe_yes=("/B/iTerm.app",)) == ("/B/iTerm.app", "probe")
+
+    def test_several_bundles_and_no_probe_hit_is_unresolved(self):
+        table = (
+            "100 1 ?? /A/iTerm.app/Contents/MacOS/iTerm2\n"
+            "101 1 ?? /B/iTerm.app/Contents/MacOS/iTerm2\n"
+        )
+        assert self.locate(table) == ("", "unresolved")
+
+    def test_no_bundle_running_is_none(self):
+        assert self.locate("102 999 ttys004 /usr/bin/login\n") == ("", "none")
+
+    def test_the_probe_is_read_only_and_bounded(self):
+        done = subprocess.CompletedProcess([], 0, stdout="yes\n", stderr="")
+        with patch.object(self.mod.subprocess, "run", return_value=done) as run:
+            assert self.mod.bundle_has_tty("/A/iTerm.app", "/dev/ttys004")
+        argv = run.call_args.args[0]
+        assert argv[3:] == ["/dev/ttys004", "/A/iTerm.app"]
+        assert run.call_args.kwargs["timeout"] == 5
+        assert "write text" not in self.mod.ITERM_PROBE_SCRIPT
+
+    def test_a_probe_timeout_counts_as_no(self):
+        with patch.object(
+            self.mod.subprocess, "run", side_effect=subprocess.TimeoutExpired(["o"], 5)
+        ):
+            assert not self.mod.bundle_has_tty("/A/iTerm.app", "/dev/ttys004")
+
+    def test_the_route_is_logged_only_for_fallbacks(self):
+        table = "100 1 ?? /A/iTerm.app/Contents/MacOS/iTerm2\n102 999 ttys004 /usr/bin/login\n"
+        done = subprocess.CompletedProcess([], 0, stdout=table, stderr="")
+        with (
+            patch.object(self.mod.subprocess, "run", return_value=done),
+            patch.object(self.mod, "log") as log,
+        ):
+            assert self.mod.iterm_app_path("/dev/ttys004") == "/A/iTerm.app"
+        log.assert_called_once_with(
+            {"result": "iterm-bundle", "via": "single", "app": "/A/iTerm.app"}
+        )
+
+    def test_the_script_addresses_the_app_by_the_argument(self):
+        assert "tell application appPath" in self.mod.ITERM_SCRIPT
+        assert 'tell application "iTerm2"' not in self.mod.ITERM_SCRIPT
+
+
+class TestEndedSessions(unittest.TestCase):
+    STARTED = 1_800_000_000.0
+
+    @classmethod
+    def setUpClass(cls):
+        with patch.dict(os.environ, {"IDLE_COMPACT": "off"}):
+            cls.mod = load_hook("idle-compact")
+
+    def setUp(self):
+        self.folder = tempfile.mkdtemp()
+        self.state = tempfile.mkdtemp()
+        self.ended_path = os.path.join(self.state, "ended-sessions.json")
+        for name, value in (("STATE_DIR", self.state), ("ENDED_PATH", self.ended_path)):
+            patcher = patch.object(self.mod, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def saved(self):
+        return json.loads(Path(self.ended_path).read_text())
+
+    def write(self, pid, current, former=(), started=None):
+        body = {
+            "pid": pid,
+            "sessionId": current,
+            "startedAt": self.STARTED * 1000 if started is None else started,
+            "formerNames": [{"name": "n", "sessionId": sid} for sid in former],
+        }
+        Path(self.folder, f"{pid}.json").write_text(json.dumps(body))
+
+    def ended(self, session_id, alive=(4001,), command="claude"):
+        def facts(pid):
+            if pid not in alive:
+                return None
+            return {"tty": "ttys001", "started": self.STARTED, "command": command}
+
+        with (
+            patch.object(self.mod, "CLAUDE_SESSIONS_DIR", self.folder),
+            patch.object(self.mod, "process_facts", side_effect=facts),
+        ):
+            return self.mod.session_has_ended(session_id)
+
+    def test_a_former_id_of_a_live_process_has_ended(self):
+        self.write(4001, "new", ["old"])
+        assert self.ended("old")
+
+    def test_the_current_id_has_not_ended(self):
+        self.write(4001, "new", ["old"])
+        assert not self.ended("new")
+
+    def test_a_dead_process_ends_nothing(self):
+        self.write(4001, "new", ["old"])
+        assert not self.ended("old", alive=())
+
+    def test_a_reused_pid_that_is_not_claude_ends_nothing(self):
+        self.write(4001, "new", ["old"])
+        assert not self.ended("old", command="zsh")
+
+    def test_an_id_current_in_another_live_process_has_not_ended(self):
+        self.write(4001, "new", ["old"])
+        self.write(4002, "old")
+        assert not self.ended("old", alive=(4001, 4002))
+
+    def test_a_missing_folder_changes_nothing(self):
+        shutil.rmtree(self.folder)
+        assert not self.ended("old")
+
+    def test_a_bad_file_changes_nothing(self):
+        Path(self.folder, "1.json").write_text("{nope")
+        assert not self.ended("old")
+
+    def test_no_id_changes_nothing(self):
+        assert not self.ended(None)
+        assert not self.ended("")
+
+    def test_a_detected_ended_id_is_saved(self):
+        self.write(4001, "new", ["old"])
+        assert self.ended("old")
+        assert list(self.saved()) == ["old"]
+
+    def test_a_saved_id_stays_ended_after_its_process_exits(self):
+        self.write(4001, "new", ["old"])
+        assert self.ended("old")
+        assert self.ended("old", alive=())
+
+    def test_a_saved_id_older_than_a_day_is_not_ended(self):
+        Path(self.ended_path).write_text(json.dumps({"old": int(time.time()) - 25 * 3600}))
+        assert not self.ended("old", alive=())
+
+    def test_an_id_that_becomes_current_again_is_forgotten(self):
+        Path(self.ended_path).write_text(json.dumps({"old": int(time.time())}))
+        self.write(4002, "old")
+        assert not self.ended("old", alive=(4002,))
+        assert self.saved() == {}
+
+    def test_a_bad_saved_file_changes_nothing(self):
+        Path(self.ended_path).write_text("{nope")
+        assert not self.ended("old", alive=())
+
+    def test_nothing_is_written_when_nothing_changes(self):
+        assert not self.ended("old", alive=())
+        assert not os.path.exists(self.ended_path)
+
+    def test_ps_is_bounded_in_time_and_failures_mean_no_facts(self):
+        with patch.object(
+            self.mod.subprocess, "run", side_effect=subprocess.TimeoutExpired(["ps"], 5)
+        ):
+            assert self.mod.process_facts(4001) is None
+        with patch.object(self.mod.subprocess, "run", side_effect=ValueError("x")):
+            assert self.mod.process_facts(4001) is None
+
+    def test_the_idle_run_queues_no_compact_for_an_ended_session(self):
+        payload = {"notification_type": "idle_prompt", "session_id": "old", "transcript_path": "/x"}
+        with (
+            patch.object(self.mod, "close_lost_outcomes"),
+            patch.object(self.mod, "context_tokens", return_value=99999),
+            patch.object(self.mod, "measure_regret"),
+            patch.object(self.mod, "needs_compact", return_value=True),
+            patch.object(self.mod, "session_has_ended", return_value=True),
+            patch.object(self.mod, "record_session_outcome"),
+            patch.object(self.mod, "maybe_auto_calibrate"),
+            patch.object(self.mod, "queue_compact") as queue,
+            patch.object(self.mod, "log"),
+        ):
+            self.mod.run(payload)
+        queue.assert_not_called()
 
 
 class TestAutoCalibrateCooldown(unittest.TestCase):
