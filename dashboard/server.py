@@ -398,7 +398,14 @@ SESSION_START_MATCH_SECONDS = 120
 SESSION_PS_TIMEOUT_SECONDS = 5
 ENDED_KEEP_SECONDS = 24 * 3600
 CLAUDE_COMMANDS = ("claude", "node")
-_session_state_cache: dict = {"key": None, "at": 0.0, "value": (frozenset(), frozenset(), None)}
+WORKING_STATUSES = ("busy", "shell")
+PROCESS_GONE = "gone"
+SessionState = tuple[frozenset[str], frozenset[str], frozenset[str], frozenset[str] | None]
+_session_state_cache: dict = {
+    "key": None,
+    "at": 0.0,
+    "value": (frozenset(), frozenset(), frozenset(), None),
+}
 _session_state_lock = threading.Lock()
 
 
@@ -427,38 +434,67 @@ def _elapsed_seconds(etime: str) -> int:
     return seconds + int(days or 0) * 86400
 
 
-def _session_process_facts(pid: int) -> dict | None:
+def _ps_output(pid: int) -> subprocess.CompletedProcess | None:
     try:
-        out = subprocess.run(
+        return subprocess.run(
             ["ps", "-o", "etime=,comm=", "-p", str(pid)],
             capture_output=True,
             text=True,
             errors="replace",
             timeout=SESSION_PS_TIMEOUT_SECONDS,
-        ).stdout.split(None, 1)
-        if len(out) < 2:
-            return None
-        return {
-            "started": time.time() - _elapsed_seconds(out[0]),
-            "command": os.path.basename(out[1].strip()),
-        }
+        )
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
 
 
-def _is_live_claude(data: dict) -> bool:
+def _parse_process_facts(output: str) -> dict | None:
+    fields = output.split(None, 1)
+    if len(fields) < 2:
+        return None
+    try:
+        started = time.time() - _elapsed_seconds(fields[0])
+    except ValueError:
+        return None
+    return {"started": started, "command": os.path.basename(fields[1].strip())}
+
+
+def _session_process_facts(pid: int) -> dict | str | None:
+    """The process's start time and command, PROCESS_GONE for ps's "no such process" answer (exit
+    code 1, nothing printed), or None when ps could not tell."""
+    done = _ps_output(pid)
+    if done is None:
+        return None
+    if done.returncode == 1 and not done.stdout.strip():
+        return PROCESS_GONE
+    return _parse_process_facts(done.stdout)
+
+
+def _ps_works() -> bool:
+    return isinstance(_session_process_facts(os.getpid()), dict)
+
+
+def _file_pid_and_start(data: dict) -> tuple[int, float] | None:
     pid = data.get("pid")
     started_ms = data.get("startedAt")
     if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 1:
-        return False
+        return None
     if not isinstance(started_ms, (int, float)) or isinstance(started_ms, bool):
-        return False
-    facts = _session_process_facts(pid)
-    return bool(
-        facts
-        and facts["command"] in CLAUDE_COMMANDS
-        and abs(facts["started"] - started_ms / 1000) <= SESSION_START_MATCH_SECONDS
-    )
+        return None
+    return pid, started_ms / 1000
+
+
+def _file_process_state(data: dict) -> str:
+    """live, gone or unknown: gone only when ps worked and the pid is absent or began at another
+    time; a matching start with an unexpected command name proves nothing either way."""
+    pid_and_start = _file_pid_and_start(data)
+    facts = _session_process_facts(pid_and_start[0]) if pid_and_start else None
+    if facts is None:
+        return "unknown"
+    if facts == PROCESS_GONE:
+        return PROCESS_GONE
+    if abs(facts["started"] - pid_and_start[1]) > SESSION_START_MATCH_SECONDS:
+        return PROCESS_GONE
+    return "live" if facts["command"] in CLAUDE_COMMANDS else "unknown"
 
 
 def _session_files(directory: str) -> tuple[list[dict], bool]:
@@ -488,9 +524,17 @@ def _detected_ended_ids(files: list[dict]) -> set[str]:
     return former - _current_session_ids(files)
 
 
-def _busy_session_ids(files: list[dict]) -> frozenset[str]:
-    busy = (_id_of(data.get("sessionId")) for data in files if data.get("status") == "busy")
-    return frozenset(_short_session_id(sid) for sid in busy if sid)
+def _ids_with_status(files: list[dict], statuses: tuple[str, ...]) -> frozenset[str]:
+    ids = (_id_of(data.get("sessionId")) for data in files if data.get("status") in statuses)
+    return frozenset(_short_session_id(sid) for sid in ids if sid)
+
+
+def _working_session_ids(files: list[dict]) -> frozenset[str]:
+    return _ids_with_status(files, WORKING_STATUSES)
+
+
+def _idle_session_ids(files: list[dict]) -> frozenset[str]:
+    return _ids_with_status(files, ("idle",))
 
 
 def _load_ended(now: float) -> dict[str, int]:
@@ -542,14 +586,13 @@ def _named_session_ids(files: list[dict]) -> set[str]:
     return {_short_session_id(sid) for sid in named}
 
 
-def _open_session_ids(files: list[dict], live: list[dict], complete: bool) -> frozenset[str] | None:
-    """Short ids any session file names, or None when nothing may be called closed.
+def _open_session_ids(kept: list[dict], trusted: bool) -> frozenset[str] | None:
+    """Short ids the session files not proven gone name, or None when nothing may be called closed.
 
-    That needs one proven live file (not so with no sessions folder, an older Claude Code, a ps that
-    fails or a platform without it) and every file read (one caught mid-write could be the session's
-    own); otherwise the age rule decides. Every file counts, live or not, so a running session whose
-    ps check failed is never closed."""
-    return frozenset(_named_session_ids(files)) if live and complete else None
+    Closing needs a sessions folder, every file read (one caught mid-write could be the session's
+    own) and a ps that works (not so on a platform without it); otherwise the age rule decides. A
+    file whose ps check could not tell is kept, so a running session is not closed by one bad ps."""
+    return frozenset(_named_session_ids(kept)) if trusted else None
 
 
 def _ended_session_ids(files: list[dict], now: float) -> frozenset[str]:
@@ -558,19 +601,31 @@ def _ended_session_ids(files: list[dict], now: float) -> frozenset[str]:
     return frozenset(_short_session_id(sid) for sid in ended if sid not in current)
 
 
-def _refresh_session_state(directory: str, now: float) -> tuple[frozenset[str], frozenset[str]]:
+def _can_close_sessions(directory: str, complete: bool) -> bool:
+    return complete and os.path.isdir(directory) and _ps_works()
+
+
+def _refresh_session_state(directory: str, now: float) -> SessionState:
     files, complete = _session_files(directory)
-    live = [data for data in files if _is_live_claude(data)]
-    named = _open_session_ids(files, live, complete)
-    value = (_ended_session_ids(live, now), _busy_session_ids(live), named)
+    states = [_file_process_state(data) for data in files]
+    live = [data for data, state in zip(files, states) if state == "live"]
+    kept = [data for data, state in zip(files, states) if state != PROCESS_GONE]
+    named = _open_session_ids(kept, _can_close_sessions(directory, complete))
+    value = (
+        _ended_session_ids(live, now),
+        _working_session_ids(live),
+        _idle_session_ids(live),
+        named,
+    )
     _session_state_cache.update(key=directory, at=now, value=value)
     return value
 
 
-def _session_state() -> tuple[frozenset[str], frozenset[str], frozenset[str] | None]:
-    """Short ids of sessions that ended, that are busy, and that any session file names.
+def _session_state() -> SessionState:
+    """Short ids of sessions that ended, that are working, that say they are idle, and that a
+    session file not proven gone names.
 
-    The third value is None when no file proved its process alive, so nothing counts as closed.
+    The last value is None when closing cannot be trusted, so nothing counts as closed.
 
     Read at most every SESSION_STATE_CACHE_SECONDS; ended ids are also kept in ended-sessions.json for a day.
     One thread refreshes at a time, and while it does, the others get the last value instead of waiting
@@ -597,15 +652,24 @@ def _session_state_fresh(directory: str, now: float) -> bool:
 
 
 def _session_liveness(
-    sid: str, age: float, ended: frozenset, busy: frozenset, named: frozenset | None
+    sid: str,
+    age: float,
+    ended: frozenset[str],
+    busy: frozenset[str],
+    idle: frozenset[str],
+    named: frozenset[str] | None,
 ) -> str | None:
+    """A session a kept file names is listed however old; only the age rule can drop one when
+    closing cannot be trusted."""
     if sid in ended:
         return None
     if sid in busy:
         return "active"
     if named is not None and sid not in named:
         return "closed" if age <= CLOSED_SESSION_SHOW_SECONDS else None
-    if age > LIVE_SESSION_MAX_AGE_SECONDS:
+    if sid in idle:
+        return "idle"
+    if named is None and age > LIVE_SESSION_MAX_AGE_SECONDS:
         return None
     return "idle" if age > IDLE_SESSION_THRESHOLD_SECONDS else "active"
 
@@ -613,14 +677,14 @@ def _session_liveness(
 def _classify_sessions(
     trajectories: dict[str, list[dict]], last_seen: dict[str, float], now: float
 ) -> tuple[dict[str, list[dict]], dict[str, str]]:
-    ended, busy, named = _session_state()
+    ended, busy, idle, named = _session_state()
     live: dict[str, list[dict]] = {}
     status: dict[str, str] = {}
     for sid, points in trajectories.items():
         if not points:
             continue
         age = now - max(points[-1]["ts"], last_seen.get(sid, 0))
-        state = _session_liveness(sid, age, ended, busy, named)
+        state = _session_liveness(sid, age, ended, busy, idle, named)
         if state:
             live[sid] = points
             status[sid] = state

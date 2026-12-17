@@ -1,22 +1,24 @@
 //! Which sessions Claude Code's live-session files say have ended, are busy, or are still open.
-use ctx_guard_common::bounded::{run_capture, DEFAULT_TIMEOUT};
+use ctx_guard_common::bounded::{run_capture_with_code, DEFAULT_TIMEOUT};
 use ctx_guard_common::endedstore;
 use ctx_guard_common::pyjson::{self, Value};
 use std::collections::HashSet;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 const CACHE_SECONDS: f64 = 5.0;
 const START_MATCH_SECONDS: f64 = 120.0;
 const CLAUDE_COMMANDS: [&str; 2] = ["claude", "node"];
+const WORKING_STATUSES: [&str; 2] = ["busy", "shell"];
 const SHORT_ID_CHARS: usize = 12;
 
 #[derive(Clone, Default)]
 pub struct SessionState {
     pub ended: HashSet<String>,
     pub busy: HashSet<String>,
-    /// Short ids any session file names, or None when no file proved its process alive.
+    pub idle: HashSet<String>,
+    /// Short ids the session files not proven gone name, or None when closing cannot be trusted.
     pub named: Option<HashSet<String>>,
 }
 
@@ -35,6 +37,20 @@ static CACHE: Mutex<Cached> = Mutex::new(Cached {
 struct ProcessFacts {
     started: f64,
     command: String,
+}
+
+/// What ps said about a pid: its facts, that ps ran and found no such process, or nothing usable.
+enum ProcessAnswer {
+    Facts(ProcessFacts),
+    Gone,
+    Unknown,
+}
+
+#[derive(PartialEq)]
+enum FileState {
+    Live,
+    Gone,
+    Unknown,
 }
 
 fn sessions_dir() -> PathBuf {
@@ -73,13 +89,31 @@ fn parse_facts(output: &str, now: f64) -> Option<ProcessFacts> {
     })
 }
 
-fn process_facts(pid: i64) -> Option<ProcessFacts> {
-    let output = run_capture(
+/// Gone only for the "no such process" answer: exit code 1 and nothing printed.
+fn answer_of(output: Option<(Option<i32>, String)>, now: f64) -> ProcessAnswer {
+    match output {
+        None => ProcessAnswer::Unknown,
+        Some((Some(1), text)) if text.trim().is_empty() => ProcessAnswer::Gone,
+        Some((_, text)) => {
+            parse_facts(&text, now).map_or(ProcessAnswer::Unknown, ProcessAnswer::Facts)
+        }
+    }
+}
+
+fn process_facts(pid: i64) -> ProcessAnswer {
+    let output = run_capture_with_code(
         "ps",
         &["-o", "etime=,comm=", "-p", &pid.to_string()],
         DEFAULT_TIMEOUT,
-    )?;
-    parse_facts(&output, ctx_guard_common::now_secs())
+    );
+    answer_of(output, ctx_guard_common::now_secs())
+}
+
+fn ps_works(facts_of: &dyn Fn(i64) -> ProcessAnswer) -> bool {
+    matches!(
+        facts_of(i64::from(std::process::id())),
+        ProcessAnswer::Facts(_)
+    )
 }
 
 fn int_field(data: &Value, key: &str) -> Option<i64> {
@@ -98,15 +132,27 @@ fn started_seconds(data: &Value) -> Option<f64> {
 }
 
 fn matches_start(facts: &ProcessFacts, started: f64) -> bool {
-    CLAUDE_COMMANDS.contains(&facts.command.as_str())
-        && (facts.started - started).abs() <= START_MATCH_SECONDS
+    (facts.started - started).abs() <= START_MATCH_SECONDS
 }
 
-fn is_live_claude(data: &Value, facts_of: &dyn Fn(i64) -> Option<ProcessFacts>) -> bool {
+/// Gone only when ps worked and the pid is absent or began at another time; a matching start
+/// with an unexpected command name proves nothing either way.
+fn file_state(data: &Value, facts_of: &dyn Fn(i64) -> ProcessAnswer) -> FileState {
     let (Some(pid), Some(started)) = (int_field(data, "pid"), started_seconds(data)) else {
-        return false;
+        return FileState::Unknown;
     };
-    pid > 1 && facts_of(pid).is_some_and(|facts| matches_start(&facts, started))
+    if pid <= 1 {
+        return FileState::Unknown;
+    }
+    match facts_of(pid) {
+        ProcessAnswer::Unknown => FileState::Unknown,
+        ProcessAnswer::Gone => FileState::Gone,
+        ProcessAnswer::Facts(facts) if !matches_start(&facts, started) => FileState::Gone,
+        ProcessAnswer::Facts(facts) if CLAUDE_COMMANDS.contains(&facts.command.as_str()) => {
+            FileState::Live
+        }
+        ProcessAnswer::Facts(_) => FileState::Unknown,
+    }
 }
 
 fn id_of(value: Option<&Value>) -> Option<String> {
@@ -147,13 +193,23 @@ fn detected_ended_ids(files: &[Value]) -> Vec<String> {
         .collect()
 }
 
-fn busy_ids(files: &[Value]) -> HashSet<String> {
+fn ids_with_status(files: &[Value], statuses: &[&str]) -> HashSet<String> {
     files
         .iter()
-        .filter(|data| matches!(data.get("status"), Some(Value::Str(status)) if status == "busy"))
+        .filter(|data| {
+            matches!(data.get("status"), Some(Value::Str(status)) if statuses.contains(&status.as_str()))
+        })
         .filter_map(|data| id_of(data.get("sessionId")))
         .map(|sid| short(&sid))
         .collect()
+}
+
+fn working_ids(files: &[Value]) -> HashSet<String> {
+    ids_with_status(files, &WORKING_STATUSES)
+}
+
+fn idle_ids(files: &[Value]) -> HashSet<String> {
+    ids_with_status(files, &["idle"])
 }
 
 fn ended_ids(files: &[Value], now: f64) -> HashSet<String> {
@@ -178,15 +234,31 @@ fn named_ids(files: &[Value]) -> HashSet<String> {
     named.iter().map(|sid| short(sid)).collect()
 }
 
-fn open_ids(files: &[Value], live: &[Value], complete: bool) -> Option<HashSet<String>> {
-    (complete && !live.is_empty()).then(|| named_ids(files))
+fn open_ids(kept: &[Value], trusted: bool) -> Option<HashSet<String>> {
+    trusted.then(|| named_ids(kept))
 }
 
-fn state_of(files: &[Value], complete: bool, live: &[Value], now: f64) -> SessionState {
+fn with_state(
+    files: &[Value],
+    states: &[FileState],
+    keep: impl Fn(&FileState) -> bool,
+) -> Vec<Value> {
+    files
+        .iter()
+        .zip(states)
+        .filter(|(_, state)| keep(state))
+        .map(|(data, _)| data.clone())
+        .collect()
+}
+
+fn state_of(files: &[Value], states: &[FileState], trusted: bool, now: f64) -> SessionState {
+    let live = with_state(files, states, |state| *state == FileState::Live);
+    let kept = with_state(files, states, |state| *state != FileState::Gone);
     SessionState {
-        ended: ended_ids(live, now),
-        busy: busy_ids(live),
-        named: open_ids(files, live, complete),
+        ended: ended_ids(&live, now),
+        busy: working_ids(&live),
+        idle: idle_ids(&live),
+        named: open_ids(&kept, trusted),
     }
 }
 
@@ -210,15 +282,18 @@ fn session_files(dir: &PathBuf) -> (Vec<Value>, bool) {
     (files, complete)
 }
 
-fn live_of(files: &[Value], facts_of: &dyn Fn(i64) -> Option<ProcessFacts>) -> Vec<Value> {
+fn file_states(files: &[Value], facts_of: &dyn Fn(i64) -> ProcessAnswer) -> Vec<FileState> {
     files
         .iter()
-        .filter(|data| is_live_claude(data, facts_of))
-        .cloned()
+        .map(|data| file_state(data, facts_of))
         .collect()
 }
 
-/// The ended, busy and named sessions, read at most every few seconds; a missing directory or bad file changes nothing.
+fn can_close(dir: &Path, complete: bool, facts_of: &dyn Fn(i64) -> ProcessAnswer) -> bool {
+    complete && dir.is_dir() && ps_works(facts_of)
+}
+
+/// The ended, working, idle and named sessions, read at most every few seconds; a missing directory or bad file closes nothing.
 pub fn session_state(now: f64) -> SessionState {
     let dir = sessions_dir();
     let mut cache = CACHE
@@ -230,7 +305,9 @@ pub fn session_state(now: f64) -> SessionState {
         return state.clone();
     }
     let (files, complete) = session_files(&dir);
-    let state = state_of(&files, complete, &live_of(&files, &process_facts), now);
+    let states = file_states(&files, &process_facts);
+    let trusted = can_close(&dir, complete, &process_facts);
+    let state = state_of(&files, &states, trusted, now);
     *cache = Cached {
         key: Some(dir),
         at: now,
@@ -256,7 +333,7 @@ mod tests {
             parse(r#"{"sessionId":"other1other1x","status":"busy"}"#),
         ];
         assert_eq!(detected_ended_ids(&files), ["oldoldoldold1"]);
-        assert!(busy_ids(&files).contains("other1other1"));
+        assert!(working_ids(&files).contains("other1other1"));
     }
 
     #[test]
@@ -269,17 +346,57 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_named_without_a_live_file() {
+    fn nothing_is_named_when_closing_is_not_trusted() {
         let files = [parse(r#"{"sessionId":"current-session-1"}"#)];
-        assert!(open_ids(&files, &[], true).is_none());
-        assert!(open_ids(&files, &files, false).is_none());
-        assert!(open_ids(&files, &files, true).is_some());
+        assert!(open_ids(&files, false).is_none());
+        assert!(open_ids(&[], true).is_some_and(|named| named.is_empty()));
     }
 
     #[test]
-    fn busy_ids_are_cut_to_twelve_characters() {
+    fn gone_files_name_nothing_and_unknown_ones_keep_their_session() {
+        let files = [
+            parse(r#"{"sessionId":"gone-session-1","pid":7,"startedAt":1000000}"#),
+            parse(r#"{"sessionId":"slow-session-1","pid":8,"startedAt":1000000}"#),
+        ];
+        let states = [FileState::Gone, FileState::Unknown];
+        let state = state_of(&files, &states, true, 0.0);
+        let named = state.named.unwrap();
+        assert!(named.contains("slow-session") && !named.contains("gone-session"));
+    }
+
+    #[test]
+    fn idle_and_shell_statuses_are_read() {
+        let files = [
+            parse(r#"{"sessionId":"idle-session-1","status":"idle"}"#),
+            parse(r#"{"sessionId":"work-session-1","status":"shell"}"#),
+        ];
+        assert!(idle_ids(&files).contains("idle-session"));
+        assert!(working_ids(&files).contains("work-session"));
+    }
+
+    #[test]
+    fn an_empty_ps_answer_means_gone_and_a_failed_one_unknown() {
+        let answer = |code, text: &str| answer_of(Some((code, text.to_string())), 0.0);
+        assert!(matches!(answer(Some(1), ""), ProcessAnswer::Gone));
+        assert!(matches!(answer(Some(2), ""), ProcessAnswer::Unknown));
+        assert!(matches!(answer(None, ""), ProcessAnswer::Unknown));
+        assert!(matches!(answer_of(None, 0.0), ProcessAnswer::Unknown));
+        assert!(matches!(
+            answer(Some(0), "soon claude"),
+            ProcessAnswer::Unknown
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ps_works_here() {
+        assert!(ps_works(&process_facts));
+    }
+
+    #[test]
+    fn working_ids_are_cut_to_twelve_characters() {
         let files = [parse(r#"{"sessionId":"abcdefghijklmnop","status":"busy"}"#)];
-        assert!(busy_ids(&files).contains("abcdefghijkl"));
+        assert!(working_ids(&files).contains("abcdefghijkl"));
     }
 
     #[test]
@@ -287,7 +404,7 @@ mod tests {
         let files = [parse(
             r#"{"sessionId":5,"formerNames":"x","status":"busy"}"#,
         )];
-        assert!(detected_ended_ids(&files).is_empty() && busy_ids(&files).is_empty());
+        assert!(detected_ended_ids(&files).is_empty() && working_ids(&files).is_empty());
     }
 
     #[test]
@@ -299,16 +416,17 @@ mod tests {
 
     #[test]
     fn a_process_must_be_claude_started_when_the_file_says() {
-        let facts = parse_facts(" 00:10 /usr/local/bin/claude\n", 1000.0).unwrap();
-        assert!(matches_start(&facts, 990.0));
-        assert!(!matches_start(&facts, 500.0));
-        let other = parse_facts("00:10 /bin/zsh", 1000.0).unwrap();
-        assert!(!matches_start(&other, 990.0));
+        let data = parse(r#"{"pid":7,"startedAt":990000}"#);
+        let answer = |text: &'static str| move |_| answer_of(Some((Some(0), text.into())), 1000.0);
+        assert!(file_state(&data, &answer(" 00:10 /usr/local/bin/claude\n")) == FileState::Live);
+        assert!(file_state(&data, &answer("00:10 /bin/zsh")) == FileState::Unknown);
+        assert!(file_state(&data, &answer("10:00 /usr/local/bin/claude")) == FileState::Gone);
     }
 
     #[test]
-    fn a_dead_pid_is_not_live() {
+    fn a_dead_pid_is_gone_and_a_failed_check_unknown() {
         let data = parse(r#"{"pid":7,"startedAt":1000000}"#);
-        assert!(!is_live_claude(&data, &|_| None));
+        assert!(file_state(&data, &|_| ProcessAnswer::Gone) == FileState::Gone);
+        assert!(file_state(&data, &|_| ProcessAnswer::Unknown) == FileState::Unknown);
     }
 }

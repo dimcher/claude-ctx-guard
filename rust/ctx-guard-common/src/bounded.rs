@@ -30,6 +30,15 @@ fn wait_within(child: &mut Child, timeout: Duration) -> bool {
 
 /// The stdout of `program`, decoded with replacement characters; None when it cannot start or runs past `timeout`.
 pub fn run_capture(program: &str, args: &[&str], timeout: Duration) -> Option<String> {
+    run_capture_with_code(program, args, timeout).map(|(_, text)| text)
+}
+
+/// Like `run_capture`, with the exit code too (None when a signal ended it).
+pub fn run_capture_with_code(
+    program: &str,
+    args: &[&str],
+    timeout: Duration,
+) -> Option<(Option<i32>, String)> {
     let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
@@ -41,12 +50,23 @@ pub fn run_capture(program: &str, args: &[&str], timeout: Duration) -> Option<St
     let reader = thread::spawn(move || stdout.map(read_all).unwrap_or_default());
     let finished = wait_within(&mut child, timeout);
     let bytes = reader.join().unwrap_or_default();
-    finished.then(|| String::from_utf8_lossy(&bytes).into_owned())
+    let code = child
+        .try_wait()
+        .ok()
+        .flatten()
+        .and_then(|status| status.code());
+    finished.then(|| (code, String::from_utf8_lossy(&bytes).into_owned()))
 }
 
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_exit_code_is_returned() {
+        let (code, text) = run_capture_with_code("sh", &["-c", "exit 1"], DEFAULT_TIMEOUT).unwrap();
+        assert_eq!((code, text.as_str()), (Some(1), ""));
+    }
 
     #[test]
     fn output_is_returned() {

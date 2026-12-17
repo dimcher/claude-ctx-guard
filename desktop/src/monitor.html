@@ -254,12 +254,17 @@
   return note;
  }
 
- function footHtml(session, marker, now) {
+ function canCompact(session, state) {
+  return !session.closed && session.idle && (state.cls === 'danger' || state.cls === 'warn');
+ }
+
+ function footHtml(session, state, marker, now) {
   const note = currentNote(session.sid);
+  const compacting = Boolean(note && note.busy) && !session.closed;
   const text = note
    ? '<span class="note' + (note.ok ? ' ok' : '') + '">' + escapeHtml(note.text) + '</span>'
    : '<span class="last">' + escapeHtml(lastCompactionText(marker, now)) + '</span>';
-  const button = session.fullId && !session.closed
+  const button = session.fullId && (compacting || canCompact(session, state))
    ? '<button class="mini" data-session="' + escapeHtml(session.fullId) + '" data-sid="' + escapeHtml(session.sid) + '"' +
      (note && note.busy ? ' disabled' : '') + ' title="Types /compact into this session\'s iTerm2 tab when its prompt is empty">' +
      (note && note.busy ? 'Compacting…' : 'Compact') + '</button>'
@@ -278,7 +283,7 @@
    '<div class="row"><span class="big">' + shortTokens(session.tokens) + '<span class="unit">tokens</span></span>' +
    '<span class="state ' + state.cls + '">' + escapeHtml(state.text) + '<br><span class="last">' + escapeHtml(limitText) + '</span></span></div>' +
    barHtml(session.tokens, limits, state.cls) +
-   footHtml(session, marker, now) +
+   footHtml(session, state, marker, now) +
    '</div>';
  }
 
