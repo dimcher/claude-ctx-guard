@@ -11,3 +11,4 @@ path = "src/main.rs"
 [dependencies]
 ctx-guard-common = { path = "../ctx-guard-common" }
 libc = { workspace = true }
+recall-core = { path = "../recall-core" }

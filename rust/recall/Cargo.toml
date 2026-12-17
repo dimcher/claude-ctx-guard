@@ -1,0 +1,15 @@
+[package]
+name = "recall"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+ctx-guard-common = { path = "../ctx-guard-common" }
+recall-core = { path = "../recall-core" }
+regex = { workspace = true }
+serde_json = { workspace = true }
+
+[[bin]]
+name = "recall"
+path = "src/main.rs"

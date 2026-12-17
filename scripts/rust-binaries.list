@@ -5,6 +5,7 @@ output-budget
 ctxwarn
 idle-compact
 ctx-status
+recall
 ctx-guard-settings
 ctx-guard-dashboard
 health-dashboard

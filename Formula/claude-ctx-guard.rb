@@ -13,7 +13,7 @@ class ClaudeCtxGuard < Formula
   HOOK_MODULES = %w[ctx_guard_config.py ctx_guard_settings.py ctx_guard_trim_check.py
                     ctx_guard_compact_points.py ctx_guard_log.py ctx_guard_hook.py
                     ctx_guard_transcript.py ctx_guard_recall.py
-                    ctx_guard_recall_scan.py].freeze
+                    ctx_guard_recall_scan.py ctx_guard_recall_vectors.py ctx_guard_redact.py].freeze
   HOOK_SCRIPTS = %w[idle-compact context-guard context-guard-filter ctxwarn bash-budget output-budget
                     calibrate-thresholds health-dashboard context-base ctx-status session-snapshot
                     recall].freeze

@@ -7,12 +7,14 @@ Exit code, stdout, stderr and every file in the state folder must match. When Py
 only the last traceback line is compared, and mkstemp's random names are masked.
 """
 
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -162,6 +164,120 @@ def without_stderr(outcome):
 def can_make_folders_read_only():
     """Root writes through mode bits, and Windows ignores them on a folder."""
     return not ON_WINDOWS and os.geteuid() != 0
+
+
+FIXED_NOW = time.time()
+
+
+def made_index(state, tokenizer=None):
+    sys.path.insert(0, str(HOOKS_DIR))
+    import ctx_guard_recall
+
+    conn = ctx_guard_recall.open_db(str(state / "recall.db"), tokenizer)
+    for key, text in (
+        ("k1", "the quokka sanctuary opens at dawn near the harbour"),
+        ("k2", "quokka feeding schedule moves to noon during the dry season"),
+        ("k3", "Caf\u00e9 r\u00e9sum\u00e9 na\u00efve fa\u00e7ade notes"),
+    ):
+        entries = ctx_guard_recall.chunk_entries("transcript", "assistant", text)
+        ctx_guard_recall.index_once(conn, "sess-0001-abcdef", key, entries, ts=FIXED_NOW)
+    conn.commit()
+    conn.close()
+
+
+def indexed(home, state):
+    made_index(state)
+
+
+def hostile_index(home, state):
+    sys.path.insert(0, str(HOOKS_DIR))
+    import ctx_guard_recall
+
+    conn = ctx_guard_recall.open_db(str(state / "recall.db"))
+    entries = [("tr\x1b[31m\u202eansc", "as\x07sis\u200btant", "the quokka sanctuary note")]
+    ctx_guard_recall.index_once(conn, "se\x1b[2Jss-\u202e0001", "k1", entries, ts=FIXED_NOW)
+    conn.commit()
+    conn.close()
+
+
+def compiled_recall_installed(home, state):
+    name = "recall.exe" if ON_WINDOWS else "recall"
+    folder = home / ".claude" / "scripts" / "bin"
+    folder.mkdir(parents=True)
+    (folder / name).write_text("")
+
+
+def trigram_index(home, state):
+    made_index(state, "trigram")
+
+
+def corrupt_index(home, state):
+    (state / "recall.db").write_bytes(b"not a database" * 50)
+
+
+def log_rows(now):
+    base = {"hook": "recall", "session_id": "sess-0001-abcdef"}
+    return [
+        {**base, "event": "recall_index", "chunks": 5, "redactions": 2, "ts": now},
+        {**base, "event": "recall_inject", "chars": 1203, "snippets": 2, "ts": now - 100},
+        {**base, "event": "recall_miss", "ts": now - 200},
+        {**base, "event": "recall_error", "stage": "index", "ts": now - 300},
+        {
+            **base,
+            "session_id": "other-session-xyz",
+            "event": "recall_inject",
+            "chars": 800,
+            "ts": now,
+        },
+        {
+            **base,
+            "session_id": "other-session-xyz",
+            "event": "recall_index",
+            "chunks": 1,
+            "ts": now - 40 * 86400,
+        },
+        {"hook": "ctxwarn", "event": "recall_index", "ts": now},
+    ]
+
+
+def write_log(state, lines):
+    (state / "log.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def with_log(home, state):
+    write_log(state, [json.dumps(row) for row in log_rows(FIXED_NOW)])
+
+
+def odd_log(home, state):
+    now = FIXED_NOW
+    rows = [
+        json.dumps(
+            {"hook": "recall", "event": "recall_inject", "chars": 10.5, "session_id": 7, "ts": now}
+        ),
+        json.dumps(
+            {
+                "hook": "recall",
+                "event": "recall_index",
+                "chunks": True,
+                "redactions": "x",
+                "ts": now,
+            }
+        ),
+        json.dumps({"hook": "recall", "event": "recall_miss", "session_id": None, "ts": "now"}),
+        '{"hook": "recall", "event": "recall_miss", "ts": %s, "ts": %s}' % (now, now - 5),
+        json.dumps(
+            {"hook": "recall", "event": "recall_inject", "chars": 3, "session_id": ["a"], "ts": now}
+        ),
+        json.dumps({"hook": "recall", "event": 5, "ts": now}),
+        json.dumps({"hook": "recall", "event": ["recall_miss"], "ts": now}),
+        json.dumps({"hook": "recall", "event": {"recall_miss": 1}, "ts": now}),
+        "not json",
+        "[1]",
+        "",
+        '{"hook": "recall", "event": "recall_error", "ts": 1e999}',
+        '{"hook": "recall", "event": "recall_error", "ts": NaN}',
+    ]
+    write_log(state, rows)
 
 
 @skip_without(BINARY)
@@ -402,6 +518,59 @@ class ConfigParity(unittest.TestCase):
             ]
         )
 
+    def test_recall_search(self):
+        self.cases(
+            [
+                Case(["recall", "search"]),
+                Case(["recall", "search", "quokka"]),
+                Case(["recall", "search", "quokka", "sanctuary"], setup=indexed),
+                Case(["recall", "search", "quokka"], setup=indexed),
+                Case(["recall", "search", "zzzz"], setup=indexed),
+                Case(["recall", "search", "quokka", "dawn", "--all"], setup=indexed),
+                Case(["recall", "search", "quokka", "--limit", "1"], setup=indexed),
+                Case(["recall", "search", "--limit=1", "quokka"], setup=indexed),
+                Case(["recall", "search", "--li", "0", "quokka"], setup=indexed),
+                Case(["recall", "search", "--limit", "-3", "quokka"], setup=indexed),
+                Case(["recall", "search", "--limit", " 2_0 ", "quokka"], setup=indexed),
+                Case(["recall", "search", "quokka", "--limit", "x"], setup=indexed),
+                Case(["recall", "search", "quokka", "--limit"], setup=indexed),
+                Case(
+                    ["recall", "search", "quokka", "--limit", "99999999999999999999"], setup=indexed
+                ),
+                Case(["recall", "search", "--all"], setup=indexed),
+                Case(["recall", "search", "quokka", "--all", "extra"], setup=indexed),
+                Case(["recall", "search", "quokka", "--nope"], setup=indexed),
+                Case(["recall", "search", "--all=1", "quokka"], setup=indexed),
+                Case(["recall", "search", "--", "--all", "quokka"], setup=indexed),
+                Case(["recall", "search", "-5", "quokka"], setup=indexed),
+                Case(["recall", "search", "-h"]),
+                Case(["recall", "search", "quokka"], setup=indexed, env={"COLUMNS": "200"}),
+                Case(["recall", "search", "quokka", "--limit", "x"], env={"COLUMNS": "200"}),
+                Case(["recall", "search", "quokka", "--limit", "x"], env={"COLUMNS": "30"}),
+                Case(["recall", "search", "quokka", "--limit", "x"], env={"COLUMNS": "120"}),
+                Case(["recall", "search", "quokka"], setup=corrupt_index),
+                Case(["recall", "search", "cafe"], setup=trigram_index),
+                Case(["recall", "search", "quokka"], setup=hostile_index),
+            ]
+        )
+
+    def test_recall_report(self):
+        self.cases(
+            [
+                Case(["recall", "report"]),
+                Case(["recall", "report"], setup=with_log),
+                Case(["recall", "report", "--days", "30"], setup=with_log),
+                Case(["recall", "report", "--days=0"], setup=with_log),
+                Case(["recall", "report", "--da", "-4"], setup=with_log),
+                Case(["recall", "report", "--days", "x"], setup=with_log),
+                Case(["recall", "report", "--days"], setup=with_log),
+                Case(["recall", "report", "extra"], setup=with_log),
+                Case(["recall", "report", "-h"]),
+                Case(["recall", "report"], setup=odd_log),
+                Case(["recall", "report", "--days", "99999999999"], setup=odd_log),
+            ]
+        )
+
     def test_recall_purge(self):
         def leftovers(home, state):
             (state / "recall.db").write_text("x")
@@ -417,6 +586,52 @@ class ConfigParity(unittest.TestCase):
                 Case(["recall"]),
                 Case(["recall", "wipe"]),
                 Case(["recall", "purge", "now"]),
+            ]
+        )
+
+    def test_choice_keys(self):
+        self.cases(
+            [
+                Case(["show"], env={"RECALL_TOKENIZER": "trigram", "RECALL_SCOPE": "project"}),
+                Case(["show"], env={"RECALL_TOKENIZER": "Trigram", "RECALL_SCOPE": ""}),
+                Case(["show"], config='{"recall_tokenizer": "trigram", "recall_scope": "project"}'),
+                Case(["show"], config='{"recall_tokenizer": "bogus", "recall_scope": 1}'),
+                Case(["set", "recall_tokenizer", "trigram"]),
+                Case(["set", "recall_scope", "project"], config='{"recall_enabled": 1}'),
+                Case(["set", "recall_tokenizer", "Trigram"]),
+                Case(["set", "recall_scope", ""]),
+                Case(["reset", "recall_scope"], config='{"recall_scope": "project"}'),
+                Case(["reset", "recall_tokenizer"]),
+                Case(["set", "nope", "1"]),
+            ]
+        )
+
+    def test_vector_keys(self):
+        self.cases(
+            [
+                Case(["show"], env={"RECALL_VECTORS": "1", "RECALL_VECTOR_MODEL": "org/model-x"}),
+                Case(["show"], env={"RECALL_VECTORS": "2", "RECALL_VECTOR_MODEL": "bad name"}),
+                Case(["show"], env={"RECALL_VECTOR_MODEL": ""}),
+                Case(["show"], config='{"recall_vectors": 1, "recall_vector_model": "a/b.c_d-1"}'),
+                Case(["show"], config='{"recall_vectors": 5, "recall_vector_model": 3}'),
+                Case(["show"], config='{"recall_vector_model": "no good"}'),
+                Case(["set", "recall_vectors", "1"]),
+                Case(
+                    ["set", "recall_vectors", "1"],
+                    setup=compiled_recall_installed,
+                    env={"CTX_GUARD_COMPILED": ""},
+                ),
+                Case(["set", "recall_vectors", "1"], setup=compiled_recall_installed),
+                Case(
+                    ["set", "recall_vectors", "0"],
+                    setup=compiled_recall_installed,
+                    env={"CTX_GUARD_COMPILED": ""},
+                ),
+                Case(["set", "recall_vectors", "2"]),
+                Case(["set", "recall_vector_model", "org/model-x"]),
+                Case(["set", "recall_vector_model", "bad name"]),
+                Case(["set", "recall_vector_model", ""]),
+                Case(["reset", "recall_vector_model"], config='{"recall_vector_model": "a/b"}'),
             ]
         )
 
