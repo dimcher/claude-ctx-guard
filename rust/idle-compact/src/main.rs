@@ -9,7 +9,9 @@
 //! IDLE_COMPACT=off disables both. IDLE_COMPACT=shadow runs everything except the typing and logs would-send.
 //! After a send the worker watches the transcript for a compact boundary (IDLE_COMPACT_CONFIRM_SECONDS, default 180);
 //! three misses in a row pause the hook for 24 hours. Fails open: any error is logged and the exit code stays 0.
+mod bundle;
 mod decide;
+mod ended;
 mod log;
 mod lost;
 mod outcome;

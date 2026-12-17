@@ -3,6 +3,7 @@ use crate::keys::{stable_sort, Key, Norm, OrderedMap};
 use crate::localtime::{activity_keys, ord_to_ymd};
 use crate::num::{py_max, py_sum, Num};
 use crate::recall::Recall;
+use crate::sessions::{session_state, SessionState};
 use crate::values::{
     computed, count, dict, field, field_or, int, is_str, numeric, numeric_opt, short_id, text,
     Numeric,
@@ -752,26 +753,43 @@ struct Liveness {
     status: Vec<(String, Value)>,
 }
 
+fn session_age(o: &Outcomes, sid: &String, last: &Point, now: f64) -> Result<Num, Crash> {
+    let seen = o.last_seen.get(sid).map_or(small(0), |s| s.num.clone());
+    let last_ts = if seen.gt(&last.ts.num) {
+        seen
+    } else {
+        last.ts.num.clone()
+    };
+    Num::Float(now).sub(&last_ts)
+}
+
+fn session_liveness(sid: &str, age: &Num, state: &SessionState) -> Option<&'static str> {
+    if state.ended.contains(sid) {
+        return None;
+    }
+    if state.busy.contains(sid) {
+        return Some("active");
+    }
+    if !age.le(&small(LIVE_SESSION_MAX_AGE_SECONDS)) {
+        return None;
+    }
+    Some(if age.gt(&small(IDLE_SESSION_THRESHOLD_SECONDS)) {
+        "idle"
+    } else {
+        "active"
+    })
+}
+
 fn classify_sessions(o: &Outcomes, now: f64) -> Result<Liveness, Crash> {
+    let state = session_state(now);
     let mut live = Vec::new();
     let mut status = Vec::new();
     for (sid, points) in o.trajectories.iter() {
         let Some(last) = points.last() else { continue };
-        let seen = o.last_seen.get(sid).map_or(small(0), |s| s.num.clone());
-        let last_ts = if seen.gt(&last.ts.num) {
-            seen
-        } else {
-            last.ts.num.clone()
-        };
-        let age = Num::Float(now).sub(&last_ts)?;
-        if age.le(&small(LIVE_SESSION_MAX_AGE_SECONDS)) {
-            let state = if age.gt(&small(IDLE_SESSION_THRESHOLD_SECONDS)) {
-                "idle"
-            } else {
-                "active"
-            };
+        let age = session_age(o, sid, last, now)?;
+        if let Some(label) = session_liveness(sid, &age, &state) {
             live.push(sid.clone());
-            status.push((sid.clone(), text(state)));
+            status.push((sid.clone(), text(label)));
         }
     }
     Ok(Liveness { live, status })

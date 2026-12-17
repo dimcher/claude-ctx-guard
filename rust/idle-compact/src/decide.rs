@@ -1,4 +1,5 @@
 //! The idle_prompt decision: compact or not, plus the regret score and the daily auto-calibration.
+use crate::ended::session_has_ended;
 use crate::log::log;
 use crate::lost::close_lost_outcomes;
 use crate::outcome::{from_kwargs, outcomes_path, record_session_outcome, Outcome};
@@ -439,7 +440,9 @@ pub fn run(payload: &Payload) -> R<()> {
     let (threshold, source) = settings::threshold_with_source();
     let ceiling = effective_ceiling(threshold, settings::ceiling());
     let kwargs = outcome_kwargs(payload, tokens, threshold, ceiling, source);
-    if needs_compact(path.as_deref(), tokens)? {
+    if needs_compact(path.as_deref(), tokens)?
+        && !session_has_ended(session_id_of(payload).as_deref())
+    {
         handle_needed(payload, path.as_deref(), tokens, &kwargs)
     } else {
         handle_skipped(tokens, &kwargs);

@@ -35,11 +35,21 @@ FIXED_MTIME = 1_700_000_000
 FAKE_BIN = Path(tempfile.mkdtemp(prefix="idle-compact-fakebin-"))
 FAKE_PS = r"""#!/bin/sh
 [ -n "$FAKE_PS_LOG" ] && echo "$4" >> "$FAKE_PS_LOG"
+[ -n "$FAKE_PS_PROCS" ] && [ -f "$FAKE_PS_PROCS/$4" ] && { cat "$FAKE_PS_PROCS/$4"; exit 0; }
+[ "$1" = "-axo" ] && [ -n "$FAKE_PS_TABLE" ] && { cat "$FAKE_PS_TABLE"; exit 0; }
 [ "$4" = "${FAKE_PS_GONE_PID:-none}" ] && exit 0
 [ -f "$HOME/sent.flag" ] && [ "$4" = "${FAKE_PS_GONE_AFTER_SEND:-none}" ] && exit 0
 echo "1 ${FAKE_TTY:-??}"
 """
 FAKE_OSASCRIPT = r"""#!/bin/sh
+if [ "$#" = 4 ]; then
+  [ -n "$FAKE_OSA_ARGV_LOG" ] && printf 'probe|%s|%s\n' "$3" "$4" >> "$FAKE_OSA_ARGV_LOG"
+  if [ "$4" = "$FAKE_PROBE_YES_APP" ]; then echo yes; else echo no; fi
+  exit 0
+fi
+if [ -n "$FAKE_OSA_ARGV_LOG" ]; then
+  printf '%s|%s|%s|%s|%s\n' "$#" "$4" "$3" "$6" "$([ -n "$5" ] && echo file || echo empty)" >> "$FAKE_OSA_ARGV_LOG"
+fi
 if [ -n "$FAKE_OSA_LOG" ]; then
   echo "$4 pid=$PPID pgid=$(/bin/ps -o pgid= -p $PPID | tr -d ' ')" >> "$FAKE_OSA_LOG"
 fi
@@ -163,6 +173,9 @@ def scrub_row(row):
 
 def scrub_timing(side):
     scrub_row(side.state)
+    ended = side.state.get("ended-sessions.json")
+    if isinstance(ended, dict):
+        side.state["ended-sessions.json"] = dict.fromkeys(ended, "<TIME>")
 
 
 def worker_args(
@@ -1237,6 +1250,9 @@ class TestDetachedWorker(ParityCase):
 
     ENTRIES = [usage(20000), usage(70000, read=1000)]
 
+    def setUp(self):
+        self.argv_runs = []
+
     def run_live(self, command, env):
         home = Path(tempfile.mkdtemp())
         write_transcript(home, self.ENTRIES)
@@ -1247,10 +1263,13 @@ class TestDetachedWorker(ParityCase):
             "FAKE_TTY": "ttys099",
             "FAKE_OSA_LOG": str(osa_log),
             "FAKE_PS_LOG": str(ps_log),
+            "FAKE_OSA_ARGV_LOG": str(home / "osa-argv.log"),
             **env,
         }
         run_side(command, home, idle_payload(home), full_env, ())
         wait_for_worker(home)
+        argv_log = home / "osa-argv.log"
+        self.argv_runs.append(argv_log.read_text().splitlines() if argv_log.exists() else [])
         side = run_side(["true"], home, None, {}, ())
         scrub_timing(side)
         calls = osa_log.read_text().splitlines() if osa_log.exists() else []
@@ -1287,6 +1306,63 @@ class TestDetachedWorker(ParityCase):
         self.run_live([sys.executable, str(HOOKS_DIR / "idle-compact")], {})
         assert self.last_owner_checked == str(os.getpid())
 
+    def table(self, text):
+        path = Path(tempfile.mkdtemp()) / "ps-table.txt"
+        path.write_text(text, encoding="utf-8", newline="\n")
+        return {"FAKE_PS_TABLE": str(path)}
+
+    def bundle_args(self, lines):
+        return [line.split("|")[3] for line in lines if line.startswith("6|")]
+
+    def test_the_bundle_found_by_the_parent_walk_is_passed_with_the_dev_tty(self):
+        spaced = "/Users/x/My Apps/iTerm.app"
+        table = self.table(
+            f"    1     0 ??       /sbin/launchd\n"
+            f"  100     1 ??       {spaced}/Contents/MacOS/iTerm2\n"
+            f"  101   100 ??       /usr/libexec/iTermServer-3.6\n"
+            f"  102   101 ttys099  /usr/bin/login\n"
+            f"  103   102 ttys099  claude\n"
+        )
+        (python, _), (rust, _) = self.run_both(table)
+        self.assert_parity(python, rust)
+        expected = [f"6|read|/dev/ttys099|{spaced}|empty", f"6|send|/dev/ttys099|{spaced}|file"]
+        assert self.argv_runs[0] == expected
+        assert self.argv_runs[1] == expected
+        assert "iterm-bundle" not in self.results(python)
+
+    def test_a_broken_chain_with_one_running_bundle_uses_it(self):
+        table = self.table(
+            "  100     1 ??       /A/iTerm.app/Contents/MacOS/iTerm2\n"
+            "  102   999 ttys099  /usr/bin/login\n"
+        )
+        (python, _), (rust, _) = self.run_both(table)
+        self.assert_parity(python, rust)
+        assert self.bundle_args(self.argv_runs[0]) == ["/A/iTerm.app"] * 2
+        assert self.argv_runs[0] == self.argv_runs[1]
+        assert "iterm-bundle" in self.results(python)
+
+    def test_several_bundles_are_probed_and_the_one_with_the_tty_is_used(self):
+        table = self.table(
+            "  100     1 ??       /A/iTerm.app/Contents/MacOS/iTerm2\n"
+            "  101     1 ??       /B/iTerm.app/Contents/MacOS/iTerm2\n"
+            "  102   999 ttys099  /usr/bin/login\n"
+        )
+        (python, _), (rust, _) = self.run_both({**table, "FAKE_PROBE_YES_APP": "/B/iTerm.app"})
+        self.assert_parity(python, rust)
+        assert self.argv_runs[0] == self.argv_runs[1]
+        assert self.bundle_args(self.argv_runs[0]) == ["/B/iTerm.app"] * 2
+        assert "probe|/dev/ttys099|/A/iTerm.app" in self.argv_runs[0]
+
+    def test_several_bundles_with_no_probe_hit_fall_back_to_the_default_app(self):
+        table = self.table(
+            "  100     1 ??       /A/iTerm.app/Contents/MacOS/iTerm2\n"
+            "  101     1 ??       /B/iTerm.app/Contents/MacOS/iTerm2\n"
+        )
+        (python, _), (rust, _) = self.run_both(table)
+        self.assert_parity(python, rust)
+        assert self.argv_runs[0] == self.argv_runs[1]
+        assert self.bundle_args(self.argv_runs[0]) == ["", ""]
+
     def test_screen_that_changed_before_send_is_not_compacted(self):
         (python, _), (rust, rs_calls) = self.run_both({"FAKE_SCREEN_AT_SEND": "❯ half typed"})
         self.assert_parity(python, rust)
@@ -1305,6 +1381,111 @@ class TestDetachedWorker(ParityCase):
         assert self.results(python)[-2:] == ["sent", "compact-missed"]
         for calls in (py_calls, rs_calls):
             assert [c.split()[0] for c in calls] == ["read", "send"]
+
+
+SESSIONS_REL = Path(".claude") / "sessions"
+LIVE_CLAUDE_PS = "ttys005 00:30 /usr/local/bin/claude\n"
+OLD_SESSION = "s1"
+NEW_SESSION = "s2"
+
+
+def session_file(home, pid, current, former=(), started_seconds_ago=30):
+    folder = home / SESSIONS_REL
+    folder.mkdir(parents=True, exist_ok=True)
+    body = {
+        "pid": pid,
+        "sessionId": current,
+        "startedAt": int((time.time() - started_seconds_ago) * 1000),
+        "formerNames": [{"name": "x", "sessionId": sid} for sid in former],
+    }
+    (folder / f"{pid}.json").write_text(json.dumps(body), encoding="utf-8", newline="\n")
+
+
+def fake_processes(live_pids):
+    folder = Path(tempfile.mkdtemp(prefix="idle-compact-procs-"))
+    for pid in live_pids:
+        (folder / str(pid)).write_text(LIVE_CLAUDE_PS, encoding="utf-8", newline="\n")
+    return {"FAKE_PS_PROCS": str(folder)}
+
+
+def with_sessions(*files):
+    def setup(home):
+        write_transcript(home, [usage(20000), usage(90000, read=100)])
+        for pid, current, former in files:
+            session_file(home, pid, current, former)
+
+    return setup
+
+
+@skip_on_windows(NOT_ON_WINDOWS)
+@skip_without("idle-compact")
+class TestEndedSessions(IdleCompactParity):
+    def test_a_session_replaced_in_a_live_process_queues_nothing(self):
+        setup = with_sessions((4001, NEW_SESSION, [OLD_SESSION]))
+        python = self.check(idle_payload, setup, fake_processes([4001]))
+        assert self.results(python) == ["skipped"]
+        assert "session-outcomes.jsonl" in python.state
+
+    def test_a_replaced_id_is_saved_for_later(self):
+        setup = with_sessions((4001, NEW_SESSION, [OLD_SESSION]))
+        python = self.check(idle_payload, setup, fake_processes([4001]))
+        assert list(python.state["ended-sessions.json"]) == [OLD_SESSION]
+
+    def test_a_saved_id_stays_ended_without_any_live_process(self):
+        def setup(home):
+            with_sessions()(home)
+            state_file(home, "ended-sessions.json", {OLD_SESSION: int(time.time())})
+
+        python = self.check(idle_payload, setup, fake_processes([]))
+        assert self.results(python) == ["skipped"]
+
+    def test_a_nan_or_infinite_time_drops_only_that_entry(self):
+        for bad in ("NaN", "Infinity", "1e999"):
+            now = int(time.time())
+
+            def setup(home, bad=bad, now=now):
+                with_sessions()(home)
+                state_file(home, "ended-sessions.json", f'{{"{OLD_SESSION}": {now}, "x": {bad}}}')
+
+            python = self.check(idle_payload, setup, fake_processes([]))
+            assert self.results(python) == ["skipped"], bad
+
+    def test_a_saved_id_older_than_a_day_compacts_again(self):
+        def setup(home):
+            with_sessions()(home)
+            state_file(home, "ended-sessions.json", {OLD_SESSION: int(time.time()) - 25 * 3600})
+
+        python = self.check(idle_payload, setup, fake_processes([]))
+        assert self.results(python) == ["needs-compact", "no-tty"]
+
+    def test_a_saved_id_that_is_current_again_is_forgotten_and_compacts(self):
+        def setup(home):
+            with_sessions((4002, OLD_SESSION, []))(home)
+            state_file(home, "ended-sessions.json", {OLD_SESSION: int(time.time())})
+
+        python = self.check(idle_payload, setup, fake_processes([4002]))
+        assert self.results(python) == ["needs-compact", "no-tty"]
+        assert python.state["ended-sessions.json"] == {}
+
+    def test_a_replaced_session_with_a_dead_process_still_compacts(self):
+        setup = with_sessions((4001, NEW_SESSION, [OLD_SESSION]))
+        python = self.check(idle_payload, setup, fake_processes([]))
+        assert self.results(python) == ["needs-compact", "no-tty"]
+
+    def test_a_session_that_is_current_in_a_live_process_still_compacts(self):
+        setup = with_sessions((4001, NEW_SESSION, [OLD_SESSION]), (4002, OLD_SESSION, []))
+        python = self.check(idle_payload, setup, fake_processes([4001, 4002]))
+        assert self.results(python) == ["needs-compact", "no-tty"]
+
+    def test_a_bad_session_file_changes_nothing(self):
+        def setup(home):
+            with_sessions()(home)
+            folder = home / SESSIONS_REL
+            folder.mkdir(parents=True)
+            (folder / "9.json").write_text("{not json", encoding="utf-8")
+
+        python = self.check(idle_payload, setup, fake_processes([]))
+        assert self.results(python) == ["needs-compact", "no-tty"]
 
 
 PADDING_LINES = 30000

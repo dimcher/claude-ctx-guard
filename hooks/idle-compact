@@ -661,6 +661,124 @@ def process_info(pid):
     return int(out[0]), out[1]
 
 
+ITERM_EXECUTABLE_SUFFIX = ".app/Contents/MacOS/iTerm2"
+PROCESS_WALK_LIMIT = 64
+PS_TIMEOUT_SECONDS = 5
+LOGGED_BUNDLE_ROUTES = ("single", "probe", "unresolved")
+ITERM_PROBE_SCRIPT = '''
+on run argv
+  set ttyName to item 1 of argv
+  set appPath to item 2 of argv
+  if application appPath is not running then return "no"
+  using terms from application "iTerm2"
+    tell application appPath
+      repeat with w in windows
+        repeat with t in tabs of w
+          repeat with s in sessions of t
+            if tty of s is ttyName then return "yes"
+          end repeat
+        end repeat
+      end repeat
+    end tell
+  end using terms from
+  return "no"
+end run
+'''
+
+
+def run_ps(args):
+    """The stdout of one ps call, bounded in time; undecodable bytes become replacement characters."""
+    return subprocess.run(
+        ["ps", *args], capture_output=True, text=True, errors="replace", timeout=PS_TIMEOUT_SECONDS
+    ).stdout
+
+
+def process_table():
+    """Every process as pid -> (ppid, tty, executable path), from one ps call."""
+    return parse_process_table(run_ps(["-axo", "pid=,ppid=,tty=,comm="]))
+
+
+def parse_process_table(out):
+    return dict(filter(None, map(process_row, out.splitlines())))
+
+
+def process_row(line):
+    parts = line.split(None, 3)
+    if len(parts) < 4 or not (parts[0].isdigit() and parts[1].isdigit()):
+        return None
+    return int(parts[0]), (int(parts[1]), parts[2], parts[3].strip())
+
+
+def iterm_bundle(executable):
+    """The .app bundle path when executable is an iTerm2 main binary, else None."""
+    if not executable.endswith(ITERM_EXECUTABLE_SUFFIX):
+        return None
+    return executable[: -len("/Contents/MacOS/iTerm2")]
+
+
+def bundle_above(pid, table):
+    seen = set()
+    while pid in table and pid > 1 and pid not in seen and len(seen) < PROCESS_WALK_LIMIT:
+        seen.add(pid)
+        parent, _, executable = table[pid]
+        bundle = iterm_bundle(executable)
+        if bundle:
+            return bundle
+        pid = parent
+    return None
+
+
+def bundle_for_tty(table, tty):
+    name = tty.removeprefix("/dev/")
+    on_tty = sorted(pid for pid, (_, row_tty, _) in table.items() if row_tty == name)
+    return next(filter(None, (bundle_above(pid, table) for pid in on_tty)), None)
+
+
+def running_bundles(table):
+    return sorted({bundle for _, _, executable in table.values() if (bundle := iterm_bundle(executable))})
+
+
+def bundle_has_tty(bundle, tty):
+    """A read-only AppleScript lookup: does this iTerm2 copy have a session on tty."""
+    try:
+        result = subprocess.run(
+            ["osascript", "-e", ITERM_PROBE_SCRIPT, tty, bundle],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=PS_TIMEOUT_SECONDS,
+        )
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+    return result.stdout.strip() == "yes"
+
+
+def locate_bundle(tty, table):
+    """The bundle path and how it was found: walk, single, probe, unresolved or none."""
+    walked = bundle_for_tty(table, tty)
+    if walked:
+        return walked, "walk"
+    bundles = running_bundles(table)
+    if not bundles:
+        return "", "none"
+    if len(bundles) == 1:
+        return bundles[0], "single"
+    probed = next((bundle for bundle in bundles if bundle_has_tty(bundle, tty)), None)
+    return (probed, "probe") if probed else ("", "unresolved")
+
+
+def iterm_app_path(tty):
+    """The iTerm2 bundle that owns tty: the parent walk, else the only running copy, else a probe of each; "" when none."""
+    try:
+        table = process_table()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return ""
+    path, route = locate_bundle(tty, table)
+    if route in LOGGED_BUNDLE_ROUTES:
+        log({"result": "iterm-bundle", "via": route, "app": path})
+    return path
+
+
 def find_terminal():
     """Returns the session's tty and the pid that owns it: the nearest ancestor with a real tty, Claude Code itself."""
     pid = os.getppid()
@@ -685,8 +803,11 @@ on run argv
   set ttyName to item 1 of argv
   set action to item 2 of argv
   set expectedPath to item 3 of argv
-  if application "iTerm2" is not running then return "no-iterm"
-  tell application "iTerm2"
+  set appPath to item 4 of argv
+  if appPath is "" then set appPath to "iTerm2"
+  if application appPath is not running then return "no-iterm"
+  using terms from application "iTerm2"
+  tell application appPath
     repeat with w in windows
       repeat with t in tabs of w
         repeat with s in sessions of t
@@ -709,6 +830,7 @@ on run argv
     end repeat
     return "no-match"
   end tell
+  end using terms from
 end run
 
 on readExpected(expectedPath)
@@ -740,14 +862,18 @@ def expected_screen_file(action, expected):
 def run_iterm(tty, action, expected=""):
     """Runs one iTerm2 action (read, check or send) for the session on tty.
 
-    The tty goes in as argv, never into the script text. The expected screen goes in through a temporary
+    The tty and the path of the iTerm2 app that owns it go in as argv, never into the script text. The expected screen goes in through a temporary
     file whose path is argv, because a long scrollback would overflow the argument limit. check and send
     compare the live screen with expected in the same AppleScript call, so a key pressed after the screen
     was judged safe makes send return screen-changed instead of appending /compact to the user's prompt.
     """
+    app_path = iterm_app_path(tty)
     with expected_screen_file(action, expected) as path:
         result = subprocess.run(
-            ["osascript", "-e", ITERM_SCRIPT, tty, action, path], capture_output=True, text=True, timeout=10
+            ["osascript", "-e", ITERM_SCRIPT, tty, action, path, app_path],
+            capture_output=True,
+            text=True,
+            timeout=10,
         )
     return strip_osascript_newline(result.stdout)
 
@@ -1420,7 +1546,7 @@ def run(payload):
         "session_id": payload.get("session_id"),
         "tokens": tokens,
     }
-    if needs_compact(payload):
+    if needs_compact(payload) and not session_has_ended(payload.get("session_id")):
         log({"result": "needs-compact", "tokens": tokens})
         if paused_after_misses(outcome_kwargs):
             return
@@ -1507,14 +1633,12 @@ def elapsed_seconds(etime):
 
 
 def process_facts(pid):
-    out = subprocess.run(
-        ["ps", "-o", "tty=,etime=,comm=", "-p", str(pid)], capture_output=True, text=True
-    ).stdout.split(None, 2)
-    if len(out) < 3:
-        return None
     try:
+        out = run_ps(["-o", "tty=,etime=,comm=", "-p", str(pid)]).split(None, 2)
+        if len(out) < 3:
+            return None
         started = time.time() - elapsed_seconds(out[1])
-    except ValueError:
+    except (OSError, ValueError, subprocess.SubprocessError):
         return None
     return {"tty": out[0], "started": started, "command": os.path.basename(out[2].strip())}
 
@@ -1534,6 +1658,104 @@ def live_terminal(data):
     pid = data.get("pid")
     facts = process_facts(pid) if isinstance(pid, int) and pid > 1 else None
     return "/dev/" + facts["tty"] if facts and is_same_claude(data, facts) else None
+
+
+def mentions_session(data, session_id):
+    former = data.get("formerNames")
+    entries = former if isinstance(former, list) else []
+    return data.get("sessionId") == session_id or any(
+        isinstance(entry, dict) and entry.get("sessionId") == session_id for entry in entries
+    )
+
+
+def is_current_session(data, session_id):
+    return data.get("sessionId") == session_id
+
+
+def is_live_session(data):
+    pid = data.get("pid")
+    facts = process_facts(pid) if isinstance(pid, int) and pid > 1 else None
+    return bool(facts and is_same_claude(data, facts))
+
+
+def live_files_mentioning(session_id):
+    paths = glob.glob(os.path.join(CLAUDE_SESSIONS_DIR, "*.json"))
+    files = [data for data in map(read_session_file, paths) if data and mentions_session(data, session_id)]
+    return [data for data in files if is_live_session(data)]
+
+
+ENDED_PATH = os.path.join(STATE_DIR, "ended-sessions.json")
+ENDED_KEEP_SECONDS = 24 * 3600
+
+
+def load_ended(now):
+    """The saved ended ids seen within 24 hours, as id -> seconds; a missing or bad file gives none."""
+    try:
+        with open(ENDED_PATH) as handle:
+            saved = json.load(handle)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(saved, dict):
+        return {}
+    numbers = {
+        key: int(seen)
+        for key, seen in saved.items()
+        if isinstance(seen, (int, float)) and not isinstance(seen, bool) and math.isfinite(seen)
+    }
+    return {key: seen for key, seen in numbers.items() if now - seen <= ENDED_KEEP_SECONDS}
+
+
+def save_ended(ended):
+    """Writes the store through a temp file of its own, so two writers never share one half-written file."""
+    temp_path = None
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        descriptor, temp_path = tempfile.mkstemp(dir=STATE_DIR, prefix=".ended-sessions-")
+        with os.fdopen(descriptor, "w") as handle:
+            json.dump(ended, handle, sort_keys=True)
+        os.replace(temp_path, ENDED_PATH)
+    except OSError:
+        if temp_path:
+            with contextlib.suppress(OSError):
+                os.unlink(temp_path)
+
+
+def update_ended(add=(), forget=()):
+    """Adds and drops ids in the saved ended list, writing only when something changed."""
+    now = time.time()
+    ended = load_ended(now)
+    before = dict(ended)
+    for session_id in add:
+        ended.setdefault(session_id, int(now))
+    for session_id in forget:
+        ended.pop(session_id, None)
+    if ended != before:
+        save_ended(ended)
+    return ended
+
+
+def judge_ended(live, session_id):
+    if any(is_current_session(data, session_id) for data in live):
+        update_ended(forget=[session_id])
+        return False
+    if not live:
+        return session_id in load_ended(time.time())
+    update_ended(add=[session_id])
+    return True
+
+
+def session_has_ended(session_id):
+    """True when a live Claude process lists this id among its former ones and no live process uses it now,
+    or the id was saved as ended earlier.
+
+    Fails open: an unreadable sessions directory or a failing ps means the session is treated as live."""
+    if not isinstance(session_id, str) or not session_id:
+        return False
+    try:
+        live = live_files_mentioning(session_id)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+    return judge_ended(live, session_id)
 
 
 def session_terminals(session_id):
