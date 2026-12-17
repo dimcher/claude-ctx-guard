@@ -1,6 +1,8 @@
+mod argparse;
 mod commands;
 mod keys;
 mod prompt;
+mod recall;
 mod resolve;
 mod store;
 mod surrogates;
@@ -24,6 +26,12 @@ Usage:
     claude-ctx-guard-config preset <name>     Apply conservative|balanced|aggressive
     claude-ctx-guard-config wizard            Interactive guided setup
     claude-ctx-guard-config recall purge      Delete recall's index (recall.db) and saved state
+    claude-ctx-guard-config recall search <query> [--all] [--limit N]
+                                              Search recall's index from the shell
+    claude-ctx-guard-config recall report [--days N]
+                                              Show how recall was used (default 7 days)
+    claude-ctx-guard-config recall vectors fetch
+                                              Download the vector model (needs: pip install model2vec)
 ";
 
 pub use ctx_guard_common::pyout::{say, warn};
@@ -38,6 +46,15 @@ fn unknown_command(command: &str) -> Outcome {
         "\x1b[31mUnknown command '{command}'. Run without args for usage.\x1b[0m"
     ));
     Ok(1)
+}
+
+fn recall_command(program: &str, args: &[String]) -> Outcome {
+    match args.first().map(String::as_str) {
+        Some("search") if args.len() > 1 => recall::recall_search(&args[1..]),
+        Some("report") => recall::recall_report(&args[1..]),
+        Some("purge") if args.len() == 1 => commands::recall_purge(),
+        _ => usage_error(program, "recall purge"),
+    }
 }
 
 fn dispatch(program: &str, args: &[String]) -> Outcome {
@@ -56,8 +73,7 @@ fn dispatch(program: &str, args: &[String]) -> Outcome {
         }
         "preset" => commands::apply_preset(&args[1], store::DUMP_DEPTH),
         "wizard" => commands::wizard(&mut prompt),
-        "recall" if args[1..] != ["purge"] => usage_error(program, "recall purge"),
-        "recall" => commands::recall_purge(),
+        "recall" => recall_command(program, &args[1..]),
         other => unknown_command(other),
     }
 }

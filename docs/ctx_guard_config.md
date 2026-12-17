@@ -31,6 +31,10 @@ A `config.json` value must be a number (not a bool or a string) inside the key's
 - `set <key> <value>` — one validated setting;
 - `wizard` — interactive walkthrough with presets (Conservative / Balanced / Aggressive).
 - `recall purge` — delete the recall index (`recall.db` and its side files) and `recall-state/`.
+- `recall search "<query>" [--all] [--limit N]` — look in the recall index from the shell, over all sessions. The compiled tool has it too, with the same output.
+- `recall report [--days N]` — recall usage from `log.jsonl` for the last N days (default 7): index runs, chunks, redactions, injections, misses, errors, hit rate, average and estimated tokens injected, and counts per session. The compiled tool has it too.
+- `recall_tokenizer` (`unicode61` or `trigram`) and `recall_scope` (`session` or `project`) take a word, not a number. `set` refuses any other word.
+- `recall_vectors` (0 or 1) turns on meaning search for recall, and `recall_vector_model` (default `minishlab/potion-base-8M`) is the model name. `set` accepts letters, digits and `. _ / -` only. `recall vectors fetch` downloads the model (Python only; needs `pip install model2vec`).
 
 ## Presets
 

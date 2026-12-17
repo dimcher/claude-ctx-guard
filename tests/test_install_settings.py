@@ -217,7 +217,7 @@ class TestMergeShapes(unittest.TestCase):
         assert commands == [
             f"[ -f /h/ctxwarn ] || exit 0; {compiled_prefix('ctxwarn')}exec /usr/bin/python3 -S /h/ctxwarn",
             f"[ -f /h/ctx-status ] || exit 0; {compiled_prefix('ctx-status')}exec /usr/bin/python3 -S /h/ctx-status",
-            "[ -f /h/recall ] || exit 0; exec /usr/bin/python3 -S /h/recall",
+            f"[ -f /h/recall ] || exit 0; {compiled_prefix('recall')}exec /usr/bin/python3 -S /h/recall",
         ]
 
     def test_idle_compact_starts_without_s(self):

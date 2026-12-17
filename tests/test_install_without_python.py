@@ -237,7 +237,7 @@ class NoPythonHarness(unittest.TestCase):
 
     def assert_compiled_only(self):
         commands = self.commands()
-        assert len(commands) == 7, commands
+        assert len(commands) == 8, commands
         for command in commands:
             match = COMPILED_ONLY.match(command)
             assert match, command
