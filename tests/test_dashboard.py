@@ -1373,17 +1373,11 @@ class TestSessionFileLiveness(StateDirTestCase):
         (self.sessions_dir / f"{pid}.json").write_text(json.dumps(body))
 
     def status(self, outcomes, alive=(7001, 7002), command="claude", unknown=(), ps_works=True):
-        def facts(pid):
-            if not ps_works or pid in unknown:
-                return None
-            if pid == os.getpid():
-                return {"started": time.time() - 60, "command": "python3"}
-            if pid not in alive:
-                return server.PROCESS_GONE
-            return {"started": self.STARTED, "command": command}
-
+        table = {os.getpid(): {"started": time.time() - 60, "command": "python3"}}
+        table.update({pid: {"started": self.STARTED, "command": command} for pid in alive})
+        table.update({pid: {"started": self.STARTED, "command": "zsh"} for pid in unknown})
         server._session_state_cache.update(key=None, at=0.0)
-        with mock.patch.object(server, "_session_process_facts", side_effect=facts):
+        with mock.patch.object(server, "_process_table", return_value=table if ps_works else None):
             return self.timeline(outcomes)["session_status"]
 
     def test_a_replaced_session_of_a_live_process_is_dropped(self):
@@ -1472,12 +1466,11 @@ class TestSessionFileLiveness(StateDirTestCase):
         self.write(7001, "reused-session-1")
         outcomes = [self.reading(60, 179000, "reused-session-1")]
 
-        def later(pid):
-            if pid == os.getpid():
-                return {"started": time.time(), "command": "python3"}
-            return {"started": self.STARTED + 600, "command": "claude"}
-
-        with mock.patch.object(server, "_session_process_facts", side_effect=later):
+        later = {
+            os.getpid(): {"started": time.time(), "command": "python3"},
+            7001: {"started": self.STARTED + 600, "command": "claude"},
+        }
+        with mock.patch.object(server, "_process_table", return_value=later):
             assert self.timeline(outcomes)["session_status"]["reused-sessi"] == "closed"
 
     def test_nothing_is_closed_when_ps_does_not_work(self):
@@ -1550,35 +1543,98 @@ class TestSessionFileLiveness(StateDirTestCase):
         self.status(outcomes, alive=())
         assert not self.ended_file().exists()
 
-    def test_an_empty_ps_answer_means_the_process_is_gone(self):
-        done = subprocess.CompletedProcess([], 1, stdout="", stderr="")
+    def ps_answer(self, code, stdout):
+        done = subprocess.CompletedProcess([], code, stdout=stdout, stderr="")
         with mock.patch.object(server.subprocess, "run", return_value=done):
-            assert server._session_process_facts(7001) == server.PROCESS_GONE
+            return server._process_table()
 
-    def test_a_failed_ps_with_nothing_printed_proves_nothing(self):
-        done = subprocess.CompletedProcess([], 2, stdout="", stderr="ps: bad option")
-        with mock.patch.object(server.subprocess, "run", return_value=done):
-            assert server._session_process_facts(7001) is None
+    def own_line(self):
+        return f"{os.getpid()} 00:10 /usr/bin/python3\n"
 
-    def test_an_unreadable_ps_answer_means_no_facts(self):
-        done = subprocess.CompletedProcess([], 0, stdout="soon claude\n", stderr="")
-        with mock.patch.object(server.subprocess, "run", return_value=done):
-            assert server._session_process_facts(7001) is None
+    def test_the_table_needs_a_clean_exit(self):
+        assert self.ps_answer(0, self.own_line()) is not None
+        assert self.ps_answer(1, self.own_line()) is None
 
-    def test_ps_works_on_this_machine(self):
-        assert server._ps_works() is (os.name != "nt")
+    def test_a_table_without_this_server_proves_nothing(self):
+        assert self.ps_answer(0, "7001 00:10 claude\n") is None
 
-    def test_ps_failures_mean_no_facts(self):
+    def test_a_header_is_skipped_and_spaces_stay_in_the_command(self):
+        lines = "PID ELAPSED COMMAND\n" + self.own_line() + "7001 1-00:00:10 /a b/claude\n"
+        table = self.ps_answer(0, lines)
+        assert table[7001]["command"] == "claude"
+        assert abs(time.time() - 86410 - table[7001]["started"]) < 5
+
+    def test_an_unreadable_pid_line_spoils_the_table(self):
+        assert self.ps_answer(0, self.own_line() + "7001 soon claude\n") is None
+        assert self.ps_answer(0, self.own_line() + "7001 00:10\n") is None
+
+    def test_a_pid_too_big_for_64_bits_is_skipped(self):
+        huge = "99999999999999999999 soon claude\n" + "9" * 5000 + " soon claude\n"
+        assert self.ps_answer(0, self.own_line() + huge) is not None
+
+    def test_a_carriage_return_ends_a_line(self):
+        lines = f"{os.getpid()} 00:10 py\r\n7001 00:10 x\r7002 00:10 y"
+        table = server._parse_process_table(lines, 0)
+        assert table[7001]["command"] == "x" and table[7002]["command"] == "y"
+
+    def test_a_start_too_big_for_a_float_means_another_process(self):
+        self.write(7001, "other-session-id-1")
+        body = {"pid": 7002, "sessionId": "huge-session-id-1", "startedAt": 10**400}
+        (self.sessions_dir / "7002.json").write_text(json.dumps(body))
+        outcomes = [self.reading(60, 90000, "huge-session-id-1")]
+        assert self.status(outcomes)["huge-session"] == "closed"
+
+    def test_the_last_line_for_a_pid_wins(self):
+        table = self.ps_answer(0, self.own_line() + "7001 00:10 zsh\n7001\t00:20  claude\n")
+        assert table[7001]["command"] == "claude"
+
+    def test_etime_must_be_plain_digits(self):
+        assert server._elapsed_seconds("1-00:00:10") == 86410
+        for bad in ("-01:05", "+5", "1_0", "x"):
+            with self.assertRaises(ValueError):
+                server._elapsed_seconds(bad)
+
+    def test_ps_lists_this_process(self):
+        assert (server._process_table() is not None) is (os.name != "nt")
+
+    def test_ps_failures_mean_no_table(self):
         for error in (subprocess.TimeoutExpired(["ps"], 5), ValueError("x"), FileNotFoundError()):
             with mock.patch.object(server.subprocess, "run", side_effect=error):
-                assert server._session_process_facts(7001) is None
+                assert server._process_table() is None
 
-    def test_ps_runs_with_a_timeout_and_replacement_decoding(self):
-        done = subprocess.CompletedProcess([], 0, stdout="00:30 /bin/claude\n", stderr="")
+    def test_ps_runs_once_with_a_timeout_and_replacement_decoding(self):
+        done = subprocess.CompletedProcess([], 0, stdout=self.own_line(), stderr="")
         with mock.patch.object(server.subprocess, "run", return_value=done) as run:
-            assert server._session_process_facts(7001)["command"] == "claude"
+            server._process_table()
+        assert run.call_args.args[0] == ["ps", "-A", "-o", "pid=,etime=,comm="]
         assert run.call_args.kwargs["timeout"] == 5
         assert run.call_args.kwargs["errors"] == "replace"
+
+    def test_the_process_table_is_taken_after_the_files_are_read(self):
+        self.write(7001, "open-session-id-1")
+        order = []
+        read = server._session_files
+
+        def files(directory):
+            order.append("files")
+            return read(directory)
+
+        def table():
+            order.append("table")
+            return None
+
+        with mock.patch.object(server, "_session_files", side_effect=files):
+            with mock.patch.object(server, "_process_table", side_effect=table):
+                server._refresh_session_state(str(self.sessions_dir), time.time())
+        assert order == ["files", "table"]
+
+    def test_many_session_files_take_one_ps_run(self):
+        for pid in range(7001, 7101):
+            self.write(pid, f"many-session-{pid}")
+        done = subprocess.CompletedProcess([], 0, stdout=self.own_line(), stderr="")
+        with mock.patch.object(server.subprocess, "run", return_value=done) as run:
+            server._refresh_session_state(str(self.sessions_dir), time.time())
+        assert run.call_count == 1
 
     def test_a_refresh_holds_the_lock(self):
         seen = []
@@ -1617,7 +1673,7 @@ class TestSessionFileLiveness(StateDirTestCase):
         outcomes = [self.reading(3 * 3600, 90000, "busy-session-id-1")]
         self.status(outcomes)
         (self.sessions_dir / "7001.json").unlink()
-        with mock.patch.object(server, "_session_process_facts", return_value=None):
+        with mock.patch.object(server, "_process_table", return_value=None):
             assert self.timeline(outcomes)["session_status"]["busy-session"] == "active"
 
 
