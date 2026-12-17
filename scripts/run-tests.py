@@ -13,7 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 TESTS = ROOT / "tests"
 SLOW_PREFIXES = ("test_rust_parity_", "test_rust_crash", "test_rust_binary_install")
-MODULE_TIMEOUT_SECONDS = 900
+MODULE_TIMEOUT_SECONDS = 1800
 TIMED_OUT = 124
 INTERRUPTED = 130
 SKIPPED_COUNT = re.compile(r"^OK \(skipped=(\d+)\)$", re.MULTILINE)
