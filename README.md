@@ -20,7 +20,7 @@ The installer will:
 3. Copy hook scripts to `~/.claude/scripts/hooks/`
 4. Safely merge hook entries into `~/.claude/settings.json` (backs up first)
 5. Create state directories (`~/.claude/context-guard/signals/`)
-6. Verify the installation (syntax checks, dry-run hooks, test suite)
+6. Verify the installation (hooks executable, syntax checks, settings wired, dry-run hooks). The test suite runs only with `--verify`
 
 ### Without Python (macOS and Linux)
 
@@ -53,10 +53,11 @@ Inside WSL it works the same way, as long as Claude Code also runs inside WSL. T
 |------|-------------|
 | *(none)* | Non-interactive: installs hooks with safe defaults |
 | `--interactive` | Ask for a threshold preset |
-| `--verify` | Run test suite against installed copy without reinstalling |
+| `--verify` | Check the installed copy without reinstalling: the same checks as an install, plus the test suite |
+| `--with-skill` | Also install the `/ctxGuard` skill to `~/.claude/skills/ctxGuard` (interactive mode always does). A `SKILL.md` there that is not ours is saved as `SKILL.md.bak.*` first |
 | `--no-path` | Do not add `~/.claude/scripts/bin` to PATH in your shell rc file (same as `CTX_GUARD_NO_PATH=1`) |
 | `--no-tray` | Do not install the CtxGuard menu bar app on macOS (same as `CTX_GUARD_NO_TRAY=1`) |
-| `--uninstall` | Remove the hooks and settings entries that are ours. A hook file you wrote yourself is left in place with a warning. `settings.json` and shell profiles are backed up first, and the state directory (config, logs, learned data) is moved to `~/.claude/context-guard.removed-<timestamp>` |
+| `--uninstall` | Remove the hooks and settings entries that are ours. A hook file you wrote yourself, or one of ours you changed, is left in place with a warning. The `/ctxGuard` skill is removed only if it is the copy we installed, and folders the installer created are removed only if they are empty. Only the `export SMART_COMPACT=observe` line older installers wrote is taken out of shell profiles. `settings.json` and shell profiles are backed up first, and the state directory (config, logs, learned data) is moved to `~/.claude/context-guard.removed-<timestamp>` |
 | `--uninstall --purge` | Same, but delete the state directory instead of moving it aside |
 
 ### Homebrew (Recommended)
@@ -80,7 +81,7 @@ To update later:
 brew update && brew upgrade claude-ctx-guard
 ```
 
-Upgrading refreshes symlinks and reconciles `settings.json` automatically. A file in `~/.claude/scripts/hooks` that is not a link into the formula and does not match `installed-hooks.sha256` is left alone with a warning.
+Upgrading refreshes symlinks and reconciles `settings.json` automatically. A file in `~/.claude/scripts/hooks` that is not a link into the formula and does not match `installed-hooks.sha256` is left alone with a warning. The formula also links the `/ctxGuard` skill (set `CONTEXT_GUARD_SKIP_SKILL=1` to skip it), unless a `SKILL.md` that is not ours is already there.
 
 `Formula/claude-ctx-guard.rb` in this repo is a template (`vVERSION` and a placeholder hash). The tap's own update workflow publishes the real formula for each release.
 
@@ -185,7 +186,7 @@ Result: the model sees the head, the tail and every error of long output — nev
 
 Runs **before** tool output enters the context. This is the most important layer — preventing bloat is cheaper than cleaning it up.
 
-- **Bash commands** (`bash-budget`, PostToolUse): over 8KB, Claude sees the first ~3KB and last ~2KB (cut at line breaks) plus up to 20 error-looking lines from the hidden middle, and the full output goes to a spill file. Output at or over `BASH_MAX_OUTPUT_LENGTH` (default 30000) is left to Claude Code, which already saves it to a file. The command itself is never changed.
+- **Bash commands** (`bash-budget`, PostToolUse): over 8KB of stdout and stderr together, Claude sees about 5KB shared by the two streams (for one stream, the first ~3KB and last ~2KB, cut at line breaks) plus up to 20 error-looking lines from the hidden middle, and the full output goes to a spill file. Output at or over `BASH_MAX_OUTPUT_LENGTH` (default 30000) is left to Claude Code, which already saves it to a file. The command itself is never changed.
 - **MCP results** (`output-budget`, PostToolUse): a text result over 20KB in the main thread is cut to its first 6KB and last 2KB (where paging cursors sit) plus the path of the full copy. Subagents get the full result. Results that carry images are left alone. One connector call (a Slack channel, a Rally list, a PR diff) can otherwise add 50–150KB in one go.
 - **File reads** (`context-guard`): Large text files (>60KB) are capped at 500 lines in the main thread. The hook suggests using `offset`/`limit`, Grep, or a subagent for the rest.
 - **Images** (`context-guard` + `~/.claude/scripts/bin/shrink`): Files over 250KB are shrunk to at most 1000px with `sips` before reading (macOS). The model can also call `shrink <png> [max-px] [WxH+X+Y]` itself to crop a screenshot.
@@ -493,21 +494,24 @@ Existing `config.json` is never overwritten on upgrade. Non-interactive installs
 | `IDLE_COMPACT_CACHE_RATIO` | `idle_compact_cache_ratio` | 0.85 | Skip compact when cache hit rate exceeds this |
 | `IDLE_COMPACT_WAIT` | `idle_compact_wait` | 300 | Seconds of idle before compacting |
 | `IDLE_COMPACT_MIN_GAIN` | — | 40000 | Skip idle compact when tokens minus the session base (first usage after the last compact) is below this |
-| `CTXWARN_TOKENS` | — | 60000 | Token threshold for user warning |
+| `CTXWARN_TOKENS` | — | *(idle-compact's threshold)* | Token threshold for the user warning. A positive whole number wins; otherwise ctxwarn uses `idle_compact_tokens` (env, config.json, calibrated, then 60000) |
 | `CTXWARN_COMPACTIONS` | — | 2 | Compaction count before warning |
 | `IDLE_COMPACT_CACHE_WAIT` | — | `log` | `on` waits 3000s on 1-hour-cache sessions; `log` only records it; `off` neither |
 | `IDLE_COMPACT_AUTO_CALIBRATE` | — | *(unset)* | `off` stops idle-compact from starting `calibrate-thresholds` by itself; you can still run it by hand. Every value it changes is logged as a `calibrated` event |
-| `CONTEXT_GUARD` | — | *(unset)* | Set to `off` to disable context-guard, bash-budget and output-budget |
+| `CONTEXT_GUARD` | — | *(unset)* | Set to `off` (any case, spaces around it are fine) to disable context-guard, bash-budget and output-budget |
 | `CONTEXT_GUARD_BASH_WRAP` | — | `auto` | `auto` wraps Bash only where the after-call trim is not known to work; `on` always in the main thread (old behaviour; subagents are never wrapped); `off` never. With `off` in settings.json, install.sh wires context-guard for `Read` only, so no process starts on Bash calls; run install.sh again after changing it |
 | `BASH_BUDGET` | — | `trim` | `off` disables bash-budget; `log` only records the response shape |
+| `BASH_MAX_OUTPUT_LENGTH` | — | 30000 | Claude Code's own limit. bash-budget leaves output at or over it to Claude Code, which saves it to a file |
 | `OUTPUT_BUDGET` | — | `trim` | `off` disables output-budget; `log` records what it would cut |
 | `OUTPUT_BUDGET_BYTES` | — | 20000 | MCP results above this many bytes are cut (main thread only) |
-| `OUTPUT_BUDGET_HEAD` | — | 6000 | Bytes kept from the start of the result |
+| `OUTPUT_BUDGET_HEAD` | — | 6000 | Bytes kept from the start of the result. When head plus tail is more than `OUTPUT_BUDGET_BYTES`, both are scaled down to fit |
 | `OUTPUT_BUDGET_TAIL` | — | 2000 | Bytes kept from the end; `0` for head only |
 | `OUTPUT_BUDGET_EXEMPT` | — | *(unset)* | Comma-separated tool-name prefixes never cut, e.g. `mcp__codegraph__` |
 | `CLAUDE_CODE_AUTO_COMPACT_WINDOW` | — | *(Claude Code's)* | Read by idle-compact to keep the ceiling below Claude Code's own compact point |
 | `IDLE_COMPACT` | — | *(unset)* | `off` disables idle-compact. `shadow` runs everything except the typing: the worker logs `would-send` instead of typing `/compact` |
 | `IDLE_COMPACT_CONFIRM_SECONDS` | — | 300 | After a send, how long the worker watches the transcript for the compact boundary. A bad or negative value falls back to 300 |
+
+The four settings with a config key follow the same ranges as `claude-ctx-guard-config set`: tokens 10000 to 200000, ceiling 20000 to 500000, cache ratio 0 to 1, wait 30 to 3600. An env value outside its range, or one that is not a plain ASCII number, is ignored and the next source (config.json, calibrated, default) is used.
 
 ### Calibrated thresholds
 
@@ -551,9 +555,9 @@ Add `--verbose` for per-hook error breakdown and idle-compact decision stats:
 
 Confidence is a 0–100 score derived from recent hook error rates and signal freshness. Stale signals (>5 min) or hooks with >5% error rate reduce it.
 
-### `/ctxGuard` — Unified command dispatcher *(planned)*
+### `/ctxGuard` — Unified command dispatcher
 
-A single entry point for all interactive operations. Automatic hooks (context-guard, bash-budget, output-budget, idle-compact, ctxwarn) stay on their native events and are not affected.
+A single entry point for all interactive operations. It is a Claude Code skill: Homebrew links it, and `install.sh` copies it with `--with-skill` or `--interactive`. `update.sh` refreshes it only when the installer put it there and it was not edited since. Automatic hooks (context-guard, bash-budget, output-budget, idle-compact, ctxwarn) stay on their native events and are not affected.
 
 | Subcommand | Description |
 |-----------|-------------|
@@ -564,8 +568,6 @@ A single entry point for all interactive operations. Automatic hooks (context-gu
 | `/ctxGuard compact` | Trigger manual compaction without waiting for idle |
 | `/ctxGuard config` | View or set configuration values |
 | `/ctxGuard help` | List all subcommands with descriptions |
-
-Short alias: `/cg status`, `/cg health`, etc.
 
 ## Observability
 
@@ -687,7 +689,7 @@ The suite runs with a temp `HOME`. `tests/test_budgets.py` covers bash-budget, o
 
 ## Versioning
 
-Every push to main is released as `MAJOR.MMM.P` (for example `0.601.0`), worked out from the squash-merge title:
+Every push to `master` is released as `MAJOR.MMM.P` (for example `0.601.0`), worked out from the squash-merge title:
 
 | Title starts with | Next version |
 |---|---|
@@ -696,7 +698,23 @@ Every push to main is released as `MAJOR.MMM.P` (for example `0.601.0`), worked 
 | `fix:`, `perf:`, or no prefix | last digit +1 (`0.601.0` → `0.601.1`) |
 | only `docs:`, `ci:`, `test:`, `chore:`, `style:` | no release |
 
-The last digit stops at 9. A small fix on `0.601.9` becomes `0.602.0`. Anything bigger than a small fix should be titled `feat:`. The release workflow only runs for `main`.
+The last digit stops at 9. A small fix on `0.601.9` becomes `0.602.0`. Anything bigger than a small fix should be titled `feat:`. The release workflow only runs for `master`.
+
+### Releasing
+
+Releases come from `.github/workflows/auto-release.yml`: it runs on every push to `master`, tags the version, builds the release assets and updates the Homebrew tap. To re-run it by hand:
+
+```bash
+gh workflow run auto-release.yml --ref master
+```
+
+`release.sh` is a manual fallback for when the workflow cannot run. It only tags and updates the tap (no prebuilt assets), so it refuses to start without `--manual`:
+
+```bash
+./release.sh --manual 0.3.0 "Description of changes"
+```
+
+Before it changes anything it checks that the checkout is on `master`, has no uncommitted changes, matches `origin/master`, and that the tag does not exist on `origin` yet. If the tap push fails after the tag was pushed, it prints the formula URL and hash to finish by hand, and how to delete the tag.
 
 ## Files
 

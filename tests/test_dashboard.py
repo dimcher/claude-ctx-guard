@@ -433,6 +433,102 @@ class TestComputeStats(unittest.TestCase):
         assert stats["hooks"]["idle-compact"]["errors"] == 3
 
 
+class TestImplicitCompactionDedup(unittest.TestCase):
+    """A drop that follows a logged compaction is the same compaction, not a second one."""
+
+    def reading(self, ts, tokens, **extra):
+        return {"ts": ts, "session_id": "s1", "tokens": tokens, **extra}
+
+    def compaction(self, outcomes):
+        return server.compute_stats([], outcomes)["compaction"]
+
+    def test_drop_minutes_after_a_logged_compaction_is_counted_once(self):
+        outcomes = [
+            self.reading(1000, 150000, compacted=True, decision="sent", post_tokens=40000),
+            self.reading(1000 + 300, 40000),
+        ]
+        stats = self.compaction(outcomes)
+        assert stats["total_compacted"] == 1
+        assert stats["total_savings"] == 110000
+
+    def test_live_totals_take_the_drops_savings_for_a_logged_compaction_without_post_tokens(self):
+        outcomes = [
+            self.reading(1000, 150000, compacted=True, decision="sent"),
+            self.reading(1000 + 180, 40000),
+        ]
+        stats = server.live_dashboard_data([], outcomes)["stats"]["compaction"]
+        assert stats["total_compacted"] == 1
+        assert stats["total_savings"] == 110000
+        assert stats["savings_data_points"] == 1
+
+    def test_logged_compaction_with_post_tokens_keeps_its_own_savings_not_the_drops(self):
+        outcomes = [
+            self.reading(1000, 150000, compacted=True, decision="sent", post_tokens=100000),
+            self.reading(1000 + 120, 40000),
+        ]
+        stats = self.compaction(outcomes)
+        assert stats["total_compacted"] == 1
+        assert stats["total_savings"] == 50000
+
+    def test_logged_compaction_without_post_tokens_still_absorbs_the_drop(self):
+        outcomes = [
+            self.reading(1000, 150000, compacted=True, decision="sent"),
+            self.reading(1000 + 180, 40000),
+        ]
+        stats = self.compaction(outcomes)
+        assert stats["total_compacted"] == 1
+        assert stats["total_savings"] == 110000
+        assert stats["savings_data_points"] == 1
+
+    def test_logged_compaction_inside_the_gap_absorbs_the_drop(self):
+        outcomes = [
+            self.reading(1000, 150000),
+            self.reading(1100, 150000, compacted=True, decision="sent", post_tokens=40000),
+            self.reading(1000 + 500, 40000),
+        ]
+        stats = self.compaction(outcomes)
+        assert stats["total_compacted"] == 1
+        assert stats["total_savings"] == 110000
+
+    def test_drop_well_after_a_logged_compaction_is_a_second_compaction(self):
+        outcomes = [
+            self.reading(1000, 150000, compacted=True, decision="sent", post_tokens=40000),
+            self.reading(1100, 40000),
+            self.reading(3000, 150000),
+            self.reading(3100, 40000),
+        ]
+        stats = self.compaction(outcomes)
+        assert stats["total_compacted"] == 2
+        assert stats["total_savings"] == 220000
+
+    def test_logged_compaction_in_another_session_does_not_absorb_the_drop(self):
+        outcomes = [
+            self.reading(1000, 150000, compacted=True, decision="sent", post_tokens=40000),
+            {"ts": 1100, "session_id": "s2", "tokens": 150000},
+            {"ts": 1200, "session_id": "s2", "tokens": 40000},
+        ]
+        assert self.compaction(outcomes)["total_compacted"] == 2
+
+
+class TestImplicitCompactionOrder(unittest.TestCase):
+    """Readings that arrive out of order are put in time order before drops are looked for."""
+
+    def stats(self, readings):
+        outcomes = [{"ts": ts, "session_id": "s1", "tokens": tokens} for ts, tokens in readings]
+        return server.compute_stats([], outcomes)["compaction"]
+
+    def test_reading_out_of_order_in_the_middle_is_sorted_first(self):
+        stats = self.stats([(1000, 150000), (1200, 148000), (1100, 60000)])
+        assert stats["total_compacted"] == 1
+        assert stats["total_savings"] == 90000
+        assert stats["events"][0]["start_ts"] == 1000
+        assert stats["events"][0]["ts"] == 1100
+
+    def test_readings_already_in_order_are_left_alone(self):
+        stats = self.stats([(1000, 150000), (1100, 60000), (1200, 61000)])
+        assert stats["total_savings"] == 90000
+
+
 class TestComputeTimeline(unittest.TestCase):
     """Test time-series data computation for charts."""
 
@@ -779,6 +875,17 @@ class TestConfigPostSecurity(unittest.TestCase):
         status = self._post("{}", headers={"Content-Length": "abc"})
         assert status == 400
 
+    def test_body_over_the_cap_is_payload_too_large(self):
+        status = self._post("{}", headers={"Content-Length": str(server.MAX_BODY_BYTES + 1)})
+        assert status == 413
+        assert self._saved_config() == {}
+
+    def test_body_at_the_cap_is_read(self):
+        padding = " " * (server.MAX_BODY_BYTES - len('{"idle_compact_wait": 60}'))
+        status = self._post('{"idle_compact_wait": 60}' + padding)
+        assert status == 200
+        assert self._saved_config() == {"idle_compact_wait": 60}
+
     def test_string_value_for_numeric_setting_is_bad_request(self):
         status = self._post('{"idle_compact_wait": "60"}')
         assert status == 400
@@ -853,6 +960,15 @@ class TestDashboardHTMLStructure(unittest.TestCase):
 
     def test_has_reduced_motion_support(self):
         assert "prefers-reduced-motion" in self.html_content
+
+    def test_chart_library_is_pinned_with_integrity_hash(self):
+        tag = re.search(r'<script src="https://cdn\.jsdelivr\.net/[^>]*chart\.js@[^>]*>', self.html_content)
+        assert tag
+        assert re.search(r'integrity="sha384-[A-Za-z0-9+/]{64}"', tag.group(0))
+        assert 'crossorigin="anonymous"' in tag.group(0)
+
+    def test_bundle_url_has_no_cache_buster(self):
+        assert re.search(r'<script src="dist/main\.js"></script>', self.html_content)
 
 
 class LiveServerTestCase(StateDirTestCase):
@@ -1005,10 +1121,23 @@ class TestClientLoad(unittest.TestCase):
     def test_fallback_polling_stops_when_stream_opens_or_tab_hides(self):
         source = MAIN_TS.read_text()
         assert "function stopPolling" in source
-        opened = source[source.index("eventSource.onopen") : source.index("eventSource.onmessage")]
+        opened = source[source.index("source.onopen") : source.index("source.onmessage")]
         assert "stopPolling()" in opened
+        assert "clearGraceTimer()" in opened
         hidden = source[source.index("visibilitychange") :]
         assert "stopPolling()" in hidden
+        assert "closeStream()" in hidden
+
+    def test_stream_errors_fall_back_to_polling_without_waiting_for_closed(self):
+        source = MAIN_TS.read_text()
+        errored = source[source.index("source.onerror") : source.index("source.onerror") + 600]
+        assert "checkFailingStream(source)" in errored
+        assert "readyState === EventSource.CLOSED" not in errored
+
+    def test_polling_is_started_only_once(self):
+        source = MAIN_TS.read_text()
+        body = source[source.index("function fallbackToPolling") :]
+        assert "if (pollTimer) return;" in body
 
     def test_monitor_pauses_polling_while_hidden(self):
         source = MONITOR_HTML.read_text()

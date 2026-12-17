@@ -331,6 +331,10 @@ def cmd_tray(args):
         return
 
     if action == "install":
+        if not os.path.isdir(TRAY_APP_PATH):
+            print(f"Error: {TRAY_APP_PATH} not found. The LaunchAgent starts that app, so install it first", file=sys.stderr)
+            print("   (install.sh puts it there; it can also be built from desktop/).", file=sys.stderr)
+            sys.exit(1)
         plist_src = None
         candidates = [
             os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "desktop", "com.ctxguard.tray.plist"),

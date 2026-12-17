@@ -569,6 +569,45 @@ class TestSessionSnapshot(unittest.TestCase):
         self.stop([usage(10000)], session_id="")
         assert self.records() == []
 
+    def fill_outcomes(self, total_bytes):
+        self.state.mkdir(parents=True, exist_ok=True)
+        old = json.dumps({"ts": 1, "tokens": 5, "session_id": "old", "pad": "p" * 200})
+        self.outcomes.write_text((old + "\n") * (total_bytes // (len(old) + 1) + 1))
+
+    def test_a_large_outcomes_file_is_trimmed_before_a_new_record(self):
+        self.fill_outcomes(1_200_000)
+        self.stop([usage(10000)])
+        assert self.outcomes.stat().st_size <= 524_288 + 1024
+        assert self.records()[-1]["session_id"] == "s1"
+
+    def test_a_large_outcomes_file_is_trimmed_when_a_record_is_replaced(self):
+        self.stop([usage(10000)])
+        self.fill_outcomes(1_200_000)
+        self.stop([usage(10000)])
+        self.stop([usage(20000)])
+        assert self.outcomes.stat().st_size <= 524_288 + 1024
+        assert self.records()[-1]["tokens"] == 20000
+
+    def test_without_the_shared_modules_it_writes_nothing(self):
+        lone = Path(tempfile.mkdtemp()) / "session-snapshot"
+        lone.write_bytes((HOOKS_DIR / "session-snapshot").read_bytes())
+        payload = {"transcript_path": write_lines([usage(10000)]), "session_id": "s1"}
+        result = subprocess.run(
+            [sys.executable, str(lone)],
+            input=json.dumps(payload),
+            text=True,
+            capture_output=True,
+            timeout=20,
+            env={"HOME": self.home, "PATH": os.environ.get("PATH", "/usr/bin:/bin")},
+        )
+        assert (result.returncode, result.stdout) == (0, "")
+        assert not self.outcomes.exists()
+
+    def test_malformed_usage_counts_do_not_lose_the_record(self):
+        entry = usage(1000, cache_read_input_tokens=None, cache_creation_input_tokens="x")
+        self.stop([entry])
+        assert self.records()[0]["tokens"] == 1000
+
 
 class TestCalibrateIgnoresSnapshots(unittest.TestCase):
     @classmethod

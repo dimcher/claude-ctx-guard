@@ -2,22 +2,24 @@ use crate::pypath::expand_home;
 use crate::shlex::quote;
 use ctx_guard_common::pyjson::Value;
 
-pub const OUR_SCRIPTS: [&str; 6] = [
+pub const OUR_SCRIPTS: [&str; 7] = [
     "context-guard",
     "ctxwarn",
     "idle-compact",
     "bash-budget",
     "output-budget",
     "ctx-status",
+    "session-snapshot",
 ];
 
 /// Hooks that run on every prompt or tool call start with `-S` (no site module).
-const FAST_START_SCRIPTS: [&str; 5] = [
+const FAST_START_SCRIPTS: [&str; 6] = [
     "context-guard",
     "ctxwarn",
     "bash-budget",
     "output-budget",
     "ctx-status",
+    "session-snapshot",
 ];
 
 /// context-guard does nothing on Bash when CONTEXT_GUARD_BASH_WRAP=off, so it is not started for Bash.
@@ -40,7 +42,7 @@ pub struct Spec {
     pub timeout: u32,
 }
 
-pub const HOOK_SPECS: [Spec; 7] = [
+pub const HOOK_SPECS: [Spec; 8] = [
     spec("PreToolUse", Some("Bash|Read"), "context-guard", 30),
     spec("PostToolUse", Some("Bash"), "bash-budget", 15),
     spec("PostToolUse", Some("mcp__.*"), "output-budget", 15),
@@ -48,6 +50,7 @@ pub const HOOK_SPECS: [Spec; 7] = [
     spec("UserPromptSubmit", None, "ctxwarn", 15),
     spec("UserPromptSubmit", None, "ctx-status", 10),
     spec("Notification", Some("idle_prompt"), "idle-compact", 15),
+    spec("Stop", None, "session-snapshot", 10),
 ];
 
 const fn spec(
@@ -80,6 +83,18 @@ fn python_flags(script: &str) -> String {
 
 fn python_call(python: &str, hook: &str, script: &str) -> String {
     format!("{}{} {hook}", quote(python), python_flags(script))
+}
+
+/// Scripts named in CTX_GUARD_KEEP_HOOKS belong to the user: never wired, replaced or removed.
+pub fn is_kept_script(name: &str) -> bool {
+    std::env::var("CTX_GUARD_KEEP_HOOKS")
+        .map(|kept| kept.split_whitespace().any(|kept_name| kept_name == name))
+        .unwrap_or(false)
+}
+
+/// Without Python only the hooks that have a compiled binary can run.
+pub fn can_run(spec: &Spec, python: &str) -> bool {
+    (!python.is_empty() || compiled_binary(spec.script).is_some()) && !is_kept_script(spec.script)
 }
 
 fn compiled_binary(script: &str) -> Option<&'static str> {

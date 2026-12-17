@@ -95,8 +95,8 @@ mod tests {
     }
 
     #[test]
-    fn non_object_or_odd_hook_stops() {
-        assert!(health("[1]\n").is_err());
+    fn a_non_object_line_is_skipped_but_an_odd_hook_stops() {
+        assert!(health("[1]\nnull\n").unwrap().is_empty());
         assert!(health("{\"hook\": 5}\n").is_err());
         assert!(health("{\"hook\": 0}\n").is_ok());
     }

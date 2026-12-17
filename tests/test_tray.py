@@ -159,11 +159,12 @@ class TestTrayStop(unittest.TestCase):
 class TestTrayInstall(unittest.TestCase):
     """Tests for 'ctx-guard tray install'."""
 
+    @patch("os.path.isdir", return_value=True)
     @patch("subprocess.run")
     @patch("subprocess.check_output", return_value="/opt/homebrew\n")
     @patch("shutil.copy2")
     @patch("os.path.isfile")
-    def test_install_success(self, mock_isfile, mock_copy2, mock_check_output, mock_run):
+    def test_install_success(self, mock_isfile, mock_copy2, mock_check_output, mock_run, _isdir):
         """Plist found and bootstrap succeeds."""
         mock_isfile.return_value = True
         bootstrap_result = MagicMock(returncode=0, stderr="", stdout="")
@@ -175,12 +176,13 @@ class TestTrayInstall(unittest.TestCase):
         mock_run.assert_called_once()
         self.assertIn("bootstrap", mock_run.call_args[0][0])
 
+    @patch("os.path.isdir", return_value=True)
     @patch("subprocess.run")
     @patch("subprocess.check_output", return_value="/opt/homebrew\n")
     @patch("shutil.copy2")
     @patch("os.path.isfile", return_value=True)
     def test_install_bootstrap_failure_warns(
-        self, mock_isfile, mock_copy2, mock_check_output, mock_run
+        self, mock_isfile, mock_copy2, mock_check_output, mock_run, _isdir
     ):
         """Plist copied but bootstrap fails — should warn, not claim success."""
         bootstrap_result = MagicMock(returncode=1, stderr="permission denied", stdout="")
@@ -190,13 +192,25 @@ class TestTrayInstall(unittest.TestCase):
 
         mock_copy2.assert_called_once()
 
+    @patch("os.path.isdir", return_value=True)
     @patch("subprocess.check_output", return_value="/opt/homebrew\n")
     @patch("os.path.isfile", return_value=False)
-    def test_install_no_plist_found(self, mock_isfile, mock_check_output):
+    def test_install_no_plist_found(self, mock_isfile, mock_check_output, _isdir):
         """No plist in any candidate location — should exit with error."""
         with self.assertRaises(SystemExit) as ctx:
             cmd_tray(["install"])
         self.assertEqual(ctx.exception.code, 1)
+
+    @patch("shutil.copy2")
+    @patch("os.path.isfile", return_value=True)
+    @patch("os.path.isdir", return_value=False)
+    def test_install_without_the_app_stops_before_copying_the_plist(
+        self, _isdir, _isfile, mock_copy2
+    ):
+        with self.assertRaises(SystemExit) as ctx:
+            cmd_tray(["install"])
+        self.assertEqual(ctx.exception.code, 1)
+        mock_copy2.assert_not_called()
 
 
 class TestTrayUninstall(unittest.TestCase):

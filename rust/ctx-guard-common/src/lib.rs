@@ -6,6 +6,7 @@ pub mod config;
 pub mod crash;
 pub mod filelock;
 mod fsutil;
+pub mod hookenv;
 pub mod logfile;
 pub mod md5;
 #[cfg(any(windows, test))]
@@ -23,6 +24,7 @@ pub mod pystdout;
 pub mod pytext;
 pub mod surrogates;
 pub mod trim_check;
+pub mod usage;
 #[cfg(any(windows, test))]
 pub mod winerror;
 

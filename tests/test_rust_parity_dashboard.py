@@ -18,8 +18,6 @@ The port follows Python 3.13, so the tests run only there. Accepted gaps, not co
   holds those exact characters is written back as surrogate escapes.
 * int() of a Content-Length or an environment value with non-ASCII digits, and float() of an
   environment value with non-ASCII digits, fail in Rust and work in Python.
-* A Content-Length so large that Python cannot allocate the buffer raises MemoryError there;
-  Rust waits for the body like any other length up to 2**63 - 1.
 * Error messages that name a temp file (mkstemp) differ in the random part of the name.
 * hooks/ctx_guard_config.py is not run: Rust only checks that it can be read, and follows the
   file as shipped. A user-edited copy is not followed.
@@ -501,6 +499,8 @@ POST_CASES = {
     + b'{"idle_compact_wait":60}'[:20],
     "length past body": b"POST /api/config HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: 500\r\n\r\n{}",
     "length past int64": b"POST /api/config HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: 99999999999999999999\r\n\r\n",
+    "length over the cap": b"POST /api/config HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: 65537\r\n\r\n",
+    "length at the cap": b"POST /api/config HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: 65536\r\n\r\n{}",
     "query on path": post(b'{"idle_compact_wait": 90}', path=b"/api/config?x=1"),
     "wrong path": b"POST /api/stats HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n",
     "foreign origin": b"POST /api/config HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://evil\r\n\r\n",
@@ -676,6 +676,32 @@ class DashboardParity(unittest.TestCase):
     def test_stats_reads_the_transcript(self):
         answer = self.assert_same(get(b"/api/timeline"))
         self.assertIn(b'"by": "auto"', answer)
+
+    def test_compaction_dedup_and_out_of_order_readings(self):
+        outcomes = self.dedup_outcomes(time.time())
+        write_jsonl(self.layout.state / "session-outcomes.jsonl", outcomes)
+        try:
+            answer = self.assert_same(get(b"/api/stats"))
+            self.assert_same(get(b"/api/timeline"))
+            compaction = json.loads(answer.partition(b"\r\n\r\n")[2])["compaction"]
+            self.assertEqual(compaction["total_compacted"], 3)
+            self.assertEqual(compaction["total_savings"], 310000)
+        finally:
+            write_fixtures(self.layout)
+
+    def dedup_outcomes(self, now):
+        base = now - 3000
+        logged = {"compacted": True, "decision": "sent"}
+        sessions = ("aaaaaaaaaaaa-1", "bbbbbbbbbbbb-1", "cccccccccccc-1")
+        return [
+            {"ts": base, "session_id": sessions[0], "tokens": 150000, "post_tokens": 40000, **logged},
+            {"ts": base + 300, "session_id": sessions[0], "tokens": 40000},
+            {"ts": base, "session_id": sessions[1], "tokens": 150000, **logged},
+            {"ts": base + 180, "session_id": sessions[1], "tokens": 40000},
+            {"ts": base, "session_id": sessions[2], "tokens": 150000},
+            {"ts": base + 200, "session_id": sessions[2], "tokens": 148000},
+            {"ts": base + 100, "session_id": sessions[2], "tokens": 60000},
+        ]
 
     def post_from(self, raw, config_text):
         """POST on each side from the same config.json; the answers and the files left."""

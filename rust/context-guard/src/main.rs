@@ -10,6 +10,7 @@
 use ctx_guard_common::compact_points;
 use ctx_guard_common::crash::guard;
 use ctx_guard_common::decode_ignoring_errors;
+use ctx_guard_common::hookenv::{context_guard_off, prune_spill, SPILL_KEEP_SECONDS};
 use ctx_guard_common::pyjson::{dumps, from_serde};
 use ctx_guard_common::trim_check::wrapper_needed;
 use ctx_guard_common::{is_truthy, parse_lenient};
@@ -29,7 +30,6 @@ const READ_BUDGET: u64 = 60000;
 const READ_LINES: usize = 500;
 const IMAGE_BUDGET: u64 = 250000;
 const IMAGE_EXTS: [&str; 5] = [".png", ".jpg", ".jpeg", ".gif", ".webp"];
-const SPILL_KEEP_SECONDS: f64 = 3.0 * 24.0 * 3600.0;
 const TRANSCRIPT_TAIL: usize = 400;
 const TOP_RESULTS: usize = 5;
 const WAIT_TICKS: u32 = 100;
@@ -70,13 +70,6 @@ fn shrink_cmd() -> PathBuf {
     home_path(".claude/scripts/bin/shrink")
 }
 
-fn now_secs() -> f64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs_f64())
-        .unwrap_or(0.0)
-}
-
 fn now_millis() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -104,28 +97,9 @@ fn is_main_thread(payload: &Value) -> bool {
     !payload.get("agent_id").is_some_and(is_truthy)
 }
 
-fn prune_spill() {
-    let cutoff = now_secs() - SPILL_KEEP_SECONDS;
-    if let Ok(entries) = fs::read_dir(spill_dir()) {
-        for entry in entries.flatten() {
-            if let Ok(meta) = entry.metadata() {
-                let mtime = meta
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                    .map(|d| d.as_secs_f64())
-                    .unwrap_or(f64::INFINITY);
-                if mtime < cutoff {
-                    let _ = fs::remove_file(entry.path());
-                }
-            }
-        }
-    }
-}
-
 fn spill_path() -> PathBuf {
     let _ = fs::create_dir_all(spill_dir());
-    prune_spill();
+    prune_spill(&spill_dir(), SPILL_KEEP_SECONDS);
     spill_dir().join(format!("bash-{}-{}.txt", now_millis(), std::process::id()))
 }
 
@@ -567,7 +541,7 @@ fn owner_only_umask() {}
 
 fn run_hook() {
     owner_only_umask();
-    if env::var("CONTEXT_GUARD").as_deref() == Ok("off") {
+    if context_guard_off() {
         return;
     }
     let re = exec_word_re();

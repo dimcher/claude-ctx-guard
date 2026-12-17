@@ -3,7 +3,7 @@ use crate::settings::Budget;
 use crate::state::{
     history, load_state, number, reset_state, save_state, state_file, whole, State,
 };
-use ctx_guard_common::{decode_ignoring_errors, now_secs, parse_lenient};
+use ctx_guard_common::{decode_ignoring_errors, now_secs, parse_lenient, usage};
 use serde_json::{json, Value};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
@@ -61,33 +61,12 @@ fn is_compact_summary(line: &str) -> bool {
     has_summary_flag(line) || is_continuation_message(line)
 }
 
-fn count(usage: &serde_json::Map<String, Value>, key: &str) -> i64 {
-    match usage.get(key) {
-        Some(value) => value
-            .as_i64()
-            .or_else(|| value.as_f64().map(|f| f as i64))
-            .unwrap_or(0),
-        None => 0,
-    }
-}
-
-fn context_size(usage: &serde_json::Map<String, Value>) -> i64 {
-    [
-        "input_tokens",
-        "cache_read_input_tokens",
-        "cache_creation_input_tokens",
-    ]
-    .iter()
-    .fold(0i64, |total, key| total.saturating_add(count(usage, key)))
-}
-
+/// Context size of a main-thread call, through the same rules as idle-compact.
 fn usage_size(line: &str) -> Option<i64> {
-    let entry = parse_lenient(line)?;
-    let usage = entry.get("message")?.get("usage")?.as_object()?;
-    if usage.is_empty() {
-        return None;
+    match parse_lenient(line)? {
+        Value::Object(entry) => usage::usage_total(&entry),
+        _ => None,
     }
-    Some(context_size(usage))
 }
 
 fn read_line(line: &str) -> Reading {
@@ -268,6 +247,31 @@ mod tests {
     #[test]
     fn empty_usage_is_ignored() {
         assert_eq!(usage_size(r#"{"message":{"usage":{}}}"#), None);
+    }
+
+    #[test]
+    fn subagent_synthetic_and_zero_calls_do_not_count() {
+        let usage = r#""usage":{"input_tokens":5}"#;
+        assert_eq!(
+            usage_size(&format!(r#"{{"isSidechain":true,"message":{{{usage}}}}}"#)),
+            None
+        );
+        assert_eq!(
+            usage_size(&format!(
+                r#"{{"message":{{"model":"<synthetic>",{usage}}}}}"#
+            )),
+            None
+        );
+        assert_eq!(
+            usage_size(r#"{"message":{"usage":{"input_tokens":0}}}"#),
+            None
+        );
+    }
+
+    #[test]
+    fn a_line_that_is_not_an_object_is_skipped() {
+        assert_eq!(usage_size("[1]"), None);
+        assert_eq!(usage_size("null"), None);
     }
 
     #[test]

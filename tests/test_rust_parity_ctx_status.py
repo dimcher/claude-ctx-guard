@@ -132,8 +132,18 @@ class TestRequests(ParityBase):
 
     def test_no_files_at_all(self):
         message = self.assert_printed()
-        self.assertIn("no data yet", message)
+        self.assertIn("no data for this session yet", message)
         self.assertIn("**claude-ctx-guard unknown**", message)
+
+    def test_a_longer_word_is_not_the_command(self):
+        for prompt in ("/ctx-statusfoo", "/ctx-status-x --verbose", "say /ctx-status"):
+            with self.subTest(prompt=prompt):
+                self.assert_silent({"prompt": prompt})
+
+    def test_verbose_is_a_word_after_the_command(self):
+        self.layout.lines("log.jsonl", [{"hook": "a"}])
+        self.assertNotIn("Per-hook", self.assert_printed({"prompt": "/ctx-status x--verbose"}))
+        self.assertIn("Per-hook", self.assert_printed({"prompt": "/ctx-status\u3000--verbose"}))
 
 
 class TestVersion(ParityBase):
@@ -209,12 +219,32 @@ class TestSignals(ParityBase):
         for content in (b"", b"{", b"\xff", b"\xef\xbb\xbf{}"):
             with self.subTest(content=content):
                 self.layout.signal(content)
-                self.assertIn("no data yet", self.assert_printed())
+                self.assertIn("no data for this session yet", self.assert_printed())
+
+    def test_a_session_without_its_own_file_does_not_show_another_sessions_numbers(self):
+        self.layout.signal({"tokens": 99000, "ts": self.ago(150)})
+        for payload in ({**COMMAND, "session_id": "s1"}, {**COMMAND, "transcript_path": "/t/y.jsonl"}):
+            with self.subTest(payload=payload):
+                message = self.assert_printed(payload)
+                self.assertIn("no data for this session yet", message)
+                self.assertNotIn("99k", message)
+
+    def test_a_signal_that_is_not_an_object_is_no_data(self):
+        for data in ([], None, 5, "x"):
+            with self.subTest(data=data):
+                self.layout.signal(json.dumps(data))
+                self.assertIn("no data for this session yet", self.assert_printed())
+
+    def test_a_growth_that_is_not_an_object_is_a_zero_rate(self):
+        for growth in (None, [1], "fast"):
+            with self.subTest(growth=growth):
+                self.layout.signal({"tokens": 5000, "growth": growth, "ts": self.ago(150)})
+                message = self.assert_printed()
+                self.assertIn("Context: 5k tokens", message)
+                self.assertNotIn("/turn", message)
 
     def test_values_python_cannot_handle_print_nothing(self):
         cases = [
-            [],
-            {"growth": None},
             {"tokens": "5"},
             {"tokens": 5, "growth": {"rate_per_turn": [1]}},
             {"tokens": 5, "growth": {"rate_per_turn": "1.5"}},
@@ -287,11 +317,9 @@ class TestLogAndOutcomes(ParityBase):
 
     def test_lines_python_cannot_handle_print_nothing(self):
         cases = [
-            ("log.jsonl", b"[1]\n"),
             ("log.jsonl", b'{"hook": "a"}\n\xff\n'),
             ("log.jsonl", b'{"hook": ["a"]}\n'),
             ("log.jsonl", b"[" * 30000 + b"\n"),
-            ("session-outcomes.jsonl", b"5\n"),
             ("session-outcomes.jsonl", b"\xc3\n"),
             (
                 "session-outcomes.jsonl",
@@ -312,9 +340,15 @@ class TestLogAndOutcomes(ParityBase):
         self.layout.lines("session-outcomes.jsonl", ["[1]"] + [{"decision": "x"}] * 60 + [compact])
         self.assertIn("Last compact: 2h ago", self.assert_printed())
 
-    def test_the_last_compact_search_reads_every_line(self):
-        self.layout.lines("session-outcomes.jsonl", ["[1]"] + [{"decision": "x"}] * 60)
-        self.assert_silent()
+    def test_lines_that_are_not_objects_are_skipped(self):
+        rows = ["[1]", "5", "null", '"text"']
+        compact = {"compacted": True, "tokens": 9000, "post_tokens": 3000, "ts": self.ago(7230)}
+        self.layout.lines("log.jsonl", rows + [{"hook": "a", "result": "error"}] * 3)
+        self.layout.lines("session-outcomes.jsonl", [compact] + rows + [{"decision": "x"}])
+        message = self.assert_printed(VERBOSE)
+        self.assertIn("Hooks: a (3/3) have errors", message)
+        self.assertIn("Last compact: 2h ago", message)
+        self.assertIn("x (tokens=?)", message)
 
 
 def fuzz_values(now):

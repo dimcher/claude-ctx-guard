@@ -10,6 +10,7 @@ usage() {
   echo "  claude-roomy -c              continue the last session here"
   echo "  claude-roomy 600000 -r <id>  resume one session with a 600000 window"
   echo "settings.json is never touched; the next plain 'claude' is back to normal."
+  echo "part of ${CTX_GUARD_TOOL}"
 }
 
 is_number() {

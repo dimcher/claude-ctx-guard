@@ -10,26 +10,29 @@ class ClaudeCtxGuard < Formula
 
   depends_on "python@3"
 
+  HOOK_MODULES = %w[ctx_guard_config.py ctx_guard_settings.py ctx_guard_trim_check.py
+                    ctx_guard_compact_points.py ctx_guard_log.py ctx_guard_hook.py
+                    ctx_guard_transcript.py].freeze
+  HOOK_SCRIPTS = %w[idle-compact context-guard context-guard-filter ctxwarn bash-budget output-budget
+                    calibrate-thresholds health-dashboard context-base ctx-status session-snapshot].freeze
+  HOOK_TOOLS = %w[claude-ctx-guard-config].freeze
+
   def install
-    # Install hook scripts with correct filenames
     (libexec/"hooks").mkpath
-    %w[idle-compact context-guard context-guard-filter ctxwarn bash-budget output-budget
-       calibrate-thresholds health-dashboard context-base ctx-status].each do |hook_name|
+    HOOK_SCRIPTS.each do |hook_name|
       (libexec/"hooks"/hook_name).write(File.read("hooks/#{hook_name}"))
       chmod 0755, libexec/"hooks"/hook_name
     end
 
-    # Install shared config module
-    (libexec/"hooks"/"ctx_guard_config.py").write(File.read("hooks/ctx_guard_config.py"))
-    chmod 0644, libexec/"hooks"/"ctx_guard_config.py"
-    %w[ctx_guard_settings.py ctx_guard_trim_check.py ctx_guard_compact_points.py ctx_guard_log.py].each do |mod|
+    HOOK_MODULES.select { |mod| File.exist?("hooks/#{mod}") }.each do |mod|
       (libexec/"hooks"/mod).write(File.read("hooks/#{mod}"))
       chmod 0644, libexec/"hooks"/mod
     end
 
-    # Install CLI tools
-    bin.install "hooks/claude-ctx-guard-config" => "claude-ctx-guard-config"
-    chmod 0755, bin/"claude-ctx-guard-config"
+    HOOK_TOOLS.each do |tool|
+      bin.install "hooks/#{tool}" => tool
+      chmod 0755, bin/tool
+    end
     bin.install "bin/ctx-guard" => "ctx-guard"
     chmod 0755, bin/"ctx-guard"
 
@@ -49,12 +52,15 @@ class ClaudeCtxGuard < Formula
       chmod 0755, bin/"claude-ctx-guard-#{script.sub('.sh', '')}"
     end
 
+    (libexec/"desktop").install "desktop/com.ctxguard.tray.plist" if File.exist?("desktop/com.ctxguard.tray.plist")
+
     # Install /ctxGuard skill
     (libexec/"skills/ctxGuard").mkpath
     if File.exist?("skills/ctxGuard/SKILL.md")
       (libexec/"skills/ctxGuard/SKILL.md").write(File.read("skills/ctxGuard/SKILL.md"))
       chmod 0644, libexec/"skills/ctxGuard/SKILL.md"
     end
+    (libexec/"skills/ctxGuard").install "scripts/shipped-skills.sha256" if File.exist?("scripts/shipped-skills.sha256")
 
     # Install tests
     (libexec/"tests").mkpath
@@ -136,6 +142,30 @@ class ClaudeCtxGuard < Formula
     target.make_symlink(libexec/"VERSION")
   end
 
+  def shipped_skill_shas(skill_src)
+    list = skill_src.dirname/"shipped-skills.sha256"
+    return [] unless list.exist?
+
+    list.read.lines.reject { |line| line.start_with?("#") }.filter_map { |line| line.split.first }
+  end
+
+  def shipped_skill_copy?(target, skill_src)
+    target.file? && !target.symlink? && shipped_skill_shas(skill_src).include?(Digest::SHA256.file(target).hexdigest)
+  end
+
+  def link_skill(skill_src, skills_dir, manifest_file)
+    skill_target = skills_dir/"SKILL.md"
+    unless hook_replaceable?(skill_target, skill_src, hook_manifest(manifest_file)) ||
+           shipped_skill_copy?(skill_target, skill_src)
+      opoo "#{skill_target} is not ours; left as is"
+      return
+    end
+    skills_dir.mkpath
+    skill_target.unlink if skill_target.exist? || skill_target.symlink?
+    skill_target.make_symlink(skill_src)
+    ohai "/ctxGuard skill installed at #{skills_dir}"
+  end
+
   def post_install
     hooks_dir = Pathname.new(ENV["HOME"])/".claude/scripts/hooks"
     state_dir = Pathname.new(ENV["HOME"])/".claude/context-guard"
@@ -174,23 +204,12 @@ class ClaudeCtxGuard < Formula
     # Install /ctxGuard skill (opt-out via CONTEXT_GUARD_SKIP_SKILL=1)
     unless ENV["CONTEXT_GUARD_SKIP_SKILL"] == "1"
       skill_src = libexec/"skills/ctxGuard/SKILL.md"
-      if skill_src.exist?
-        skills_dir = Pathname.new(ENV["HOME"])/".claude/skills/ctxGuard"
-        skills_dir.mkpath
-        skill_target = skills_dir/"SKILL.md"
-        skill_target.unlink if skill_target.exist? || skill_target.symlink?
-        skill_target.make_symlink(skill_src)
-        ohai "/ctxGuard skill installed at #{skills_dir}"
-      end
+      skills_dir = Pathname.new(ENV["HOME"])/".claude/skills/ctxGuard"
+      link_skill(skill_src, skills_dir, state_dir/"installed-skill.sha256") if skill_src.exist?
     end
 
     ohai "Run 'claude-ctx-guard-config show' to review thresholds, or 'claude-ctx-guard-config wizard' to customize."
     ohai "Restart Claude Code to activate."
-  end
-
-  def post_upgrade
-    # Re-run post_install logic to refresh symlinks and reconcile settings.json
-    post_install
   end
 
   def caveats
@@ -200,9 +219,9 @@ class ClaudeCtxGuard < Formula
       Hooks set up by this version skip quietly when their script is gone. Hooks set up by
       older versions block every prompt and Read once the files are deleted.
 
-      The /ctxGuard skill symlink at ~/.claude/skills/ctxGuard/SKILL.md becomes a broken
-      link after uninstall. Remove it manually:
-        rm -rf ~/.claude/skills/ctxGuard
+      The /ctxGuard skill link at ~/.claude/skills/ctxGuard/SKILL.md breaks after uninstall.
+      Remove the link (only the link; leave a SKILL.md of your own in place):
+        [ -L ~/.claude/skills/ctxGuard/SKILL.md ] && rm ~/.claude/skills/ctxGuard/SKILL.md
     EOS
   end
 
@@ -212,8 +231,9 @@ class ClaudeCtxGuard < Formula
     assert_predicate libexec/"hooks/ctxwarn", :exist?
     assert_predicate libexec/"hooks/bash-budget", :exist?
     assert_predicate libexec/"hooks/output-budget", :exist?
-    system "python3", "-m", "py_compile", libexec/"hooks/idle-compact"
-    system "python3", "-m", "py_compile", libexec/"hooks/context-guard"
-    system "python3", "-m", "py_compile", libexec/"hooks/ctxwarn"
+    assert_predicate libexec/"desktop/com.ctxguard.tray.plist", :exist?
+    compile_only = "import sys; [compile(open(p).read(), p, 'exec') for p in sys.argv[1:]]"
+    system "python3", "-c", compile_only, libexec/"hooks/idle-compact", libexec/"hooks/context-guard",
+           libexec/"hooks/ctxwarn", libexec/"hooks/session-snapshot"
   end
 end

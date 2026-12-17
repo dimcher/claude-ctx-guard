@@ -1,5 +1,6 @@
 //! The per-transcript scan state file, named by the MD5 of the transcript path.
 use crate::pyfmt::dumps;
+use ctx_guard_common::logfile::temp_path_for;
 use ctx_guard_common::md5::md5_hex;
 use ctx_guard_common::parse_lenient;
 use serde_json::{json, Map, Value};
@@ -35,8 +36,18 @@ pub fn load_state(path: &Path) -> State {
     }
 }
 
+/// Writes through a temp name of this process's own, so two prompts at once never share one temp file.
 pub fn save_state(path: &Path, state: &State) -> io::Result<()> {
-    write_atomically(path, &dumps(&Value::Object(state.clone())))
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = temp_path_for(path);
+    let written = fs::write(&tmp, dumps(&Value::Object(state.clone())))
+        .and_then(|_| ctx_guard_common::replace_file(&tmp, path));
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written
 }
 
 pub fn write_atomically(path: &Path, text: &str) -> io::Result<()> {

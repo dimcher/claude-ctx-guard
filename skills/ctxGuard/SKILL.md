@@ -3,7 +3,6 @@ name: ctxGuard
 description: Unified dispatcher for claude-ctx-guard — status, health, calibrate, base, compact, config, help
 triggers:
   - /ctxGuard
-  - /cg
   - ctxGuard status
   - ctxGuard health
   - ctxGuard calibrate
@@ -28,8 +27,6 @@ Unified slash command for [claude-ctx-guard](https://github.com/dimcher/claude-c
 | `compact` | Trigger manual compaction without waiting for idle | *(types `/compact` via iTerm2 or prints instruction)* |
 | `config [show\|set\|reset\|preset\|wizard]` | View or set configuration values | `claude-ctx-guard-config` |
 | `help` | List all subcommands with descriptions | *(this skill)* |
-
-Short aliases: `/cg status`, `/cg health`, `/cg calibrate`, `/cg base`, `/cg compact`, `/cg config`, `/cg help`.
 
 ## How to dispatch
 

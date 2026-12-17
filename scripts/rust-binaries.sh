@@ -411,9 +411,9 @@ rust_safe_name() {
 }
 
 rust_remove_ours() {
-    local sha name
+    local name
     [ -f "$RUST_MANIFEST" ] || return 0
-    while read -r sha name; do
+    while read -r _ name; do
         rust_safe_name "$name" && rust_present "$name" || continue
         if rust_is_ours "$name"; then
             rm "$BIN_DIR/$name$RUST_EXE"

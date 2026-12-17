@@ -133,6 +133,12 @@ already_merged = merged_with("/usr/bin/python3")
 compiled_only_merged = merged_with("")
 
 
+def users_own_snapshot(work):
+    """The user's own session-snapshot in our hooks dir, wired as a Stop hook."""
+    stop = [{"hooks": [{"type": "command", "command": str(hooks_of(work) / "session-snapshot")}]}]
+    write_bytes(settings_of(work), json.dumps({"hooks": {"Stop": stop}}).encode())
+
+
 def settings_dir(work):
     settings_of(work).mkdir(parents=True)
 
@@ -186,13 +192,15 @@ def make_writable_and_retry(function, path, _error):
     function(path)
 
 
-def run_side(command, work, setup, argv, hooks_dir, python):
+def run_side(command, work, setup, argv, hooks_dir, python, keep=None):
     if work.exists():
         shutil.rmtree(work, onexc=make_writable_and_retry)
     work.mkdir()
     setup(work)
     preset = preset_stamps(work)
     env = base_env(home_of(work))
+    if keep is not None:
+        env["CTX_GUARD_KEEP_HOOKS"] = keep
     result = subprocess.run(
         command + substitute(argv, work, hooks_dir, python),
         env=env,
@@ -226,11 +234,13 @@ def differs_only_by_surrogate_position(python_side, rust_side):
     return without_surrogate_position(python_side) == without_surrogate_position(rust_side)
 
 
-def run_both(setup, argv=MERGE, hooks_dir=None, python="/usr/bin/python3"):
+def run_both(setup, argv=MERGE, hooks_dir=None, python="/usr/bin/python3", keep=None):
     with tempfile.TemporaryDirectory() as scratch:
         work = Path(os.path.realpath(scratch)) / "w"
-        python_side = run_side([sys.executable, str(SCRIPT)], work, setup, argv, hooks_dir, python)
-        rust_side = run_side([str(binary_path(BINARY))], work, setup, argv, hooks_dir, python)
+        python_side = run_side(
+            [sys.executable, str(SCRIPT)], work, setup, argv, hooks_dir, python, keep
+        )
+        rust_side = run_side([str(binary_path(BINARY))], work, setup, argv, hooks_dir, python, keep)
     return python_side, rust_side
 
 
@@ -327,6 +337,25 @@ class SettingsParityTest(unittest.TestCase):
     def test_switching_between_the_two_command_forms(self):
         self.assert_same(compiled_only_merged, python="/usr/bin/python3")
         self.assert_same(already_merged, python="")
+
+    def test_a_move_to_compiled_only_drops_our_stop_entry(self):
+        side = self.assert_same(already_merged, python="")
+        settings = next(row for row in side["files"] if row[0] == "home/.claude/settings.json")
+        self.assertNotIn(b'"Stop"', settings[2])
+
+    def test_kept_hooks_are_neither_wired_nor_removed(self):
+        for argv in (MERGE, REMOVE, REMOVE_BARE):
+            for python in ("/usr/bin/python3", ""):
+                with self.subTest(argv=argv, python=python):
+                    side = self.assert_same(
+                        users_own_snapshot, argv, python=python, keep="session-snapshot"
+                    )
+                    settings = next(
+                        row for row in side["files"] if row[0] == "home/.claude/settings.json"
+                    )
+                    self.assertIn(b"session-snapshot", settings[2])
+        self.assert_same(already_merged, keep="ctxwarn session-snapshot")
+        self.assert_same(already_merged, REMOVE, keep="ctxwarn")
 
     def test_compiled_only_entries_are_removed(self):
         for argv in (REMOVE, REMOVE_BARE):

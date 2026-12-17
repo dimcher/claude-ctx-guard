@@ -2049,16 +2049,25 @@ class TestContextGuardPruneSpill(unittest.TestCase):
                 real_remove(path)
             real_remove(path)
 
-        with (
-            patch.object(self.mod, "SPILL_DIR", self.tmpdir),
-            patch.object(self.mod.os, "remove", racing_remove),
-        ):
-            self.mod.prune_spill()
+        with patch.object(self.mod.ctx_guard_hook.os, "remove", racing_remove):
+            self.mod.ctx_guard_hook.prune_spill(self.tmpdir)
         assert not os.path.exists(kept)
 
     def test_a_missing_spill_folder_is_not_an_error(self):
-        with patch.object(self.mod, "SPILL_DIR", os.path.join(self.tmpdir, "nope")):
-            self.mod.prune_spill()
+        self.mod.ctx_guard_hook.prune_spill(os.path.join(self.tmpdir, "nope"))
+
+    def test_fresh_spill_files_are_kept(self):
+        fresh = os.path.join(self.tmpdir, "fresh")
+        Path(fresh).write_text("x")
+        old = self.old_file("old")
+        self.mod.ctx_guard_hook.prune_spill(self.tmpdir)
+        assert os.path.exists(fresh) and not os.path.exists(old)
+
+    def test_every_budget_hook_uses_the_shared_prune(self):
+        for name in ("context-guard", "bash-budget", "output-budget"):
+            text = (HOOKS_DIR / name).read_text()
+            assert "ctx_guard_hook.prune_spill(" in text, name
+            assert "def prune_spill" not in text, name
 
 
 class TestContextGuardPdfCase(unittest.TestCase):

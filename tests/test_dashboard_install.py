@@ -276,7 +276,9 @@ PATH_FUNCTIONS = (
     "rc_has_path_line",
     "add_bin_dir_to_path",
     "remove_path_line",
+    "shell_rc_candidates",
     "remove_path_lines",
+    "clean_shell_profiles",
     "print_path_hint",
 )
 
@@ -409,11 +411,20 @@ class TestAddBinDirToPath(unittest.TestCase):
         assert backups == ["first\n", "second\n"]
 
     def test_uninstall_keeps_the_original_when_smart_compact_and_path_lines_share_a_file(self):
-        original = f"export SMART_COMPACT=1\n{path_line()}\n"
+        original = f"export SMART_COMPACT=observe\n{path_line()}\n"
         (self.home / ".zshrc").write_text(original)
         self.run_path(f'clean_rc_file "{self.home}/.zshrc"', "remove_path_lines")
         assert self.rc_lines() == []
         assert original in [b.read_text() for b in self.home.glob(".zshrc.bak.*")]
+
+    def test_uninstall_cleans_the_zshrc_under_zdotdir(self):
+        zdot = self.home / "zsh"
+        zdot.mkdir()
+        (zdot / ".zshrc").write_text(
+            "export SMART_COMPACT=observe\nexport SMART_COMPACT_NOTES=keepme\n"
+        )
+        self.run_path("clean_shell_profiles", zdotdir=zdot)
+        assert (zdot / ".zshrc").read_text() == "export SMART_COMPACT_NOTES=keepme\n"
 
     def test_a_bash_user_with_only_profile_keeps_using_profile(self):
         (self.home / ".profile").write_text("export A=1\n")

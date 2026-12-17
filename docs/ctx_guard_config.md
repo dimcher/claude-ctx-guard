@@ -13,7 +13,7 @@ For each setting (e.g. `idle_compact_tokens`):
 4. DEFAULTS                                                — sane constants
 ```
 
-A `config.json` value must be a number (not a bool or a string) inside the key's range; otherwise it is skipped and the next source is used. The resolved value is clamped to validation bounds (`validate`), and pairs of values that must agree are checked together (`cross_validate` — e.g. the ceiling invariant: ceiling ≥ max(threshold × 2, threshold × 1.25)).
+A `config.json` value must be a number (not a bool or a string) inside the key's range; otherwise it is skipped and the next source is used. The same goes for an env var: a value outside the key's range, `nan`, or text that is not a plain ASCII number is skipped, so `IDLE_COMPACT_TOKENS=4000` falls through to config.json and then the default. The resolved value is clamped to validation bounds (`validate`), and pairs of values that must agree are checked together (`cross_validate` — e.g. the ceiling invariant: ceiling ≥ max(threshold × 2, threshold × 1.25)).
 
 ## Who writes what
 

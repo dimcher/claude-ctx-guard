@@ -177,11 +177,15 @@ fn with_regret(threshold: BigInt, regret: Option<&Num>) -> Result<BigInt, Crash>
     }
 }
 
-fn p90_tokens(all: &[Weighted]) -> Num {
+/// `None` for no sessions, where indexing would panic.
+fn p90_tokens(all: &[Weighted]) -> Option<Num> {
     let mut sorted = all.to_vec();
     sort_by_tokens(&mut sorted);
     let index = (sorted.len() as f64 * 0.9) as usize;
-    sorted[index.min(sorted.len() - 1)].0.clone()
+    sorted
+        .get(index)
+        .or(sorted.last())
+        .map(|found| found.0.clone())
 }
 
 fn ceiling_for(threshold: &BigInt, p90: &Num) -> Result<BigInt, Crash> {
@@ -284,7 +288,10 @@ fn calibrate_project(
     let median_tokens = weighted_median(&pool)?;
     let base = floor_threshold(int_of(median_tokens.to_f64()? * 0.85)?);
     let threshold = with_regret(base, regret.as_ref().map(|(n, _)| n))?;
-    let ceiling = ceiling_for(&threshold, &p90_tokens(&pools.all))?;
+    let Some(p90) = p90_tokens(&pools.all) else {
+        return Ok(None);
+    };
+    let ceiling = ceiling_for(&threshold, &p90)?;
     let old = previous_threshold(previous_entry(previous, &project.key))?;
     let (threshold, ceiling) = damp(threshold, ceiling, old)?;
     Ok(Some(Calibrated {
@@ -331,6 +338,17 @@ mod tests {
 
     fn now() -> i64 {
         now_secs() as i64
+    }
+
+    #[test]
+    fn p90_of_no_sessions_is_none_instead_of_a_panic() {
+        assert!(p90_tokens(&[]).is_none());
+    }
+
+    #[test]
+    fn p90_of_one_session_is_that_session() {
+        let one = [(Num::Float(5.0), 1.0)];
+        assert!(matches!(p90_tokens(&one), Some(Num::Float(x)) if x == 5.0));
     }
 
     #[test]

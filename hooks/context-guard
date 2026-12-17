@@ -20,6 +20,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
+import ctx_guard_hook
 import ctx_guard_log
 
 BASH_BUDGET = 8000
@@ -31,7 +32,6 @@ STATE_DIR = os.path.expanduser("~/.claude/context-guard")
 SPILL_DIR = os.path.join(STATE_DIR, "spill")
 LOG_PATH = os.path.join(STATE_DIR, "log.jsonl")
 SHRINK = os.path.expanduser("~/.claude/scripts/bin/shrink")
-SPILL_KEEP_SECONDS = 3 * 24 * 3600
 TRANSCRIPT_TAIL = 400
 TOP_RESULTS = 5
 FILTER = os.path.expanduser("~/.claude/scripts/hooks/context-guard-filter")
@@ -57,27 +57,9 @@ def is_main_thread(payload):
     return not payload.get("agent_id")
 
 
-def remove_if_old(path, cutoff):
-    try:
-        if os.path.getmtime(path) < cutoff:
-            os.remove(path)
-    except OSError:
-        pass
-
-
-def prune_spill():
-    cutoff = time.time() - SPILL_KEEP_SECONDS
-    try:
-        names = os.listdir(SPILL_DIR)
-    except OSError:
-        return
-    for name in names:
-        remove_if_old(os.path.join(SPILL_DIR, name), cutoff)
-
-
 def spill_path():
     os.makedirs(SPILL_DIR, exist_ok=True)
-    prune_spill()
+    ctx_guard_hook.prune_spill(SPILL_DIR)
     return os.path.join(SPILL_DIR, f"bash-{int(time.time() * 1000)}-{os.getpid()}.txt")
 
 
@@ -252,14 +234,21 @@ def content_size(content):
     return block_size(content)
 
 
+def content_blocks(line):
+    """The object blocks of a transcript line's message content; anything else on the line gives none."""
+    try:
+        entry = json.loads(line)
+    except ValueError:
+        return []
+    message = entry.get("message") if isinstance(entry, dict) else None
+    blocks = message.get("content") if isinstance(message, dict) else None
+    return [block for block in blocks if isinstance(block, dict)] if isinstance(blocks, list) else []
+
+
 def tool_uses_and_results(lines):
     uses, results = {}, []
     for line in lines:
-        try:
-            blocks = json.loads(line).get("message", {}).get("content")
-        except ValueError:
-            continue
-        for block in blocks if isinstance(blocks, list) else []:
+        for block in content_blocks(line):
             if block.get("type") == "tool_use":
                 uses[block.get("id")] = block
             elif block.get("type") == "tool_result":
@@ -346,7 +335,7 @@ def without_lone_surrogates(value):
 
 def main():
     os.umask(0o077)
-    if os.environ.get("CONTEXT_GUARD") == "off":
+    if ctx_guard_hook.context_guard_off():
         return
     try:
         result = decide(without_lone_surrogates(json.loads(sys.stdin.buffer.read().decode("utf-8"))))

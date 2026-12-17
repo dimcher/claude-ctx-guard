@@ -76,12 +76,6 @@ fn shape_of(value: &Value) -> serde_json::Value {
     }
 }
 
-fn has_long_stream(response: &Value) -> bool {
-    STREAMS
-        .iter()
-        .any(|name| char_count(stream_text(response, name)) > view::HEAD + view::TAIL)
-}
-
 fn decide(value: &Value, limit: i128, log_only: bool) -> Result<Option<String>, String> {
     let payload = payload::require_dict(value)?;
     let Some(response) = payload::bash_response(payload).filter(|_| payload::is_bash_call(payload))
@@ -102,9 +96,6 @@ fn decide(value: &Value, limit: i128, log_only: bool) -> Result<Option<String>, 
     }
     if size as i128 >= limit {
         log_event(HOOK, "bash_skip_persisted", json!({ "bytes": size }));
-        return Ok(None);
-    }
-    if !has_long_stream(response) {
         return Ok(None);
     }
     trim(payload, response, size).map(Some)
@@ -133,9 +124,22 @@ fn trimmed_response(response: &Value, path: &str) -> Value {
 fn trimmed_pair(response: &Value, (key, value): &(String, Value), path: &str) -> (String, Value) {
     let text = stream_text(response, key);
     if STREAMS.contains(&key.as_str()) && !text.is_empty() {
-        return (key.clone(), Value::Str(view::capped_view(text, key, path)));
+        let other = char_count(stream_text(response, other_stream(key)));
+        let allowance = view::view_allowance(char_count(text), other);
+        return (
+            key.clone(),
+            Value::Str(view::capped_view(text, key, path, allowance)),
+        );
     }
     (key.clone(), value.clone())
+}
+
+fn other_stream(name: &str) -> &'static str {
+    if name == STREAMS[0] {
+        STREAMS[1]
+    } else {
+        STREAMS[0]
+    }
 }
 
 /// The first stream wins a tie, like Python's `max` over ("stdout", "stderr").
