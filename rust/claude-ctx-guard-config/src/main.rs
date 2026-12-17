@@ -23,6 +23,7 @@ Usage:
     claude-ctx-guard-config reset [key]       Remove override(s) from config.json
     claude-ctx-guard-config preset <name>     Apply conservative|balanced|aggressive
     claude-ctx-guard-config wizard            Interactive guided setup
+    claude-ctx-guard-config recall purge      Delete recall's index (recall.db) and saved state
 ";
 
 pub use ctx_guard_common::pyout::{say, warn};
@@ -55,6 +56,8 @@ fn dispatch(program: &str, args: &[String]) -> Outcome {
         }
         "preset" => commands::apply_preset(&args[1], store::DUMP_DEPTH),
         "wizard" => commands::wizard(&mut prompt),
+        "recall" if args[1..] != ["purge"] => usage_error(program, "recall purge"),
+        "recall" => commands::recall_purge(),
         other => unknown_command(other),
     }
 }

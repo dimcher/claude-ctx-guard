@@ -614,6 +614,12 @@ retire_state_dir() {
     backup="$STATE_DIR.removed-$(date +%Y%m%d%H%M%S)"
     mv "$STATE_DIR" "$backup"
     ok "Moved state directory (config, logs, learned data) to $backup; delete it by hand or use --purge"
+    note_recall_index "$backup"
+}
+
+note_recall_index() {
+    [ -f "$1/recall.db" ] || return 0
+    info "Recall's index (recall.db) is kept in $1; delete that folder to remove it"
 }
 
 backup_file() {
