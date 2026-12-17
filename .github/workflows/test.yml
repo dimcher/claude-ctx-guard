@@ -273,6 +273,7 @@ jobs:
           $env:CTX_GUARD_INSTALL_URL = 'file:///nonexistent/install.sh'
           powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
           if ($LASTEXITCODE -eq 0) { throw 'a missing install.sh did not fail' }
+          $global:LASTEXITCODE = 0
 
       - name: The one-line command works from CMD
         shell: cmd
