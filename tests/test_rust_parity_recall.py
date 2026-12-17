@@ -204,9 +204,7 @@ def db_tables(conn, root):
 
 
 def normalize_db(tables, root):
-    text = json.dumps(tables, ensure_ascii=False)
-    text = normalize_text(text, root)
-    tables = json.loads(text)
+    tables = normalize_value(json.loads(json.dumps(tables, ensure_ascii=False)), root)
     tables["indexed"] = [
         [session, INODE_KEY.sub(r"\1:<INODE>-", key), extent]
         for session, key, extent in tables["indexed"]
