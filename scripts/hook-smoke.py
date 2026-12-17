@@ -22,6 +22,9 @@ MARKER = "ctx-guard-smoke-output"
 ALLOWED_EXIT_CODES = (0,)
 NON_ASCII = "caf\u00e9 \u2014 \u65e5\u672c\u8a9e \U0001f642 \u043f\u0440\u0438\u0432\u0435\u0442"
 HOOK_FILE_TEST = re.compile(r"\[ -f (\S+) \]")
+COMPILED_ONLY_TEST = re.compile(r"\[ -x (\S+) \] && exec \1; exit 0$")
+NOT_BUILT_ON_WINDOWS = ("idle-compact",)
+"""Compiled-only hooks with no Windows build: their command finds no binary and exits 0."""
 CTXWARN_SIGNAL = os.path.join("~", ".claude", "context-guard", "signals", "ctxwarn.json")
 
 
@@ -35,7 +38,7 @@ def our_commands(hooks):
         for entry in entries:
             for hook in entry.get("hooks", []):
                 command = hook.get("command", "")
-                if "/.claude/scripts/hooks/" in command:
+                if "/.claude/scripts/hooks/" in command or COMPILED_ONLY_TEST.search(command):
                     yield event, entry.get("matcher"), command
 
 
@@ -98,14 +101,30 @@ def run_bash(command, stdin_text=""):
 
 
 def hook_file(command):
-    found = HOOK_FILE_TEST.search(command)
+    found = HOOK_FILE_TEST.search(command) or COMPILED_ONLY_TEST.search(command)
     return shlex.split(found.group(1))[0] if found else ""
+
+
+def binary_exists(path):
+    return os.path.isfile(path) or (os.name == "nt" and os.path.isfile(path + ".exe"))
+
+
+def not_built_here(path):
+    return os.name == "nt" and os.path.basename(path) in NOT_BUILT_ON_WINDOWS
+
+
+def missing_compiled_binary(path):
+    if binary_exists(path) or not_built_here(path):
+        return None
+    return f"compiled hook does not exist: {path}"
 
 
 def missing_hook_file(command):
     path = hook_file(command)
     if not path:
         return f"no hook file test in: {command[:200]}"
+    if COMPILED_ONLY_TEST.search(command):
+        return missing_compiled_binary(path)
     if not os.path.isfile(path):
         return f"hook file does not exist: {path}"
     return None

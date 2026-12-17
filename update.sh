@@ -516,7 +516,7 @@ settings_tool() {
 UPDATE_PYTHON=$(choose_python) || UPDATE_PYTHON=""
 
 compiled_only() {
-  [ -z "$UPDATE_PYTHON" ] && [ -z "${CTX_GUARD_PYTHON:-}" ] && ! is_windows
+  [ -z "$UPDATE_PYTHON" ] && [ -z "${CTX_GUARD_PYTHON:-}" ]
 }
 
 record_python() {

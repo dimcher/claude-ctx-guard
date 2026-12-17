@@ -281,7 +281,7 @@ python_install_hint() {
 }
 
 compiled_only_allowed() {
-    [ -z "${CTX_GUARD_PYTHON:-}" ] && ! is_windows
+    [ -z "${CTX_GUARD_PYTHON:-}" ]
 }
 
 use_compiled_only() {
@@ -1087,8 +1087,16 @@ missing_compiled_hooks() {
     echo "${missing[*]:-}"
 }
 
+python_source_hint() {
+    if is_windows; then
+        echo "https://www.python.org/downloads/windows/, ticking \"Add python.exe to PATH\""
+    else
+        echo "brew install python3, or your package manager"
+    fi
+}
+
 no_python_hint() {
-    echo "Python 3 was not found, so the hooks can only run compiled. $1. Install Python 3 (brew install python3, or your package manager) or Rust (https://rustup.rs), then run the installer again"
+    echo "Python 3 was not found, so the hooks can only run compiled. $1. Install Python 3 ($(python_source_hint)) or Rust (https://rustup.rs), then run the installer again"
 }
 
 require_compiled_hooks() {
