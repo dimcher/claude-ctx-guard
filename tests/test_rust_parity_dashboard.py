@@ -254,6 +254,29 @@ def mask_generated_at(body):
     return out + body
 
 
+def build_recall_entries(now):
+    """Recall hook rows, valid and malformed, for the recall summary."""
+    base = {"ts": now - 30, "hook": "recall"}
+    return [
+        {**base, "event": "recall_index", "session_id": SESSION, "chunks": 42, "spills": 3},
+        {**base, "event": "recall_index", "chunks": "many"},
+        {**base, "event": "recall_index", "chunks": True},
+        {**base, "event": "recall_inject", "session_id": SESSION, "chars": 5120, "snippets": 2},
+        {**base, "event": "recall_inject", "session_id": OTHER_SESSION, "chars": 7},
+        {**base, "event": "recall_inject", "session_id": 12, "chars": 2.5},
+        {**base, "event": "recall_inject", "session_id": "", "chars": -4},
+        {**base, "event": "recall_inject", "chars": 10**30},
+        {**base, "event": "recall_miss", "session_id": SESSION},
+        {**base, "event": "recall_miss"},
+        {**base, "event": "recall_error", "session_id": SESSION, "stage": "index"},
+        {**base, "event": "recall_error"},
+        {**base, "event": 5},
+        {**base, "event": "recall_other"},
+        {"ts": now - 20, "hook": "recall"},
+        {"ts": now - 20, "hook": 7, "event": "recall_miss"},
+    ]
+
+
 def build_log(now):
     """A log with every result the dashboard counts, plus lines it must skip."""
     entries = []
@@ -279,6 +302,7 @@ def build_log(now):
         if "error" in result:
             entry["error"] = f"boom {index} é中"
         entries.append(entry)
+    entries.extend(build_recall_entries(now))
     entries.extend(
         [
             "not json",
@@ -568,6 +592,17 @@ def random_field(rng, key):
     return rng.choice(expected[key]) if rng.random() < 0.8 else random_value(rng)
 
 
+def add_random_recall_fields(rng, entry):
+    """Turns a random log entry into a recall row with fields of any type."""
+    entry["hook"] = "recall"
+    entry["event"] = rng.choice(
+        ["recall_index", "recall_inject", "recall_miss", "recall_error", "other", None]
+    )
+    entry["session_id"] = rng.choice([SESSION, OTHER_SESSION, "", 3, None])
+    entry["chars"] = rng.choice([0, 400, 5120, -1, 2.5, True, "9", 10**12])
+    entry["chunks"] = rng.choice([0, 12, 42, -1, 1.5, False, "x"])
+
+
 def random_log_entry(rng, now):
     entry = {
         "ts": random_ts(rng, now),
@@ -590,6 +625,8 @@ def random_log_entry(rng, now):
         entry["cache_ratio"] = rng.choice([0.4, 0.95, 1, True, "x"])
     if rng.random() < 0.2:
         entry["error"] = random_value(rng)
+    if rng.random() < 0.3:
+        add_random_recall_fields(rng, entry)
     return entry
 
 

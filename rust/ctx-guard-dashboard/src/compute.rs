@@ -2,6 +2,7 @@ use crate::bigint::BigInt;
 use crate::keys::{stable_sort, Key, Norm, OrderedMap};
 use crate::localtime::{activity_keys, ord_to_ymd};
 use crate::num::{py_max, py_sum, Num};
+use crate::recall::Recall;
 use crate::values::{
     computed, count, dict, field, field_or, int, is_str, numeric, numeric_opt, short_id, text,
     Numeric,
@@ -542,6 +543,7 @@ struct Logs {
     idle_confirmed: usize,
     idle_skipped: usize,
     skip_reasons: OrderedMap<String, u64>,
+    recall: Recall,
 }
 
 impl Logs {
@@ -556,6 +558,7 @@ impl Logs {
             idle_confirmed: 0,
             idle_skipped: 0,
             skip_reasons: OrderedMap::default(),
+            recall: Recall::default(),
         }
     }
 
@@ -585,6 +588,7 @@ impl Logs {
         if is_str(&hook_raw, "idle-compact") {
             self.note_idle(&result);
         }
+        self.recall.note(entry);
         Ok(())
     }
 
@@ -986,6 +990,7 @@ fn stats_value(p: &Parts) -> Vec<(String, Value)> {
                 ("ceiling", p.o.ceiling.clone()),
             ]),
         ),
+        ("recall", p.logs.recall.to_value()),
     ];
     pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect()
 }

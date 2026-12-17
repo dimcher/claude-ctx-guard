@@ -356,6 +356,10 @@ class TestWorkflowSafety(unittest.TestCase):
                 if re.search(r"uses:\s*\S+@[0-9a-f]{40}", line):
                     assert re.search(r"@[0-9a-f]{40} # v\d+(\.\d+)*$", line), (workflow.name, line)
 
+    def test_macos_jobs_ask_for_a_fixed_runner_version(self):
+        for workflow in sorted(WORKFLOWS.glob("*.yml")):
+            assert "macos-latest" not in workflow.read_text(), workflow.name
+
     def test_the_release_plan_runs_only_on_master(self):
         plan = (
             workflow_text("auto-release.yml").split("  plan:\n", 1)[1].split("\n    runs-on", 1)[0]
@@ -371,6 +375,48 @@ class TestWorkflowSafety(unittest.TestCase):
         assert (
             '--target "$GITHUB_SHA"' in workflow_text("auto-release.yml").split("DRAFT=$(jq", 1)[1]
         )
+
+
+def found_archives_script():
+    """The shell of the attest job's "See which builds produced an archive" step."""
+    step = workflow_text("auto-release.yml").split("        id: found\n        run: |\n", 1)[1]
+    lines = step.split("\n\n", 1)[0].splitlines()
+    return "\n".join(line[10:] for line in lines)
+
+
+def run_found_archives(archives):
+    """Run that step in a folder holding `archives` and return its GITHUB_OUTPUT text."""
+    with tempfile.TemporaryDirectory() as temp:
+        dist = Path(temp) / "dist"
+        dist.mkdir()
+        for name in archives:
+            (dist / name).write_text("x")
+        output = Path(temp) / "output"
+        env = {**os.environ, "KEY": "abc", "GITHUB_OUTPUT": str(output)}
+        subprocess.run(["bash", "-e", "-c", found_archives_script()], cwd=temp, env=env, check=True)
+        return output.read_text()
+
+
+class TestReleaseUploadsWhatWasBuilt(unittest.TestCase):
+    def test_a_missing_tray_zip_still_uploads_the_hook_archives(self):
+        output = run_found_archives(["ctx-guard-bin-abc-linux-x86_64.tar.gz"])
+        assert "any=true" in output
+        assert "dist/ctx-guard-bin-abc-linux-x86_64.tar.gz" in output
+        assert "tray-macos.zip" not in output
+
+    def test_every_archive_is_listed_when_all_were_built(self):
+        output = run_found_archives(["ctx-guard-bin-abc-macos.tar.gz", "ctx-guard-tray-macos.zip"])
+        assert "dist/ctx-guard-bin-abc-macos.tar.gz\ndist/ctx-guard-tray-macos.zip\n" in output
+
+    def test_nothing_built_means_nothing_to_upload(self):
+        assert "any=false" in run_found_archives([])
+
+    def test_upload_and_provenance_use_the_found_list(self):
+        attest = (
+            workflow_text("auto-release.yml").split("  attest:\n", 1)[1].split("\n  publish:", 1)[0]
+        )
+        assert "subject-path: ${{ steps.found.outputs.files }}" in attest
+        assert 'gh release upload "$TAG" "${files[@]}"' in attest
 
 
 def bin_scripts_installed_by_install_sh():

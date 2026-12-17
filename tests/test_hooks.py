@@ -2184,7 +2184,7 @@ class TestPresets(unittest.TestCase):
 
     def test_every_preset_sets_every_field(self):
         for name, preset in self.mod.PRESETS.items():
-            assert set(preset) == set(self.mod.DEFAULTS), name
+            assert set(preset) == set(self.mod.TUNING_KEYS), name
 
     def test_no_two_presets_share_the_same_values(self):
         values = [tuple(sorted(p.items())) for p in self.mod.PRESETS.values()]

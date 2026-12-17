@@ -20,18 +20,35 @@ PROJECT_KEY_MAP = {
     "idle_compact_ceiling": "ceiling",
 }
 
-DEFAULTS = {
+TUNING_DEFAULTS = {
     "idle_compact_tokens": 60000,
     "idle_compact_ceiling": 120000,
     "idle_compact_cache_ratio": 0.85,
     "idle_compact_wait": 300,
 }
+"""The idle-compact keys. Presets, the wizard and the dashboard cover only these."""
+
+TUNING_KEYS = tuple(TUNING_DEFAULTS)
+
+RECALL_DEFAULTS = {
+    "recall_enabled": 0,
+    "recall_prompts": 3,
+    "recall_max_snippets": 2,
+    "recall_max_chars": 6000,
+}
+"""The recall hook's keys: a switch (0 or 1), the prompts after a compact that may get excerpts, and the caps on one prompt's excerpts."""
+
+DEFAULTS = {**TUNING_DEFAULTS, **RECALL_DEFAULTS}
 
 ENV_MAP = {
     "idle_compact_tokens": "IDLE_COMPACT_TOKENS",
     "idle_compact_ceiling": "IDLE_COMPACT_CEILING",
     "idle_compact_cache_ratio": "IDLE_COMPACT_CACHE_RATIO",
     "idle_compact_wait": "IDLE_COMPACT_WAIT",
+    "recall_enabled": "RECALL_ENABLED",
+    "recall_prompts": "RECALL_PROMPTS",
+    "recall_max_snippets": "RECALL_MAX_SNIPPETS",
+    "recall_max_chars": "RECALL_MAX_CHARS",
 }
 
 TYPES = {
@@ -39,6 +56,10 @@ TYPES = {
     "idle_compact_ceiling": int,
     "idle_compact_cache_ratio": float,
     "idle_compact_wait": int,
+    "recall_enabled": int,
+    "recall_prompts": int,
+    "recall_max_snippets": int,
+    "recall_max_chars": int,
 }
 
 VALIDATION = {
@@ -46,6 +67,10 @@ VALIDATION = {
     "idle_compact_ceiling": {"min": 20000, "max": 500000},
     "idle_compact_cache_ratio": {"min": 0.0, "max": 1.0},
     "idle_compact_wait": {"min": 30, "max": 3600},
+    "recall_enabled": {"min": 0, "max": 1},
+    "recall_prompts": {"min": 1, "max": 20},
+    "recall_max_snippets": {"min": 1, "max": 5},
+    "recall_max_chars": {"min": 500, "max": 20000},
 }
 
 PRESETS = {
@@ -55,7 +80,7 @@ PRESETS = {
         "idle_compact_cache_ratio": 0.90,
         "idle_compact_wait": 600,
     },
-    "balanced": dict(DEFAULTS),
+    "balanced": dict(TUNING_DEFAULTS),
     "aggressive": {
         "idle_compact_tokens": 40000,
         "idle_compact_ceiling": 80000,

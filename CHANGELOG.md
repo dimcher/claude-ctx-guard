@@ -5,6 +5,7 @@ All notable changes to claude-ctx-guard are documented here.
 ## [Unreleased]
 
 ### Features
+- recall: the hook ships off (`recall_enabled` defaults to 0 in the Python and Rust config). Turn it on with `claude-ctx-guard-config set recall_enabled 1` or `RECALL_ENABLED=1`. New `claude-ctx-guard-config recall purge` deletes the index and its saved state, `install.sh --uninstall` says where the kept index is, `recall_inject` log rows list each excerpt's chunk id and matched-term count (no text), a Python without FTS5 is logged once as `recall_unavailable`, `scripts/recall-eval.py` scores the lookup offline, and docs/recall.md has a Trust and Privacy section.
 - `ctx-guard-cli`: a Rust build of the `ctx-guard` command with the same subcommands, text and exit codes. Each subcommand runs its compiled tool from `~/.claude/scripts/bin` first and the Python script after. `bin/ctx-guard` and the no-Python stub hand over to it when it is installed. `bin/ctx-guard` does so only when `~/.claude/context-guard/rust-binaries.release`, which install.sh and update.sh write, names its own release, so a Homebrew copy never runs binaries left by an older manual install. `CTX_GUARD_COMPILED=off` keeps the Python command.
 - `claude-ctx-guard-config`: a Rust build of the config tool (show, set, reset, preset, wizard) that writes the same `config.json`. The Python script hands over to it under the same release check.
 - `ctx-guard-dashboard`: a Rust build of `dashboard/server.py` that answers every route with the same status, headers and bytes, binds only to 127.0.0.1 and keeps the same Host and Origin checks. `ctx-guard dashboard`, the tray app and the no-Python `ctx-guard` stub start it from `~/.claude/scripts/bin` when it is there; `CTX_GUARD_COMPILED=off` or a missing binary falls back to `server.py`.
@@ -43,6 +44,7 @@ All notable changes to claude-ctx-guard are documented here.
 - ctxwarn's cache-drop and slow-response warnings. They read a signal file that only the smart score wrote, so they could not fire. The growth, size and compaction warnings stay. `CTXWARN_SMART_THRESHOLD` is gone.
 
 ### Fixes
+- Releases: when one build is missing (such as the macOS tray app), the release still gets every archive that was built, with its provenance. Before, one missing file meant nothing was uploaded.
 - Tray and dashboard: a session that just compacted showed its token count from before the compaction ("152k · Over ceiling · compact pending") until its next reply, and looked idle while it worked. The server now ends the session's line on the logged post-compaction count, and the zero-token readings a session writes right after a compaction count as activity. The tray app needs no rebuild.
 - `install.sh`: the summary no longer shows a tick for a hook it left alone because the file is your own. That hook is listed as "your own copy, left as is".
 - `update.sh` stops the running dashboard server when it updated `server.py`, so the new code takes effect. The tray starts the new copy within two minutes; without the tray, run `ctx-guard dashboard`. It matches only `~/.claude/scripts/dashboard/server.py --port`.

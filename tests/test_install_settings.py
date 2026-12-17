@@ -217,6 +217,7 @@ class TestMergeShapes(unittest.TestCase):
         assert commands == [
             f"[ -f /h/ctxwarn ] || exit 0; {compiled_prefix('ctxwarn')}exec /usr/bin/python3 -S /h/ctxwarn",
             f"[ -f /h/ctx-status ] || exit 0; {compiled_prefix('ctx-status')}exec /usr/bin/python3 -S /h/ctx-status",
+            "[ -f /h/recall ] || exit 0; exec /usr/bin/python3 -S /h/recall",
         ]
 
     def test_idle_compact_starts_without_s(self):
@@ -804,6 +805,7 @@ class UninstallSandbox(unittest.TestCase):
                 "set -euo pipefail",
                 'ok() { echo "OK $*"; }',
                 'warn() { echo "WARN $*"; }',
+                'info() { echo "INFO $*"; }',
                 f'HOME="{self.home}"',
                 f'HOOKS_DIR="{self.hooks}"',
                 f'STATE_DIR="{self.state}"',
@@ -1179,7 +1181,7 @@ class TestVerifyCounting(UninstallSandbox):
         assert "All tests passed" in result.stdout
 
 
-STATE_FUNCTIONS = ("state_dir_is_safe_to_move", "retire_state_dir")
+STATE_FUNCTIONS = ("state_dir_is_safe_to_move", "note_recall_index", "retire_state_dir")
 
 
 class TestUninstallStateDir(UninstallSandbox):
@@ -1195,6 +1197,20 @@ class TestUninstallStateDir(UninstallSandbox):
         assert not self.state.exists()
         assert [(m / "config.json").read_text() for m in self.moved_copies()] == ["{}"]
         assert str(self.moved_copies()[0]) in out
+
+    def test_the_recall_index_is_named_when_it_is_kept(self):
+        (self.state / "recall.db").write_text("")
+        out = self.retire()
+        assert "recall.db" in out
+        assert str(self.moved_copies()[0]) in out
+
+    def test_nothing_is_said_about_recall_without_an_index(self):
+        (self.state / "config.json").write_text("{}")
+        assert "recall.db" not in self.retire()
+
+    def test_purge_does_not_mention_the_recall_index(self):
+        (self.state / "recall.db").write_text("")
+        assert "recall.db" not in self.retire(purge="true")
 
     def test_purge_deletes_the_state(self):
         (self.state / "config.json").write_text("{}")
@@ -1735,7 +1751,7 @@ class TestOrderIsKept(unittest.TestCase):
 
     def test_two_of_our_entries_on_one_event_keep_their_order_around_a_user_entry(self):
         base = self.module.merge_hooks({}, "/h", "/opt/py")
-        warn, status = base["hooks"]["UserPromptSubmit"]
+        warn, status, _recall = base["hooks"]["UserPromptSubmit"]
         settings = {"hooks": {"UserPromptSubmit": [warn, user_entry("/mid"), status]}}
         commands = self.commands(
             self.module.merge_hooks(settings, "/h", "/opt/py"), "UserPromptSubmit"
@@ -1870,7 +1886,7 @@ class TestCompiledFallback(unittest.TestCase):
             for e in merged_settings["hooks"]["UserPromptSubmit"]
             for h in e["hooks"]
         ]
-        assert scripts == ["/other/ctxwarn", "/other/ctx-status"]
+        assert scripts == ["/other/ctxwarn", "/other/ctx-status", "/other/recall"]
 
     def test_the_old_exec_shape_is_still_recognised_and_replaced(self):
         import ctx_guard_settings
@@ -1883,7 +1899,7 @@ class TestCompiledFallback(unittest.TestCase):
         commands = [
             h["command"] for e in merged_settings["hooks"]["UserPromptSubmit"] for h in e["hooks"]
         ]
-        assert old not in commands and len(commands) == 2
+        assert old not in commands and len(commands) == 3
 
 
 FORMULA = ROOT / "Formula/claude-ctx-guard.rb"

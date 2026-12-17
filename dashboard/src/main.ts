@@ -3,6 +3,7 @@ import { matchingPreset, type FieldState } from './presets';
 import { liveStatusText } from './liveStatus';
 import { pollingDelayMs } from './streamFallback';
 import { requireElement } from './dom';
+import { recallCardView } from './recallCard';
 
 /* ── State ──────────────────────────────────────────────────── */
 let savingsChart: ChartInstance | null = null;
@@ -245,6 +246,16 @@ function fallbackToPolling(): void {
 }
 
 /* ── Stats cards ────────────────────────────────────────────── */
+function updateRecallCard(set: (id: string, val: string | number) => void, recall: RecallStats | undefined): void {
+  const view = recallCardView(recall, formatNumber);
+  set('stat-recall', view.value);
+  set('stat-recall-hit-rate', view.hitRate);
+  set('stat-recall-tokens', view.tokens);
+  set('stat-recall-index', view.indexRuns);
+  set('stat-recall-errors', view.errors);
+  requireElement('recall-card').classList.toggle('stat-card-empty', view.empty);
+}
+
 function updateStats(s: StatsData, timeline: TimelineData): void {
   const set = (id: string, val: string | number): void => {
     const el = requireElement(id);
@@ -263,6 +274,7 @@ function updateStats(s: StatsData, timeline: TimelineData): void {
   set('stat-idle-detail', s.idle_compact.confirmed + '/' + s.idle_compact.sent + ' confirmed');
   set('stat-total-savings', formatNumber(s.compaction.total_savings));
   set('stat-avg-savings', 'Max: ' + formatNumber(s.compaction.max_savings));
+  updateRecallCard(set, s.recall);
 
   // Update date range indicator from timeline data
   const rangeEl = requireElement('date-range-indicator');

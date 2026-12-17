@@ -226,6 +226,9 @@ Runs on **every prompt submit**. Uses incremental scanning (only reads new bytes
 - Tracks growth rate (tokens/turn)
 - Writes signals to shared `signals.json` for cross-hook coordination
 
+### Recall after a compact (`recall`)
+A compact drops detail. `recall` indexes the text from before each compact (and the spill files it mentions) into a local SQLite FTS5 file, `~/.claude/context-guard/recall.db`. For the next 3 prompts it looks the prompt's words up and adds at most 2 matching excerpts as extra context. It is off by default; turn it on with `claude-ctx-guard-config set recall_enabled 1`. It is keyword search with standard-library SQLite only, runs on Python only, and keeps everything on your machine. See [docs/recall.md](docs/recall.md).
+
 ### Layer 3: Auto-Compaction (`idle-compact`)
 
 Runs **after idle timeout** (default: 60s notification + configurable wait). Makes the actual compact decision.
@@ -507,6 +510,10 @@ Existing `config.json` is never overwritten on upgrade. Non-interactive installs
 | `OUTPUT_BUDGET_HEAD` | — | 6000 | Bytes kept from the start of the result. When head plus tail is more than `OUTPUT_BUDGET_BYTES`, both are scaled down to fit |
 | `OUTPUT_BUDGET_TAIL` | — | 2000 | Bytes kept from the end; `0` for head only |
 | `OUTPUT_BUDGET_EXEMPT` | — | *(unset)* | Comma-separated tool-name prefixes never cut, e.g. `mcp__codegraph__` |
+| `RECALL_ENABLED` | `recall_enabled` | 0 | `1` turns on `recall`, the hook that brings back excerpts from before a compact. It is off until you do (`claude-ctx-guard-config set recall_enabled 1`). `CONTEXT_GUARD=off` also turns it off |
+| `RECALL_PROMPTS` | `recall_prompts` | 3 | How many prompts after a compact may get excerpts (1 to 20) |
+| `RECALL_MAX_SNIPPETS` | `recall_max_snippets` | 2 | Most excerpts added to one prompt (1 to 5) |
+| `RECALL_MAX_CHARS` | `recall_max_chars` | 6000 | Most characters added to one prompt (500 to 20000) |
 | `CLAUDE_CODE_AUTO_COMPACT_WINDOW` | — | *(Claude Code's)* | Read by idle-compact to keep the ceiling below Claude Code's own compact point |
 | `IDLE_COMPACT` | — | *(unset)* | `off` disables idle-compact. `shadow` runs everything except the typing: the worker logs `would-send` instead of typing `/compact` |
 | `IDLE_COMPACT_CONFIRM_SECONDS` | — | 300 | After a send, how long the worker watches the transcript for the compact boundary. A bad or negative value falls back to 300 |
@@ -725,6 +732,7 @@ hooks/
 ├── context-guard-filter  # Streaming Bash output filter
 ├── ctxwarn               # User-facing context warnings
 ├── ctx-status            # /ctx-status command: context size, version, health
+├── recall                # UserPromptSubmit excerpts from before a compact (Python only)
 ├── bash-budget           # PostToolUse Bash output capping
 ├── output-budget         # PostToolUse MCP result capping
 └── context-base          # Report: what fills the context at start and after a compact

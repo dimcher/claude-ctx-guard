@@ -7,14 +7,16 @@ Usage:
     claude-ctx-guard-config reset [key]       Remove override(s) from config.json
     claude-ctx-guard-config preset <name>     Apply conservative|balanced|aggressive
     claude-ctx-guard-config wizard            Interactive guided setup
+    claude-ctx-guard-config recall purge      Delete recall's index (recall.db) and saved state
 """
+import shutil
 import sys
 import os
 
 # Allow importing ctx_guard_config from same directory
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from ctx_guard_config import (
-    DEFAULTS, PRESETS, CONFIG_PATH,
+    DEFAULTS, PRESETS, TUNING_KEYS, CONFIG_PATH,
     load_config, save_config, resolve, resolve_all, validate, cross_validate,
 )
 
@@ -78,7 +80,7 @@ def hand_over_to_compiled():
 
 def cmd_show():
     results = resolve_all()
-    print(f"\n{CYAN}=== Effective Thresholds ==={NC}\n")
+    print(f"\n{CYAN}=== Effective Settings ==={NC}\n")
     max_key = max(len(k) for k in results)
     for key in sorted(results):
         value, source = results[key]
@@ -150,11 +152,41 @@ def cmd_preset(name):
         print(f"  {k}: {v}")
 
 
+def recall_leftovers():
+    """The recall index files and the recall-state folder that exist now."""
+    state_dir = os.path.dirname(CONFIG_PATH)
+    names = ("recall.db", "recall.db-wal", "recall.db-shm", "recall-state")
+    paths = (os.path.join(state_dir, name) for name in names)
+    return [path for path in paths if os.path.lexists(path)]
+
+
+def remove_path(path):
+    """Delete a file, a link, or a folder with everything in it."""
+    if os.path.isdir(path) and not os.path.islink(path):
+        shutil.rmtree(path)
+    else:
+        os.remove(path)
+
+
+def cmd_recall_purge():
+    found = recall_leftovers()
+    if not found:
+        print(f"{DIM}No recall index or state to delete.{NC}")
+        return
+    try:
+        for path in found:
+            remove_path(path)
+    except OSError as err:
+        print(f"{RED}Error: {err}{NC}", file=sys.stderr)
+        sys.exit(1)
+    print(f"{GREEN}Deleted the recall index and its saved state.{NC}")
+
+
 def cmd_wizard():
     print(f"\n{CYAN}=== Threshold Wizard ==={NC}\n")
     cfg = load_config()
 
-    keys = list(DEFAULTS.keys())
+    keys = list(TUNING_KEYS)
     for i, key in enumerate(keys, 1):
         current, source = resolve(key)
         default = DEFAULTS[key]
@@ -219,6 +251,11 @@ def main():
         cmd_preset(args[1])
     elif cmd == "wizard":
         cmd_wizard()
+    elif cmd == "recall":
+        if args[1:] != ["purge"]:
+            print(f"Usage: {sys.argv[0]} recall purge", file=sys.stderr)
+            sys.exit(1)
+        cmd_recall_purge()
     else:
         print(f"{RED}Unknown command '{cmd}'. Run without args for usage.{NC}", file=sys.stderr)
         sys.exit(1)
