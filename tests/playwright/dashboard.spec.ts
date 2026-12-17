@@ -430,7 +430,7 @@ test.describe('ctx-guard Dashboard', () => {
 
     expect(scriptSrc).not.toBeNull();
     expect(scriptSrc).toMatch(/\?v=\d+/);
-    expect(scriptSrc).toContain('?v=4');
+    expect(scriptSrc).toContain('?v=5');
   });
 
   test('date filter buttons switch the active range and ask the server for that range', async ({ page }) => {
