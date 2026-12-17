@@ -1372,10 +1372,14 @@ class TestSessionFileLiveness(StateDirTestCase):
             body["status"] = status
         (self.sessions_dir / f"{pid}.json").write_text(json.dumps(body))
 
-    def status(self, outcomes, alive=(7001, 7002), command="claude"):
+    def status(self, outcomes, alive=(7001, 7002), command="claude", unknown=(), ps_works=True):
         def facts(pid):
-            if pid not in alive:
+            if not ps_works or pid in unknown:
                 return None
+            if pid == os.getpid():
+                return {"started": time.time() - 60, "command": "python3"}
+            if pid not in alive:
+                return server.PROCESS_GONE
             return {"started": self.STARTED, "command": command}
 
         server._session_state_cache.update(key=None, at=0.0)
@@ -1387,10 +1391,15 @@ class TestSessionFileLiveness(StateDirTestCase):
         outcomes = [self.reading(60, 90000, "old-session-id-1")]
         assert "old-session-" not in self.status(outcomes)
 
-    def test_a_replaced_session_is_kept_when_the_process_is_dead(self):
+    def test_a_replaced_session_of_a_dead_process_is_closed(self):
         self.write(7001, "new-session-id-1", ["old-session-id-1"])
         outcomes = [self.reading(60, 90000, "old-session-id-1")]
-        assert self.status(outcomes, alive=())["old-session-"] == "active"
+        assert self.status(outcomes, alive=())["old-session-"] == "closed"
+
+    def test_a_replaced_session_is_kept_when_ps_cannot_tell(self):
+        self.write(7001, "new-session-id-1", ["old-session-id-1"])
+        outcomes = [self.reading(60, 90000, "old-session-id-1")]
+        assert self.status(outcomes, unknown=(7001,))["old-session-"] == "active"
 
     def test_a_reused_pid_that_is_not_claude_drops_nothing(self):
         self.write(7001, "new-session-id-1", ["old-session-id-1"])
@@ -1407,15 +1416,36 @@ class TestSessionFileLiveness(StateDirTestCase):
         outcomes = [self.reading(6 * 3600, 90000, "busy-session-id-1")]
         assert self.status(outcomes)["busy-session"] == "active"
 
-    def test_an_idle_status_keeps_the_age_rule(self):
+    def test_an_idle_status_is_idle_at_once(self):
         self.write(7001, "idle-session-id-1", status="idle")
-        outcomes = [self.reading(3 * 3600, 90000, "idle-session-id-1")]
+        outcomes = [self.reading(60, 90000, "idle-session-id-1")]
         assert self.status(outcomes)["idle-session"] == "idle"
 
-    def test_a_busy_status_with_a_dead_process_is_ignored(self):
+    def test_a_shell_status_is_active_however_old_its_last_reading(self):
+        self.write(7001, "work-session-id-1", status="shell")
+        outcomes = [self.reading(3 * 3600, 90000, "work-session-id-1")]
+        assert self.status(outcomes)["work-session"] == "active"
+
+    def test_an_open_idle_session_is_listed_past_four_hours(self):
+        self.write(7001, "idle-session-id-1", status="idle")
+        outcomes = [self.reading(6 * 3600, 90000, "idle-session-id-1")]
+        assert self.status(outcomes)["idle-session"] == "idle"
+
+    def test_an_open_session_without_a_status_is_listed_past_four_hours(self):
+        self.write(7001, "open-session-id-1")
+        outcomes = [self.reading(6 * 3600, 90000, "open-session-id-1")]
+        assert self.status(outcomes)["open-session"] == "idle"
+
+    def test_a_busy_status_with_a_dead_process_is_closed(self):
         self.write(7001, "busy-session-id-1", status="busy")
-        outcomes = [self.reading(3 * 3600, 90000, "busy-session-id-1")]
-        assert self.status(outcomes, alive=())["busy-session"] == "idle"
+        outcomes = [self.reading(60, 90000, "busy-session-id-1")]
+        assert self.status(outcomes, alive=())["busy-session"] == "closed"
+
+    def test_an_idle_status_is_trusted_when_closing_is_not(self):
+        self.write(7001, "idle-session-id-1", status="idle")
+        (self.sessions_dir / "7004.json").write_text('{"pid": 70')
+        outcomes = [self.reading(60, 90000, "idle-session-id-1")]
+        assert self.status(outcomes)["idle-session"] == "idle"
 
     def test_a_session_no_file_names_is_closed_while_another_is_live(self):
         self.write(7001, "other-session-id-1")
@@ -1427,16 +1457,45 @@ class TestSessionFileLiveness(StateDirTestCase):
         outcomes = [self.reading(700, 179000, "gone-session-id-1")]
         assert "gone-session" not in self.status(outcomes)
 
-    def test_nothing_is_closed_when_no_file_proves_a_live_process(self):
+    def test_the_last_session_closed_is_closed(self):
+        outcomes = [self.reading(60, 179000, "gone-session-id-1")]
+        self.sessions_dir.mkdir()
+        assert self.status(outcomes, alive=())["gone-session"] == "closed"
+
+    def test_a_crashed_session_with_a_stale_file_is_closed(self):
+        self.write(7001, "other-session-id-1")
+        self.write(7003, "dead-session-id-1")
+        outcomes = [self.reading(60, 179000, "dead-session-id-1")]
+        assert self.status(outcomes, alive=(7001,))["dead-session"] == "closed"
+
+    def test_a_stale_file_whose_pid_now_belongs_to_a_later_process_is_closed(self):
+        self.write(7001, "reused-session-1")
+        outcomes = [self.reading(60, 179000, "reused-session-1")]
+
+        def later(pid):
+            if pid == os.getpid():
+                return {"started": time.time(), "command": "python3"}
+            return {"started": self.STARTED + 600, "command": "claude"}
+
+        with mock.patch.object(server, "_session_process_facts", side_effect=later):
+            assert self.timeline(outcomes)["session_status"]["reused-sessi"] == "closed"
+
+    def test_nothing_is_closed_when_ps_does_not_work(self):
         self.write(7001, "other-session-id-1")
         outcomes = [self.reading(60, 179000, "gone-session-id-1")]
-        assert self.status(outcomes, alive=())["gone-session"] == "active"
+        assert self.status(outcomes, ps_works=False)["gone-session"] == "active"
 
     def test_a_session_whose_process_check_failed_is_not_closed(self):
         self.write(7001, "other-session-id-1")
         self.write(7003, "slow-session-id-1")
         outcomes = [self.reading(60, 90000, "slow-session-id-1")]
-        assert self.status(outcomes, alive=(7001,))["slow-session"] == "active"
+        assert self.status(outcomes, unknown=(7003,))["slow-session"] == "active"
+
+    def test_a_file_without_a_pid_keeps_its_session_open(self):
+        self.sessions_dir.mkdir()
+        (self.sessions_dir / "7005.json").write_text('{"sessionId": "half-session-id-1"}')
+        outcomes = [self.reading(60, 90000, "half-session-id-1")]
+        assert self.status(outcomes)["half-session"] == "active"
 
     def test_an_unreadable_session_file_closes_nothing(self):
         self.write(7001, "other-session-id-1")
@@ -1491,6 +1550,24 @@ class TestSessionFileLiveness(StateDirTestCase):
         self.status(outcomes, alive=())
         assert not self.ended_file().exists()
 
+    def test_an_empty_ps_answer_means_the_process_is_gone(self):
+        done = subprocess.CompletedProcess([], 1, stdout="", stderr="")
+        with mock.patch.object(server.subprocess, "run", return_value=done):
+            assert server._session_process_facts(7001) == server.PROCESS_GONE
+
+    def test_a_failed_ps_with_nothing_printed_proves_nothing(self):
+        done = subprocess.CompletedProcess([], 2, stdout="", stderr="ps: bad option")
+        with mock.patch.object(server.subprocess, "run", return_value=done):
+            assert server._session_process_facts(7001) is None
+
+    def test_an_unreadable_ps_answer_means_no_facts(self):
+        done = subprocess.CompletedProcess([], 0, stdout="soon claude\n", stderr="")
+        with mock.patch.object(server.subprocess, "run", return_value=done):
+            assert server._session_process_facts(7001) is None
+
+    def test_ps_works_on_this_machine(self):
+        assert server._ps_works() is (os.name != "nt")
+
     def test_ps_failures_mean_no_facts(self):
         for error in (subprocess.TimeoutExpired(["ps"], 5), ValueError("x"), FileNotFoundError()):
             with mock.patch.object(server.subprocess, "run", side_effect=error):
@@ -1508,7 +1585,7 @@ class TestSessionFileLiveness(StateDirTestCase):
 
         def refresh(directory, now):
             seen.append(server._session_state_lock.locked())
-            return (frozenset(), frozenset())
+            return (frozenset(), frozenset(), frozenset(), None)
 
         server._session_state_cache.update(key=None, at=0.0)
         with mock.patch.object(server, "_refresh_session_state", side_effect=refresh):
@@ -1516,13 +1593,13 @@ class TestSessionFileLiveness(StateDirTestCase):
         assert seen == [True]
 
     def test_a_second_caller_gets_the_last_value_while_a_refresh_runs(self):
-        last = (frozenset({"old"}), frozenset())
+        last = (frozenset({"old"}), frozenset(), frozenset(), None)
         started, release = threading.Event(), threading.Event()
 
         def slow_refresh(directory, now):
             started.set()
             release.wait(10)
-            return (frozenset(), frozenset())
+            return (frozenset(), frozenset(), frozenset(), None)
 
         server._session_state_cache.update(key=server._sessions_dir(), at=0.0, value=last)
         with mock.patch.object(server, "_refresh_session_state", side_effect=slow_refresh):

@@ -486,17 +486,36 @@ class TestMonitorSessionCards(unittest.TestCase):
         out = subprocess.run(["node", "-e", program], capture_output=True, text=True, check=True)
         return json.loads(out.stdout)
 
-    def timeline(self, status):
+    def timeline(self, status, tokens=179000):
         return {
             "session_status": {"aaaa1111": status},
-            "session_trajectories": {"aaaa1111": [{"ts": 0, "tokens": 179000}]},
+            "session_trajectories": {"aaaa1111": [{"ts": 0, "tokens": tokens}]},
             "session_ids": {"aaaa1111": "aaaa1111-full-id"},
             "session_thresholds": {"aaaa1111": {"threshold": 60000, "ceiling": 120000}},
         }
 
-    def card(self, status):
+    def card(self, status, tokens=179000):
         expression = "cardHtml(liveSessions(timeline)[0], timeline, {}, null, 0)"
-        return self.run_panel(expression, self.timeline(status))
+        return self.run_panel(expression, self.timeline(status, tokens))
+
+    def test_a_working_session_has_no_compact_button(self):
+        card = self.card("active")
+        assert "data-session=" not in card
+        assert "Over ceiling · compacts when idle" in card
+
+    def test_an_idle_session_under_its_threshold_has_no_compact_button(self):
+        assert "data-session=" not in self.card("idle", tokens=30000)
+
+    def test_an_idle_session_over_its_threshold_can_be_compacted(self):
+        assert "data-session=" in self.card("idle", tokens=90000)
+
+    def test_a_compact_in_progress_keeps_its_disabled_button_while_the_session_works(self):
+        expression = (
+            "(compactNotes['aaaa1111'] = {busy: true, text: 'x', until: Date.now() + 60000}, "
+            "cardHtml(liveSessions(timeline)[0], timeline, {}, null, 0))"
+        )
+        card = self.run_panel(expression, self.timeline("active"))
+        assert "Compacting…" in card and " disabled" in card
 
     def test_a_closed_session_has_no_compact_button(self):
         card = self.card("closed")

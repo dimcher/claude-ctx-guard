@@ -764,6 +764,7 @@ fn session_age(o: &Outcomes, sid: &String, last: &Point, now: f64) -> Result<Num
     Num::Float(now).sub(&last_ts)
 }
 
+/// A session a kept file names is listed however old; only the age rule drops one when closing cannot be trusted.
 fn session_liveness(sid: &str, age: &Num, state: &SessionState) -> Option<&'static str> {
     if state.ended.contains(sid) {
         return None;
@@ -780,7 +781,10 @@ fn session_liveness(sid: &str, age: &Num, state: &SessionState) -> Option<&'stat
             .le(&small(CLOSED_SESSION_SHOW_SECONDS))
             .then_some("closed");
     }
-    if !age.le(&small(LIVE_SESSION_MAX_AGE_SECONDS)) {
+    if state.idle.contains(sid) {
+        return Some("idle");
+    }
+    if state.named.is_none() && !age.le(&small(LIVE_SESSION_MAX_AGE_SECONDS)) {
         return None;
     }
     Some(if age.gt(&small(IDLE_SESSION_THRESHOLD_SECONDS)) {

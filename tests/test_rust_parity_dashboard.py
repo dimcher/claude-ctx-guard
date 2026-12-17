@@ -894,8 +894,9 @@ class DashboardEnvParity(unittest.TestCase):
 
 
 FAKE_SESSION_PS = """#!/bin/sh
-[ -f "$FAKE_PS_PROCS/$4" ] && cat "$FAKE_PS_PROCS/$4"
-exit 0
+[ -n "$FAKE_PS_BROKEN" ] && exit 1
+[ -f "$FAKE_PS_PROCS/$4" ] && cat "$FAKE_PS_PROCS/$4" && exit 0
+exec /bin/ps "$@"
 """
 LIVE_CLAUDE_PS = "00:30 /usr/local/bin/claude\n"
 REPLACED_SESSION_PID = 5101
@@ -919,9 +920,10 @@ def write_session_file(layout, pid, current, former=(), status=None):
 
 
 REUSED_PS = "00:30 /bin/zsh\n"
+GARBLED_PS = "garbled\n"
 
 
-def session_fake_bin(live_pids, reused_pids=()):
+def session_fake_bin(live_pids, reused_pids=(), garbled_pids=(), broken=False):
     folder = Path(tempfile.mkdtemp(prefix="dashboard-fakeps-"))
     procs = folder / "procs"
     procs.mkdir()
@@ -931,7 +933,10 @@ def session_fake_bin(live_pids, reused_pids=()):
         (procs / str(pid)).write_text(LIVE_CLAUDE_PS, encoding="utf-8", newline="\n")
     for pid in reused_pids:
         (procs / str(pid)).write_text(REUSED_PS, encoding="utf-8", newline="\n")
-    return {"PATH": f"{folder}:/usr/bin:/bin", "FAKE_PS_PROCS": str(procs)}
+    for pid in garbled_pids:
+        (procs / str(pid)).write_text(GARBLED_PS, encoding="utf-8", newline="\n")
+    env = {"PATH": f"{folder}:/usr/bin:/bin", "FAKE_PS_PROCS": str(procs)}
+    return {**env, "FAKE_PS_BROKEN": "1"} if broken else env
 
 
 @unittest.skipUnless(ON_PY313, "the dashboard port follows Python 3.13")
@@ -941,7 +946,7 @@ class DashboardSessionFilesParity(unittest.TestCase):
 
     maxDiff = None
 
-    def timeline(self, with_files, live_pids, reused_pids=(), saved=None):
+    def timeline(self, with_files, live_pids, reused_pids=(), saved=None, **ps):
         with tempfile.TemporaryDirectory() as temp:
             layout = Layout(temp)
             write_fixtures(layout)
@@ -949,7 +954,7 @@ class DashboardSessionFilesParity(unittest.TestCase):
                 self.write_files(layout)
             if saved is not None:
                 (layout.state / "ended-sessions.json").write_text(json.dumps(saved))
-            pair = Pair(layout, session_fake_bin(live_pids, reused_pids))
+            pair = Pair(layout, session_fake_bin(live_pids, reused_pids, **ps))
             try:
                 raw = get(b"/api/timeline")
                 python = masked(exchange(pair.python_port, raw), pair.python_port)
@@ -997,10 +1002,16 @@ class DashboardSessionFilesParity(unittest.TestCase):
         status = self.timeline(False, [], saved=saved)["session_status"]
         self.assertIn(SESSION[:12], status)
 
-    def test_without_live_processes_nothing_changes(self):
+    @skip_on_windows("the fake ps is a shell script, and Windows has no ps")
+    def test_without_live_processes_every_session_is_closed(self):
         status = self.timeline(True, [])["session_status"]
+        self.assertIn(status.get(SESSION[:12]), (None, "closed"))
+        self.assertIn(status.get(BUSY_OLD_SESSION[:12]), (None, "closed"))
+
+    def test_without_a_working_ps_nothing_is_closed(self):
+        status = self.timeline(True, [], broken=True)["session_status"]
         self.assertIn(SESSION[:12], status)
-        self.assertNotIn(BUSY_OLD_SESSION[:12], status)
+        self.assertNotEqual(status[SESSION[:12]], "closed")
 
     def test_a_missing_sessions_folder_changes_nothing(self):
         status = self.timeline(False, [REPLACED_SESSION_PID])["session_status"]
@@ -1033,9 +1044,27 @@ class DashboardSessionFilesParity(unittest.TestCase):
             write_session_file(layout, DEAD_SESSION_PID, SESSION)
 
         self.write_files = files
+        status = self.timeline(True, [BUSY_SESSION_PID], garbled_pids=[DEAD_SESSION_PID])
+        self.assertNotEqual(status["session_status"][SESSION[:12]], "closed")
+        self.assertEqual(status["session_status"][OTHER_SESSION[:12]], "closed")
+
+    @skip_on_windows("the fake ps is a shell script, and Windows has no ps")
+    def test_a_crashed_session_with_a_stale_file_is_closed(self):
+        def files(layout):
+            write_session_file(layout, BUSY_SESSION_PID, BUSY_OLD_SESSION, status="busy")
+            write_session_file(layout, DEAD_SESSION_PID, SESSION)
+
+        self.write_files = files
         status = self.timeline(True, [BUSY_SESSION_PID])["session_status"]
-        self.assertEqual(status[SESSION[:12]], "active")
-        self.assertEqual(status[OTHER_SESSION[:12]], "closed")
+        self.assertIn(status.get(SESSION[:12]), (None, "closed"))
+
+    @skip_on_windows("the fake ps is a shell script, and Windows has no ps")
+    def test_an_idle_status_is_idle_at_once(self):
+        self.write_files = lambda layout: write_session_file(
+            layout, BUSY_SESSION_PID, SESSION, status="idle"
+        )
+        status = self.timeline(True, [BUSY_SESSION_PID])["session_status"]
+        self.assertEqual(status[SESSION[:12]], "idle")
 
 
 @unittest.skipUnless(ON_PY313, "the dashboard port follows Python 3.13")
