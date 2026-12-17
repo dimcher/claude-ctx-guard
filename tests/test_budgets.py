@@ -749,7 +749,9 @@ class TestIdleCompactTriggerAndCache(unittest.TestCase):
         assert self.mod.context_tokens(self.transcript) == 80000
 
     def test_ceiling_follows_learned_compact_points(self):
-        points = Path(os.environ["HOME"]) / ".claude" / "context-guard" / "compact-points.json"
+        import ctx_guard_compact_points
+
+        points = Path(ctx_guard_compact_points.POINTS_PATH)
         points.parent.mkdir(parents=True, exist_ok=True)
         samples = [
             {"id": str(tokens), "tokens": tokens, "ts": 0}
@@ -757,18 +759,8 @@ class TestIdleCompactTriggerAndCache(unittest.TestCase):
         ]
         points.write_text(json.dumps({"250000": samples}))
         try:
-            # Explicitly unset CLAUDE_CODE_AUTO_COMPACT_WINDOW to prevent env leakage
-            # from the host environment overriding the learned trigger.
-            env_patch = {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "250000"}
-            if "CLAUDE_CODE_AUTO_COMPACT_WINDOW" in os.environ:
-                env_patch = {**env_patch}  # patch.dict will override existing keys
-            with patch.dict(os.environ, env_patch, clear=False):
-                # Force re-read by removing cached value if any
-                os.environ["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = "250000"
+            with patch.dict(os.environ, {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "250000"}):
                 assert self.mod.autocompact_trigger_with_source() == (205000, "learned")
-                # Fix #4: The configured ceiling (340000) is never dragged below its
-                # own value by a learned trigger. Previously this returned 185000
-                # (205000 - 20000); now the configured ceiling wins as a floor.
                 assert self.mod.effective_ceiling(150000, 340000) == 340000
             with patch.dict(os.environ, {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "300000"}):
                 assert self.mod.autocompact_trigger_with_source() == (268000, "window")
