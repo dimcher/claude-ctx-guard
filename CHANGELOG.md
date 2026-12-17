@@ -36,6 +36,9 @@ All notable changes to claude-ctx-guard are documented here.
 
 - `log.jsonl` and `session-outcomes.jsonl` are cut to their newest lines (about 0.5 MB) when they pass 1 MB, in the Python and the compiled hooks alike. Every hook now writes its log lines through one shared module (`ctx_guard_log.py`, and `ctx-guard-common` in Rust).
 
+### Documentation
+- The README is now a short front page. The details moved to `docs/install.md`, `docs/how-it-works.md`, `docs/configuration.md`, `docs/observability.md` and `docs/development.md`, and `docs/README.md` lists them. The environment variable table now lives in `docs/configuration.md`.
+
 ### Security
 - `curl ... install.sh | bash` now runs the `install.sh` of the release it clones, not the copy from `main`, so the installer and the files it installs always come from the same version. Prompts read from the terminal under `curl | bash`.
 - Prebuilt compiled hooks are installed only after `gh attestation verify` passes. Without a signed-in `gh` the installer skips the download, builds with cargo when it can and otherwise keeps the Python hooks, and prints one line saying why. `CTX_GUARD_ALLOW_UNVERIFIED=1` opts in to unverified binaries.
