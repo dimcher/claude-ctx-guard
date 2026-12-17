@@ -280,6 +280,24 @@ class TestDecisionBranches(IdleCompactParity):
         entries = [usage(100000), usage(110000)]
         self.check_results(idle_payload, with_transcript(entries), ["needs-compact", "no-tty"])
 
+    def test_fractional_ninety_percent_of_the_ceiling_does_not_bypass_the_gain_check_early(self):
+        entries = [usage(130000), usage(135000, read=100)]
+        self.check_results(
+            idle_payload,
+            with_transcript(entries),
+            ["skipped-low-gain", "skipped"],
+            env={"IDLE_COMPACT_CEILING": "150001"},
+        )
+
+    def test_configured_min_gain_above_twice_the_default_is_not_capped(self):
+        entries = [usage(20000), usage(110000, read=100)]
+        self.check_results(
+            idle_payload,
+            with_transcript(entries),
+            ["skipped-low-gain", "skipped"],
+            env={"IDLE_COMPACT_CEILING": "200000", "IDLE_COMPACT_MIN_GAIN": "100000"},
+        )
+
     def test_high_cache_ratio_is_skipped(self):
         entries = [usage(20000), usage(70000, read=65000)]
         self.check_results(idle_payload, with_transcript(entries), ["skipped-cache", "skipped"])

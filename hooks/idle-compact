@@ -408,8 +408,7 @@ def gain_is_too_small(path, tokens, ceiling=None):
     # scale so min_gain represents a consistent fraction of the session's working set.
     if base > 0:
         scaled = max(min_gain, int(base * 0.15))
-        # Cap at 2x default to avoid runaway thresholds for very large sessions
-        min_gain = min(scaled, DEFAULT_MIN_GAIN * 2)
+        min_gain = min(scaled, max(min_gain, DEFAULT_MIN_GAIN * 2))
     # Near-ceiling bypass: when tokens reach 90% of ceiling, compact regardless of gain
     if ceiling is not None and ceiling > 0 and tokens >= ceiling * 0.9:
         return False
