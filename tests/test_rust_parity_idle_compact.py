@@ -414,7 +414,7 @@ class TestDecisionBranches(IdleCompactParity):
         self.check_results(
             idle_payload,
             with_transcript(entries),
-            ["ceiling-floor-applied", "ceiling-floor-applied", "skipped-cache", "skipped"],
+            ["ceiling-floor-applied", "skipped-cache", "skipped"],
             env={"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "100000", "IDLE_COMPACT_DEBUG": "1"},
         )
 

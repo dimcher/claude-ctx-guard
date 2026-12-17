@@ -421,7 +421,9 @@ pub fn run(payload: &Payload) -> R<()> {
     };
     measure_regret(path.as_deref(), session_id_of(payload).as_deref());
     let (threshold, source) = settings::threshold_with_source();
-    let ceiling = effective_ceiling(threshold, settings::ceiling());
+    let configured_ceiling = settings::ceiling();
+    let ceiling = effective_ceiling(threshold, configured_ceiling);
+    settings::log_unused_trigger(threshold, configured_ceiling, ceiling);
     let kwargs = outcome_kwargs(payload, tokens, threshold, ceiling, source);
     if needs_compact(path.as_deref(), tokens)?
         && !session_has_ended(session_id_of(payload).as_deref())
