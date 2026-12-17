@@ -544,10 +544,11 @@
 		return null;
 	}
 	// src/liveStatus.ts
-	/** Sessions the live data still tracks: the same rule the tray uses for its list. */
+	/** Open sessions the live data still tracks: the same rule the tray uses for its count. */
 	function openSessionCount(timeline) {
 		const trajectories = timeline.session_trajectories || {};
-		return Object.keys(timeline.session_status || {}).filter((sid) => sid in trajectories && trajectories[sid].length > 0).length;
+		const status = timeline.session_status || {};
+		return Object.keys(status).filter((sid) => status[sid] !== "closed" && sid in trajectories && trajectories[sid].length > 0).length;
 	}
 	function liveStatusText(timeline, time) {
 		if (!timeline) return "Live · " + time;

@@ -32,3 +32,8 @@ test('status text shows the count and the time', () => {
 test('no data yet shows only the time', () => {
   expect(liveStatusText(null, '14:06')).toBe('Live · 14:06');
 });
+
+test('a closed session is listed but not counted as open', () => {
+  const data = timeline({ a: 'idle', b: 'closed', c: 'active' }, { a: 1, b: 4, c: 1 });
+  expect(openSessionCount(data)).toBe(2);
+});

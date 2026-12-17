@@ -1291,6 +1291,15 @@ class TestCompactionMarkers(unittest.TestCase):
 class TestSessionTokensAfterCompaction(unittest.TestCase):
     """The tray shows what a session holds now, not the reading from before it compacted."""
 
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        no_sessions = os.path.join(folder.name, "sessions")
+        patcher = mock.patch.object(server, "_sessions_dir", return_value=no_sessions)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        server._session_state_cache.update(key=None, at=0.0)
+
     def timeline(self, outcomes):
         return server.compute_dashboard_data([], outcomes)["timeline"]
 
@@ -1407,6 +1416,38 @@ class TestSessionFileLiveness(StateDirTestCase):
         self.write(7001, "busy-session-id-1", status="busy")
         outcomes = [self.reading(3 * 3600, 90000, "busy-session-id-1")]
         assert self.status(outcomes, alive=())["busy-session"] == "idle"
+
+    def test_a_session_no_file_names_is_closed_while_another_is_live(self):
+        self.write(7001, "other-session-id-1")
+        outcomes = [self.reading(60, 179000, "gone-session-id-1")]
+        assert self.status(outcomes)["gone-session"] == "closed"
+
+    def test_a_closed_session_is_dropped_after_ten_minutes(self):
+        self.write(7001, "other-session-id-1")
+        outcomes = [self.reading(700, 179000, "gone-session-id-1")]
+        assert "gone-session" not in self.status(outcomes)
+
+    def test_nothing_is_closed_when_no_file_proves_a_live_process(self):
+        self.write(7001, "other-session-id-1")
+        outcomes = [self.reading(60, 179000, "gone-session-id-1")]
+        assert self.status(outcomes, alive=())["gone-session"] == "active"
+
+    def test_a_session_whose_process_check_failed_is_not_closed(self):
+        self.write(7001, "other-session-id-1")
+        self.write(7003, "slow-session-id-1")
+        outcomes = [self.reading(60, 90000, "slow-session-id-1")]
+        assert self.status(outcomes, alive=(7001,))["slow-session"] == "active"
+
+    def test_an_unreadable_session_file_closes_nothing(self):
+        self.write(7001, "other-session-id-1")
+        (self.sessions_dir / "7004.json").write_text('{"pid": 70')
+        outcomes = [self.reading(60, 179000, "gone-session-id-1")]
+        assert self.status(outcomes)["gone-session"] == "active"
+
+    def test_a_live_session_keeps_its_age_rule(self):
+        self.write(7001, "open-session-id-1")
+        outcomes = [self.reading(3600, 90000, "open-session-id-1")]
+        assert self.status(outcomes)["open-session"] == "idle"
 
     def test_a_missing_folder_changes_nothing(self):
         outcomes = [self.reading(3 * 3600, 90000, "plain-session-id-1")]

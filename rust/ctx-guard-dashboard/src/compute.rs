@@ -13,6 +13,7 @@ use ctx_guard_common::pyjson::Value;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const LIVE_SESSION_MAX_AGE_SECONDS: i64 = 14400;
+const CLOSED_SESSION_SHOW_SECONDS: i64 = 600;
 const IDLE_SESSION_THRESHOLD_SECONDS: i64 = 1800;
 const IMPLICIT_COMPACT_MIN_DROP: i64 = 10000;
 const IMPLICIT_COMPACT_MAX_GAP: i64 = 600;
@@ -769,6 +770,15 @@ fn session_liveness(sid: &str, age: &Num, state: &SessionState) -> Option<&'stat
     }
     if state.busy.contains(sid) {
         return Some("active");
+    }
+    if state
+        .named
+        .as_ref()
+        .is_some_and(|named| !named.contains(sid))
+    {
+        return age
+            .le(&small(CLOSED_SESSION_SHOW_SECONDS))
+            .then_some("closed");
     }
     if !age.le(&small(LIVE_SESSION_MAX_AGE_SECONDS)) {
         return None;
