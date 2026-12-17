@@ -3,6 +3,8 @@
 import json
 import os
 import re
+import shutil
+import subprocess
 import types
 import unittest
 import urllib.request
@@ -460,3 +462,60 @@ class TestCompactSessionCommand(unittest.TestCase):
 
     def test_it_is_a_separate_subcommand_so_an_old_cli_refuses_it(self):
         assert "compact-session" in _cli.SUBCOMMANDS
+
+
+@unittest.skipUnless(shutil.which("node"), "needs node to run the panel script")
+class TestMonitorSessionCards(unittest.TestCase):
+    """Runs the panel's own card functions on a timeline, without a window."""
+
+    def setUp(self):
+        html = (REPO_DIR / "desktop" / "src" / "monitor.html").read_text()
+        script = html.split("<script>", 1)[1].split("</script>", 1)[0]
+        globals_ = re.findall(r"^ (?:const|let) .*;$", script, re.M)
+        functions = re.findall(r"^ function \w+\(.*?\n }$", script, re.M | re.S)
+        self.code = "\n".join(globals_ + functions)
+
+    def run_panel(self, expression, timeline):
+        program = "\n".join(
+            [
+                self.code,
+                f"const timeline = {json.dumps(timeline)};",
+                f"console.log(JSON.stringify({expression}));",
+            ]
+        )
+        out = subprocess.run(["node", "-e", program], capture_output=True, text=True, check=True)
+        return json.loads(out.stdout)
+
+    def timeline(self, status):
+        return {
+            "session_status": {"aaaa1111": status},
+            "session_trajectories": {"aaaa1111": [{"ts": 0, "tokens": 179000}]},
+            "session_ids": {"aaaa1111": "aaaa1111-full-id"},
+            "session_thresholds": {"aaaa1111": {"threshold": 60000, "ceiling": 120000}},
+        }
+
+    def card(self, status):
+        expression = "cardHtml(liveSessions(timeline)[0], timeline, {}, null, 0)"
+        return self.run_panel(expression, self.timeline(status))
+
+    def test_a_closed_session_has_no_compact_button(self):
+        card = self.card("closed")
+        assert "data-session=" not in card
+        assert ">closed</span>" in card
+        assert "Closed" in card
+
+    def test_an_idle_session_over_the_ceiling_does_not_claim_a_compact_is_pending(self):
+        card = self.card("idle")
+        assert "pending" not in card
+        assert "Over ceiling · idle" in card
+        assert "data-session=" in card
+
+    def test_closed_sessions_are_not_counted_as_open(self):
+        timeline = self.timeline("closed")
+        timeline["session_status"]["bbbb2222"] = "active"
+        timeline["session_trajectories"]["bbbb2222"] = [{"ts": 0, "tokens": 1000}]
+        assert self.run_panel("openSessions(liveSessions(timeline)).length", timeline) == 1
+        assert self.run_panel("liveSessions(timeline).map(s => s.sid)", timeline) == [
+            "bbbb2222",
+            "aaaa1111",
+        ]

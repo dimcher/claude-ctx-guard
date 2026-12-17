@@ -184,6 +184,13 @@ class TestCompactSessionNow(unittest.TestCase):
         assert result == "no-terminal"
         run_iterm.assert_not_called()
 
+    def test_a_session_continued_under_a_new_id_is_found_by_its_old_id(self):
+        resumed = {**self.session(4204, "newid"), "formerNames": [{"sessionId": "abc"}]}
+        folder = self.sessions_dir(resumed)
+        result, run_iterm, _ = self.run_now(folder, ["❯ \n", "sent"])
+        assert result == "sent"
+        assert run_iterm.call_args_list[-1][0][:2] == ("/dev/ttys004", "send")
+
     def test_a_reused_pid_that_is_not_claude_is_not_trusted(self):
         folder = self.sessions_dir(self.session(4204))
         result, run_iterm, _ = self.run_now(folder, [], facts=self.facts(command="zsh"))
