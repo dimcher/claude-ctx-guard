@@ -122,15 +122,18 @@ def effective_ceiling(threshold, ceiling):
     can lose the race to Claude Code's own compact when the configured ceiling is above that point."""
     raised = max(ceiling, threshold + CEILING_MARGIN_TOKENS)
     trigger = autocompact_trigger()
-    if trigger is None:
-        return raised
-    capped = min(raised, trigger - CEILING_MARGIN_TOKENS)
-    result = max(raised, capped)
+    if trigger is not None:
+        log_unused_trigger(trigger, raised, threshold, ceiling)
+    return raised
+
+
+def log_unused_trigger(trigger, raised, threshold, ceiling):
+    """With IDLE_COMPACT_DEBUG set, log a compact point that would have lowered the ceiling."""
+    capped = trigger - CEILING_MARGIN_TOKENS
     if capped < raised and os.environ.get("IDLE_COMPACT_DEBUG"):
         log({"result": "ceiling-floor-applied", "trigger": trigger,
-             "capped_would_be": capped, "floor_value": result,
+             "capped_would_be": capped, "floor_value": raised,
              "threshold": threshold, "configured_ceiling": ceiling})
-    return result
 
 
 def get_ceiling_with_source():
