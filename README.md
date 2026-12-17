@@ -43,7 +43,9 @@ Update and uninstall the same way, in Git Bash. A `python3` command is not neede
 On Windows you get the context warnings, Read and output budgets, stats and the web dashboard. These parts stay macOS only:
 
 - **Auto-compaction and the Compact buttons**: they read and type into an iTerm2 tab. On Windows the idle-compact hook does nothing; Claude Code's own idle compaction runs instead. To make it compact earlier than its default of 200k tokens, set `CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS` in the `env` block of `~/.claude/settings.json`.
-- **The menu bar app**, and the compiled hooks (the Python hooks run instead).
+- **The menu bar app**.
+
+The compiled hooks do install on Windows, as `.exe` files from the release (or built with cargo), for every hook but idle-compact. Python is still needed for the rest of the tools.
 
 Inside WSL it works the same way, as long as Claude Code also runs inside WSL. The native Windows app does not read hooks installed in WSL.
 
