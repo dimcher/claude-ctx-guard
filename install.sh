@@ -1714,6 +1714,14 @@ print_no_python_note() {
     echo ""
 }
 
+summary_line() {
+    if hook_left_alone "$1"; then
+        printf '  - %-16s (your own copy, left as is)\n' "$1"
+    else
+        printf '  ✓ %-16s (%s)\n' "$1" "$2"
+    fi
+}
+
 print_summary() {
     local version
     version=$(installed_version)
@@ -1722,16 +1730,16 @@ print_summary() {
     echo -e "${GREEN}Version: ${version}${NC}"
     echo ""
     echo "Installed components:"
-    echo "  ✓ context-guard    (PreToolUse Read and image capping)"
-    echo "  ✓ bash-budget      (PostToolUse Bash output capping)"
-    echo "  ✓ output-budget    (PostToolUse MCP result capping)"
-    echo "  ✓ ctxwarn          (UserPromptSubmit context warnings)"
-    echo "  ✓ ctx-status       (UserPromptSubmit /ctx-status command)"
-    echo "  ✓ idle-compact     (Notification auto-compaction)"
-    echo "  ✓ calibrate-thresholds (cross-session calibration)"
-    echo "  ✓ health-dashboard (system health reporting)"
-    echo "  ✓ context-base     (what fills the context at start and after a compact)"
-    $COMPILED_ONLY || echo "  ✓ session-snapshot (Stop token snapshots for the dashboard)"
+    summary_line context-guard "PreToolUse Read and image capping"
+    summary_line bash-budget "PostToolUse Bash output capping"
+    summary_line output-budget "PostToolUse MCP result capping"
+    summary_line ctxwarn "UserPromptSubmit context warnings"
+    summary_line ctx-status "UserPromptSubmit /ctx-status command"
+    summary_line idle-compact "Notification auto-compaction"
+    summary_line calibrate-thresholds "cross-session calibration"
+    summary_line health-dashboard "system health reporting"
+    summary_line context-base "what fills the context at start and after a compact"
+    $COMPILED_ONLY || summary_line session-snapshot "Stop token snapshots for the dashboard"
     echo ""
     echo "State directory:  $STATE_DIR"
     echo "Settings file:    $SETTINGS_FILE"

@@ -148,6 +148,13 @@ class TestUserFilesAcrossInstallUpdateUninstall(FullRun):
             assert run["hook_backups"] == [], name
             assert "session-snapshot exists and is not ours; left as is" in run["out"], name
 
+    def test_install_summary_does_not_claim_the_users_hook_was_installed(self):
+        for name in ("install", "reinstall"):
+            out = self.runs[name]["out"]
+            assert "✓ session-snapshot" not in out, name
+            assert "- session-snapshot" in out and "(your own copy, left as is)" in out, name
+            assert "✓ context-guard" in out, name
+
     def test_update_leaves_the_users_hook_and_its_stop_entry(self):
         run = self.runs["update"]
         assert "no scripts/hooks.list" not in run["out"]
