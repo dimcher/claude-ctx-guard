@@ -89,15 +89,14 @@ fn autocompact_trigger() -> Option<i64> {
 /// the safety net of long ones. The result is max(configured, threshold + margin), so idle-compact can lose
 /// the race to Claude Code's own compact when the configured ceiling is above that point.
 pub fn effective_ceiling(threshold: i64, ceiling: i64) -> i64 {
-    let raised = ceiling.max(threshold + CEILING_MARGIN_TOKENS);
-    if let Some(trigger) = autocompact_trigger() {
-        log_unused_trigger(trigger, raised, threshold, ceiling);
-    }
-    raised
+    ceiling.max(threshold + CEILING_MARGIN_TOKENS)
 }
 
 /// With IDLE_COMPACT_DEBUG set, log a compact point that would have lowered the ceiling.
-fn log_unused_trigger(trigger: i64, raised: i64, threshold: i64, ceiling: i64) {
+pub fn log_unused_trigger(threshold: i64, ceiling: i64, raised: i64) {
+    let Some(trigger) = autocompact_trigger() else {
+        return;
+    };
     let capped = trigger - CEILING_MARGIN_TOKENS;
     if capped < raised && debug_on() {
         log(json!({
