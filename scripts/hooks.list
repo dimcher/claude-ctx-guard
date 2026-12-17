@@ -10,6 +10,8 @@ module ctx_guard_compact_points.py
 module ctx_guard_log.py
 module ctx_guard_hook.py
 module ctx_guard_transcript.py
+module ctx_guard_recall.py
+module ctx_guard_recall_scan.py
 hook idle-compact
 hook context-guard
 hook context-guard-filter
@@ -21,4 +23,5 @@ hook health-dashboard
 hook context-base
 hook ctx-status
 hook session-snapshot
+hook recall
 tool claude-ctx-guard-config

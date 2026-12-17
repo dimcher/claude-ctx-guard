@@ -1732,6 +1732,7 @@ print_summary() {
     echo "  ✓ health-dashboard (system health reporting)"
     echo "  ✓ context-base     (what fills the context at start and after a compact)"
     $COMPILED_ONLY || echo "  ✓ session-snapshot (Stop token snapshots for the dashboard)"
+    $COMPILED_ONLY || echo "  ✓ recall           (UserPromptSubmit excerpts from before a compact)"
     echo ""
     echo "State directory:  $STATE_DIR"
     echo "Settings file:    $SETTINGS_FILE"

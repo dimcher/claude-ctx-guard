@@ -83,6 +83,18 @@ interface HookInfo {
   last_error?: string;
 }
 
+interface RecallStats {
+  index_runs: number;
+  chunks_indexed: number;
+  injections: number;
+  misses: number;
+  errors: number;
+  hit_rate: number | null;
+  chars_injected: number;
+  est_tokens_injected: number;
+  sessions_with_recall: number;
+}
+
 interface StatsData {
   log_entries: number;
   session_outcomes: number;
@@ -90,6 +102,7 @@ interface StatsData {
   compaction: CompactionStats;
   idle_compact: IdleCompact;
   thresholds?: Thresholds;
+  recall?: RecallStats;
   hooks: Record<string, HookInfo>;
 }
 

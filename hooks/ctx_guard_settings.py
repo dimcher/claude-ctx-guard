@@ -31,6 +31,7 @@ OUR_SCRIPTS = (
     "output-budget",
     "ctx-status",
     "session-snapshot",
+    "recall",
 )
 HOME_HOOKS_DIR_SUFFIX = "/.claude/scripts/hooks"
 FAST_START_SCRIPTS = (
@@ -40,6 +41,7 @@ FAST_START_SCRIPTS = (
     "output-budget",
     "ctx-status",
     "session-snapshot",
+    "recall",
 )
 """Hooks that run on every prompt or tool call. They import only the standard library, so they
 start with -S (no site module), which saves about 10 ms per call."""
@@ -53,6 +55,7 @@ HOOK_SPECS = (
     ("SessionStart", "compact", "context-guard", 15),
     ("UserPromptSubmit", None, "ctxwarn", 15),
     ("UserPromptSubmit", None, "ctx-status", 10),
+    ("UserPromptSubmit", None, "recall", 10),
     ("Notification", "idle_prompt", "idle-compact", 15),
     ("Stop", None, "session-snapshot", 10),
 )
