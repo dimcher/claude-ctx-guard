@@ -496,7 +496,7 @@ Existing `config.json` is never overwritten on upgrade. Non-interactive installs
 | `IDLE_COMPACT_CEILING` | `idle_compact_ceiling` | 120000 | Absolute ceiling (compacts regardless of cache) |
 | `IDLE_COMPACT_CACHE_RATIO` | `idle_compact_cache_ratio` | 0.85 | Skip compact when cache hit rate exceeds this |
 | `IDLE_COMPACT_WAIT` | `idle_compact_wait` | 300 | Seconds of idle before compacting |
-| `IDLE_COMPACT_MIN_GAIN` | — | 40000 | Skip idle compact when tokens minus the session base (first usage after the last compact) is below this |
+| `IDLE_COMPACT_MIN_GAIN` | — | 40000 | Skip idle compact when tokens minus the session base (first usage after the last compact) is below this. For a large base it scales up to 15% of the base, at most 80000 or this value, whichever is higher |
 | `CTXWARN_TOKENS` | — | *(idle-compact's threshold)* | Token threshold for the user warning. A positive whole number wins; otherwise ctxwarn uses `idle_compact_tokens` (env, config.json, calibrated, then 60000) |
 | `CTXWARN_COMPACTIONS` | — | 2 | Compaction count before warning |
 | `IDLE_COMPACT_CACHE_WAIT` | — | `log` | `on` waits 3000s on 1-hour-cache sessions; `log` only records it; `off` neither |

@@ -17,6 +17,7 @@ mod lost;
 mod outcome;
 mod payload;
 mod pyfmt;
+mod rules;
 mod screen;
 mod settings;
 mod state;
