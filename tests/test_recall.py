@@ -24,6 +24,8 @@ sys.path.insert(0, str(Path(__file__).parent))
 import ctx_guard_config
 import ctx_guard_recall
 import ctx_guard_recall_scan as scan
+import ctx_guard_recall_vectors as vectors_module
+import ctx_guard_redact
 from isolated_home import IsolatedHome
 
 HOOK = HOOKS_DIR / "recall"
@@ -157,6 +159,19 @@ class RecallCase(unittest.TestCase):
             timeout=30,
             env=env,
         )
+
+    def second_transcript(self, folder=None):
+        directory = Path(folder) if folder else self.transcript.parent
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / "second.jsonl"
+        path.write_text("")
+        return path
+
+    def compact_in(self, path, session, *texts):
+        self.prompt("hello", session, transcript=path)
+        with open(path, "a") as handle:
+            for entry in compacted(*texts):
+                handle.write(json.dumps(entry) + "\n")
 
     def log_rows(self, event):
         if not self.log.exists():
@@ -465,38 +480,122 @@ class TestPurge(RecallCase):
         assert "advisory" in self.context_of(self.prompt(NEEDLE_PROMPT, session="s2"))
 
 
+EVAL_SCRIPT = Path(__file__).parent.parent / "scripts" / "recall-eval.py"
+FIXTURES = Path(__file__).parent / "fixtures"
+CONCEPTS = (
+    {"automobile", "car", "engine", "vehicle"},
+    {"postgres", "migration", "database"},
+    {"kubernetes", "ingress", "certificate"},
+)
+
+
+def concept_embedder(texts):
+    return [
+        [float(sum(word in group for word in text.lower().split())) for group in CONCEPTS]
+        for text in texts
+    ]
+
+
+def load_eval_module():
+    spec = importlib.util.spec_from_file_location("recall_eval", EVAL_SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 class TestEvalScript(unittest.TestCase):
-    def run_eval(self, *extra):
-        script = Path(__file__).parent.parent / "scripts" / "recall-eval.py"
-        fixtures = Path(__file__).parent / "fixtures"
+    def run_eval(self, *extra, env=None):
         return subprocess.run(
-            [
-                sys.executable,
-                str(script),
-                str(fixtures / "recall-eval-transcript.jsonl"),
-                str(fixtures / "recall-eval-questions.json"),
-                *extra,
-            ],
+            [sys.executable, str(EVAL_SCRIPT), *extra],
             text=True,
             capture_output=True,
-            timeout=60,
+            timeout=120,
+            env=env,
         )
 
-    def test_the_fixture_run_finds_every_answer_and_injects_nothing_wrong(self):
-        result = self.run_eval("--json")
+    def summary(self, *extra):
+        result = self.run_eval("--json", *extra)
         assert result.returncode == 0, result.stderr
-        summary = json.loads(result.stdout)
-        assert summary["hits"] == summary["answerable"] == 6
-        assert summary["wrong_excerpt_injections"] == 0
-        assert summary["false_injections"] == 0
-        assert summary["wrong_per_injection"] == 0
+        return json.loads(result.stdout)
 
-    def test_the_text_report_names_the_main_number(self):
-        assert "wrong excerpts / injection: 0.0" in self.run_eval().stdout
+    def test_the_committed_set_has_every_category_and_enough_questions(self):
+        questions = json.loads((FIXTURES / "recall-eval-questions.json").read_text())
+        found = {question["category"] for question in questions}
+        assert len(questions) >= 60
+        assert found == {
+            "same_words",
+            "paraphrase",
+            "vague",
+            "off_topic",
+            "cross_session",
+            "cjk",
+            "secret",
+        }
+
+    def test_keyword_mode_finds_the_same_word_questions(self):
+        rows = self.summary()["categories"]
+        assert rows["same_words"]["hits"] >= 12
+        assert rows["cjk"]["hits"] >= 3
+        assert rows["cross_session"]["hits"] >= 5
+
+    def test_vague_and_off_topic_prompts_rarely_inject(self):
+        rows = self.summary()["categories"]
+        assert rows["vague"]["false_injections"] + rows["off_topic"]["false_injections"] <= 2
+
+    def test_the_json_report_has_the_main_number(self):
+        summary = self.summary()
+        assert "wrong_per_injection" in summary
+        assert summary["questions"] >= 60
+
+    def test_the_text_report_names_the_categories_and_the_main_number(self):
+        output = self.run_eval().stdout
+        assert "wrong excerpts / injection" in output
+        for name in ("same_words", "paraphrase", "vague", "off_topic", "cross_session", "cjk"):
+            assert name in output
 
     def test_a_ceiling_the_run_exceeds_fails_it(self):
-        result = self.run_eval("--limit", "5", "--max-wrong-per-injection", "-1")
-        assert result.returncode == 1
+        assert self.run_eval("--max-wrong-per-injection", "-1").returncode == 1
+
+    def test_a_secret_never_comes_back_in_an_excerpt(self):
+        module = load_eval_module()
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, True)
+        questions = module.load_questions(module.DEFAULT_QUESTIONS)
+        secrets = [q for q in questions if q["category"] == "secret"]
+        transcripts = module.default_transcripts()
+        indexes = module.make_indexes(folder, transcripts, secrets, None, "fake")
+        self.addCleanup(module.closed, indexes)
+        names = [module.session_name(path) for path in transcripts]
+        setup = module.Setup(indexes, names, module.KEYWORD, 2, None)
+        assert secrets
+        for question in secrets:
+            for hit in module.hits_for(question, setup):
+                assert question["forbidden_substring"].lower() not in hit.text.lower()
+
+    def test_a_questions_file_and_a_transcript_directory_can_be_given(self):
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, True)
+        shutil.copy(FIXTURES / "recall-eval-session-a.jsonl", folder)
+        questions = Path(folder) / "q.json"
+        questions.write_text(
+            json.dumps([{"prompt": "empty", "expected_substring": None, "category": "vague"}])
+        )
+        summary = self.summary("--transcript", folder, "--questions", str(questions))
+        assert summary["questions"] == 1
+
+    def test_the_transcript_flag_can_repeat(self):
+        both = self.summary(
+            "--transcript",
+            str(FIXTURES / "recall-eval-session-a.jsonl"),
+            "--transcript",
+            str(FIXTURES / "recall-eval-session-b.jsonl"),
+        )
+        assert both["categories"]["cross_session"]["hits"] >= 5
+
+    def test_the_vector_mode_with_a_missing_model_stops_with_an_error(self):
+        result = self.run_eval("--mode", "vector", "--model", "no/such-model-here")
+        assert result.returncode == 2
+        assert "Traceback" not in result.stderr
 
     def test_wrong_and_false_injections_are_counted(self):
         folder = tempfile.mkdtemp()
@@ -504,19 +603,78 @@ class TestEvalScript(unittest.TestCase):
         conn = ctx_guard_recall.open_db(os.path.join(folder, "eval.db"))
         self.addCleanup(conn.close)
         ctx_guard_recall.index_once(conn, "eval", "k", [("t", "user", "alpha beta gamma delta")])
-        spec = importlib.util.spec_from_file_location(
-            "recall_eval", Path(__file__).parent.parent / "scripts" / "recall-eval.py"
-        )
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        module = load_eval_module()
+        setup = module.Setup({"unicode61": conn}, ["eval"], module.KEYWORD, 2, None)
         questions = [
             {"prompt": "alpha beta question", "expected_substring": "omega"},
             {"prompt": "alpha gamma question", "expected_substring": None},
         ]
-        summary = module.summarize(module.run_questions(conn, questions, 2), 1)
+        summary = module.summarize(module.run_questions(setup, questions), 1)
         assert summary["wrong_excerpt_injections"] == 1
         assert summary["false_injections"] == 1
         assert summary["wrong_per_injection"] == 1.0
+
+    def test_hybrid_mode_runs_with_a_fake_embedder(self):
+        module = load_eval_module()
+        questions = module.load_questions(module.DEFAULT_QUESTIONS)
+        summary = module.evaluate(
+            module.default_transcripts(),
+            questions,
+            2,
+            module.HYBRID,
+            concept_embedder,
+            vectors_module.MIN_COSINE,
+            "fake",
+        )
+        assert summary["questions"] == len(questions)
+
+
+class TestLabelHelper(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.folder, True)
+
+    def run_label(self, *extra):
+        return subprocess.run(
+            [
+                sys.executable,
+                str(EVAL_SCRIPT),
+                "label",
+                str(FIXTURES / "recall-eval-session-a.jsonl"),
+                *extra,
+            ],
+            text=True,
+            capture_output=True,
+            timeout=60,
+            env={**os.environ, "HOME": str(self.folder)},
+        )
+
+    def test_candidates_are_written_to_the_given_path(self):
+        out = self.folder / "mine.json"
+        result = self.run_label("--out", str(out), "--count", "5")
+        assert result.returncode == 0, result.stderr
+        entries = json.loads(out.read_text())
+        assert 0 < len(entries) <= 5
+        assert {"candidate_text", "prompt", "expected_substring", "category"} <= set(entries[0])
+
+    def test_secrets_are_replaced_in_the_candidates(self):
+        out = self.folder / "mine.json"
+        assert self.run_label("--out", str(out), "--count", "200").returncode == 0
+        text = out.read_text()
+        assert "tidal-wave-4471" not in text
+        assert "AKIAIOSFODNN7EXAMPLE" not in text
+
+    def test_a_path_inside_the_repository_is_refused(self):
+        inside = Path(__file__).parent.parent / "tests" / "fixtures" / "labelled.json"
+        result = self.run_label("--out", str(inside))
+        assert result.returncode == 2
+        assert not inside.exists()
+
+    def test_the_default_path_is_under_the_home_folder(self):
+        module = load_eval_module()
+        path = module.default_label_path(str(FIXTURES / "recall-eval-session-a.jsonl"))
+        assert path.parent == Path("~/.claude/context-guard/recall-eval").expanduser()
+        assert not module.inside_repo(path)
 
 
 class TestSpillFiles(RecallCase):
@@ -1365,6 +1523,945 @@ class TestConfigHeader(RecallCase):
         assert "Effective Thresholds" not in shown
 
 
+SECRET_SAMPLES = {
+    "aws_access_key_id": "AKIAIOSFODNN7EXAMPLE",
+    "aws_session_key_id": "ASIAIOSFODNN7EXAMPLE",
+    "github_token": "ghp_" + "a1B2c3D4e5" * 4,
+    "github_oauth_token": "gho_" + "a1B2c3D4e5" * 4,
+    "github_server_token": "ghs_" + "a1B2c3D4e5" * 4,
+    "github_fine_grained": "github_pat_" + "a1B2c3D4e5" * 4,
+    "slack_token": "xoxb-123456789012-abcdefABCDEF",
+    "openai_key": "sk-proj-" + "a1B2c3D4e5" * 3,
+    "anthropic_key": "sk-ant-api03-" + "a1B2c3D4e5" * 3,
+    "jwt": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpM",
+}
+SECRET_LINES = (
+    "password=hunter2hunter2",
+    "DB_PASSWD: correcthorsebattery",
+    '"api_key": "abcd1234efgh5678"',
+    "client_secret = 'shhh-this-is-secret'",
+    "export GITHUB_TOKEN=abcdefgh12345678",
+    "aws_access_key=abcd1234efgh",
+    "private_key=zzzzzzzzzzzz",
+)
+
+
+class TestRedaction(unittest.TestCase):
+    def test_each_token_shape_is_replaced(self):
+        for name, secret in SECRET_SAMPLES.items():
+            with self.subTest(name=name):
+                text, found = ctx_guard_redact.redact(f"before {secret} after")
+                assert text == "before [redacted] after"
+                assert found == 1
+
+    def test_a_private_key_block_is_replaced_whole(self):
+        block = "-----BEGIN RSA PRIVATE KEY-----\nMIIEabc\ndefGHI\n-----END RSA PRIVATE KEY-----"
+        text, found = ctx_guard_redact.redact(f"key:\n{block}\nnext line")
+        assert text == "key:\n[redacted]\nnext line"
+        assert found == 1
+
+    def test_an_openssh_private_key_block_is_replaced(self):
+        block = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaA\n-----END OPENSSH PRIVATE KEY-----"
+        assert ctx_guard_redact.redact(block) == ("[redacted]", 1)
+
+    def test_a_bearer_header_keeps_its_name_and_loses_the_token(self):
+        text, found = ctx_guard_redact.redact("Authorization: Bearer abc.def-123_456")
+        assert text == "Authorization: Bearer [redacted]"
+        assert found == 1
+
+    def test_key_value_pairs_keep_the_key_and_lose_the_value(self):
+        for line in SECRET_LINES:
+            with self.subTest(line=line):
+                text, found = ctx_guard_redact.redact(line)
+                assert found == 1
+                assert "[redacted]" in text
+                assert "hunter2" not in text and "battery" not in text and "abcd1234" not in text
+
+    def test_a_json_pair_keeps_valid_json_quotes(self):
+        text, _ = ctx_guard_redact.redact('{"api_key": "abcd1234efgh5678", "name": "x"}')
+        assert text == '{"api_key": "[redacted]", "name": "x"}'
+
+    def test_a_short_value_is_not_a_secret(self):
+        assert ctx_guard_redact.redact("password=short") == ("password=short", 0)
+
+    def test_ordinary_text_is_untouched(self):
+        for text in (
+            NEEDLE,
+            "the token count was 12 and the secret santa list is ready",
+            "see /Users/me/project/src/main.py line 42",
+            "sk-learn is a library and AKIA is a prefix",
+            "commit 0123456789abcdef0123456789abcdef01234567",
+        ):
+            with self.subTest(text=text):
+                assert ctx_guard_redact.redact(text) == (text, 0)
+
+    def test_redacting_twice_changes_nothing_more(self):
+        once, _ = ctx_guard_redact.redact("password=hunter2hunter2 and " + SECRET_SAMPLES["jwt"])
+        assert ctx_guard_redact.redact(once) == (once, 0)
+
+    def test_counts_add_up(self):
+        text = f"{SECRET_SAMPLES['github_token']} {SECRET_SAMPLES['slack_token']} password=hunter2hunter2"
+        assert ctx_guard_redact.redact(text)[1] == 3
+
+    def test_a_token_next_to_a_mark_or_zero_width_character_is_still_replaced(self):
+        for neighbour in ("\u0301", "\u200d", "\u203f", "\u0e31", "\u0663", "\u200b", "\ufeff"):
+            for secret in SECRET_SAMPLES.values():
+                with self.subTest(neighbour=neighbour, secret=secret):
+                    before, _ = ctx_guard_redact.redact(f"{neighbour}{secret} end")
+                    after, _ = ctx_guard_redact.redact(f"start {secret}{neighbour}")
+                    assert secret[:12] not in before and secret[:12] not in after
+
+    def test_an_ascii_word_character_in_front_keeps_a_prefix_inside_a_word(self):
+        text = f"x{SECRET_SAMPLES['github_token']} task-abcdefghijklmnopqrstuvwxyz"
+        assert ctx_guard_redact.redact(text) == (text, 0)
+
+    def test_a_token_after_a_rejected_one_is_still_found(self):
+        secret = SECRET_SAMPLES["openai_key"]
+        text, found = ctx_guard_redact.redact(f"xsk-{secret}")
+        assert found == 1 and secret not in text
+
+    def test_a_secret_split_by_a_hidden_character_is_replaced(self):
+        for text in (
+            "AKIA\u200bIOSFODNN7EXAMPLE",
+            "ghp_\u2060" + "a1B2c3D4e5" * 4,
+            "\uff21\uff2b\uff29\uff21IOSFODNN7EXAMPLE",
+            "pass\u200bword=hunter2hunter2",
+        ):
+            with self.subTest(text=text):
+                cleaned, found = ctx_guard_redact.redact(text)
+                assert found == 1
+                assert "IOSFODNN7" not in cleaned and "hunter2" not in cleaned
+                assert "a1B2c3D4e5" not in cleaned
+
+    def test_the_stored_text_has_no_hidden_characters_left_to_remove(self):
+        text, _ = ctx_guard_redact.redact("a\u200bb\x00c\u00adtail")
+        assert text == "abctail"
+
+    def test_code_that_only_mentions_a_secret_word_is_left_alone(self):
+        for line in (
+            "password_field = form.get('x')",
+            "token_count = len(tokens_list)",
+            "secret_santa_list = build_the_list",
+            "token = os.environ['TOKENVALUE1']",
+            "password = getenv('PASSWORD_NAME')",
+            "api_key = ${API_KEY_FROM_VAULT}",
+            "password: $PASSWORD_VARIABLE",
+            "access_key = process.env.ACCESS_KEY_ID",
+            "secret = None",
+            "password = null",
+        ):
+            with self.subTest(line=line):
+                assert ctx_guard_redact.redact(line) == (line, 0)
+
+    def test_real_secrets_next_to_a_key_name_are_replaced(self):
+        for line, expected in (
+            ("password=hunter2xyz", "password=[redacted]"),
+            ('API_KEY: "abc def ghi"', 'API_KEY: "[redacted]"'),
+            ('"access_token": "eyJabcdefghij"', '"access_token": "[redacted]"'),
+            (
+                "export GITHUB_TOKEN=" + SECRET_SAMPLES["github_token"],
+                "export GITHUB_TOKEN=[redacted]",
+            ),
+            ("db_password = 'p4ss w0rd long'", "db_password = '[redacted]'"),
+        ):
+            with self.subTest(line=line):
+                assert ctx_guard_redact.redact(line) == (expected, 1)
+
+    def test_secret_key_names_and_other_shapes_are_replaced(self):
+        for line, expected in (
+            ("SECRET_KEY=django-insecure-abcdefghijkl", "SECRET_KEY=[redacted]"),
+            ("secretKey=abcdefghijk", "secretKey=[redacted]"),
+            ("token_value=abcdefghij", "token_value=[redacted]"),
+            ("password_value: abcdefghij", "password_value: [redacted]"),
+            ("password_hash=abcdefghij", "password_hash=[redacted]"),
+            ("tokens=abcdefghij", "tokens=[redacted]"),
+            ("DB_PASSWORD=hunter2xyz", "DB_PASSWORD=[redacted]"),
+            ("secret=abc[1]def", "secret=[redacted]"),
+            ("password=hunter2([x])abcd", "password=[redacted]"),
+            ("password=abc1234567[0]", "password=[redacted]"),
+            ("api_key=abcdefghij1(2)", "api_key=[redacted]"),
+            ("--password hunter2xyz", "--password [redacted]"),
+            ("--api-key=abcdefghijk", "--api-key=[redacted]"),
+            ('--token "abc def ghi" go', "--token [redacted] go"),
+            ("Authorization: Basic dXNlcjpwYXNz", "Authorization: Basic [redacted]"),
+            ("https://user:pa55w0rd@host/x", "https://user:[redacted]@host/x"),
+            ('password=""abcdefghij', 'password=""[redacted]'),
+        ):
+            with self.subTest(line=line):
+                assert ctx_guard_redact.redact(line) == (expected, 1)
+
+    def test_key_names_that_end_in_a_plain_word_are_left_alone(self):
+        for line in (
+            "password_field = abcdefghij",
+            "token_count = abcdefghij",
+            "tokens_list=abcdefghij",
+            "DB_PASSWORD_FILE=/etc/abcdefg",
+            "token_type=abcdefghij",
+            "password=os.environ['X']",
+            "token=self.token_abc",
+            "api_key=get_api_key()",
+            "password=None",
+            "-p hunter2xyz",
+        ):
+            with self.subTest(line=line):
+                assert ctx_guard_redact.redact(line) == (line, 0)
+
+    def test_two_megabytes_are_redacted_fast(self):
+        prose = ("the quick brown fox jumps over the lazy dog and talks about databases. " * 30000)[
+            :2_000_000
+        ]
+        repeated = ("password=abcdefghij " * 110000)[:2_000_000]
+        for name, text in (("prose", prose), ("repeated", repeated)):
+            with self.subTest(name=name):
+                started = time.monotonic()
+                ctx_guard_redact.redact(text)
+                assert time.monotonic() - started < 1.0
+
+    def test_a_private_key_block_without_an_end_line_is_replaced_to_the_end(self):
+        body = "AAAA" * 6000
+        text, found = ctx_guard_redact.redact(f"before -----BEGIN PRIVATE KEY-----\n{body}")
+        assert (text, found) == ("before [redacted]", 1)
+
+    def test_a_private_key_block_with_a_far_end_line_is_replaced_to_the_end_of_text(self):
+        body = "AAAA" * 6000
+        block = f"-----BEGIN PRIVATE KEY-----\n{body}\n-----END PRIVATE KEY-----"
+        text, found = ctx_guard_redact.redact(f"{block} after")
+        assert (text, found) == ("[redacted]", 1)
+
+    def test_a_quoted_value_is_replaced_whole(self):
+        for line, expected in (
+            ('password: "two words here" after', 'password: "[redacted]" after'),
+            ("secret='quoted value with spaces' after", "secret='[redacted]' after"),
+        ):
+            with self.subTest(line=line):
+                assert ctx_guard_redact.redact(line) == (expected, 1)
+
+    def test_a_short_quoted_value_is_left_alone(self):
+        assert ctx_guard_redact.redact('token: "short" after') == ('token: "short" after', 0)
+
+    def test_a_secret_is_replaced_before_text_is_cut_into_chunks(self):
+        block = "-----BEGIN PRIVATE KEY-----\n" + "AAAA\n" * 400 + "-----END PRIVATE KEY-----"
+        entries = ctx_guard_recall.chunk_entries("t", "user", "start " + block + " end")
+        assert entries.redactions == 1
+        assert " ".join(piece for _, _, piece in entries) == "start [redacted] end"
+
+
+class TestRedactionInTheIndex(RecallCase):
+    def stored_text(self):
+        conn = sqlite3.connect(self.db)
+        try:
+            return " ".join(row[0] for row in conn.execute("SELECT text FROM chunks"))
+        finally:
+            conn.close()
+
+    def test_a_secret_in_the_transcript_is_never_stored(self):
+        token = SECRET_SAMPLES["github_token"]
+        self.compact_with(f"{NEEDLE} with token {token} and password=hunter2hunter2")
+        self.prompt("anything")
+        stored = self.stored_text()
+        assert token not in stored and "hunter2" not in stored
+        assert "advisory lock timeout" in stored and "[redacted]" in stored
+
+    def test_the_excerpt_shows_the_marker_not_the_secret(self):
+        token = SECRET_SAMPLES["slack_token"]
+        self.compact_with(f"{NEEDLE} using {token}")
+        context = self.context_of(self.prompt(NEEDLE_PROMPT))
+        assert "[redacted]" in context and token not in context
+
+    def test_a_secret_in_a_spill_file_is_never_stored(self):
+        spill = self.state / "spill"
+        spill.mkdir(parents=True, exist_ok=True)
+        path = spill / "bash-1-2.txt"
+        path.write_text("zebra crossing sensor log " * 20 + SECRET_SAMPLES["aws_access_key_id"])
+        self.start_session()
+        mention = f"[bash-budget: stdout was big. Full output: {path}. Grep it.]"
+        self.append([*filler(), tool_result(mention), boundary(), summary()])
+        self.prompt("anything")
+        assert SECRET_SAMPLES["aws_access_key_id"] not in self.stored_text()
+        assert "zebra" in self.stored_text()
+
+    def test_the_index_log_row_counts_redactions_without_the_text(self):
+        token = SECRET_SAMPLES["github_token"]
+        self.compact_with(f"first {token} second password=hunter2hunter2")
+        self.prompt("anything")
+        row = self.log_rows("recall_index")[0]
+        assert row["redactions"] == 2
+        assert token not in self.log.read_text() and "hunter2" not in self.log.read_text()
+
+    def test_a_run_with_nothing_to_redact_logs_zero(self):
+        self.compact_with(NEEDLE)
+        self.prompt("anything")
+        assert self.log_rows("recall_index")[0]["redactions"] == 0
+
+
+class TestRedactUpgrade(RecallCase):
+    def make_old_database(self):
+        ctx_guard_recall.make_private_dirs(str(self.state))
+        conn = sqlite3.connect(self.db)
+        conn.execute(
+            "CREATE VIRTUAL TABLE chunks USING fts5("
+            "text, session_id UNINDEXED, source UNINDEXED, origin UNINDEXED, ts UNINDEXED)"
+        )
+        conn.execute(
+            "CREATE TABLE indexed(session_id TEXT, key TEXT, ts REAL, extent INTEGER DEFAULT 0, PRIMARY KEY(session_id, key))"
+        )
+        conn.execute("CREATE TABLE meta(key TEXT PRIMARY KEY, value REAL)")
+        conn.execute("INSERT INTO chunks VALUES ('password=hunter2hunter2', 's1', 't', 'user', 1)")
+        conn.execute("INSERT INTO indexed VALUES ('s1', 'k', 1, 0)")
+        conn.commit()
+        conn.close()
+
+    def make_old_wal_database(self, secret):
+        ctx_guard_recall.make_private_dirs(str(self.state))
+        conn = sqlite3.connect(self.db)
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute("PRAGMA wal_autocheckpoint = 0")
+        conn.execute(
+            "CREATE VIRTUAL TABLE chunks USING fts5("
+            "text, session_id UNINDEXED, source UNINDEXED, origin UNINDEXED, ts UNINDEXED)"
+        )
+        conn.execute("INSERT INTO chunks VALUES (?, 's1', 't', 'user', 1)", (f"key {secret}",))
+        conn.commit()
+        return conn
+
+    def file_bytes(self, name):
+        path = self.state / name
+        return path.read_bytes() if path.exists() else b""
+
+    def test_old_text_is_gone_from_the_file_and_the_wal_after_the_upgrade(self):
+        secret = "AKIAIOSFODNN7EXAMPLE"
+        old = self.make_old_wal_database(secret)
+        assert secret.encode() in self.file_bytes("recall.db-wal")
+        ctx_guard_recall.open_db(str(self.db)).close()
+        try:
+            assert secret.encode() not in self.file_bytes("recall.db")
+            assert secret.encode() not in self.file_bytes("recall.db-wal")
+        finally:
+            old.close()
+
+    def test_every_connection_wipes_what_it_deletes(self):
+        conn = ctx_guard_recall.open_db(str(self.db))
+        try:
+            assert conn.execute("PRAGMA secure_delete").fetchone()[0] == 1
+        finally:
+            conn.close()
+
+    def test_rows_made_before_redaction_are_dropped(self):
+        self.make_old_database()
+        conn = ctx_guard_recall.open_db(str(self.db))
+        try:
+            assert conn.execute("SELECT count(*) FROM chunks").fetchone()[0] == 0
+            assert conn.execute("SELECT count(*) FROM indexed").fetchone()[0] == 0
+            assert (
+                ctx_guard_recall.meta_get(conn, "redact_version") == ctx_guard_recall.REDACT_VERSION
+            )
+        finally:
+            conn.close()
+
+    def test_rows_made_after_the_upgrade_are_kept_on_the_next_open(self):
+        self.make_old_database()
+        conn = ctx_guard_recall.open_db(str(self.db))
+        ctx_guard_recall.index_once(conn, "s1", "k", [("t", "user", "kept text here")])
+        conn.close()
+        conn = ctx_guard_recall.open_db(str(self.db))
+        try:
+            assert conn.execute("SELECT count(*) FROM chunks").fetchone()[0] == 1
+        finally:
+            conn.close()
+
+    def test_after_the_upgrade_a_session_is_indexed_again_with_secrets_replaced(self):
+        self.compact_with(f"{NEEDLE} password=hunter2hunter2")
+        self.prompt("anything")
+        conn = sqlite3.connect(self.db)
+        conn.execute("DELETE FROM meta WHERE key = 'redact_version'")
+        conn.commit()
+        conn.close()
+        state = self.state_json()
+        del state["redact_version"]
+        (self.state / "recall-state" / "s1.json").write_text(json.dumps(state))
+        self.prompt("again")
+        assert self.row_count() > 0
+        conn = sqlite3.connect(self.db)
+        try:
+            stored = " ".join(row[0] for row in conn.execute("SELECT text FROM chunks"))
+        finally:
+            conn.close()
+        assert "hunter2" not in stored
+        assert "advisory" in stored
+
+
+CHINESE = "数据库迁移失败是因为咨询锁超时时间被设置为零所以迁移没有完成"
+CHINESE_PROMPT = "为什么数据库迁移失败了"
+JAPANESE = "データベースの移行が失敗したのはロックのタイムアウトが原因でした"
+JAPANESE_PROMPT = "データベースの移行はなぜ失敗したのか"
+HINDI = "डेटाबेस माइग्रेशन विफल हुआ क्योंकि लॉक टाइमआउट शून्य था"
+HINDI_PROMPT = "माइग्रेशन विफल क्यों हुआ"
+
+
+class TestTrigramTokenizer(RecallCase):
+    def setUp(self):
+        super().setUp()
+        self.write_config({"recall_enabled": 1, "recall_tokenizer": "trigram"})
+
+    def test_a_chinese_prompt_finds_chinese_text(self):
+        self.compact_with(CHINESE)
+        assert "数据库迁移" in self.context_of(self.prompt(CHINESE_PROMPT))
+
+    def test_a_japanese_prompt_finds_japanese_text(self):
+        self.compact_with(JAPANESE)
+        assert "データベース" in self.context_of(self.prompt(JAPANESE_PROMPT))
+
+    def test_a_hindi_prompt_finds_hindi_text(self):
+        self.compact_with(HINDI)
+        assert "माइग्रेशन" in self.context_of(self.prompt(HINDI_PROMPT))
+
+    def test_latin_text_still_matches(self):
+        self.compact_with(NEEDLE)
+        assert "advisory" in self.context_of(self.prompt(NEEDLE_PROMPT))
+
+    def test_an_unrelated_prompt_gets_nothing(self):
+        self.compact_with(CHINESE)
+        assert self.context_of(self.prompt("为什么天空是蓝色的")) == ""
+
+    def test_the_default_tokenizer_does_not_match_chinese(self):
+        self.write_config({"recall_enabled": 1})
+        self.compact_with(CHINESE)
+        assert self.context_of(self.prompt(CHINESE_PROMPT)) == ""
+
+    def test_the_table_records_its_tokenizer(self):
+        self.compact_with(NEEDLE)
+        self.prompt("anything")
+        conn = ctx_guard_recall.open_db(str(self.db))
+        try:
+            assert ctx_guard_recall.stored_tokenizer(conn) == "trigram"
+        finally:
+            conn.close()
+
+
+class TestTrigramTerms(unittest.TestCase):
+    def test_a_chinese_run_becomes_overlapping_three_character_pieces(self):
+        terms = ctx_guard_recall.prompt_terms("数据库迁移", "trigram")
+        assert terms == ["数据库", "据库迁", "库迁移"]
+
+    def test_a_two_character_chinese_word_gives_no_term(self):
+        assert ctx_guard_recall.prompt_terms("数据", "trigram") == []
+
+    def test_latin_words_are_lowercased_and_keep_their_accents(self):
+        assert ctx_guard_recall.prompt_terms("Café Postgres", "trigram") == ["café", "postgres"]
+
+    def test_unicode61_still_folds_accents(self):
+        assert ctx_guard_recall.prompt_terms("Café Postgres") == ["cafe", "postgres"]
+
+    def test_hindi_combining_marks_stay_inside_a_word(self):
+        assert ctx_guard_recall.prompt_terms("माइग्रेशन विफल", "trigram") == ["माइग्रेशन", "विफल"]
+
+    def test_match_expression_quotes_each_piece(self):
+        expression = ctx_guard_recall.match_expression(["数据库", "据库迁"])
+        assert expression == '"数据库" OR "据库迁"'
+
+    def test_coverage_counts_substrings(self):
+        assert ctx_guard_recall.covers_enough_terms(
+            "postgresql migration", ["postgres", "migrat"], "trigram"
+        )
+        assert not ctx_guard_recall.covers_enough_terms(
+            "postgresql migration", ["postgres", "migrat"]
+        )
+
+    def test_the_first_match_position_is_found_by_substring(self):
+        assert ctx_guard_recall.first_match_position("abc 数据库迁移", ["库迁移"], "trigram") == 6
+
+    def test_a_missing_trigram_tokenizer_falls_back_to_the_default(self):
+        with patch.object(ctx_guard_recall, "trigram_available", return_value=False):
+            assert ctx_guard_recall.usable_tokenizer("trigram") == "unicode61"
+            assert ctx_guard_recall.usable_tokenizer("unicode61") == "unicode61"
+
+    def test_this_sqlite_has_trigram_or_the_fallback_is_used(self):
+        wanted = "trigram" if ctx_guard_recall.trigram_available() else "unicode61"
+        assert ctx_guard_recall.usable_tokenizer("trigram") == wanted
+
+
+class TestTokenizerSwitch(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.path = os.path.join(self.dir, "r.db")
+
+    def fill(self, conn):
+        ctx_guard_recall.index_once(conn, "s1", "a", [("transcript", "user", NEEDLE)], project="p")
+        ctx_guard_recall.index_once(conn, "s1", "b", [("transcript", "user", CHINESE)], project="p")
+
+    def test_switching_keeps_the_text_and_changes_what_matches(self):
+        conn = ctx_guard_recall.open_db(self.path, "unicode61")
+        self.fill(conn)
+        assert ctx_guard_recall.query(conn, "s1", CHINESE_PROMPT) == []
+        conn.close()
+        conn = ctx_guard_recall.open_db(self.path, "trigram")
+        try:
+            assert conn.execute("SELECT count(*) FROM chunks").fetchone()[0] == 2
+            assert ctx_guard_recall.stored_tokenizer(conn) == "trigram"
+            assert ctx_guard_recall.query(conn, "s1", CHINESE_PROMPT)
+            assert ctx_guard_recall.query(conn, "s1", NEEDLE_PROMPT)
+        finally:
+            conn.close()
+
+    def test_switching_back_keeps_the_text_too(self):
+        ctx_guard_recall.open_db(self.path, "trigram").close()
+        conn = ctx_guard_recall.open_db(self.path, "trigram")
+        self.fill(conn)
+        conn.close()
+        conn = ctx_guard_recall.open_db(self.path, "unicode61")
+        try:
+            assert conn.execute("SELECT count(*) FROM chunks").fetchone()[0] == 2
+            assert ctx_guard_recall.stored_tokenizer(conn) == "unicode61"
+            assert ctx_guard_recall.query(conn, "s1", NEEDLE_PROMPT)
+        finally:
+            conn.close()
+
+    def test_row_ids_and_projects_survive_a_switch(self):
+        conn = ctx_guard_recall.open_db(self.path)
+        self.fill(conn)
+        before = conn.execute("SELECT rowid, project FROM chunks ORDER BY rowid").fetchall()
+        conn.close()
+        conn = ctx_guard_recall.open_db(self.path, "trigram")
+        try:
+            assert (
+                conn.execute("SELECT rowid, project FROM chunks ORDER BY rowid").fetchall()
+                == before
+            )
+        finally:
+            conn.close()
+
+    def test_opening_without_a_tokenizer_keeps_the_stored_one(self):
+        ctx_guard_recall.open_db(self.path, "trigram").close()
+        conn = ctx_guard_recall.open_db(self.path)
+        try:
+            assert ctx_guard_recall.stored_tokenizer(conn) == "trigram"
+        finally:
+            conn.close()
+
+    def test_a_leftover_half_built_table_does_not_block_a_switch(self):
+        conn = ctx_guard_recall.open_db(self.path)
+        self.fill(conn)
+        conn.execute(ctx_guard_recall.chunks_sql("trigram", "chunks_new"))
+        conn.close()
+        conn = ctx_guard_recall.open_db(self.path, "trigram")
+        try:
+            assert conn.execute("SELECT count(*) FROM chunks").fetchone()[0] == 2
+        finally:
+            conn.close()
+
+    def test_a_second_rebuild_waits_for_the_write_lock_and_leaves_the_first_table_alone(self):
+        conn = ctx_guard_recall.open_db(self.path)
+        self.fill(conn)
+        other = sqlite3.connect(self.path, timeout=0.05)
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(ctx_guard_recall.chunks_sql("trigram", "chunks_new"))
+        with self.assertRaises(sqlite3.OperationalError):
+            ctx_guard_recall.rebuild_with(other, "trigram")
+        names = [row[0] for row in conn.execute("SELECT name FROM sqlite_master")]
+        assert "chunks_new" in names
+        conn.rollback()
+        other.close()
+        conn.close()
+
+    def test_a_rebuild_that_finds_the_swap_already_done_changes_nothing(self):
+        conn = ctx_guard_recall.open_db(self.path, "trigram")
+        self.fill(conn)
+        ctx_guard_recall.rebuild_with(conn, "trigram")
+        try:
+            assert conn.execute("SELECT count(*) FROM chunks").fetchone()[0] == 2
+            assert ctx_guard_recall.stored_tokenizer(conn) == "trigram"
+        finally:
+            conn.close()
+
+    def test_changing_the_setting_rebuilds_through_the_hook(self):
+        home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home, True)
+        hook = load_hook()
+        state = Path(home) / "s"
+        hook.LOG_PATH = str(state / "log.jsonl")
+        hook.NO_TRIGRAM_STAMP = str(state / "no-trigram")
+        with patch.object(ctx_guard_recall, "trigram_available", return_value=False):
+            assert hook.tokenizer_for({"recall_tokenizer": "trigram"}) == "unicode61"
+            assert hook.tokenizer_for({"recall_tokenizer": "trigram"}) == "unicode61"
+        rows = [json.loads(line) for line in (state / "log.jsonl").read_text().splitlines()]
+        assert [row["event"] for row in rows] == ["recall_unavailable"]
+        assert "trigram" in rows[0]["reason"]
+
+
+class TestProjectScope(RecallCase):
+    SESSION_ONE = "session-one-aaaa1111"
+    SESSION_TWO = "session-two-bbbb2222"
+
+    def two_sessions(self, scope, folder=None):
+        self.write_config({"recall_enabled": 1, "recall_scope": scope})
+        self.compact_with(NEEDLE, session=self.SESSION_ONE)
+        self.prompt("anything", self.SESSION_ONE)
+        second = self.second_transcript(folder)
+        self.compact_in(second, self.SESSION_TWO, OTHER_NEEDLE)
+        return second
+
+    def test_the_project_scope_finds_another_sessions_text_and_says_so(self):
+        second = self.two_sessions("project")
+        context = self.context_of(self.prompt(NEEDLE_PROMPT, self.SESSION_TWO, transcript=second))
+        assert "advisory" in context
+        assert "session=session-" in context
+        assert "origin=assistant" in context
+
+    def test_the_label_holds_only_the_first_eight_characters(self):
+        second = self.two_sessions("project")
+        context = self.context_of(self.prompt(NEEDLE_PROMPT, self.SESSION_TWO, transcript=second))
+        assert f"session={self.SESSION_ONE[:8]}>>>" in context
+        assert self.SESSION_ONE[:9] not in context
+
+    def test_the_session_scope_does_not_find_another_sessions_text(self):
+        second = self.two_sessions("session")
+        assert (
+            self.context_of(self.prompt(NEEDLE_PROMPT, self.SESSION_TWO, transcript=second)) == ""
+        )
+
+    def test_the_default_scope_is_the_session(self):
+        self.write_config({"recall_enabled": 1})
+        self.compact_with(NEEDLE, session=self.SESSION_ONE)
+        self.prompt("anything", self.SESSION_ONE)
+        second = self.second_transcript()
+        self.compact_in(second, self.SESSION_TWO, OTHER_NEEDLE)
+        assert (
+            self.context_of(self.prompt(NEEDLE_PROMPT, self.SESSION_TWO, transcript=second)) == ""
+        )
+
+    def test_another_project_is_never_searched(self):
+        second = self.two_sessions("project", folder=Path(self.home) / "other-project")
+        assert (
+            self.context_of(self.prompt(NEEDLE_PROMPT, self.SESSION_TWO, transcript=second)) == ""
+        )
+
+    def test_the_sessions_own_text_carries_no_session_label(self):
+        second = self.two_sessions("project")
+        context = self.context_of(self.prompt(OTHER_PROMPT, self.SESSION_TWO, transcript=second))
+        assert "kubernetes" in context
+        assert "session=" not in context
+
+    def test_this_sessions_hits_come_before_other_sessions(self):
+        second = self.two_sessions("project")
+        with open(second, "a") as handle:
+            for entry in compacted(NEEDLE + " again in the second session"):
+                handle.write(json.dumps(entry) + "\n")
+        self.prompt("more", self.SESSION_TWO, transcript=second)
+        context = self.context_of(self.prompt(NEEDLE_PROMPT, self.SESSION_TWO, transcript=second))
+        first, _, rest = context.partition("<<<EXCERPT 2")
+        assert "session=" not in first
+        assert "session=" in rest
+
+    def test_the_project_is_the_folder_the_transcript_sits_in(self):
+        assert (
+            ctx_guard_recall.project_of("/a/.claude/projects/-Users-me-app/abc.jsonl")
+            == "-Users-me-app"
+        )
+
+    def test_rows_store_the_project(self):
+        self.compact_with(NEEDLE)
+        self.prompt("anything")
+        conn = sqlite3.connect(self.db)
+        try:
+            projects = {row[0] for row in conn.execute("SELECT project FROM chunks")}
+        finally:
+            conn.close()
+        assert projects == {self.transcript.parent.name}
+
+    def test_the_query_function_labels_nothing_without_a_current_session(self):
+        conn = ctx_guard_recall.open_db(str(self.db))
+        try:
+            ctx_guard_recall.index_once(conn, "a", "k", [("t", "user", NEEDLE)], project="p")
+            hits = ctx_guard_recall.query(conn, "b", NEEDLE_PROMPT, project="p")
+        finally:
+            conn.close()
+        assert [hit.session for hit in hits] == ["a"]
+        assert "session=" not in ctx_guard_recall.format_snippets(hits, 2000)
+        assert "session=a>>>" in ctx_guard_recall.format_snippets(hits, 2000, "b")
+
+
+class TestSearchCommand(RecallCase):
+    def indexed(self):
+        self.compact_with(NEEDLE, session="session-one-aaaa1111")
+        self.prompt("anything", "session-one-aaaa1111")
+
+    def test_it_prints_source_origin_session_score_and_text(self):
+        self.indexed()
+        result = self.run_config_tool("recall", "search", "advisory lock timeout postgres")
+        assert result.returncode == 0
+        assert "[1] source=transcript origin=assistant session=session- score=" in result.stdout
+        assert "advisory lock timeout" in result.stdout
+
+    def test_it_searches_every_session_without_asking_for_one(self):
+        self.indexed()
+        second = self.second_transcript()
+        self.compact_in(second, "session-two-bbbb2222", OTHER_NEEDLE)
+        self.prompt("anything", "session-two-bbbb2222", transcript=second)
+        result = self.run_config_tool("recall", "search", "kubernetes ingress certificate")
+        assert "kubernetes" in result.stdout
+
+    def test_limit_caps_the_hits(self):
+        self.indexed()
+        second = self.second_transcript()
+        self.compact_in(second, "session-two-bbbb2222", NEEDLE + " again")
+        self.prompt("anything", "session-two-bbbb2222", transcript=second)
+        both = self.run_config_tool("recall", "search", "advisory lock timeout", "--limit", "5")
+        one = self.run_config_tool("recall", "search", "advisory lock timeout", "--limit", "1")
+        assert both.stdout.count("source=") == 2
+        assert one.stdout.count("source=") == 1
+
+    def test_all_lists_weak_matches_the_hook_would_not_inject(self):
+        self.indexed()
+        weak = "advisory kubernetes"
+        assert "No matches" in self.run_config_tool("recall", "search", weak).stdout
+        assert "advisory" in self.run_config_tool("recall", "search", weak, "--all").stdout
+
+    def test_a_query_with_no_match_says_so(self):
+        self.indexed()
+        result = self.run_config_tool("recall", "search", "nothing like this anywhere")
+        assert result.returncode == 0
+        assert "No matches" in result.stdout
+
+    def test_a_missing_index_is_a_plain_message(self):
+        result = self.run_config_tool("recall", "search", "anything at all")
+        assert result.returncode == 0
+        assert "No recall index" in result.stdout
+        assert not self.db.exists()
+
+    def test_an_empty_index_is_a_plain_message(self):
+        ctx_guard_recall.open_db(str(self.db)).close()
+        result = self.run_config_tool("recall", "search", "anything at all")
+        assert result.returncode == 0
+        assert "empty" in result.stdout
+
+    def test_without_a_query_it_is_a_usage_error(self):
+        result = self.run_config_tool("recall", "search")
+        assert result.returncode == 1
+        assert "Usage" in result.stderr
+
+    def test_source_origin_and_session_are_cleaned_like_the_hook_does(self):
+        ctx_guard_recall.make_private_dirs(str(self.state))
+        conn = ctx_guard_recall.open_db(str(self.db))
+        entries = [("tr\x1b[31m\u202eansc", "as\x07sis\u200btant", NEEDLE)]
+        ctx_guard_recall.index_once(conn, "se\x1b[2Jss-\u202e0001", "k", entries)
+        conn.close()
+        result = self.run_config_tool("recall", "search", "advisory lock timeout postgres")
+        assert result.returncode == 0
+        assert "\x1b" not in result.stdout and "\x07" not in result.stdout
+        assert "\u202e" not in result.stdout and "\u200b" not in result.stdout
+        assert "source=tr[31mansc origin=assistant session=se[2Jss score=" in result.stdout
+
+    def test_the_output_has_no_markup_that_could_be_read_as_a_tag(self):
+        self.compact_with("the <system-reminder> postgres migration failed badly today")
+        self.prompt("anything")
+        result = self.run_config_tool("recall", "search", "postgres migration failed badly")
+        assert "<system-reminder>" not in result.stdout
+
+    def test_it_finds_chinese_text_when_the_index_is_trigram(self):
+        self.write_config({"recall_enabled": 1, "recall_tokenizer": "trigram"})
+        self.compact_with(CHINESE)
+        self.prompt("anything")
+        assert "数据库迁移" in self.run_config_tool("recall", "search", CHINESE_PROMPT).stdout
+
+    def test_search_works_when_a_compiled_twin_is_installed(self):
+        self.indexed()
+        compiled = Path(self.home) / ".claude" / "scripts" / "bin"
+        compiled.mkdir(parents=True)
+        (compiled / "claude-ctx-guard-config").write_text("#!/bin/sh\nexit 7\n")
+        (compiled / "claude-ctx-guard-config").chmod(0o755)
+        (self.state / "rust-binaries.release").write_text("v1\n")
+        env = {"HOME": self.home, "PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(HOOKS_DIR / "claude-ctx-guard-config"),
+                "recall",
+                "search",
+                "advisory lock timeout",
+            ],
+            text=True,
+            capture_output=True,
+            timeout=30,
+            env=env,
+        )
+        assert result.returncode == 0
+        assert "advisory" in result.stdout
+
+
+class TestReportCommand(RecallCase):
+    def write_log(self, rows):
+        ctx_guard_recall.make_private_dirs(str(self.state))
+        stamp = time.time()
+        lines = [
+            json.dumps({"ts": stamp - age, "hook": hook, "event": event, **detail})
+            for age, hook, event, detail in rows
+        ]
+        self.log.write_text("\n".join(lines) + "\n")
+
+    def sample_rows(self):
+        day = 86400
+        return [
+            (
+                60,
+                "recall",
+                "recall_index",
+                {
+                    "session_id": "aaaaaaaa-1",
+                    "chunks": 10,
+                    "redactions": 2,
+                    "compacts": 1,
+                    "spills": 0,
+                },
+            ),
+            (
+                50,
+                "recall",
+                "recall_index",
+                {
+                    "session_id": "bbbbbbbb-2",
+                    "chunks": 5,
+                    "redactions": 1,
+                    "compacts": 1,
+                    "spills": 0,
+                },
+            ),
+            (
+                40,
+                "recall",
+                "recall_inject",
+                {"session_id": "aaaaaaaa-1", "snippets": 2, "chars": 400},
+            ),
+            (
+                30,
+                "recall",
+                "recall_inject",
+                {"session_id": "aaaaaaaa-1", "snippets": 1, "chars": 800},
+            ),
+            (20, "recall", "recall_miss", {"session_id": "bbbbbbbb-2"}),
+            (10, "recall", "recall_error", {"session_id": "bbbbbbbb-2", "stage": "index"}),
+            (5, "ctxwarn", "warned", {"session_id": "aaaaaaaa-1", "chars": 99999}),
+            (30 * day, "recall", "recall_inject", {"session_id": "cccccccc-3", "chars": 5000}),
+        ]
+
+    def report(self, *args):
+        return self.run_config_tool("recall", "report", *args)
+
+    def line_value(self, output, label):
+        for line in output.splitlines():
+            if line.strip().startswith(label):
+                return line.strip()[len(label) :].strip()
+        raise AssertionError(f"no line for {label}")
+
+    def test_the_numbers_add_up(self):
+        self.write_log(self.sample_rows())
+        out = self.report().stdout
+        assert self.line_value(out, "index runs") == "2"
+        assert self.line_value(out, "chunks indexed") == "15"
+        assert self.line_value(out, "secrets redacted") == "3"
+        assert self.line_value(out, "injections") == "2"
+        assert self.line_value(out, "misses") == "1"
+        assert self.line_value(out, "errors") == "1"
+        assert self.line_value(out, "hit rate") == "67%"
+        assert self.line_value(out, "avg chars injected") == "600"
+        assert self.line_value(out, "est. tokens injected") == "300"
+
+    def test_rows_older_than_the_window_and_other_hooks_are_left_out(self):
+        self.write_log(self.sample_rows())
+        assert "cccccccc" not in self.report().stdout
+        assert self.line_value(self.report("--days", "60").stdout, "injections") == "3"
+
+    def test_each_session_gets_its_own_counts(self):
+        self.write_log(self.sample_rows())
+        lines = {
+            line.split()[0]: line.split()[1:]
+            for line in self.report().stdout.splitlines()
+            if line.strip()[:8] in ("aaaaaaaa", "bbbbbbbb")
+        }
+        assert lines["aaaaaaaa"] == ["1", "2", "0", "0"]
+        assert lines["bbbbbbbb"] == ["1", "0", "1", "1"]
+
+    def test_the_days_default_is_seven(self):
+        self.write_log(self.sample_rows())
+        assert "last 7 days" in self.report().stdout
+        assert "last 3 days" in self.report("--days", "3").stdout
+
+    def test_no_log_gives_zeros_and_exit_zero(self):
+        result = self.report()
+        assert result.returncode == 0
+        assert self.line_value(result.stdout, "injections") == "0"
+        assert self.line_value(result.stdout, "hit rate") == "n/a"
+
+    def test_bad_log_lines_are_skipped(self):
+        self.write_log(self.sample_rows())
+        with open(self.log, "a") as handle:
+            handle.write("not json\n[1, 2]\n")
+        assert self.line_value(self.report().stdout, "injections") == "2"
+
+    def test_a_real_run_shows_up_in_the_report(self):
+        self.compact_with(f"{NEEDLE} token {SECRET_SAMPLES['github_token']}")
+        self.context_of(self.prompt(NEEDLE_PROMPT))
+        out = self.report().stdout
+        assert self.line_value(out, "index runs") == "1"
+        assert self.line_value(out, "secrets redacted") == "1"
+        assert self.line_value(out, "injections") == "1"
+
+    def test_a_row_whose_event_is_a_list_or_object_is_skipped(self):
+        self.write_log(
+            [
+                (10, "recall", ["recall_miss"], {}),
+                (10, "recall", {"recall_miss": 1}, {}),
+                (10, "recall", "recall_miss", {"session_id": "aaaaaaaa-1"}),
+            ]
+        )
+        result = self.run_config_tool("recall", "report")
+        assert result.returncode == 0
+        assert "Traceback" not in result.stderr
+        assert "misses" in result.stdout
+
+
+class TestChoiceSettings(RecallCase):
+    def test_the_defaults_are_unicode61_and_session(self):
+        assert ctx_guard_config.resolve("recall_tokenizer") == ("unicode61", "default")
+        assert ctx_guard_config.resolve("recall_scope") == ("session", "default")
+
+    def test_the_environment_sets_them(self):
+        env = {"RECALL_TOKENIZER": "trigram", "RECALL_SCOPE": "project"}
+        with patch.dict(os.environ, env):
+            assert ctx_guard_config.resolve("recall_tokenizer")[0] == "trigram"
+            assert ctx_guard_config.resolve("recall_scope") == ("project", "env")
+
+    def test_a_word_that_is_not_a_choice_is_skipped(self):
+        with patch.dict(os.environ, {"RECALL_TOKENIZER": "porter"}):
+            assert ctx_guard_config.resolve("recall_tokenizer")[1] != "env"
+        self.write_config({"recall_scope": "everything", "recall_tokenizer": 1})
+        with patch.object(ctx_guard_config, "CONFIG_PATH", str(self.state / "config.json")):
+            assert ctx_guard_config.resolve("recall_scope") == ("session", "default")
+            assert ctx_guard_config.resolve("recall_tokenizer") == ("unicode61", "default")
+
+    def test_the_config_tool_sets_shows_and_resets_them(self):
+        assert self.run_config_tool("set", "recall_tokenizer", "trigram").returncode == 0
+        assert self.run_config_tool("set", "recall_scope", "project").returncode == 0
+        shown = self.run_config_tool("show").stdout
+        assert "trigram" in shown and "project" in shown
+        assert self.run_config_tool("reset", "recall_scope").returncode == 0
+        assert "recall_scope" not in json.loads((self.state / "config.json").read_text())
+
+    def test_the_config_tool_refuses_other_words(self):
+        result = self.run_config_tool("set", "recall_tokenizer", "porter")
+        assert result.returncode == 1
+        assert "must be one of unicode61, trigram" in result.stderr
+
+    def test_the_hook_reads_the_scope_and_tokenizer_from_the_settings(self):
+        self.write_config(
+            {"recall_enabled": 1, "recall_tokenizer": "trigram", "recall_scope": "project"}
+        )
+        with patch.object(ctx_guard_config, "CONFIG_PATH", str(self.state / "config.json")):
+            found = ctx_guard_recall.settings()
+        assert found["recall_tokenizer"] == "trigram"
+        assert found["recall_scope"] == "project"
+
+
 class TestModule(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
@@ -1428,7 +2525,350 @@ class TestModule(unittest.TestCase):
             "recall_prompts": 3,
             "recall_max_snippets": 2,
             "recall_max_chars": 6000,
+            "recall_tokenizer": "unicode61",
+            "recall_scope": "session",
+            "recall_vectors": 0,
+            "recall_vector_model": "minishlab/potion-base-8M",
         }
+
+
+class VectorCase(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, True)
+        self.conn = ctx_guard_recall.open_db(os.path.join(folder, "v.db"))
+        self.addCleanup(self.conn.close)
+        self.far = time.monotonic() + 60
+
+    def index(self, session, *texts, key="k"):
+        entries = [("t", "user", text) for text in texts]
+        ctx_guard_recall.index_once(self.conn, session, f"{session}-{key}", entries)
+
+    def embed_all(self):
+        vectors_module.ensure_model(self.conn, "fake")
+        return vectors_module.embed_missing(self.conn, concept_embedder, self.far)
+
+    def ranker(self, floor=vectors_module.MIN_COSINE):
+        return vectors_module.Vectors(concept_embedder, "fake", floor)
+
+
+class TestVectorStore(VectorCase):
+    def test_every_chunk_gets_a_float32_vector(self):
+        self.index("s1", "the automobile engine failed", "the postgres database migration")
+        assert self.embed_all() == 2
+        blobs = [row[0] for row in self.conn.execute("SELECT vec FROM vectors")]
+        assert len(blobs) == 2
+        assert all(len(blob) == 4 * len(CONCEPTS) for blob in blobs)
+
+    def test_stored_vectors_are_unit_length(self):
+        self.index("s1", "the automobile engine failed")
+        self.embed_all()
+        blob = self.conn.execute("SELECT vec FROM vectors").fetchone()[0]
+        values = vectors_module.unpacked(blob)
+        assert abs(vectors_module.dot(values, values) - 1.0) < 1e-6
+
+    def test_a_second_pass_embeds_nothing_new(self):
+        self.index("s1", "the automobile engine failed")
+        self.embed_all()
+        assert self.embed_all() == 0
+
+    def test_an_expired_deadline_embeds_nothing(self):
+        self.index("s1", "the automobile engine failed")
+        assert vectors_module.embed_missing(self.conn, concept_embedder, 0) == 0
+
+    def test_a_model_change_drops_the_vectors_and_they_are_made_again(self):
+        self.index("s1", "the automobile engine failed")
+        vectors_module.ensure_model(self.conn, "fake")
+        self.embed_all()
+        assert vectors_module.vector_count(self.conn) == 1
+        vectors_module.ensure_model(self.conn, "other")
+        assert vectors_module.vector_count(self.conn) == 0
+        assert vectors_module.stored_model(self.conn) == "other"
+        assert self.embed_all() == 1
+
+    def test_the_same_model_keeps_its_vectors(self):
+        self.index("s1", "the automobile engine failed")
+        vectors_module.ensure_model(self.conn, "fake")
+        self.embed_all()
+        vectors_module.ensure_model(self.conn, "fake")
+        assert vectors_module.vector_count(self.conn) == 1
+
+    def test_forgetting_a_session_drops_its_vectors(self):
+        self.index("s1", "the automobile engine failed")
+        self.index("s2", "the postgres database migration")
+        self.embed_all()
+        ctx_guard_recall.forget_session(self.conn, "s1")
+        assert vectors_module.vector_count(self.conn) == 1
+
+    def test_pruning_old_rows_drops_their_vectors(self):
+        self.index("s1", "the automobile engine failed")
+        self.embed_all()
+        ctx_guard_recall.prune_old(
+            self.conn, now=time.time() + 10 * ctx_guard_recall.MAX_AGE_SECONDS
+        )
+        assert vectors_module.vector_count(self.conn) == 0
+
+
+class TestFusion(unittest.TestCase):
+    def test_the_best_of_both_beats_the_best_of_one(self):
+        order = [rowid for rowid, _ in vectors_module.fused_order([1, 2, 3], [3, 2, 9])]
+        assert order.index(2) < order.index(1)
+        assert order.index(3) < order.index(9)
+
+    def test_a_tie_goes_to_the_keyword_hit(self):
+        assert [rowid for rowid, _ in vectors_module.fused_order([1], [2])] == [1, 2]
+
+    def test_one_empty_ranking_keeps_the_other_order(self):
+        assert [r for r, _ in vectors_module.fused_order([4, 5], [])] == [4, 5]
+        assert [r for r, _ in vectors_module.fused_order([], [6, 7])] == [6, 7]
+
+
+class TestVectorLookup(VectorCase):
+    CAR = "the automobile engine failed on the highway near the coast"
+
+    def lookup(self, prompt, floor=vectors_module.MIN_COSINE, session="s1"):
+        return ctx_guard_recall.query(self.conn, session, prompt, 2, ranker=self.ranker(floor))
+
+    def test_a_meaning_only_match_comes_back_when_it_reaches_the_floor(self):
+        self.index("s1", self.CAR)
+        self.embed_all()
+        hits = self.lookup("car trouble")
+        assert [hit.text for hit in hits] == [self.CAR]
+
+    def test_a_meaning_only_match_below_the_floor_is_left_out(self):
+        self.index("s1", self.CAR)
+        self.embed_all()
+        assert self.lookup("car trouble", floor=1.5) == []
+
+    def test_without_a_ranker_the_same_prompt_finds_nothing(self):
+        self.index("s1", self.CAR)
+        assert ctx_guard_recall.query(self.conn, "s1", "car trouble", 2) == []
+
+    def test_a_vague_prompt_gets_nothing_even_with_no_floor(self):
+        self.index("s1", self.CAR)
+        self.embed_all()
+        assert self.lookup("do it again please", floor=-1.0) == []
+        assert self.lookup("", floor=-1.0) == []
+
+    def test_a_keyword_match_still_comes_back_without_vectors_stored(self):
+        text = "the advisory lock timeout was zero so the postgres migration failed"
+        self.index("s1", text)
+        hits = self.lookup("why did the postgres migration fail with the advisory lock timeout?")
+        assert [hit.text for hit in hits] == [text]
+
+    def test_a_failing_embedder_leaves_the_keyword_hits(self):
+        text = "the advisory lock timeout was zero so the postgres migration failed"
+        self.index("s1", text)
+
+        def broken(texts):
+            raise RuntimeError("no model")
+
+        ranker = vectors_module.Vectors(broken, "fake", 0.4)
+        prompt = "why did the postgres migration fail with the advisory lock timeout?"
+        hits = ctx_guard_recall.query(self.conn, "s1", prompt, 2, ranker=ranker)
+        assert [hit.text for hit in hits] == [text]
+
+    def test_other_sessions_are_not_searched_by_meaning(self):
+        self.index("s2", self.CAR)
+        self.embed_all()
+        assert self.lookup("car trouble", session="s1") == []
+
+    def test_at_most_one_meaning_only_hit_is_added(self):
+        self.index("s1", self.CAR, "an engine and a vehicle and a car all at once today")
+        self.embed_all()
+        assert len(self.lookup("car trouble")) == 1
+
+
+class TestVectorsInTheHook(HookCase):
+    def setUp(self):
+        super().setUp()
+        stamp = str(self.state / "recall-no-vectors")
+        patcher = patch.object(self.hook, "NO_VECTORS_STAMP", stamp)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.config = {"recall_vectors": 1, "recall_vector_model": "fake/model"}
+
+    def test_a_missing_module_means_keyword_only_and_one_log_line(self):
+        with patch.object(vectors_module, "missing_module", return_value="model2vec"):
+            assert self.hook.load_vectors(self.config) is None
+            assert self.hook.load_vectors(self.config) is None
+        rows = self.log_rows("recall_vectors_unavailable")
+        assert len(rows) == 1
+        assert "model2vec" in rows[0]["reason"]
+
+    def test_a_model_that_is_not_cached_means_keyword_only(self):
+        with (
+            patch.object(vectors_module, "missing_module", return_value=None),
+            patch.object(vectors_module, "model_cached", return_value=False),
+        ):
+            assert self.hook.load_vectors(self.config) is None
+        assert len(self.log_rows("recall_vectors_unavailable")) == 1
+
+    def test_a_load_error_means_keyword_only(self):
+        with (
+            patch.object(vectors_module, "unavailable_reason", return_value=None),
+            patch.object(vectors_module, "load_embedder", side_effect=OSError("bad file")),
+        ):
+            assert self.hook.load_vectors(self.config) is None
+        assert len(self.log_rows("recall_vectors_unavailable")) == 1
+
+    def test_a_working_model_gives_a_ranker_and_clears_the_stamp(self):
+        Path(self.hook.NO_VECTORS_STAMP).write_text("")
+        with (
+            patch.object(vectors_module, "unavailable_reason", return_value=None),
+            patch.object(vectors_module, "load_embedder", return_value=concept_embedder),
+        ):
+            ranker = self.hook.load_vectors(self.config)
+        assert ranker.model == "fake/model"
+        assert not os.path.exists(self.hook.NO_VECTORS_STAMP)
+
+    def test_vectors_are_not_loaded_when_off_or_not_needed_or_out_of_time(self):
+        far = time.monotonic() + 60
+        with patch.object(self.hook, "load_vectors", return_value="ranker") as load:
+            assert self.hook.vectors_for({"recall_vectors": 0}, True, far) is None
+            assert self.hook.vectors_for(self.config, False, far) is None
+            assert self.hook.vectors_for(self.config, True, time.monotonic() - 1) is None
+            assert load.call_count == 0
+            assert self.hook.vectors_for(self.config, True, far) == "ranker"
+
+    def test_a_load_is_skipped_when_the_time_left_is_below_the_load_allowance(self):
+        with patch.object(self.hook, "load_vectors", return_value="ranker") as load:
+            short = time.monotonic() + self.hook.VECTOR_LOAD_SECONDS / 2
+            assert self.hook.vectors_for(self.config, True, short) is None
+            assert load.call_count == 0
+            enough = time.monotonic() + self.hook.VECTOR_LOAD_SECONDS + 5
+            assert self.hook.vectors_for(self.config, True, enough) == "ranker"
+
+    def test_a_slow_load_still_embeds_one_batch_after_the_deadline(self):
+        ctx_guard_recall.index_once(
+            self.conn, "s1", "k", [("t", "user", "a car and an engine on the road today")]
+        )
+        self.conn.commit()
+        deadline = time.monotonic() + 5
+
+        def slow_embedder(texts):
+            time.sleep(0.01)
+            return concept_embedder(texts)
+
+        ranker = vectors_module.Vectors(slow_embedder, "fake")
+        with (
+            patch.object(ctx_guard_recall, "DB_PATH", str(self.state / "h.db")),
+            patch.object(self.hook, "log_event"),
+            patch.object(time, "monotonic", return_value=deadline + 1),
+        ):
+            self.hook.top_up_vectors("s1", ranker, deadline)
+        assert vectors_module.vector_count(self.conn) == 1
+
+    def test_without_the_minimum_a_spent_deadline_embeds_nothing(self):
+        ctx_guard_recall.index_once(self.conn, "s1", "k", [("t", "user", "a car on the road")])
+        vectors_module.ensure_model(self.conn, "fake")
+        spent = time.monotonic() - 1
+        assert vectors_module.embed_missing(self.conn, concept_embedder, spent) == 0
+        assert (
+            vectors_module.embed_missing(self.conn, concept_embedder, spent, minimum_batches=1) == 1
+        )
+
+    def test_only_a_prompt_that_will_search_asks_for_vectors(self):
+        config = {"recall_prompts": 3}
+        assert self.hook.will_search({"prompt": "hi"}, {"since_compact": 0}, config)
+        assert not self.hook.will_search({"prompt": "hi"}, {"since_compact": 3}, config)
+        assert not self.hook.will_search({"prompt": ["hi"]}, {"since_compact": 0}, config)
+
+    def test_a_prompt_with_vectors_on_but_no_model_still_answers_by_keyword(self):
+        self.write_config({"recall_enabled": 1, "recall_vectors": 1})
+        self.compact_with(NEEDLE)
+        context = self.context_of(self.prompt(NEEDLE_PROMPT))
+        assert "advisory lock" in context
+
+
+class TestTheHookStaysStdlibWhenOff(RecallCase):
+    def test_model2vec_is_never_imported_when_the_setting_is_off(self):
+        fake = Path(self.home) / "fake-packages"
+        fake.mkdir()
+        marker = Path(self.home) / "imported"
+        (fake / "model2vec.py").write_text(f"open({str(marker)!r}, 'w').write('x')\n")
+        (fake / "numpy.py").write_text(f"open({str(marker)!r}, 'w').write('x')\n")
+        self.compact_with(NEEDLE, env={"PYTHONPATH": str(fake)})
+        result = self.prompt(NEEDLE_PROMPT, env={"PYTHONPATH": str(fake)})
+        assert NEEDLE in self.context_of(result)
+        assert not marker.exists()
+        assert "Traceback" not in result.stderr
+
+
+class TestVectorSettingsAndFetch(RecallCase):
+    def test_the_defaults_are_off_and_the_potion_model(self):
+        assert ctx_guard_config.resolve("recall_vectors") == (0, "default")
+        assert ctx_guard_config.resolve("recall_vector_model") == (
+            "minishlab/potion-base-8M",
+            "default",
+        )
+
+    def test_the_environment_sets_them(self):
+        env = {"RECALL_VECTORS": "1", "RECALL_VECTOR_MODEL": "org/model-2"}
+        with patch.dict(os.environ, env):
+            assert ctx_guard_config.resolve("recall_vectors") == (1, "env")
+            assert ctx_guard_config.resolve("recall_vector_model") == ("org/model-2", "env")
+
+    def test_a_model_name_with_odd_characters_is_skipped(self):
+        with patch.dict(os.environ, {"RECALL_VECTOR_MODEL": "bad name!"}):
+            assert ctx_guard_config.resolve("recall_vector_model")[1] != "env"
+
+    def test_the_settings_can_be_set_and_reset(self):
+        assert self.run_config_tool("set", "recall_vectors", "1").returncode == 0
+        assert self.run_config_tool("set", "recall_vector_model", "org/model-1").returncode == 0
+        shown = self.run_config_tool("show").stdout
+        assert "recall_vectors" in shown and "org/model-1" in shown
+        assert self.run_config_tool("reset", "recall_vector_model").returncode == 0
+
+    def run_config_tool_with_compiled_recall(self, *args, switched_off=False):
+        folder = Path(self.home) / ".claude" / "scripts" / "bin"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"recall{'.exe' if os.name == 'nt' else ''}").write_text("")
+        env = {"HOME": self.home, "PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+        if switched_off:
+            env["CTX_GUARD_COMPILED"] = "off"
+        return subprocess.run(
+            [sys.executable, str(HOOKS_DIR / "claude-ctx-guard-config"), *args],
+            text=True,
+            capture_output=True,
+            timeout=30,
+            env=env,
+        )
+
+    def test_turning_vectors_on_warns_when_the_compiled_hook_is_wired(self):
+        result = self.run_config_tool_with_compiled_recall("set", "recall_vectors", "1")
+        assert result.returncode == 0
+        assert "compiled recall hook is keyword-only" in result.stdout
+        assert "CTX_GUARD_COMPILED=off" in result.stdout
+
+    def test_no_warning_when_the_python_hook_is_forced_or_vectors_go_off(self):
+        forced = self.run_config_tool_with_compiled_recall(
+            "set", "recall_vectors", "1", switched_off=True
+        )
+        off = self.run_config_tool_with_compiled_recall("set", "recall_vectors", "0")
+        assert "keyword-only" not in forced.stdout and "keyword-only" not in off.stdout
+
+    def test_no_warning_without_a_compiled_recall_binary(self):
+        result = self.run_config_tool("set", "recall_vectors", "1")
+        assert "keyword-only" not in result.stdout
+
+    def test_turning_vectors_on_says_how_much_time_budget_it_needs(self):
+        result = self.run_config_tool("set", "recall_vectors", "1")
+        assert "export HOOK_TIME_BUDGET_MS=2000" in result.stdout
+        assert "at least 1600" in result.stdout
+        off = self.run_config_tool("set", "recall_vectors", "0")
+        assert "HOOK_TIME_BUDGET_MS" not in off.stdout
+
+    def test_a_bad_value_is_refused(self):
+        assert self.run_config_tool("set", "recall_vectors", "2").returncode != 0
+        assert self.run_config_tool("set", "recall_vector_model", "bad name!").returncode != 0
+
+    def test_fetch_without_the_download_library_exits_with_an_error(self):
+        if importlib.util.find_spec("huggingface_hub"):
+            self.skipTest("huggingface_hub is installed, fetch would use the network")
+        result = self.run_config_tool("recall", "vectors", "fetch")
+        assert result.returncode == 1
+        assert "Traceback" not in result.stderr
 
 
 if __name__ == "__main__":

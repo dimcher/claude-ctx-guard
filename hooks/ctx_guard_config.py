@@ -8,6 +8,7 @@ next source. Fails open on any error.
 
 import json
 import os
+import re
 
 CONFIG_PATH = os.path.join(os.path.expanduser("~/.claude/context-guard"), "config.json")
 CALIBRATED_PATH = os.path.join(
@@ -35,8 +36,22 @@ RECALL_DEFAULTS = {
     "recall_prompts": 3,
     "recall_max_snippets": 2,
     "recall_max_chars": 6000,
+    "recall_tokenizer": "unicode61",
+    "recall_scope": "session",
+    "recall_vectors": 0,
+    "recall_vector_model": "minishlab/potion-base-8M",
 }
-"""The recall hook's keys: a switch (0 or 1), the prompts after a compact that may get excerpts, and the caps on one prompt's excerpts."""
+"""The recall hook's keys: a switch (0 or 1), the prompts after a compact that may get excerpts, the caps on one prompt's excerpts, the FTS5 tokenizer, the search scope, the vectors switch and the vector model name."""
+
+MODEL_NAME = re.compile(r"[A-Za-z0-9._/-]+")
+FREE_TEXT_KEYS = frozenset({"recall_vector_model"})
+"""Keys that hold a model name: letters, digits and . _ / - only, so it is a hub id or a folder path without spaces."""
+
+CHOICES = {
+    "recall_tokenizer": ("unicode61", "trigram"),
+    "recall_scope": ("session", "project"),
+}
+"""Keys that hold one of a fixed list of words instead of a number."""
 
 DEFAULTS = {**TUNING_DEFAULTS, **RECALL_DEFAULTS}
 
@@ -49,6 +64,10 @@ ENV_MAP = {
     "recall_prompts": "RECALL_PROMPTS",
     "recall_max_snippets": "RECALL_MAX_SNIPPETS",
     "recall_max_chars": "RECALL_MAX_CHARS",
+    "recall_tokenizer": "RECALL_TOKENIZER",
+    "recall_scope": "RECALL_SCOPE",
+    "recall_vectors": "RECALL_VECTORS",
+    "recall_vector_model": "RECALL_VECTOR_MODEL",
 }
 
 TYPES = {
@@ -60,6 +79,10 @@ TYPES = {
     "recall_prompts": int,
     "recall_max_snippets": int,
     "recall_max_chars": int,
+    "recall_tokenizer": str,
+    "recall_scope": str,
+    "recall_vectors": int,
+    "recall_vector_model": str,
 }
 
 VALIDATION = {
@@ -71,6 +94,7 @@ VALIDATION = {
     "recall_prompts": {"min": 1, "max": 20},
     "recall_max_snippets": {"min": 1, "max": 5},
     "recall_max_chars": {"min": 500, "max": 20000},
+    "recall_vectors": {"min": 0, "max": 1},
 }
 
 PRESETS = {
@@ -143,7 +167,12 @@ def cwd_key():
 
 
 def json_number(key, raw):
-    """A JSON number cast to the key's type; None for a bool, a string or a number that cannot be cast."""
+    """A JSON number cast to the key's type; None for a bool, a string or a number that cannot be cast.
+
+    A choice key or a model name key takes a JSON string instead and nothing else.
+    """
+    if key in CHOICES or key in FREE_TEXT_KEYS:
+        return raw if isinstance(raw, str) else None
     if isinstance(raw, bool) or not isinstance(raw, (int, float)):
         return None
     try:
@@ -153,6 +182,10 @@ def json_number(key, raw):
 
 
 def in_range(key, value):
+    if key in CHOICES:
+        return value in CHOICES[key]
+    if key in FREE_TEXT_KEYS:
+        return MODEL_NAME.fullmatch(value) is not None
     bounds = VALIDATION.get(key, {})
     lo, hi = bounds.get("min"), bounds.get("max")
     return (lo is None or value >= lo) and (hi is None or value <= hi)
@@ -234,6 +267,20 @@ def resolve_all():
     return {key: resolve(key) for key in DEFAULTS}
 
 
+def validate_choice(key, value):
+    """The word when it is one of the key's choices, else an error naming them."""
+    if value in CHOICES[key]:
+        return value, None
+    return None, f"'{key}' must be one of {', '.join(CHOICES[key])}, got '{value}'"
+
+
+def validate_model_name(key, value):
+    """The name when it is a model name, else an error saying what is allowed."""
+    if MODEL_NAME.fullmatch(value):
+        return value, None
+    return None, f"'{key}' must be a model name of letters, digits and . _ / - only, got '{value}'"
+
+
 def validate(key, value):
     """Validate a value for a config key. Returns (cast_value, error_msg|None)."""
     if key not in DEFAULTS:
@@ -244,6 +291,11 @@ def validate(key, value):
         v = cast(value)
     except (ValueError, TypeError):
         return None, f"'{key}' must be {cast.__name__}, got '{value}'"
+
+    if key in CHOICES:
+        return validate_choice(key, v)
+    if key in FREE_TEXT_KEYS:
+        return validate_model_name(key, v)
 
     bounds = VALIDATION.get(key, {})
     lo, hi = bounds.get("min"), bounds.get("max")

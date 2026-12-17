@@ -57,6 +57,15 @@ def cases(home):
             [],
             {"hook_event_name": "UserPromptSubmit", "transcript_path": str(transcript(home))},
         ),
+        (
+            "recall",
+            [],
+            {
+                "session_id": "bench",
+                "transcript_path": str(transcript(home)),
+                "prompt": "what did we decide",
+            },
+        ),
         ("context-guard-filter", [str(spill), str(spill) + ".done"], "x" * 100 + "\n" * 1000),
     ]
 

@@ -4,13 +4,14 @@ use ctx_guard_common::pyobj::py_str;
 use std::path::Path;
 
 /// The hook scripts that have a compiled twin, in sorted order; each binary has the same name.
-const COMPILED_HOOKS: [&str; 6] = [
+const COMPILED_HOOKS: [&str; 7] = [
     "bash-budget",
     "context-guard",
     "ctx-status",
     "ctxwarn",
     "idle-compact",
     "output-budget",
+    "recall",
 ];
 
 pub struct Compiled {

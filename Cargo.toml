@@ -16,6 +16,8 @@ members = [
     "rust/claude-ctx-guard-config",
     "rust/ctx-guard-cli",
     "rust/context-base",
+    "rust/recall-core",
+    "rust/recall",
 ]
 exclude = [
     "desktop/src-tauri",
@@ -34,3 +36,6 @@ strip = true
 regex = "1"
 serde_json = { version = "1", features = ["preserve_order"] }
 libc = "0.2"
+rusqlite = { version = "0.44", features = ["bundled"] }
+unicode-normalization = "0.1"
+unicode-general-category = "1"

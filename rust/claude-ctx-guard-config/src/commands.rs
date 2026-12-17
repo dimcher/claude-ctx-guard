@@ -103,6 +103,32 @@ fn cross_validate(cfg: &Dict) -> Result<Vec<String>, Crash> {
     )])
 }
 
+const COMPILED_RECALL_NOTE: &str = "the compiled recall hook is keyword-only and ignores recall_vectors. For meaning search run the Python hook: export CTX_GUARD_COMPILED=off before starting Claude Code.";
+
+const VECTORS_BUDGET_NOTE: &str = "meaning search needs time to load the model. Set HOOK_TIME_BUDGET_MS to at least 1600 (default 800), for example: export HOOK_TIME_BUDGET_MS=2000";
+
+fn compiled_recall_is_wired() -> bool {
+    let name = if cfg!(windows) {
+        "recall.exe"
+    } else {
+        "recall"
+    };
+    let installed = ctx_guard_common::home_path(&format!(".claude/scripts/bin/{name}")).exists();
+    installed && std::env::var("CTX_GUARD_COMPILED").as_deref() != Ok("off")
+}
+
+fn compiled_recall_notes(key: &str, value: &Num) -> Vec<String> {
+    let turned_on = key == "recall_vectors" && matches!(value, Num::Int(n) if n.to_string() == "1");
+    if !turned_on {
+        return Vec::new();
+    }
+    let mut notes = vec![VECTORS_BUDGET_NOTE.to_string()];
+    if compiled_recall_is_wired() {
+        notes.push(COMPILED_RECALL_NOTE.to_string());
+    }
+    notes
+}
+
 pub fn set_value(key: &str, raw: &str, depth: usize) -> Outcome {
     let value: Num = match validate(key, raw) {
         Ok(value) => value,
@@ -113,7 +139,9 @@ pub fn set_value(key: &str, raw: &str, depth: usize) -> Outcome {
     };
     let mut cfg = load_config()?;
     set(&mut cfg, key, value.to_json());
-    for warning in cross_validate(&cfg)? {
+    let mut warnings = cross_validate(&cfg)?;
+    warnings.extend(compiled_recall_notes(key, &value));
+    for warning in warnings {
         say(&format!("{YELLOW}Warning: {warning}{NC}"));
     }
     save_config(&cfg, depth)?;
