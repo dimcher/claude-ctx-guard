@@ -1,4 +1,5 @@
 //! Judges whether the iTerm2 screen is safe to type `/compact` into, and drives iTerm2 through osascript.
+use crate::bundle::iterm_app_path;
 use crate::pyfmt::{first_chars, io_text, repr_str, rstrip, split_lines, strip, R};
 use regex::Regex;
 use serde_json::{json, Value};
@@ -34,8 +35,11 @@ on run argv
   set ttyName to item 1 of argv
   set action to item 2 of argv
   set expectedPath to item 3 of argv
-  if application "iTerm2" is not running then return "no-iterm"
-  tell application "iTerm2"
+  set appPath to item 4 of argv
+  if appPath is "" then set appPath to "iTerm2"
+  if application appPath is not running then return "no-iterm"
+  using terms from application "iTerm2"
+  tell application appPath
     repeat with w in windows
       repeat with t in tabs of w
         repeat with s in sessions of t
@@ -58,6 +62,7 @@ on run argv
     end repeat
     return "no-match"
   end tell
+  end using terms from
 end run
 
 on readExpected(expectedPath)
@@ -77,8 +82,16 @@ fn strip_osascript_newline(text: &str) -> String {
     text.strip_suffix('\n').unwrap_or(text).to_string()
 }
 
-fn command_text(tty: &str, action: &str, expected: &str) -> String {
-    let parts = ["osascript", "-e", ITERM_SCRIPT, tty, action, expected];
+fn command_text(tty: &str, action: &str, expected: &str, app_path: &str) -> String {
+    let parts = [
+        "osascript",
+        "-e",
+        ITERM_SCRIPT,
+        tty,
+        action,
+        expected,
+        app_path,
+    ];
     format!(
         "[{}]",
         parts
@@ -147,11 +160,11 @@ fn write_private(path: &PathBuf, bytes: &[u8]) -> std::io::Result<()> {
     file.write_all(bytes)
 }
 
-fn collect_output(tty: &str, action: &str, expected: &str) -> R<String> {
+fn collect_output(tty: &str, action: &str, expected: &str, app_path: &str) -> R<String> {
     let screen = ExpectedScreen::create(action, expected)?;
     let path_arg = screen.arg();
     let mut child = Command::new("osascript")
-        .args(["-e", ITERM_SCRIPT, tty, action, &path_arg])
+        .args(["-e", ITERM_SCRIPT, tty, action, &path_arg, app_path])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -159,12 +172,12 @@ fn collect_output(tty: &str, action: &str, expected: &str) -> R<String> {
         .map_err(|error| io_text(&error, "osascript"))?;
     let stdout = child.stdout.take();
     let reader = thread::spawn(move || stdout.map(read_all).unwrap_or_default());
-    wait_or_kill(&mut child, tty, action, &path_arg)?;
+    wait_or_kill(&mut child, [tty, action, &path_arg, app_path])?;
     let bytes = reader.join().unwrap_or_default();
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-fn wait_or_kill(child: &mut std::process::Child, tty: &str, action: &str, expected: &str) -> R<()> {
+fn wait_or_kill(child: &mut std::process::Child, call: [&str; 4]) -> R<()> {
     let deadline = Instant::now() + Duration::from_secs(OSASCRIPT_TIMEOUT_SECONDS);
     loop {
         if matches!(child.try_wait(), Ok(Some(_)) | Err(_)) {
@@ -175,7 +188,7 @@ fn wait_or_kill(child: &mut std::process::Child, tty: &str, action: &str, expect
             let _ = child.wait();
             return Err(format!(
                 "Command '{}' timed out after {} seconds",
-                command_text(tty, action, expected),
+                command_text(call[0], call[1], call[2], call[3]),
                 OSASCRIPT_TIMEOUT_SECONDS
             ));
         }
@@ -187,7 +200,8 @@ fn wait_or_kill(child: &mut std::process::Child, tty: &str, action: &str, expect
 /// file named in argv, never in the script text, and check and send compare the live screen with `expected`
 /// inside the same AppleScript call.
 pub fn run_iterm(tty: &str, action: &str, expected: &str) -> R<String> {
-    let text = universal_newlines(&collect_output(tty, action, expected)?);
+    let app_path = iterm_app_path(tty);
+    let text = universal_newlines(&collect_output(tty, action, expected, &app_path)?);
     Ok(strip_osascript_newline(&text))
 }
 

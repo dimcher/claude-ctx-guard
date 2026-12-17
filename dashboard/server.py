@@ -23,13 +23,17 @@ Security:
 from __future__ import annotations
 
 import argparse
+import contextlib
+import glob
 import json
 import math
 import os
 import re
 import signal
 import socketserver
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 from datetime import datetime, timezone
@@ -388,6 +392,216 @@ def _add_post_compaction_points(
             points.append({"ts": ts, "tokens": post})
 
 
+SESSION_STATE_CACHE_SECONDS = 5
+SESSION_START_MATCH_SECONDS = 120
+SESSION_PS_TIMEOUT_SECONDS = 5
+ENDED_KEEP_SECONDS = 24 * 3600
+CLAUDE_COMMANDS = ("claude", "node")
+_session_state_cache: dict = {"key": None, "at": 0.0, "value": (frozenset(), frozenset())}
+_session_state_lock = threading.Lock()
+
+
+def _sessions_dir() -> str:
+    return os.path.join(os.path.expanduser("~"), ".claude", "sessions")
+
+
+def _ended_path() -> Path:
+    return STATE_DIR / "ended-sessions.json"
+
+
+def _read_session_file(path: str) -> dict | None:
+    try:
+        with open(path) as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _elapsed_seconds(etime: str) -> int:
+    days, _, clock = etime.strip().rpartition("-")
+    seconds = 0
+    for part in clock.split(":"):
+        seconds = seconds * 60 + int(part)
+    return seconds + int(days or 0) * 86400
+
+
+def _session_process_facts(pid: int) -> dict | None:
+    try:
+        out = subprocess.run(
+            ["ps", "-o", "etime=,comm=", "-p", str(pid)],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=SESSION_PS_TIMEOUT_SECONDS,
+        ).stdout.split(None, 1)
+        if len(out) < 2:
+            return None
+        return {
+            "started": time.time() - _elapsed_seconds(out[0]),
+            "command": os.path.basename(out[1].strip()),
+        }
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def _is_live_claude(data: dict) -> bool:
+    pid = data.get("pid")
+    started_ms = data.get("startedAt")
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 1:
+        return False
+    if not isinstance(started_ms, (int, float)) or isinstance(started_ms, bool):
+        return False
+    facts = _session_process_facts(pid)
+    return bool(
+        facts
+        and facts["command"] in CLAUDE_COMMANDS
+        and abs(facts["started"] - started_ms / 1000) <= SESSION_START_MATCH_SECONDS
+    )
+
+
+def _live_session_files(directory: str) -> list[dict]:
+    paths = sorted(glob.glob(os.path.join(directory, "*.json")))
+    files = [data for data in map(_read_session_file, paths) if data]
+    return [data for data in files if _is_live_claude(data)]
+
+
+def _id_of(value) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def _former_session_ids(data: dict) -> set[str]:
+    former = data.get("formerNames")
+    entries = former if isinstance(former, list) else []
+    ids = (_id_of(entry.get("sessionId")) for entry in entries if isinstance(entry, dict))
+    return {sid for sid in ids if sid}
+
+
+def _current_session_ids(files: list[dict]) -> set[str]:
+    return {sid for sid in (_id_of(data.get("sessionId")) for data in files) if sid}
+
+
+def _detected_ended_ids(files: list[dict]) -> set[str]:
+    former = set().union(*map(_former_session_ids, files)) if files else set()
+    return former - _current_session_ids(files)
+
+
+def _busy_session_ids(files: list[dict]) -> frozenset[str]:
+    busy = (_id_of(data.get("sessionId")) for data in files if data.get("status") == "busy")
+    return frozenset(_short_session_id(sid) for sid in busy if sid)
+
+
+def _load_ended(now: float) -> dict[str, int]:
+    try:
+        with open(_ended_path()) as handle:
+            saved = json.load(handle)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(saved, dict):
+        return {}
+    numbers = {
+        key: int(seen)
+        for key, seen in saved.items()
+        if isinstance(seen, (int, float)) and not isinstance(seen, bool) and math.isfinite(seen)
+    }
+    return {key: seen for key, seen in numbers.items() if now - seen <= ENDED_KEEP_SECONDS}
+
+
+def _save_ended(ended: dict[str, int]) -> None:
+    """Writes the store through a temp file of its own, so two writers never share one half-written file."""
+    path = _ended_path()
+    temp_path = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, temp_path = tempfile.mkstemp(dir=path.parent, prefix=".ended-sessions-")
+        with os.fdopen(descriptor, "w") as handle:
+            json.dump(ended, handle, sort_keys=True)
+        os.replace(temp_path, path)
+    except OSError:
+        if temp_path:
+            with contextlib.suppress(OSError):
+                os.unlink(temp_path)
+
+
+def _update_ended(add: set[str], forget: set[str], now: float) -> dict[str, int]:
+    ended = _load_ended(now)
+    before = dict(ended)
+    for sid in sorted(add):
+        ended.setdefault(sid, int(now))
+    for sid in forget:
+        ended.pop(sid, None)
+    if ended != before:
+        _save_ended(ended)
+    return ended
+
+
+def _ended_session_ids(files: list[dict], now: float) -> frozenset[str]:
+    current = _current_session_ids(files)
+    ended = _update_ended(_detected_ended_ids(files), current, now)
+    return frozenset(_short_session_id(sid) for sid in ended if sid not in current)
+
+
+def _refresh_session_state(directory: str, now: float) -> tuple[frozenset[str], frozenset[str]]:
+    files = _live_session_files(directory)
+    value = (_ended_session_ids(files, now), _busy_session_ids(files))
+    _session_state_cache.update(key=directory, at=now, value=value)
+    return value
+
+
+def _session_state() -> tuple[frozenset[str], frozenset[str]]:
+    """Short ids of sessions that ended and of sessions that are busy, per Claude Code's live-session files.
+
+    Read at most every SESSION_STATE_CACHE_SECONDS; ended ids are also kept in ended-sessions.json for a day.
+    One thread refreshes at a time, and while it does, the others get the last value instead of waiting
+    on its ps calls. A missing directory or unreadable file changes nothing."""
+    directory = _sessions_dir()
+    if _session_state_fresh(directory, time.time()):
+        return _session_state_cache["value"]
+    if not _session_state_lock.acquire(blocking=False):
+        if _session_state_cache["key"] == directory:
+            return _session_state_cache["value"]
+        _session_state_lock.acquire()
+    try:
+        now = time.time()
+        if _session_state_fresh(directory, now):
+            return _session_state_cache["value"]
+        return _refresh_session_state(directory, now)
+    finally:
+        _session_state_lock.release()
+
+
+def _session_state_fresh(directory: str, now: float) -> bool:
+    cache = _session_state_cache
+    return cache["key"] == directory and 0 <= now - cache["at"] < SESSION_STATE_CACHE_SECONDS
+
+
+def _session_liveness(sid: str, age: float, ended: frozenset, busy: frozenset) -> str | None:
+    if sid in ended:
+        return None
+    if sid in busy:
+        return "active"
+    if age > LIVE_SESSION_MAX_AGE_SECONDS:
+        return None
+    return "idle" if age > IDLE_SESSION_THRESHOLD_SECONDS else "active"
+
+
+def _classify_sessions(
+    trajectories: dict[str, list[dict]], last_seen: dict[str, float], now: float
+) -> tuple[dict[str, list[dict]], dict[str, str]]:
+    ended, busy = _session_state()
+    live: dict[str, list[dict]] = {}
+    status: dict[str, str] = {}
+    for sid, points in trajectories.items():
+        if not points:
+            continue
+        age = now - max(points[-1]["ts"], last_seen.get(sid, 0))
+        state = _session_liveness(sid, age, ended, busy)
+        if state:
+            live[sid] = points
+            status[sid] = state
+    return live, status
+
+
 def compute_dashboard_data(log_entries: list[dict], outcomes: list[dict]) -> dict:
     """Compute both stats and timeline in a single pass over outcomes.
 
@@ -661,17 +875,9 @@ def compute_dashboard_data(log_entries: list[dict], outcomes: list[dict]) -> dic
     _add_post_compaction_points(session_trajectories, last_compaction)
 
     # ── Session liveness classification ──────────────────────────────────────
-    now = time.time()
-    live_trajectories: dict[str, list[dict]] = {}
-    session_status: dict[str, str] = {}
-    for sid, points in session_trajectories.items():
-        if points:
-            # O(1): last element is most recent since we sorted above
-            last_ts = max(points[-1]["ts"], session_last_seen.get(sid, 0))
-            age = now - last_ts
-            if age <= LIVE_SESSION_MAX_AGE_SECONDS:
-                live_trajectories[sid] = points
-                session_status[sid] = "idle" if age > IDLE_SESSION_THRESHOLD_SECONDS else "active"
+    live_trajectories, session_status = _classify_sessions(
+        session_trajectories, session_last_seen, time.time()
+    )
 
     # Build session labels from cwd paths
     session_labels: dict[str, str] = {}

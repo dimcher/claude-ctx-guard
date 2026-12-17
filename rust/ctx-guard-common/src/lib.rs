@@ -1,9 +1,11 @@
 //! Shared pieces for the compiled claude-ctx-guard hooks: state paths, the event log,
 //! transcript tail reads. Each helper fails open, because a hook must never block Claude Code.
 pub mod bigint;
+pub mod bounded;
 pub mod compact_points;
 pub mod config;
 pub mod crash;
+pub mod endedstore;
 pub mod filelock;
 mod fsutil;
 pub mod hookenv;
