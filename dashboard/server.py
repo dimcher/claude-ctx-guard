@@ -542,9 +542,7 @@ def _named_session_ids(files: list[dict]) -> set[str]:
     return {_short_session_id(sid) for sid in named}
 
 
-def _open_session_ids(
-    files: list[dict], live: list[dict], complete: bool
-) -> frozenset[str] | None:
+def _open_session_ids(files: list[dict], live: list[dict], complete: bool) -> frozenset[str] | None:
     """Short ids any session file names, or None when nothing may be called closed.
 
     That needs one proven live file (not so with no sessions folder, an older Claude Code, a ps that
