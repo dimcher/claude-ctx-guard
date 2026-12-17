@@ -127,7 +127,7 @@ jobs:
   binaries:
     needs: plan
     if: contains(needs.plan.outputs.missing, '"macos"')
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 30
     # Building runs third-party build scripts, so this job can only read; signing and upload happen in attest.
     permissions:
@@ -229,7 +229,7 @@ jobs:
   tray:
     needs: plan
     if: contains(needs.plan.outputs.missing, '"tray"')
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 45
     permissions:
       contents: read
