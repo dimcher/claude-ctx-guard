@@ -285,24 +285,31 @@ jobs:
       - name: See which builds produced an archive
         id: found
         run: |
-          ls dist/ctx-guard-bin-"$KEY"-*.tar.gz dist/ctx-guard-tray-macos.zip 2>/dev/null || true
-          if ls dist/ctx-guard-bin-"$KEY"-*.tar.gz dist/ctx-guard-tray-macos.zip >/dev/null 2>&1; then echo any=true; else echo any=false; fi >> "$GITHUB_OUTPUT"
+          shopt -s nullglob
+          files=(dist/ctx-guard-bin-"$KEY"-*.tar.gz)
+          if [ -f dist/ctx-guard-tray-macos.zip ]; then files+=(dist/ctx-guard-tray-macos.zip); fi
+          printf '%s\n' "${files[@]}"
+          {
+            if [ "${#files[@]}" -gt 0 ]; then echo any=true; else echo any=false; fi
+            echo "files<<FILES_END"
+            printf '%s\n' "${files[@]}"
+            echo FILES_END
+          } >> "$GITHUB_OUTPUT"
 
       - name: Record build provenance
         if: steps.found.outputs.any == 'true'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: |
-            dist/ctx-guard-bin-${{ needs.plan.outputs.key }}-*.tar.gz
-            dist/ctx-guard-tray-macos.zip
+          subject-path: ${{ steps.found.outputs.files }}
 
       - name: Upload to the release
         if: steps.found.outputs.any == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FILES: ${{ steps.found.outputs.files }}
         run: |
-          shopt -s nullglob
-          gh release upload "$TAG" dist/ctx-guard-bin-"$KEY"-*.tar.gz dist/ctx-guard-tray-macos.zip --repo "$GITHUB_REPOSITORY" --clobber
+          mapfile -t files <<<"$FILES"
+          gh release upload "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
 
   publish:
     needs: [plan, binaries, linux-binaries, windows-binaries, tray, attest]
