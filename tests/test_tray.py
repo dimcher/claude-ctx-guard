@@ -5,6 +5,7 @@ import os
 import re
 import types
 import unittest
+import urllib.request
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -46,7 +47,7 @@ class TestTrayStatus(unittest.TestCase):
         mock_resp.__enter__ = lambda s: s
         mock_resp.__exit__ = MagicMock(return_value=False)
 
-        with patch("urllib.request.urlopen", return_value=mock_resp):
+        with patch.object(urllib.request, "urlopen", return_value=mock_resp):
             cmd_tray(["status"])
 
         self.assertEqual(mock_run.call_count, 2)
@@ -64,7 +65,7 @@ class TestTrayStatus(unittest.TestCase):
         mock_resp.__enter__ = lambda s: s
         mock_resp.__exit__ = MagicMock(return_value=False)
 
-        with patch("urllib.request.urlopen", return_value=mock_resp):
+        with patch.object(urllib.request, "urlopen", return_value=mock_resp):
             cmd_tray(["status"])
 
         self.assertEqual(mock_run.call_count, 2)
@@ -85,7 +86,7 @@ class TestTrayStatus(unittest.TestCase):
         launchctl_result = MagicMock(returncode=0)
         mock_run.side_effect = [pgrep_result, launchctl_result]
 
-        with patch("urllib.request.urlopen", side_effect=ConnectionRefusedError):
+        with patch.object(urllib.request, "urlopen", side_effect=ConnectionRefusedError):
             cmd_tray(["status"])
 
         self.assertEqual(mock_run.call_count, 2)
@@ -257,7 +258,7 @@ class TestTrayDefaultAction(unittest.TestCase):
         launchctl_result = MagicMock(returncode=1)
         mock_run.side_effect = [pgrep_result, launchctl_result]
 
-        with patch("urllib.request.urlopen", side_effect=ConnectionRefusedError):
+        with patch.object(urllib.request, "urlopen", side_effect=ConnectionRefusedError):
             cmd_tray([])
 
         for c in mock_run.call_args_list:
