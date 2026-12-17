@@ -1,6 +1,7 @@
 import { renderTokenChart, resetTokenChart } from './tokenChart';
 import { matchingPreset, type FieldState } from './presets';
 import { liveStatusText } from './liveStatus';
+import { requireElement } from './dom';
 
 /* ── State ──────────────────────────────────────────────────── */
 let savingsChart: ChartInstance | null = null;
@@ -34,7 +35,7 @@ function reloadForDateFilter(): void {
 function renderData(stats: StatsData, timeline: TimelineData): void {
   updateStats(stats, timeline);
   updateCharts(timeline, stats);
-  if (stats.hooks) updateHookTable(stats.hooks);
+  updateHookTable(stats.hooks);
 }
 
 /* ── Theme ──────────────────────────────────────────────────── */
@@ -46,7 +47,7 @@ function getPreferredTheme(): string {
 
 function applyTheme(theme: string): void {
   document.documentElement.setAttribute('data-theme', theme);
-  document.getElementById('theme-icon')!.textContent = theme === 'dark' ? '☀️' : '🌙';
+  requireElement('theme-icon').textContent = theme === 'dark' ? '☀️' : '🌙';
   localStorage.setItem('ctx-guard-theme', theme);
   resetTokenChart();
   if (window.__lastTimeline && window.__lastStats) updateCharts(window.__lastTimeline, window.__lastStats);
@@ -106,12 +107,12 @@ function getChartColors(): ChartColors {
 /* ── Resolution toggle ──────────────────────────────────────── */
 function setResolution(res: string): void {
   activityResolution = res;
-  document.getElementById('res-minutes')!.setAttribute('aria-pressed', String(res === 'minutes'));
-  document.getElementById('res-hours')!.setAttribute('aria-pressed', String(res === 'hours'));
-  document.getElementById('res-minutes')!.style.background = res === 'minutes' ? 'var(--accent-subtle)' : '';
-  document.getElementById('res-minutes')!.style.borderColor = res === 'minutes' ? 'var(--accent)' : '';
-  document.getElementById('res-hours')!.style.background = res === 'hours' ? 'var(--accent-subtle)' : '';
-  document.getElementById('res-hours')!.style.borderColor = res === 'hours' ? 'var(--accent)' : '';
+  requireElement('res-minutes').setAttribute('aria-pressed', String(res === 'minutes'));
+  requireElement('res-hours').setAttribute('aria-pressed', String(res === 'hours'));
+  requireElement('res-minutes').style.background = res === 'minutes' ? 'var(--accent-subtle)' : '';
+  requireElement('res-minutes').style.borderColor = res === 'minutes' ? 'var(--accent)' : '';
+  requireElement('res-hours').style.background = res === 'hours' ? 'var(--accent-subtle)' : '';
+  requireElement('res-hours').style.borderColor = res === 'hours' ? 'var(--accent)' : '';
   // Re-render activity chart with new resolution
   if (window.__lastTimeline && window.__lastStats) {
     updateCharts(window.__lastTimeline, window.__lastStats);
@@ -121,23 +122,24 @@ function setResolution(res: string): void {
 /* ── Live SSE connection ────────────────────────────────────── */
 function connectSSE(): void {
   if (eventSource) eventSource.close();
-  const statusDot = document.getElementById('status-dot')!;
-  const statusText = document.getElementById('status-text')!;
-  const errorBanner = document.getElementById('error-banner')!;
+  const statusDot = requireElement('status-dot');
+  const statusText = requireElement('status-text');
+  const errorBanner = requireElement('error-banner');
 
   statusDot.className = 'status-dot';
   statusText.textContent = 'Connecting…';
 
-  eventSource = new EventSource('/api/live' + dateFilterQuery());
+  const source = new EventSource('/api/live' + dateFilterQuery());
+  eventSource = source;
 
-  eventSource.onopen = (): void => {
+  source.onopen = (): void => {
     stopPolling();
     statusDot.className = 'status-dot live';
     statusText.textContent = liveStatusText(window.__lastTimeline, new Date().toLocaleTimeString());
     errorBanner.classList.remove('visible');
   };
 
-  eventSource.onmessage = (event: MessageEvent): void => {
+  source.onmessage = (event: MessageEvent<string>): void => {
     try {
       const data = JSON.parse(event.data) as { stats: StatsData; timeline: TimelineData };
       window.__lastStats = data.stats;
@@ -149,11 +151,11 @@ function connectSSE(): void {
     }
   };
 
-  eventSource.onerror = (): void => {
+  source.onerror = (): void => {
     statusDot.className = 'status-dot error';
     statusText.textContent = 'Reconnecting…';
     // EventSource auto-reconnects; if it stays broken, fall back to polling
-    if (eventSource!.readyState === EventSource.CLOSED) {
+    if (source.readyState === EventSource.CLOSED) {
       statusText.textContent = 'Disconnected — using polling';
       fallbackToPolling();
     }
@@ -163,9 +165,9 @@ function connectSSE(): void {
 /* ── Fallback polling when SSE unavailable ──────────────────── */
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 async function loadData(): Promise<void> {
-  const statusDot = document.getElementById('status-dot')!;
-  const statusText = document.getElementById('status-text')!;
-  const errorBanner = document.getElementById('error-banner')!;
+  const statusDot = requireElement('status-dot');
+  const statusText = requireElement('status-text');
+  const errorBanner = requireElement('error-banner');
 
   statusDot.className = 'status-dot';
   statusText.textContent = 'Loading…';
@@ -193,7 +195,7 @@ async function loadData(): Promise<void> {
   } catch (e: unknown) {
     statusDot.className = 'status-dot error';
     statusText.textContent = 'Error';
-    document.getElementById('error-message')!.textContent =
+    requireElement('error-message').textContent =
       'Failed to load data: ' + (e instanceof Error ? e.message : String(e));
     errorBanner.classList.add('visible');
   }
@@ -213,7 +215,7 @@ function fallbackToPolling(): void {
 /* ── Stats cards ────────────────────────────────────────────── */
 function updateStats(s: StatsData, timeline: TimelineData): void {
   const set = (id: string, val: string | number): void => {
-    const el = document.getElementById(id)!;
+    const el = requireElement(id);
     el.textContent = String(val);
     el.classList.remove('skeleton', 'skeleton-value', 'skeleton-detail');
   };
@@ -231,11 +233,11 @@ function updateStats(s: StatsData, timeline: TimelineData): void {
   set('stat-avg-savings', 'Max: ' + formatNumber(s.compaction.max_savings));
 
   // Update date range indicator from timeline data
-  const rangeEl = document.getElementById('date-range-indicator')!;
-  const rangeText = document.getElementById('date-range-text')!;
+  const rangeEl = requireElement('date-range-indicator');
+  const rangeText = requireElement('date-range-text');
   const headerRange = document.getElementById('header-date-range');
   const headerSavings = document.getElementById('header-total-savings');
-  if (timeline && timeline.token_timeline && timeline.token_timeline.length > 0) {
+  if (timeline.token_timeline.length > 0) {
     const timestamps = timeline.token_timeline
       .map((p: TimelinePoint) => p.ts)
       .filter((t: number) => typeof t === 'number');
@@ -284,14 +286,14 @@ function updateCharts(timeline: TimelineData, stats: StatsData): void {
   };
 
   const hasTokens = timeline.token_timeline.length > 0;
-  document.getElementById('token-chart-wrap')!.style.display = hasTokens ? '' : 'none';
-  document.getElementById('token-empty')!.style.display = hasTokens ? 'none' : '';
+  requireElement('token-chart-wrap').style.display = hasTokens ? '' : 'none';
+  requireElement('token-empty').style.display = hasTokens ? 'none' : '';
   if (hasTokens) renderTokenChart(document.getElementById('tokenChart') as HTMLCanvasElement, timeline, stats, c);
 
   // Savings chart
   const hasSavings = timeline.compact_events.length > 0;
-  document.getElementById('savingsChart')!.style.display = hasSavings ? '' : 'none';
-  document.getElementById('savings-empty')!.style.display = hasSavings ? 'none' : '';
+  requireElement('savingsChart').style.display = hasSavings ? '' : 'none';
+  requireElement('savings-empty').style.display = hasSavings ? 'none' : '';
   if (hasSavings) {
     if (savingsChart) savingsChart.destroy();
     savingsChart = new Chart(document.getElementById('savingsChart') as HTMLCanvasElement, {
@@ -319,10 +321,10 @@ function updateCharts(timeline: TimelineData, stats: StatsData): void {
   }
 
   // Compaction events table (implicit compactions from token drops)
-  const compactEvents = (stats.compaction && stats.compaction.events) || [];
-  const ceBody = document.getElementById('compaction-events-body')!;
-  const ceEmpty = document.getElementById('compaction-events-empty')!;
-  const ceTable = document.getElementById('compaction-events-table')!;
+  const compactEvents = stats.compaction.events ?? [];
+  const ceBody = requireElement('compaction-events-body');
+  const ceEmpty = requireElement('compaction-events-empty');
+  const ceTable = requireElement('compaction-events-table');
   if (compactEvents.length > 0) {
     ceTable.style.display = '';
     ceEmpty.style.display = 'none';
@@ -425,7 +427,7 @@ function updateCharts(timeline: TimelineData, stats: StatsData): void {
 
 /* ── Hook table ─────────────────────────────────────────────── */
 function updateHookTable(hooks: Record<string, HookInfo>): void {
-  const tbody = document.getElementById('hook-table-body')!;
+  const tbody = requireElement('hook-table-body');
   const sorted = Object.entries(hooks).sort((a: [string, HookInfo], b: [string, HookInfo]) => b[1].total - a[1].total);
   if (sorted.length === 0) {
     tbody.innerHTML = '<tr><td colspan="5" class="empty-state">No hook data available</td></tr>';
@@ -473,7 +475,7 @@ function switchTab(tabName: string): void {
   });
   // Load settings data on first visit — coupled to tab visibility so it fires
   // reliably regardless of whether earlier JS initialization succeeded.
-  if (tabName === 'settings' && !_settingsData) loadSettings();
+  if (tabName === 'settings' && !_settingsData) void loadSettings();
 }
 
 /* ── Settings tab logic ─────────────────────────────────────── */
@@ -500,7 +502,7 @@ async function loadSettings(): Promise<void> {
     _settingsData = (await resp.json()) as SettingsData;
     renderSettings(_settingsData);
   } catch (e: unknown) {
-    document.getElementById('settings-grid')!.innerHTML =
+    requireElement('settings-grid').innerHTML =
       '<div class="setting-card"><p style="color:var(--red)">Failed to load configuration: ' +
       escapeHtml(e instanceof Error ? e.message : String(e)) +
       '</p></div>';
@@ -561,14 +563,14 @@ function settingCardHtml(key: string, info: SettingsConfigInfo): string {
 }
 
 function renderSettings(data: SettingsData): void {
-  const grid = document.getElementById('settings-grid')!;
-  const config = data.config || {};
+  const grid = requireElement('settings-grid');
+  const config = data.config;
   let html = '';
   for (const [key, info] of Object.entries(config)) {
     html += settingCardHtml(key, info);
   }
   grid.innerHTML = html;
-  document.getElementById('config-path-note')!.textContent =
+  requireElement('config-path-note').textContent =
     'Config file: ' + (data.config_path || '~/.claude/context-guard/config.json');
   showFeedback('', '');
   highlightMatchingPreset();
@@ -604,9 +606,14 @@ function validateSetting(input: HTMLInputElement, min: number, max: number): voi
   }
 }
 
+function presetNamed(name: string): Record<string, number> | undefined {
+  const presets = _settingsData?.presets;
+  return presets && name in presets ? presets[name] : undefined;
+}
+
 function applyPreset(name: string): void {
-  if (!_settingsData || !_settingsData.presets || !_settingsData.presets[name]) return;
-  const preset = _settingsData.presets[name];
+  const preset = presetNamed(name);
+  if (!preset) return;
   for (const [key, value] of Object.entries(preset)) {
     const input = document.getElementById('setting-' + key) as HTMLInputElement | null;
     if (input) {
@@ -676,7 +683,7 @@ async function saveSettings(): Promise<void> {
 }
 
 function showFeedback(msg: string, type: string): void {
-  const el = document.getElementById('settings-feedback')!;
+  const el = requireElement('settings-feedback');
   el.className = 'settings-feedback ' + type;
   el.textContent = msg;
   el.style.display = msg ? 'block' : 'none';
@@ -722,7 +729,7 @@ function handleSettingInput(evt: Event): void {
 }
 
 document.addEventListener('click', handleClick);
-document.getElementById('settings-grid')!.addEventListener('input', handleSettingInput);
+requireElement('settings-grid').addEventListener('input', handleSettingInput);
 
 /* ── Init ───────────────────────────────────────────────────── */
 // Try SSE first for instant live updates; fall back to polling if unavailable

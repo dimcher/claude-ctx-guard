@@ -514,6 +514,13 @@
 		const count = openSessionCount(timeline);
 		return "Live · " + count + (count === 1 ? " session" : " sessions") + " · " + time;
 	}
+	// src/dom.ts
+	/** Returns the element with this id, or throws a clear error when the page does not have it. */
+	function requireElement(id, root = document) {
+		const el = root.getElementById(id);
+		if (!el) throw new Error("Missing element #" + id);
+		return el;
+	}
 	// src/main.ts
 	var savingsChart = null;
 	var idleChart = null;
@@ -538,7 +545,7 @@
 	function renderData(stats, timeline) {
 		updateStats(stats, timeline);
 		updateCharts(timeline, stats);
-		if (stats.hooks) updateHookTable(stats.hooks);
+		updateHookTable(stats.hooks);
 	}
 	function getPreferredTheme() {
 		const stored = localStorage.getItem("ctx-guard-theme");
@@ -547,7 +554,7 @@
 	}
 	function applyTheme(theme) {
 		document.documentElement.setAttribute("data-theme", theme);
-		document.getElementById("theme-icon").textContent = theme === "dark" ? "☀️" : "🌙";
+		requireElement("theme-icon").textContent = theme === "dark" ? "☀️" : "🌙";
 		localStorage.setItem("ctx-guard-theme", theme);
 		resetTokenChart();
 		if (window.__lastTimeline && window.__lastStats) updateCharts(window.__lastTimeline, window.__lastStats);
@@ -597,29 +604,30 @@
 	}
 	function setResolution(res) {
 		activityResolution = res;
-		document.getElementById("res-minutes").setAttribute("aria-pressed", String(res === "minutes"));
-		document.getElementById("res-hours").setAttribute("aria-pressed", String(res === "hours"));
-		document.getElementById("res-minutes").style.background = res === "minutes" ? "var(--accent-subtle)" : "";
-		document.getElementById("res-minutes").style.borderColor = res === "minutes" ? "var(--accent)" : "";
-		document.getElementById("res-hours").style.background = res === "hours" ? "var(--accent-subtle)" : "";
-		document.getElementById("res-hours").style.borderColor = res === "hours" ? "var(--accent)" : "";
+		requireElement("res-minutes").setAttribute("aria-pressed", String(res === "minutes"));
+		requireElement("res-hours").setAttribute("aria-pressed", String(res === "hours"));
+		requireElement("res-minutes").style.background = res === "minutes" ? "var(--accent-subtle)" : "";
+		requireElement("res-minutes").style.borderColor = res === "minutes" ? "var(--accent)" : "";
+		requireElement("res-hours").style.background = res === "hours" ? "var(--accent-subtle)" : "";
+		requireElement("res-hours").style.borderColor = res === "hours" ? "var(--accent)" : "";
 		if (window.__lastTimeline && window.__lastStats) updateCharts(window.__lastTimeline, window.__lastStats);
 	}
 	function connectSSE() {
 		if (eventSource) eventSource.close();
-		const statusDot = document.getElementById("status-dot");
-		const statusText = document.getElementById("status-text");
-		const errorBanner = document.getElementById("error-banner");
+		const statusDot = requireElement("status-dot");
+		const statusText = requireElement("status-text");
+		const errorBanner = requireElement("error-banner");
 		statusDot.className = "status-dot";
 		statusText.textContent = "Connecting…";
-		eventSource = new EventSource("/api/live" + dateFilterQuery());
-		eventSource.onopen = () => {
+		const source = new EventSource("/api/live" + dateFilterQuery());
+		eventSource = source;
+		source.onopen = () => {
 			stopPolling();
 			statusDot.className = "status-dot live";
 			statusText.textContent = liveStatusText(window.__lastTimeline, (/* @__PURE__ */ new Date()).toLocaleTimeString());
 			errorBanner.classList.remove("visible");
 		};
-		eventSource.onmessage = (event) => {
+		source.onmessage = (event) => {
 			try {
 				const data = JSON.parse(event.data);
 				window.__lastStats = data.stats;
@@ -630,10 +638,10 @@
 				console.error("SSE parse error:", e);
 			}
 		};
-		eventSource.onerror = () => {
+		source.onerror = () => {
 			statusDot.className = "status-dot error";
 			statusText.textContent = "Reconnecting…";
-			if (eventSource.readyState === EventSource.CLOSED) {
+			if (source.readyState === EventSource.CLOSED) {
 				statusText.textContent = "Disconnected — using polling";
 				fallbackToPolling();
 			}
@@ -641,9 +649,9 @@
 	}
 	var pollTimer = null;
 	async function loadData() {
-		const statusDot = document.getElementById("status-dot");
-		const statusText = document.getElementById("status-text");
-		const errorBanner = document.getElementById("error-banner");
+		const statusDot = requireElement("status-dot");
+		const statusText = requireElement("status-text");
+		const errorBanner = requireElement("error-banner");
 		statusDot.className = "status-dot";
 		statusText.textContent = "Loading…";
 		errorBanner.classList.remove("visible");
@@ -661,7 +669,7 @@
 		} catch (e) {
 			statusDot.className = "status-dot error";
 			statusText.textContent = "Error";
-			document.getElementById("error-message").textContent = "Failed to load data: " + (e instanceof Error ? e.message : String(e));
+			requireElement("error-message").textContent = "Failed to load data: " + (e instanceof Error ? e.message : String(e));
 			errorBanner.classList.add("visible");
 		}
 	}
@@ -676,7 +684,7 @@
 	}
 	function updateStats(s, timeline) {
 		const set = (id, val) => {
-			const el = document.getElementById(id);
+			const el = requireElement(id);
 			el.textContent = String(val);
 			el.classList.remove("skeleton", "skeleton-value", "skeleton-detail");
 		};
@@ -690,11 +698,11 @@
 		set("stat-idle-detail", s.idle_compact.confirmed + "/" + s.idle_compact.sent + " confirmed");
 		set("stat-total-savings", formatNumber(s.compaction.total_savings));
 		set("stat-avg-savings", "Max: " + formatNumber(s.compaction.max_savings));
-		const rangeEl = document.getElementById("date-range-indicator");
-		const rangeText = document.getElementById("date-range-text");
+		const rangeEl = requireElement("date-range-indicator");
+		const rangeText = requireElement("date-range-text");
 		const headerRange = document.getElementById("header-date-range");
 		const headerSavings = document.getElementById("header-total-savings");
-		if (timeline && timeline.token_timeline && timeline.token_timeline.length > 0) {
+		if (timeline.token_timeline.length > 0) {
 			const timestamps = timeline.token_timeline.map((p) => p.ts).filter((t) => typeof t === "number");
 			if (timestamps.length > 0) {
 				const minTs = Math.min(...timestamps);
@@ -755,12 +763,12 @@
 			padding: 16
 		} };
 		const hasTokens = timeline.token_timeline.length > 0;
-		document.getElementById("token-chart-wrap").style.display = hasTokens ? "" : "none";
-		document.getElementById("token-empty").style.display = hasTokens ? "none" : "";
+		requireElement("token-chart-wrap").style.display = hasTokens ? "" : "none";
+		requireElement("token-empty").style.display = hasTokens ? "none" : "";
 		if (hasTokens) renderTokenChart(document.getElementById("tokenChart"), timeline, stats, c);
 		const hasSavings = timeline.compact_events.length > 0;
-		document.getElementById("savingsChart").style.display = hasSavings ? "" : "none";
-		document.getElementById("savings-empty").style.display = hasSavings ? "none" : "";
+		requireElement("savingsChart").style.display = hasSavings ? "" : "none";
+		requireElement("savings-empty").style.display = hasSavings ? "none" : "";
 		if (hasSavings) {
 			if (savingsChart) savingsChart.destroy();
 			savingsChart = new Chart(document.getElementById("savingsChart"), {
@@ -784,10 +792,10 @@
 				}
 			});
 		}
-		const compactEvents = stats.compaction && stats.compaction.events || [];
-		const ceBody = document.getElementById("compaction-events-body");
-		const ceEmpty = document.getElementById("compaction-events-empty");
-		const ceTable = document.getElementById("compaction-events-table");
+		const compactEvents = stats.compaction.events ?? [];
+		const ceBody = requireElement("compaction-events-body");
+		const ceEmpty = requireElement("compaction-events-empty");
+		const ceTable = requireElement("compaction-events-table");
 		if (compactEvents.length > 0) {
 			ceTable.style.display = "";
 			ceEmpty.style.display = "none";
@@ -933,7 +941,7 @@
 		});
 	}
 	function updateHookTable(hooks) {
-		const tbody = document.getElementById("hook-table-body");
+		const tbody = requireElement("hook-table-body");
 		const sorted = Object.entries(hooks).sort((a, b) => b[1].total - a[1].total);
 		if (sorted.length === 0) {
 			tbody.innerHTML = "<tr><td colspan=\"5\" class=\"empty-state\">No hook data available</td></tr>";
@@ -991,7 +999,7 @@
 			_settingsData = await resp.json();
 			renderSettings(_settingsData);
 		} catch (e) {
-			document.getElementById("settings-grid").innerHTML = "<div class=\"setting-card\"><p style=\"color:var(--red)\">Failed to load configuration: " + escapeHtml(e instanceof Error ? e.message : String(e)) + "</p></div>";
+			requireElement("settings-grid").innerHTML = "<div class=\"setting-card\"><p style=\"color:var(--red)\">Failed to load configuration: " + escapeHtml(e instanceof Error ? e.message : String(e)) + "</p></div>";
 		}
 	}
 	function settingCardHtml(key, info) {
@@ -1003,12 +1011,12 @@
 		return "<div class=\"setting-card\"><label for=\"" + inputId + "\">" + escapeHtml(label) + "</label><div class=\"setting-desc\">" + escapeHtml(desc) + "</div><input type=\"number\" id=\"" + inputId + "\" value=\"" + escapeHtml(info.value) + "\" step=\"" + step + "\" " + (info.min != null ? "min=\"" + escapeHtml(info.min) + "\" " : "") + (info.max != null ? "max=\"" + escapeHtml(info.max) + "\" " : "") + "data-min=\"" + escapeHtml(info.min || 0) + "\" data-max=\"" + escapeHtml(info.max || 999999) + "\" /><div class=\"setting-meta\"><span>Default: " + escapeHtml(info.default != null ? info.default : "—") + "</span><span class=\"setting-source " + sourceClass + "\">" + escapeHtml(info.source) + "</span></div></div>";
 	}
 	function renderSettings(data) {
-		const grid = document.getElementById("settings-grid");
-		const config = data.config || {};
+		const grid = requireElement("settings-grid");
+		const config = data.config;
 		let html = "";
 		for (const [key, info] of Object.entries(config)) html += settingCardHtml(key, info);
 		grid.innerHTML = html;
-		document.getElementById("config-path-note").textContent = "Config file: " + (data.config_path || "~/.claude/context-guard/config.json");
+		requireElement("config-path-note").textContent = "Config file: " + (data.config_path || "~/.claude/context-guard/config.json");
 		showFeedback("", "");
 		highlightMatchingPreset();
 	}
@@ -1038,9 +1046,13 @@
 		if (isNaN(val) || val < min || val > max) input.classList.add("invalid");
 		else input.classList.remove("invalid");
 	}
+	function presetNamed(name) {
+		const presets = _settingsData?.presets;
+		return presets && name in presets ? presets[name] : void 0;
+	}
 	function applyPreset(name) {
-		if (!_settingsData || !_settingsData.presets || !_settingsData.presets[name]) return;
-		const preset = _settingsData.presets[name];
+		const preset = presetNamed(name);
+		if (!preset) return;
 		for (const [key, value] of Object.entries(preset)) {
 			const input = document.getElementById("setting-" + key);
 			if (input) {
@@ -1097,7 +1109,7 @@
 		}
 	}
 	function showFeedback(msg, type) {
-		const el = document.getElementById("settings-feedback");
+		const el = requireElement("settings-feedback");
 		el.className = "settings-feedback " + type;
 		el.textContent = msg;
 		el.style.display = msg ? "block" : "none";
@@ -1138,7 +1150,7 @@
 		highlightMatchingPreset();
 	}
 	document.addEventListener("click", handleClick);
-	document.getElementById("settings-grid").addEventListener("input", handleSettingInput);
+	requireElement("settings-grid").addEventListener("input", handleSettingInput);
 	connectSSE();
 	document.addEventListener("visibilitychange", () => {
 		if (document.hidden) {
