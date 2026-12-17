@@ -409,6 +409,15 @@ class TestDecisionBranches(IdleCompactParity):
             env={"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "100000"},
         )
 
+    def test_debug_logs_a_compact_point_that_would_have_lowered_the_ceiling(self):
+        entries = [usage(5000), usage(65000, read=64000)]
+        self.check_results(
+            idle_payload,
+            with_transcript(entries),
+            ["ceiling-floor-applied", "ceiling-floor-applied", "skipped-cache", "skipped"],
+            env={"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "100000", "IDLE_COMPACT_DEBUG": "1"},
+        )
+
     def test_window_setting_too_small_is_ignored(self):
         entries = [usage(5000), usage(65000, read=64000)]
         self.check(
