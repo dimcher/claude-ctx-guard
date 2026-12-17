@@ -28,13 +28,14 @@ const FAST_START_SCRIPTS: [&str; 7] = [
 pub const READ_ONLY_MATCHER: &str = "Read";
 
 /// Hook script name -> compiled binary under ~/.claude/scripts/bin.
-const COMPILED: [(&str, &str); 6] = [
+const COMPILED: [(&str, &str); 7] = [
     ("context-guard", "context-guard"),
     ("bash-budget", "bash-budget"),
     ("output-budget", "output-budget"),
     ("ctxwarn", "ctxwarn"),
     ("idle-compact", "idle-compact"),
     ("ctx-status", "ctx-status"),
+    ("recall", "recall"),
 ];
 
 pub struct Spec {

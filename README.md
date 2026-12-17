@@ -227,7 +227,7 @@ Runs on **every prompt submit**. Uses incremental scanning (only reads new bytes
 - Writes signals to shared `signals.json` for cross-hook coordination
 
 ### Recall after a compact (`recall`)
-A compact drops detail. `recall` indexes the text from before each compact (and the spill files it mentions) into a local SQLite FTS5 file, `~/.claude/context-guard/recall.db`. For the next 3 prompts it looks the prompt's words up and adds at most 2 matching excerpts as extra context. It is off by default; turn it on with `claude-ctx-guard-config set recall_enabled 1`. It is keyword search with standard-library SQLite only, runs on Python only, and keeps everything on your machine. See [docs/recall.md](docs/recall.md).
+A compact drops detail. `recall` indexes the text from before each compact (and the spill files it mentions) into a local SQLite FTS5 file, `~/.claude/context-guard/recall.db`. For the next 3 prompts it looks the prompt's words up and adds at most 2 matching excerpts as extra context. It is off by default; turn it on with `claude-ctx-guard-config set recall_enabled 1`. Likely secrets are replaced with `[redacted]` before anything is stored. It is keyword search with SQLite only, runs as Python or as the compiled `recall` binary (so it works without Python too; meaning search needs the Python hook), and keeps everything on your machine. `claude-ctx-guard-config recall search` and `recall report` search the index by hand and show how it was used. See [docs/recall.md](docs/recall.md).
 
 ### Layer 3: Auto-Compaction (`idle-compact`)
 
@@ -400,7 +400,7 @@ Add to `~/.claude/settings.json`:
 
 ### Compiled hooks (fast path)
 
-The hooks that run on every tool call pay Python start-up each time. Behavior-identical Rust builds remove most of it. The Rust workspace in `rust/` builds `context-guard-filter`, `context-guard`, `bash-budget`, `output-budget`, `ctxwarn`, `idle-compact`, `ctx-status` and the web dashboard server `ctx-guard-dashboard`, plus `ctx-guard-settings`, which `install.sh`, `update.sh` and the uninstaller use to edit `settings.json` instead of `hooks/ctx_guard_settings.py` when it is installed (`CTX_GUARD_COMPILED=off` makes them use the Python script).
+The hooks that run on every tool call pay Python start-up each time. Behavior-identical Rust builds remove most of it. The Rust workspace in `rust/` builds `context-guard-filter`, `context-guard`, `bash-budget`, `output-budget`, `ctxwarn`, `idle-compact`, `ctx-status`, `recall` and the web dashboard server `ctx-guard-dashboard`, plus `ctx-guard-settings`, which `install.sh`, `update.sh` and the uninstaller use to edit `settings.json` instead of `hooks/ctx_guard_settings.py` when it is installed (`CTX_GUARD_COMPILED=off` makes them use the Python script).
 
 **`install.sh` and `update.sh` install them** into `~/.claude/scripts/bin/`, from the first source that works:
 
@@ -514,6 +514,10 @@ Existing `config.json` is never overwritten on upgrade. Non-interactive installs
 | `RECALL_PROMPTS` | `recall_prompts` | 3 | How many prompts after a compact may get excerpts (1 to 20) |
 | `RECALL_MAX_SNIPPETS` | `recall_max_snippets` | 2 | Most excerpts added to one prompt (1 to 5) |
 | `RECALL_MAX_CHARS` | `recall_max_chars` | 6000 | Most characters added to one prompt (500 to 20000) |
+| `RECALL_TOKENIZER` | `recall_tokenizer` | unicode61 | How recall splits text into words: `unicode61` or `trigram` (`trigram` makes Chinese, Japanese and Hindi match) |
+| `RECALL_SCOPE` | `recall_scope` | session | `session`, or `project` to also search the project's other sessions |
+| `RECALL_VECTORS` | `recall_vectors` | 0 | `1` adds meaning search to recall. Needs `pip install model2vec` and `claude-ctx-guard-config recall vectors fetch`; without them recall stays keyword-only |
+| `RECALL_VECTOR_MODEL` | `recall_vector_model` | minishlab/potion-base-8M | The model2vec model recall uses when vectors are on |
 | `CLAUDE_CODE_AUTO_COMPACT_WINDOW` | — | *(Claude Code's)* | Read by idle-compact to keep the ceiling below Claude Code's own compact point |
 | `IDLE_COMPACT` | — | *(unset)* | `off` disables idle-compact. `shadow` runs everything except the typing: the worker logs `would-send` instead of typing `/compact` |
 | `IDLE_COMPACT_CONFIRM_SECONDS` | — | 300 | After a send, how long the worker watches the transcript for the compact boundary. A bad or negative value falls back to 300 |
@@ -732,7 +736,7 @@ hooks/
 ├── context-guard-filter  # Streaming Bash output filter
 ├── ctxwarn               # User-facing context warnings
 ├── ctx-status            # /ctx-status command: context size, version, health
-├── recall                # UserPromptSubmit excerpts from before a compact (Python only)
+├── recall                # UserPromptSubmit excerpts from before a compact (compiled twin: bin/recall)
 ├── bash-budget           # PostToolUse Bash output capping
 ├── output-budget         # PostToolUse MCP result capping
 └── context-base          # Report: what fills the context at start and after a compact

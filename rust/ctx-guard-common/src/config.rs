@@ -9,6 +9,7 @@ use std::env;
 pub enum ConfigValue {
     Int(i64),
     Float(f64),
+    Text(&'static str),
 }
 
 impl ConfigValue {
@@ -16,6 +17,7 @@ impl ConfigValue {
         match self {
             ConfigValue::Int(i) => i,
             ConfigValue::Float(f) => f as i64,
+            ConfigValue::Text(_) => 0,
         }
     }
 
@@ -23,6 +25,7 @@ impl ConfigValue {
         match self {
             ConfigValue::Int(i) => i as f64,
             ConfigValue::Float(f) => f,
+            ConfigValue::Text(_) => 0.0,
         }
     }
 }
@@ -31,6 +34,8 @@ impl ConfigValue {
 pub enum ValueType {
     Int,
     Float,
+    Choice,
+    Text,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,7 +62,7 @@ pub const PROJECT_KEY_MAP: [(&str, &str); 2] = [
     ("idle_compact_ceiling", "ceiling"),
 ];
 
-pub const DEFAULTS: [(&str, ConfigValue); 8] = [
+pub const DEFAULTS: [(&str, ConfigValue); 12] = [
     ("idle_compact_tokens", ConfigValue::Int(60000)),
     ("idle_compact_ceiling", ConfigValue::Int(120000)),
     ("idle_compact_cache_ratio", ConfigValue::Float(0.85)),
@@ -66,9 +71,16 @@ pub const DEFAULTS: [(&str, ConfigValue); 8] = [
     ("recall_prompts", ConfigValue::Int(3)),
     ("recall_max_snippets", ConfigValue::Int(2)),
     ("recall_max_chars", ConfigValue::Int(6000)),
+    ("recall_tokenizer", ConfigValue::Text("unicode61")),
+    ("recall_scope", ConfigValue::Text("session")),
+    ("recall_vectors", ConfigValue::Int(0)),
+    (
+        "recall_vector_model",
+        ConfigValue::Text("minishlab/potion-base-8M"),
+    ),
 ];
 
-pub const ENV_MAP: [(&str, &str); 8] = [
+pub const ENV_MAP: [(&str, &str); 12] = [
     ("idle_compact_tokens", "IDLE_COMPACT_TOKENS"),
     ("idle_compact_ceiling", "IDLE_COMPACT_CEILING"),
     ("idle_compact_cache_ratio", "IDLE_COMPACT_CACHE_RATIO"),
@@ -77,9 +89,13 @@ pub const ENV_MAP: [(&str, &str); 8] = [
     ("recall_prompts", "RECALL_PROMPTS"),
     ("recall_max_snippets", "RECALL_MAX_SNIPPETS"),
     ("recall_max_chars", "RECALL_MAX_CHARS"),
+    ("recall_tokenizer", "RECALL_TOKENIZER"),
+    ("recall_scope", "RECALL_SCOPE"),
+    ("recall_vectors", "RECALL_VECTORS"),
+    ("recall_vector_model", "RECALL_VECTOR_MODEL"),
 ];
 
-pub const TYPES: [(&str, ValueType); 8] = [
+pub const TYPES: [(&str, ValueType); 12] = [
     ("idle_compact_tokens", ValueType::Int),
     ("idle_compact_ceiling", ValueType::Int),
     ("idle_compact_cache_ratio", ValueType::Float),
@@ -88,9 +104,19 @@ pub const TYPES: [(&str, ValueType); 8] = [
     ("recall_prompts", ValueType::Int),
     ("recall_max_snippets", ValueType::Int),
     ("recall_max_chars", ValueType::Int),
+    ("recall_tokenizer", ValueType::Choice),
+    ("recall_scope", ValueType::Choice),
+    ("recall_vectors", ValueType::Int),
+    ("recall_vector_model", ValueType::Text),
 ];
 
-pub const VALIDATION: [(&str, f64, f64); 8] = [
+/// The words a choice key accepts.
+pub const CHOICES: [(&str, &[&str]); 2] = [
+    ("recall_tokenizer", &["unicode61", "trigram"]),
+    ("recall_scope", &["session", "project"]),
+];
+
+pub const VALIDATION: [(&str, f64, f64); 9] = [
     ("idle_compact_tokens", 10000.0, 200000.0),
     ("idle_compact_ceiling", 20000.0, 500000.0),
     ("idle_compact_cache_ratio", 0.0, 1.0),
@@ -99,7 +125,16 @@ pub const VALIDATION: [(&str, f64, f64); 8] = [
     ("recall_prompts", 1.0, 20.0),
     ("recall_max_snippets", 1.0, 5.0),
     ("recall_max_chars", 500.0, 20000.0),
+    ("recall_vectors", 0.0, 1.0),
 ];
+
+/// True for a model name: letters, digits and . _ / - only, and not empty.
+pub fn is_model_name(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/' | '-'))
+}
 
 fn lookup<T: Copy>(table: &[(&str, T)], key: &str) -> Option<T> {
     table.iter().find(|(k, _)| *k == key).map(|(_, v)| *v)
@@ -151,16 +186,27 @@ fn float_to_int(f: f64) -> Option<i64> {
     (f.is_finite() && f.abs() < 9.2e18).then_some(f as i64)
 }
 
-fn cast_text(ty: ValueType, text: &str) -> Option<ConfigValue> {
+fn choice_of(key: &str, text: &str) -> Option<ConfigValue> {
+    let (_, words) = CHOICES.iter().find(|(k, _)| *k == key)?;
+    words
+        .iter()
+        .find(|word| **word == text)
+        .map(|word| ConfigValue::Text(word))
+}
+
+fn cast_text(key: &str, ty: ValueType, text: &str) -> Option<ConfigValue> {
     match ty {
         ValueType::Int => parse_int_text(text).map(ConfigValue::Int),
         ValueType::Float => parse_float_text(text).map(ConfigValue::Float),
+        ValueType::Choice => choice_of(key, text),
+        ValueType::Text => None,
     }
 }
 
 fn cast_number(ty: ValueType, number: &serde_json::Number) -> Option<ConfigValue> {
     match ty {
         ValueType::Float => number.as_f64().map(ConfigValue::Float),
+        ValueType::Choice | ValueType::Text => None,
         ValueType::Int => number
             .as_i64()
             .or_else(|| number.as_f64().and_then(float_to_int))
@@ -168,9 +214,10 @@ fn cast_number(ty: ValueType, number: &serde_json::Number) -> Option<ConfigValue
     }
 }
 
-fn cast_json(ty: ValueType, value: &Value) -> Option<ConfigValue> {
+fn cast_json(key: &str, ty: ValueType, value: &Value) -> Option<ConfigValue> {
     match value {
         Value::Number(n) => cast_number(ty, n),
+        Value::String(text) if ty == ValueType::Choice => choice_of(key, text),
         _ => None,
     }
 }
@@ -182,6 +229,7 @@ fn in_range(key: &str, value: ConfigValue) -> bool {
     match value {
         ConfigValue::Int(i) => i >= *lo as i64 && i <= *hi as i64,
         ConfigValue::Float(f) => f >= *lo && f <= *hi,
+        ConfigValue::Text(_) => true,
     }
 }
 
@@ -192,19 +240,20 @@ fn clamp(key: &str, value: ConfigValue) -> ConfigValue {
     match value {
         ConfigValue::Int(i) => ConfigValue::Int(i.max(*lo as i64).min(*hi as i64)),
         ConfigValue::Float(f) => ConfigValue::Float(f.max(*lo).min(*hi)),
+        ConfigValue::Text(_) => value,
     }
 }
 
 fn from_env(key: &str, ty: ValueType) -> Option<(ConfigValue, Source)> {
     let name = lookup_str(&ENV_MAP, key)?;
     let raw = env::var(name).ok()?;
-    let value = cast_text(ty, &raw).filter(|value| in_range(key, *value))?;
+    let value = cast_text(key, ty, &raw).filter(|value| in_range(key, *value))?;
     Some((value, Source::Env))
 }
 
 fn from_config_json(key: &str, ty: ValueType) -> Option<(ConfigValue, Source)> {
     let cfg = load_config();
-    let value = cast_json(ty, cfg.get(key)?)?;
+    let value = cast_json(key, ty, cfg.get(key)?)?;
     in_range(key, value).then_some((value, Source::ConfigJson))
 }
 
@@ -212,7 +261,7 @@ fn from_calibrated(key: &str, ty: ValueType) -> Option<(ConfigValue, Source)> {
     let project_key = lookup_str(&PROJECT_KEY_MAP, key)?;
     let calibrated = load_calibrated();
     let project = calibrated.get(&cwd_key()?)?.as_object()?;
-    let value = cast_json(ty, project.get(project_key)?)?;
+    let value = cast_json(key, ty, project.get(project_key)?)?;
     Some((clamp(key, value), Source::Calibrated))
 }
 

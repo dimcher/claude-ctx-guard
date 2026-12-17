@@ -85,6 +85,7 @@ COMPILED = {
     "ctxwarn": "ctxwarn",
     "idle-compact": "idle-compact",
     "ctx-status": "ctx-status",
+    "recall": "recall",
 }
 """Hook script name -> compiled binary under ~/.claude/scripts/bin, run instead of the script when present."""
 EXE_SUFFIX = ".exe" if os.name == "nt" else ""

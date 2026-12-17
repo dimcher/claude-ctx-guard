@@ -468,6 +468,12 @@ COVERED_BY_RECALL_TESTS = {
     "RECALL_PROMPTS": ("test_recall.TestSettings.test_prompts_setting_sets_the_window",),
     "RECALL_MAX_SNIPPETS": ("test_recall.TestSettings.test_snippet_setting_caps_the_excerpts",),
     "RECALL_MAX_CHARS": ("test_recall.TestSettings.test_char_setting_caps_the_text",),
+    "RECALL_TOKENIZER": ("test_recall.TestChoiceSettings.test_the_environment_sets_them",),
+    "RECALL_SCOPE": ("test_recall.TestChoiceSettings.test_the_environment_sets_them",),
+    "RECALL_VECTORS": ("test_recall.TestVectorSettingsAndFetch.test_the_environment_sets_them",),
+    "RECALL_VECTOR_MODEL": (
+        "test_recall.TestVectorSettingsAndFetch.test_the_environment_sets_them",
+    ),
 }
 
 
