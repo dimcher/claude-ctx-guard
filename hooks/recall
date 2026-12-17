@@ -34,6 +34,7 @@ STATE_DIR = os.path.expanduser("~/.claude/context-guard")
 STATE_PATH_DIR = os.path.join(STATE_DIR, "recall-state")
 LOG_PATH = os.path.join(STATE_DIR, "log.jsonl")
 PRUNE_STAMP = os.path.join(STATE_DIR, "recall-pruned")
+NO_FTS5_STAMP = os.path.join(STATE_DIR, "recall-no-fts5")
 DAY_SECONDS = 24 * 3600
 STATE_MAX_AGE_SECONDS = 14 * DAY_SECONDS
 RETRY_AFTER_PROMPTS = 5
@@ -309,10 +310,15 @@ def prune_quietly(conn):
         return
 
 
+def touch_stamp(path):
+    ctx_guard_recall.make_private_dirs(os.path.dirname(path))
+    with open(path, "a"):
+        os.utime(path, None)
+    os.chmod(path, PRIVATE_FILE)
+
+
 def touch_prune_stamp():
-    with open(PRUNE_STAMP, "a"):
-        os.utime(PRUNE_STAMP, None)
-    os.chmod(PRUNE_STAMP, PRIVATE_FILE)
+    touch_stamp(PRUNE_STAMP)
 
 
 def prune_due():
@@ -320,6 +326,24 @@ def prune_due():
         return time.time() - os.path.getmtime(PRUNE_STAMP) >= DAY_SECONDS
     except OSError:
         return True
+
+
+def fts5_ready():
+    """True when SQLite has FTS5. Without it the hook logs `recall_unavailable` once, then stays quiet."""
+    if ctx_guard_recall.fts5_available():
+        clear_no_fts5_stamp()
+        return True
+    if not os.path.exists(NO_FTS5_STAMP):
+        touch_stamp(NO_FTS5_STAMP)
+        log_event("recall_unavailable", {"reason": "sqlite has no fts5"})
+    return False
+
+
+def clear_no_fts5_stamp():
+    try:
+        os.remove(NO_FTS5_STAMP)
+    except FileNotFoundError:
+        pass
 
 
 def log_progress(session_id, progress):
@@ -404,6 +428,7 @@ def injection_for(session_id, prompt, config):
             "snippets": len(hits),
             "chars": len(text),
             "top_score": round(hits[0].score, 6),
+            "excerpts": [{"chunk": hit.rowid, "terms": hit.matched} for hit in hits],
         },
     )
     return text
@@ -454,7 +479,8 @@ def main():
         if ctx_guard_hook.context_guard_off():
             return
         config = ctx_guard_recall.settings()
-        event = read_event() if config["recall_enabled"] else None
+        ready = config["recall_enabled"] and fts5_ready()
+        event = read_event() if ready else None
         text = recall_for_prompt(event, config, start) if event else None
     except Exception:
         return

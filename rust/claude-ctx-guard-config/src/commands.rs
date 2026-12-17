@@ -2,11 +2,15 @@ use crate::keys::{key_names, preset, tuning_key_names, validate, Num, PRESET_NAM
 use crate::prompt::Prompt;
 use crate::resolve::resolve;
 use crate::store::{
-    config_path, get, load_config, remove, save_config, set, Dict, DUMP_DEPTH, WIZARD_DUMP_DEPTH,
+    config_path, get, load_config, remove, save_config, set, state_dir, Dict, DUMP_DEPTH,
+    WIZARD_DUMP_DEPTH,
 };
 use crate::{say, warn, Crash, Outcome};
 use ctx_guard_common::pyint::{py_strip, PyInt};
 use ctx_guard_common::pyjson::{py_float_repr, Value};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
 
 const CYAN: &str = "\x1b[36m";
 const GREEN: &str = "\x1b[32m";
@@ -240,6 +244,50 @@ fn wizard_value(key: &str, prompt: &mut Prompt) -> Outcome {
         return Ok(0);
     }
     set_value(key, raw, WIZARD_DUMP_DEPTH)
+}
+
+const RECALL_FILES: [&str; 4] = [
+    "recall.db",
+    "recall.db-wal",
+    "recall.db-shm",
+    "recall-state",
+];
+
+fn recall_leftovers() -> Vec<PathBuf> {
+    let state = PathBuf::from(state_dir());
+    RECALL_FILES
+        .iter()
+        .map(|name| state.join(name))
+        .filter(|path| path.symlink_metadata().is_ok())
+        .collect()
+}
+
+fn remove_path(path: &Path) -> io::Result<()> {
+    let is_folder = path.symlink_metadata()?.file_type().is_dir();
+    if is_folder {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    }
+}
+
+/// `recall purge`: deletes recall's index files and its saved state folder.
+pub fn recall_purge() -> Outcome {
+    let found = recall_leftovers();
+    if found.is_empty() {
+        say(&format!("{DIM}No recall index or state to delete.{NC}"));
+        return Ok(0);
+    }
+    for path in &found {
+        if let Err(error) = remove_path(path) {
+            warn(&format!("{RED}Error: {error}{NC}"));
+            return Ok(1);
+        }
+    }
+    say(&format!(
+        "{GREEN}Deleted the recall index and its saved state.{NC}"
+    ));
+    Ok(0)
 }
 
 pub fn wizard(prompt: &mut Prompt) -> Outcome {
