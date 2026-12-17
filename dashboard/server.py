@@ -388,6 +388,63 @@ def _add_post_compaction_points(
             points.append({"ts": ts, "tokens": post})
 
 
+RECALL_CHARS_PER_TOKEN = 4
+RECALL_MAX_COUNT = 10**9
+
+
+def _recall_count(value) -> int:
+    """A logged count: a plain non-negative int within range, else 0."""
+    if type(value) is int and 0 <= value <= RECALL_MAX_COUNT:
+        return value
+    return 0
+
+
+def _recall_rows(log_entries: list[dict]):
+    """Yield (event, row) for every row the recall hook logged."""
+    for entry in log_entries:
+        if entry.get("hook") == "recall" and isinstance(entry.get("event"), str):
+            yield entry["event"], entry
+
+
+def _recall_hit_rate(injections: int, misses: int):
+    """Injections as a percent of prompts that looked for recall; None when none did."""
+    attempts = injections + misses
+    if not attempts:
+        return None
+    return round(injections / attempts * 100, 1)
+
+
+def compute_recall(log_entries: list[dict]) -> dict:
+    """Summarize the recall hook's index, inject, miss and error rows."""
+    index_runs = chunks = injections = misses = errors = chars = 0
+    sessions: set[str] = set()
+    for event, row in _recall_rows(log_entries):
+        if event == "recall_index":
+            index_runs += 1
+            chunks += _recall_count(row.get("chunks"))
+        elif event == "recall_inject":
+            injections += 1
+            chars += _recall_count(row.get("chars"))
+            session_id = row.get("session_id")
+            if isinstance(session_id, str) and session_id:
+                sessions.add(session_id)
+        elif event == "recall_miss":
+            misses += 1
+        elif event == "recall_error":
+            errors += 1
+    return {
+        "index_runs": index_runs,
+        "chunks_indexed": chunks,
+        "injections": injections,
+        "misses": misses,
+        "errors": errors,
+        "hit_rate": _recall_hit_rate(injections, misses),
+        "chars_injected": chars,
+        "est_tokens_injected": (chars + RECALL_CHARS_PER_TOKEN // 2) // RECALL_CHARS_PER_TOKEN,
+        "sessions_with_recall": len(sessions),
+    }
+
+
 def compute_dashboard_data(log_entries: list[dict], outcomes: list[dict]) -> dict:
     """Compute both stats and timeline in a single pass over outcomes.
 
@@ -716,6 +773,7 @@ def compute_dashboard_data(log_entries: list[dict], outcomes: list[dict]) -> dic
             "threshold": threshold,
             "ceiling": ceiling,
         },
+        "recall": compute_recall(log_entries),
     }
 
     timeline = {
@@ -1025,7 +1083,7 @@ def _cast_config_value(key: str, raw_value, cfg_mod):
 
 def _validate_config_value(key: str, raw_value, cfg_mod):
     """Return (value, error) for one config key; exactly one is None."""
-    if key not in cfg_mod.DEFAULTS:
+    if key not in cfg_mod.TUNING_KEYS:
         return None, f"Unknown config key: {key}"
     if cfg_mod.TYPES.get(key) in (int, float) and not _is_number(raw_value):
         return None, f"{key}: expected number, got {type(raw_value).__name__}"
@@ -1273,7 +1331,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
         resolved = cfg_mod.resolve_all()
         result = {}
-        for key, (value, source) in resolved.items():
+        for key in cfg_mod.TUNING_KEYS:
+            value, source = resolved[key]
             result[key] = {
                 "value": value,
                 "source": source,

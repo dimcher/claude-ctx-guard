@@ -23,8 +23,8 @@ from test_rust_binary_install import FAKE_CURL, FAKE_GH, sums_for
 
 ROOT = Path(__file__).parent.parent
 LISTED = tuple((ROOT / "scripts/rust-binaries.list").read_text().split())
-PYTHON_WIRED = LISTED + ("session-snapshot",)
-PYTHON_HOOK_COMMANDS = 8
+PYTHON_WIRED = LISTED + ("session-snapshot", "recall")
+PYTHON_HOOK_COMMANDS = 9
 TOOLS = (
     "bash",
     "sh",

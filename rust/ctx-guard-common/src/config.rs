@@ -57,32 +57,48 @@ pub const PROJECT_KEY_MAP: [(&str, &str); 2] = [
     ("idle_compact_ceiling", "ceiling"),
 ];
 
-pub const DEFAULTS: [(&str, ConfigValue); 4] = [
+pub const DEFAULTS: [(&str, ConfigValue); 8] = [
     ("idle_compact_tokens", ConfigValue::Int(60000)),
     ("idle_compact_ceiling", ConfigValue::Int(120000)),
     ("idle_compact_cache_ratio", ConfigValue::Float(0.85)),
     ("idle_compact_wait", ConfigValue::Int(300)),
+    ("recall_enabled", ConfigValue::Int(1)),
+    ("recall_prompts", ConfigValue::Int(3)),
+    ("recall_max_snippets", ConfigValue::Int(2)),
+    ("recall_max_chars", ConfigValue::Int(6000)),
 ];
 
-pub const ENV_MAP: [(&str, &str); 4] = [
+pub const ENV_MAP: [(&str, &str); 8] = [
     ("idle_compact_tokens", "IDLE_COMPACT_TOKENS"),
     ("idle_compact_ceiling", "IDLE_COMPACT_CEILING"),
     ("idle_compact_cache_ratio", "IDLE_COMPACT_CACHE_RATIO"),
     ("idle_compact_wait", "IDLE_COMPACT_WAIT"),
+    ("recall_enabled", "RECALL_ENABLED"),
+    ("recall_prompts", "RECALL_PROMPTS"),
+    ("recall_max_snippets", "RECALL_MAX_SNIPPETS"),
+    ("recall_max_chars", "RECALL_MAX_CHARS"),
 ];
 
-pub const TYPES: [(&str, ValueType); 4] = [
+pub const TYPES: [(&str, ValueType); 8] = [
     ("idle_compact_tokens", ValueType::Int),
     ("idle_compact_ceiling", ValueType::Int),
     ("idle_compact_cache_ratio", ValueType::Float),
     ("idle_compact_wait", ValueType::Int),
+    ("recall_enabled", ValueType::Int),
+    ("recall_prompts", ValueType::Int),
+    ("recall_max_snippets", ValueType::Int),
+    ("recall_max_chars", ValueType::Int),
 ];
 
-pub const VALIDATION: [(&str, f64, f64); 4] = [
+pub const VALIDATION: [(&str, f64, f64); 8] = [
     ("idle_compact_tokens", 10000.0, 200000.0),
     ("idle_compact_ceiling", 20000.0, 500000.0),
     ("idle_compact_cache_ratio", 0.0, 1.0),
     ("idle_compact_wait", 30.0, 3600.0),
+    ("recall_enabled", 0.0, 1.0),
+    ("recall_prompts", 1.0, 20.0),
+    ("recall_max_snippets", 1.0, 5.0),
+    ("recall_max_chars", 500.0, 20000.0),
 ];
 
 fn lookup<T: Copy>(table: &[(&str, T)], key: &str) -> Option<T> {

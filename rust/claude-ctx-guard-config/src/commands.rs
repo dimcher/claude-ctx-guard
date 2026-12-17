@@ -1,4 +1,4 @@
-use crate::keys::{key_names, preset, validate, Num, PRESET_NAMES};
+use crate::keys::{key_names, preset, tuning_key_names, validate, Num, PRESET_NAMES};
 use crate::prompt::Prompt;
 use crate::resolve::resolve;
 use crate::store::{
@@ -34,7 +34,7 @@ pub fn show() -> Outcome {
         .max()
         .unwrap_or(0);
     rows.sort_by(|a, b| a.0.cmp(b.0));
-    say(&format!("\n{CYAN}=== Effective Thresholds ==={NC}\n"));
+    say(&format!("\n{CYAN}=== Effective Settings ==={NC}\n"));
     for (key, found) in rows {
         let value = found.value_text();
         let tag = source_tag(found.source);
@@ -197,7 +197,7 @@ pub fn apply_preset(name: &str, depth: usize) -> Outcome {
 }
 
 fn wizard_menu() -> Result<(), Crash> {
-    for (index, key) in key_names().into_iter().enumerate() {
+    for (index, key) in tuning_key_names().into_iter().enumerate() {
         let found = resolve(key)?;
         let default = crate::keys::default_value(key).map_or_else(String::new, |v| v.to_string());
         say(&format!("  {}) {key}", index + 1));
@@ -224,7 +224,7 @@ fn wizard_preset(prompt: &mut Prompt) -> Outcome {
 
 /// `int(choice) - 1` when it names one of the keys.
 fn chosen_key(choice: &str) -> Option<&'static str> {
-    let keys = key_names();
+    let keys = tuning_key_names();
     let number = PyInt::parse(choice)?;
     (1..=keys.len())
         .find(|n| number.cmp_i64(*n as i64).is_eq())

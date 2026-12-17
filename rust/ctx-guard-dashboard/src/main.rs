@@ -7,6 +7,7 @@ mod live;
 mod localtime;
 mod output;
 mod pytext;
+mod recall;
 mod routes;
 mod url;
 mod values;

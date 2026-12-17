@@ -217,6 +217,8 @@
 
  .stat-card:hover { border-color: var(--text-tertiary); }
 
+ .stat-card-empty .stat-value { font-size: 14px; font-weight: 500; color: var(--text-secondary); font-family: var(--font-sans, inherit); letter-spacing: 0; }
+
  .stat-label {
  font-size: 11px;
  font-weight: 600;
@@ -731,6 +733,7 @@
  <div class="stat-card"><div class="stat-label">Compactions</div><div class="stat-value skeleton skeleton-value" id="stat-compactions"></div><div class="stat-detail skeleton skeleton-detail" id="stat-savings"></div></div>
  <div class="stat-card"><div class="stat-label">Idle-Compact Rate</div><div class="stat-value skeleton skeleton-value" id="stat-idle-rate"></div><div class="stat-detail skeleton skeleton-detail" id="stat-idle-detail"></div></div>
  <div class="stat-card"><div class="stat-label">Total Savings (tokens)</div><div class="stat-value skeleton skeleton-value" id="stat-total-savings"></div><div class="stat-detail skeleton skeleton-detail" id="stat-avg-savings"></div></div>
+ <div class="stat-card" id="recall-card"><div class="stat-label">Recall</div><div class="stat-value skeleton skeleton-value" id="stat-recall"></div><div class="stat-detail skeleton skeleton-detail" id="stat-recall-hit-rate"></div><div class="stat-detail skeleton skeleton-detail" id="stat-recall-tokens"></div><div class="stat-detail skeleton skeleton-detail" id="stat-recall-index"></div><div class="stat-detail" id="stat-recall-errors"></div></div>
  </section>
 
  <!-- Token timeline -->

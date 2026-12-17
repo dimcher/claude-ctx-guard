@@ -42,6 +42,11 @@ def parse_entry(line):
     return entry if isinstance(entry, dict) else None
 
 
+def is_compact_boundary(entry):
+    """True for the system line Claude Code writes where a compact happened."""
+    return entry.get("type") == "system" and entry.get("subtype") == "compact_boundary"
+
+
 def message_of(entry):
     message = entry.get("message") if isinstance(entry, dict) else None
     return message if isinstance(message, dict) else None

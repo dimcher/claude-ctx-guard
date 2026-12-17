@@ -14,7 +14,7 @@ import os
 # Allow importing ctx_guard_config from same directory
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from ctx_guard_config import (
-    DEFAULTS, PRESETS, CONFIG_PATH,
+    DEFAULTS, PRESETS, TUNING_KEYS, CONFIG_PATH,
     load_config, save_config, resolve, resolve_all, validate, cross_validate,
 )
 
@@ -78,7 +78,7 @@ def hand_over_to_compiled():
 
 def cmd_show():
     results = resolve_all()
-    print(f"\n{CYAN}=== Effective Thresholds ==={NC}\n")
+    print(f"\n{CYAN}=== Effective Settings ==={NC}\n")
     max_key = max(len(k) for k in results)
     for key in sorted(results):
         value, source = results[key]
@@ -154,7 +154,7 @@ def cmd_wizard():
     print(f"\n{CYAN}=== Threshold Wizard ==={NC}\n")
     cfg = load_config()
 
-    keys = list(DEFAULTS.keys())
+    keys = list(TUNING_KEYS)
     for i, key in enumerate(keys, 1):
         current, source = resolve(key)
         default = DEFAULTS[key]
