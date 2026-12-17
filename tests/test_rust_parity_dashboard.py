@@ -36,6 +36,7 @@ import inspect
 import json
 import os
 import random
+import re
 import shutil
 import signal
 import socket
@@ -227,7 +228,7 @@ def exchange(port, raw, read_event=False):
 
 def masked(answer, port):
     """The answer with the port, Date, Server and generated_at stamps masked."""
-    text = answer.replace(str(port).encode(), b"<PORT>")
+    text = re.sub(rb"(?<![0-9.])" + str(port).encode() + rb"(?![0-9])", b"<PORT>", answer)
     lines = []
     head, sep, body = text.partition(b"\r\n\r\n")
     if not text.startswith(b"HTTP/"):
@@ -931,6 +932,7 @@ class DashboardSessionFilesParity(unittest.TestCase):
         write_session_file(layout, BUSY_SESSION_PID, BUSY_OLD_SESSION, status="busy")
         write_session_file(layout, DEAD_SESSION_PID, "another-new-one", [OTHER_SESSION])
 
+    @skip_on_windows("the fake ps is a shell script, and Windows has no ps")
     def test_a_replaced_session_is_dropped_and_a_busy_one_is_active(self):
         live = [REPLACED_SESSION_PID, BUSY_SESSION_PID]
         status = self.timeline(True, live)["session_status"]
@@ -938,10 +940,12 @@ class DashboardSessionFilesParity(unittest.TestCase):
         self.assertEqual(status[BUSY_OLD_SESSION[:12]], "active")
         self.assertIn(OTHER_SESSION[:12], status)
 
+    @skip_on_windows("the fake ps is a shell script, and Windows has no ps")
     def test_a_pid_reused_by_another_program_does_not_drop_the_session(self):
         status = self.timeline(True, [BUSY_SESSION_PID], reused_pids=[REPLACED_SESSION_PID])
         self.assertIn(SESSION[:12], status["session_status"])
 
+    @skip_on_windows("the fake ps is a shell script, and Windows has no ps")
     def test_a_detected_ended_id_is_saved(self):
         self.timeline(True, [REPLACED_SESSION_PID])
         self.assertIn(SESSION, self.written)
