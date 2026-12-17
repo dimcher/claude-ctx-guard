@@ -1,5 +1,4 @@
-import { test } from 'vite-plus/test';
-import assert from 'node:assert/strict';
+import { expect, test } from 'vite-plus/test';
 import { matchingPreset, type FieldState } from '../src/presets';
 
 const PRESETS = {
@@ -35,35 +34,35 @@ const balancedText = asText(PRESETS.balanced);
 
 for (const name of Object.keys(PRESETS) as (keyof typeof PRESETS)[]) {
   test(`fields holding the ${name} values select ${name}`, () => {
-    assert.equal(matchingPreset(fields(asText(PRESETS[name])), PRESETS), name);
+    expect(matchingPreset(fields(asText(PRESETS[name])), PRESETS)).toBe(name);
   });
 }
 
 test('the cache ratio typed as 0.850 still matches 0.85', () => {
-  assert.equal(matchingPreset(fields({ ...balancedText, idle_compact_cache_ratio: '0.850' }), PRESETS), 'balanced');
+  expect(matchingPreset(fields({ ...balancedText, idle_compact_cache_ratio: '0.850' }), PRESETS)).toBe('balanced');
 });
 
 test('one field changed by hand selects no preset', () => {
-  assert.equal(matchingPreset(fields({ ...balancedText, idle_compact_wait: '301' }), PRESETS), null);
+  expect(matchingPreset(fields({ ...balancedText, idle_compact_wait: '301' }), PRESETS)).toBe(null);
 });
 
 test('an empty field selects no preset', () => {
-  assert.equal(matchingPreset(fields({ ...balancedText, idle_compact_wait: '' }), PRESETS), null);
+  expect(matchingPreset(fields({ ...balancedText, idle_compact_wait: '' }), PRESETS)).toBe(null);
 });
 
 test('text with trailing junk is not read as its leading number', () => {
-  assert.equal(matchingPreset(fields({ ...balancedText, idle_compact_cache_ratio: '0.85abc' }), PRESETS), null);
+  expect(matchingPreset(fields({ ...balancedText, idle_compact_cache_ratio: '0.85abc' }), PRESETS)).toBe(null);
 });
 
 test('a field marked invalid selects no preset even when its number matches', () => {
-  assert.equal(matchingPreset(fields(balancedText, ['idle_compact_wait']), PRESETS), null);
+  expect(matchingPreset(fields(balancedText, ['idle_compact_wait']), PRESETS)).toBe(null);
 });
 
 test('a preset that leaves a field out never matches', () => {
   const partial = { partial: { idle_compact_tokens: 60000 } };
-  assert.equal(matchingPreset(fields(balancedText), partial), null);
+  expect(matchingPreset(fields(balancedText), partial)).toBe(null);
 });
 
 test('no fields selects no preset', () => {
-  assert.equal(matchingPreset({}, PRESETS), null);
+  expect(matchingPreset({}, PRESETS)).toBe(null);
 });

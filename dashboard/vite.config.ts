@@ -30,7 +30,7 @@ export default defineConfig({
     ignorePatterns: ['dist/**', 'index.html', 'package-lock.json'],
   },
   lint: {
-    ignorePatterns: ['dist/**', 'test/**', 'vite.config.ts'],
+    ignorePatterns: ['dist/**'],
     options: {
       typeAware: true,
       typeCheck: true,
