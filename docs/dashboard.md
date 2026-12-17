@@ -24,7 +24,7 @@ dashboard/
 └── src/main.ts            ← TypeScript client (Vite+ → dist/main.js)
 ```
 
-`server.py` has zero runtime dependencies beyond Python 3.10+. The front end builds with Vite+ (`vp`); Chart.js is loaded from cdnjs at runtime.
+`server.py` has zero runtime dependencies beyond Python 3.10+. The front end builds with Vite+ (`vp`); Chart.js is loaded from jsDelivr at runtime.
 
 ## Endpoints
 

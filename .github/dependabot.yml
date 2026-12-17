@@ -15,3 +15,11 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+
+  - package-ecosystem: npm
+    directory: "/dashboard"
+    schedule:
+      interval: weekly
+    groups:
+      dashboard:
+        patterns: ["*"]
