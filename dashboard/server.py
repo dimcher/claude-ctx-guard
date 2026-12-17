@@ -28,6 +28,7 @@ import math
 import os
 import re
 import signal
+import socketserver
 import sys
 import threading
 import time
@@ -1055,6 +1056,13 @@ class QuietHTTPServer(ThreadingHTTPServer):
     """HTTPServer that suppresses ConnectionResetError tracebacks from SSE reconnects."""
 
     allow_reuse_address = True
+
+    def server_bind(self):
+        """Bind without HTTPServer's reverse DNS lookup of the host, which can stall start-up for a long time."""
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = host
+        self.server_port = port
 
     def handle_error(self, request, client_address):
         import sys

@@ -974,6 +974,15 @@ class TestDashboardHTMLStructure(unittest.TestCase):
         assert re.search(r'<script src="dist/main\.js"></script>', self.html_content)
 
 
+class TestServerBind(unittest.TestCase):
+    def test_binding_does_not_look_up_the_host_name(self):
+        with mock.patch.object(socket, "getfqdn", side_effect=AssertionError("reverse DNS lookup")):
+            bound = server.QuietHTTPServer(("127.0.0.1", 0), server.DashboardHandler)
+        self.addCleanup(bound.server_close)
+        assert bound.server_name == "127.0.0.1"
+        assert bound.server_port == bound.server_address[1]
+
+
 class LiveServerTestCase(StateDirTestCase):
     """Runs the dashboard server on a free port for each test."""
 
