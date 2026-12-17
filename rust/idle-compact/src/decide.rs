@@ -4,6 +4,7 @@ use crate::log::log;
 use crate::lost::close_lost_outcomes;
 use crate::outcome::{from_kwargs, outcomes_path, record_session_outcome, Outcome};
 use crate::pyfmt::{io_text, round_to, truthy, type_name, R};
+use crate::rules::{gain_too_small, scaled_min_gain};
 use crate::settings::{self, effective_ceiling};
 use crate::state::{
     active_pause, claim_idle, fresh_entries, idle_entry, load_state, locked, save_state,
@@ -46,32 +47,14 @@ fn session_id_of(payload: &Payload) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Fix #2 parity: Context-aware min_gain with baseline scaling and near-ceiling bypass.
-/// Scales min_gain proportionally for sessions with large baselines so the check remains
-/// meaningful regardless of session size. When tokens are near the ceiling (>= 90%),
-/// skip the gain check entirely — absolute danger overrides relative growth heuristics.
 fn gain_is_too_small(path: &str, tokens: i64, ceiling: Option<i64>) -> R<bool> {
     let base = session_base_tokens(path)?;
-    let gain = tokens - base;
-    let mut min_gain = settings::min_gain();
-    // Scale min_gain relative to session baseline: at 140k base, 40k is only 29% growth;
-    // scale so min_gain represents a consistent fraction of the session's working set.
-    if base > 0 {
-        let scaled = std::cmp::max(min_gain, (base as f64 * 0.15) as i64);
-        // Cap at 2x default to avoid runaway thresholds for very large sessions
-        min_gain = std::cmp::min(scaled, settings::DEFAULT_MIN_GAIN * 2);
-    }
-    // Near-ceiling bypass: when tokens reach 90% of ceiling, compact regardless of gain
-    if let Some(c) = ceiling {
-        if c > 0 && tokens >= (c as f64 * 0.9) as i64 {
-            return Ok(false);
-        }
-    }
-    if gain >= min_gain {
+    let min_gain = scaled_min_gain(settings::min_gain(), base);
+    if !gain_too_small(tokens, base, min_gain, ceiling) {
         return Ok(false);
     }
     log(
-        json!({"result": "skipped-low-gain", "tokens": tokens, "base": base, "gain": gain, "min_gain": min_gain}),
+        json!({"result": "skipped-low-gain", "tokens": tokens, "base": base, "gain": tokens - base, "min_gain": min_gain}),
     );
     Ok(true)
 }
