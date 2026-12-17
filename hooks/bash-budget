@@ -66,7 +66,7 @@ def write_spill(response):
     os.makedirs(SPILL_DIR, exist_ok=True)
     ctx_guard_hook.prune_spill(SPILL_DIR)
     path = os.path.join(SPILL_DIR, f"bash-{int(time.time() * 1000)}-{os.getpid()}.txt")
-    with open(path, "w", encoding="utf-8") as handle:
+    with open(path, "w", encoding="utf-8", newline="") as handle:
         for name in STREAMS:
             text = stream_text(response, name)
             if text:
