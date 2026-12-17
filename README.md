@@ -30,15 +30,23 @@ Without Python, `ctx-guard` runs as the compiled `ctx-guard-cli` when it was bui
 
 ### Windows
 
-Install [Git for Windows](https://git-scm.com/download/win) and [Python 3](https://www.python.org/downloads/windows/) (tick "Add python.exe to PATH"), then run the install command in **Git Bash**, not in CMD or PowerShell:
+Install [Python 3](https://www.python.org/downloads/windows/) (tick "Add python.exe to PATH"), then paste this into CMD, PowerShell, Windows Terminal or the Win+R box:
+
+```
+powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/dimcher/claude-ctx-guard/master/install.ps1 | iex"
+```
+
+`install.ps1` finds Git Bash and runs `install.sh` in it. If Git for Windows is not installed, it installs it with winget first (set `CTX_GUARD_NO_WINGET=1` to stop that; then install it from [git-scm.com](https://git-scm.com/download/win)). Claude Code needs Git Bash too: without it, it runs PowerShell in place of the Bash tool and the Bash hooks never fire.
+
+In Git Bash you can also run the usual command:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/dimcher/claude-ctx-guard/master/install.sh | bash
 ```
 
-In CMD or PowerShell, `bash` starts WSL instead, so the command fails with "Windows Subsystem for Linux has no installed distributions" when no Linux is installed. Claude Code needs Git Bash too: without it, it runs PowerShell in place of the Bash tool and the Bash hooks never fire.
+Do not run that one in CMD or PowerShell: there `bash` starts WSL, and it fails with "Windows Subsystem for Linux has no installed distributions" when no Linux is installed.
 
-Update and uninstall the same way, in Git Bash. A `python3` command is not needed: a python.org install with only `python.exe` works. The hooks go into `%USERPROFILE%\.claude`, the folder Claude Code reads, even when Git Bash's `HOME` points somewhere else.
+To uninstall, run `install.ps1` with `--uninstall` (`.\install.ps1 --uninstall`, or set `CTX_GUARD_INSTALL_ARGS=--uninstall` before the one-line command). Running it again updates. A `python3` command is not needed: a python.org install with only `python.exe` works. The hooks go into `%USERPROFILE%\.claude`, the folder Claude Code reads, even when Git Bash's `HOME` points somewhere else.
 
 On Windows you get the context warnings, Read and output budgets, stats and the web dashboard. These parts stay macOS only:
 
