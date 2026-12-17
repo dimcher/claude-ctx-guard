@@ -9,7 +9,7 @@ python3 dashboard/server.py              # http://127.0.0.1:8765
 python3 dashboard/server.py --port 9000  # custom port
 ```
 
-The server binds to **127.0.0.1 only** — it is not reachable from other machines. Press `Ctrl+C` to stop; the server drains active SSE connections before exiting.
+The server binds to **127.0.0.1 only** — it is not reachable from other machines. Press `Ctrl+C` to stop; the server tells open SSE streams to stop and exits without waiting for them.
 
 ## Architecture
 
@@ -64,8 +64,8 @@ Live view of the resolved threshold configuration. Editable fields validate on s
 
 - **Localhost-only binding.** The server never listens on `0.0.0.0` or `::`. There is no authentication because there is no network exposure.
 - **Path traversal guard.** Every log read resolves the target and verifies it lives under `STATE_DIR`; anything else is ignored. The built bundle is served only from `dashboard/dist/`. Symlinks that escape the state directory are rejected.
-- **Input validation.** The `--port` flag is bounds-checked (1024–65535). Config POST bodies are validated key-by-key; malformed payloads get a 400, not a 500.
-- **Graceful shutdown.** `SIGTERM` and `SIGINT` set a shutdown event and stop the accept loop from a helper thread (calling `shutdown()` from the signal handler would deadlock the main thread). Active SSE connections are drained before the server socket closes. No orphaned threads.
+- **Input validation.** The `--port` flag is bounds-checked (1024–65535). Config POST bodies are validated key-by-key; malformed payloads get a 400, not a 500, and a body over 64 KB gets a 413 before it is read.
+- **Graceful shutdown.** `SIGTERM` and `SIGINT` set a shutdown event and stop the accept loop from a helper thread (calling `shutdown()` from the signal handler would deadlock the main thread). The event wakes every SSE stream, so each one ends its loop at once instead of waiting for the next tick. Request threads are daemon threads and are not joined: the server socket closes and the process exits without waiting for them, so a request still in flight at that moment is cut off.
 - **No external writes.** The dashboard reads logs and config; it never modifies log files, outcomes, or any state outside the explicit `/api/config` endpoint.
 
 ## Data freshness

@@ -1,6 +1,7 @@
 import { renderTokenChart, resetTokenChart } from './tokenChart';
 import { matchingPreset, type FieldState } from './presets';
 import { liveStatusText } from './liveStatus';
+import { pollingDelayMs } from './streamFallback';
 import { requireElement } from './dom';
 
 /* ── State ──────────────────────────────────────────────────── */
@@ -8,6 +9,8 @@ let savingsChart: ChartInstance | null = null;
 let idleChart: ChartInstance | null = null;
 let activityChart: ChartInstance | null = null;
 let eventSource: EventSource | null = null;
+let streamFailingSince: number | null = null;
+let graceTimer: ReturnType<typeof setTimeout> | null = null;
 let activityResolution: string = 'hours'; // 'minutes' or 'hours'
 let currentDateFilterDays: number = 1; // 0 = All, otherwise days back from now
 
@@ -25,11 +28,8 @@ function dateFilterQuery(): string {
 }
 
 function reloadForDateFilter(): void {
-  if (pollTimer) {
-    void loadData();
-  } else {
-    connectSSE();
-  }
+  connectSSE();
+  if (pollTimer) void loadData();
 }
 
 function renderData(stats: StatsData, timeline: TimelineData): void {
@@ -120,8 +120,33 @@ function setResolution(res: string): void {
 }
 
 /* ── Live SSE connection ────────────────────────────────────── */
-function connectSSE(): void {
+function clearGraceTimer(): void {
+  if (graceTimer) clearTimeout(graceTimer);
+  graceTimer = null;
+}
+
+function closeStream(): void {
+  clearGraceTimer();
+  streamFailingSince = null;
   if (eventSource) eventSource.close();
+  eventSource = null;
+}
+
+function checkFailingStream(source: EventSource): void {
+  if (source !== eventSource || streamFailingSince === null) return;
+  const delay = pollingDelayMs(streamFailingSince, Date.now(), source.readyState === EventSource.CLOSED);
+  if (delay === 0) {
+    fallbackToPolling();
+  } else if (!graceTimer) {
+    graceTimer = setTimeout(() => {
+      graceTimer = null;
+      checkFailingStream(source);
+    }, delay);
+  }
+}
+
+function connectSSE(): void {
+  closeStream();
   const statusDot = requireElement('status-dot');
   const statusText = requireElement('status-text');
   const errorBanner = requireElement('error-banner');
@@ -133,6 +158,8 @@ function connectSSE(): void {
   eventSource = source;
 
   source.onopen = (): void => {
+    clearGraceTimer();
+    streamFailingSince = null;
     stopPolling();
     statusDot.className = 'status-dot live';
     statusText.textContent = liveStatusText(window.__lastTimeline, new Date().toLocaleTimeString());
@@ -152,13 +179,12 @@ function connectSSE(): void {
   };
 
   source.onerror = (): void => {
-    statusDot.className = 'status-dot error';
-    statusText.textContent = 'Reconnecting…';
-    // EventSource auto-reconnects; if it stays broken, fall back to polling
-    if (source.readyState === EventSource.CLOSED) {
-      statusText.textContent = 'Disconnected — using polling';
-      fallbackToPolling();
+    if (!pollTimer) {
+      statusDot.className = 'status-dot error';
+      statusText.textContent = 'Reconnecting…';
     }
+    if (streamFailingSince === null) streamFailingSince = Date.now();
+    checkFailingStream(source);
   };
 }
 
@@ -206,10 +232,16 @@ function stopPolling(): void {
   pollTimer = null;
 }
 
-function fallbackToPolling(): void {
-  stopPolling();
+function pollOnce(): void {
+  if (eventSource && eventSource.readyState === EventSource.CLOSED) connectSSE();
   void loadData();
-  pollTimer = setInterval(loadData, 30000);
+}
+
+function fallbackToPolling(): void {
+  if (pollTimer) return;
+  requireElement('status-text').textContent = 'Disconnected — using polling';
+  void loadData();
+  pollTimer = setInterval(pollOnce, 30000);
 }
 
 /* ── Stats cards ────────────────────────────────────────────── */
@@ -737,7 +769,7 @@ connectSSE();
 
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
-    if (eventSource) eventSource.close();
+    closeStream();
     stopPolling();
   } else {
     connectSSE();

@@ -43,9 +43,9 @@ def load_run_tests():
     return module
 
 
-def touches(repo, base, head="HEAD"):
+def touches(repo, base, head="HEAD", script="touches-compiled.sh"):
     result = subprocess.run(
-        [str(SCRIPTS / "touches-compiled.sh"), base, head],
+        [str(SCRIPTS / script), base, head],
         cwd=repo.path,
         capture_output=True,
         text=True,
@@ -81,6 +81,37 @@ class TestTouchesCompiled(unittest.TestCase):
         for base in ("", "0000000000000000000000000000000000000000", "deadbeef"):
             with self.subTest(base=base):
                 assert touches(self.repo, base) == "compiled=true"
+
+
+class TestTouchesInstaller(unittest.TestCase):
+    def setUp(self):
+        self.repo = Repo(self)
+        self.first = self.repo.commit("README.md", "docs\n")
+
+    def touches(self, base):
+        return touches(self.repo, base, script="touches-installer.sh")
+
+    def test_a_docs_change_skips_the_macos_tests(self):
+        self.repo.commit("docs/a.md", "more docs\n")
+        assert self.touches(self.first) == "installer=false"
+
+    def test_installer_updater_bin_hook_list_and_formula_changes_run_them(self):
+        for path in (
+            "install.sh",
+            "update.sh",
+            "bin/ctx-guard",
+            "scripts/hooks.list",
+            "Formula/claude-ctx-guard.rb",
+        ):
+            with self.subTest(path=path):
+                base = self.repo.git("rev-parse", "HEAD")
+                self.repo.commit(path, f"{path} changed\n")
+                assert self.touches(base) == "installer=true"
+
+    def test_an_unknown_base_runs_them(self):
+        for base in ("", "0000000000000000000000000000000000000000", "deadbeef"):
+            with self.subTest(base=base):
+                assert self.touches(base) == "installer=true"
 
 
 FAKE_GH = """#!/bin/sh
@@ -395,6 +426,8 @@ class TestInstallerScripts(unittest.TestCase):
                 "install.sh",
                 "update.sh",
                 "release.sh",
+                "bin/claude-roomy",
+                "scripts/touches-installer.sh",
             ],
             cwd=ROOT,
             capture_output=True,

@@ -6,6 +6,8 @@ An empty <python> wires each hook to its compiled binary alone, for a system wit
 An entry is ours only when it runs one of our scripts from our hooks dir, or has the guarded
 command shape built here. A same-named script anywhere else is left alone.
 Entries that already point at our hooks are replaced, so running it again changes nothing.
+Scripts named in CTX_GUARD_KEEP_HOOKS (space separated) belong to the user: their entries are
+neither wired, replaced nor removed.
 Both modes save settings.json.bak.<timestamp> before a change and keep the newest 5.
 A symlinked settings.json is written through to its target.
 A settings.json that exists but does not parse is never overwritten: the script exits with status 2.
@@ -28,9 +30,17 @@ OUR_SCRIPTS = (
     "bash-budget",
     "output-budget",
     "ctx-status",
+    "session-snapshot",
 )
 HOME_HOOKS_DIR_SUFFIX = "/.claude/scripts/hooks"
-FAST_START_SCRIPTS = ("context-guard", "ctxwarn", "bash-budget", "output-budget", "ctx-status")
+FAST_START_SCRIPTS = (
+    "context-guard",
+    "ctxwarn",
+    "bash-budget",
+    "output-budget",
+    "ctx-status",
+    "session-snapshot",
+)
 """Hooks that run on every prompt or tool call. They import only the standard library, so they
 start with -S (no site module), which saves about 10 ms per call."""
 READ_ONLY_MATCHER = "Read"
@@ -44,6 +54,7 @@ HOOK_SPECS = (
     ("UserPromptSubmit", None, "ctxwarn", 15),
     ("UserPromptSubmit", None, "ctx-status", 10),
     ("Notification", "idle_prompt", "idle-compact", 15),
+    ("Stop", None, "session-snapshot", 10),
 )
 
 
@@ -175,8 +186,13 @@ def script_path(hook):
     return compiled_only_binary(tokens) or (tokens[-1] if tokens else "")
 
 
+def kept_scripts():
+    return set(os.environ.get("CTX_GUARD_KEEP_HOOKS", "").split())
+
+
 def is_our_script_name(path):
-    return os.path.basename(path) in OUR_SCRIPTS
+    name = os.path.basename(path)
+    return name in OUR_SCRIPTS and name not in kept_scripts()
 
 
 def is_brew_hooks_dir(normal):
@@ -270,11 +286,18 @@ def hooks_section(settings):
     return None
 
 
-def specs_by_event():
-    """Groups the specs per event, so two specs on one event (PostToolUse) do not remove each other."""
-    grouped = {}
-    for spec in HOOK_SPECS:
-        grouped.setdefault(spec[0], []).append(spec)
+def runnable_specs(python):
+    """Without Python only the hooks that have a compiled binary can run."""
+    kept = kept_scripts()
+    return [spec for spec in HOOK_SPECS if (python or spec[2] in COMPILED) and spec[2] not in kept]
+
+
+def specs_by_event(python="python3"):
+    """Groups the specs per event, so two specs on one event (PostToolUse) do not remove each other.
+    An event with nothing runnable stays listed with no specs, so our old entries there are removed."""
+    grouped = {spec[0]: [] for spec in HOOK_SPECS}
+    for spec in runnable_specs(python):
+        grouped[spec[0]].append(spec)
     return grouped
 
 
@@ -304,14 +327,18 @@ def merge_event(hooks, event, specs, hooks_dir, python, settings):
     if not isinstance(existing, list):
         warn_skipped(f"hooks.{event}")
         return
-    hooks[event] = merged_entries(existing, specs, hooks_dir, python, settings)
+    merged = merged_entries(existing, specs, hooks_dir, python, settings)
+    if merged:
+        hooks[event] = merged
+    elif existing:
+        del hooks[event]
 
 
 def merge_hooks(settings, hooks_dir, python):
     hooks = hooks_section(settings)
     if hooks is None:
         return settings
-    for event, specs in specs_by_event().items():
+    for event, specs in specs_by_event(python).items():
         merge_event(hooks, event, specs, hooks_dir, python, settings)
     return settings
 
@@ -334,6 +361,8 @@ def remove_hooks(settings, hooks_dir=None):
         return settings
     for event in list(hooks):
         remove_event(hooks, event, hooks_dir)
+    if not hooks:
+        del settings["hooks"]
     return settings
 
 
@@ -374,7 +403,8 @@ def existing_backups(target):
 
 
 def prune_backups(target, keep=BACKUP_KEEP):
-    for _stamp, old in sorted(existing_backups(target))[:-keep]:
+    """The oldest backup is the settings from before the first install, so it is always kept."""
+    for _stamp, old in sorted(existing_backups(target))[1:-keep]:
         os.unlink(old)
 
 

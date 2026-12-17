@@ -178,14 +178,37 @@ class TestBashBudget(unittest.TestCase):
     def test_bad_input_fails_open(self):
         assert run_hook("bash-budget", {"tool_name": "Bash", "tool_response": "text"}).strip() == ""
 
-    def test_two_medium_streams_are_left_alone_without_a_spill(self):
+    def test_two_medium_streams_over_the_budget_share_one_view(self):
         before = len([e for e in log_events() if e.get("event") == "bash_spill"])
         payload = {
             "tool_name": "Bash",
             "tool_response": {"stdout": "a" * 4500, "stderr": "b" * 4500},
         }
+        updated = json.loads(run_hook("bash-budget", payload))["hookSpecificOutput"][
+            "updatedToolOutput"
+        ]
+        assert updated["stdout"].startswith("a" * 1500 + "\n[bash-budget: stdout was 4500")
+        assert updated["stdout"].endswith("]\n\n" + "a" * 1000)
+        assert updated["stderr"].startswith("b" * 1500 + "\n[bash-budget: stderr was 4500")
+        assert len([e for e in log_events() if e.get("event") == "bash_spill"]) == before + 1
+
+    def test_a_small_stream_next_to_a_big_one_is_kept_whole(self):
+        payload = {
+            "tool_name": "Bash",
+            "tool_response": {"stdout": "a" * 9000, "stderr": "b" * 300},
+        }
+        updated = json.loads(run_hook("bash-budget", payload))["hookSpecificOutput"][
+            "updatedToolOutput"
+        ]
+        assert updated["stderr"] == "b" * 300
+        assert updated["stdout"].startswith("a" * 2820 + "\n[bash-budget: stdout was 9000")
+
+    def test_two_streams_that_fit_the_budget_together_are_left_alone(self):
+        payload = {
+            "tool_name": "Bash",
+            "tool_response": {"stdout": "a" * 4000, "stderr": "b" * 3900},
+        }
         assert run_hook("bash-budget", payload).strip() == ""
-        assert len([e for e in log_events() if e.get("event") == "bash_spill"]) == before
 
 
 class TestOutputBudget(unittest.TestCase):
@@ -265,10 +288,32 @@ class TestOutputBudget(unittest.TestCase):
             run_hook(
                 "output-budget",
                 mcp_payload("y" * 3000),
-                {"OUTPUT_BUDGET_BYTES": "2000", "OUTPUT_BUDGET_HEAD": "500"},
+                {
+                    "OUTPUT_BUDGET_BYTES": "2000",
+                    "OUTPUT_BUDGET_HEAD": "500",
+                    "OUTPUT_BUDGET_TAIL": "300",
+                },
             )
         )
-        assert short.startswith("y" * 500 + "\n\n[output-budget")
+        head, rest = short.split("\n\n[output-budget", 1)
+        assert head == "y" * 500
+        assert rest.split("]\n\n", 1)[1] == "y" * 300
+
+    def test_head_and_tail_over_the_budget_are_scaled_to_fit(self):
+        short = mcp_text(
+            run_hook(
+                "output-budget",
+                mcp_payload("y" * 9000),
+                {
+                    "OUTPUT_BUDGET_BYTES": "2000",
+                    "OUTPUT_BUDGET_HEAD": "3000",
+                    "OUTPUT_BUDGET_TAIL": "1000",
+                },
+            )
+        )
+        head, rest = short.split("\n\n[output-budget", 1)
+        assert head == "y" * 1500
+        assert rest.split("]\n\n", 1)[1] == "y" * 500
 
     def test_log_mode_records_but_does_not_cut(self):
         raw = run_hook("output-budget", mcp_payload("z" * 50000), {"OUTPUT_BUDGET": "log"})
@@ -556,7 +601,7 @@ class TestSettingsMerge(unittest.TestCase):
         subprocess.run(
             [sys.executable, str(SETTINGS_SCRIPT), "--remove", str(self.path)], check=True
         )
-        assert json.loads(self.path.read_text()).get("hooks") == {}
+        assert "hooks" not in json.loads(self.path.read_text())
 
     def test_file_mode_is_kept(self):
         self.path.write_text("{}")

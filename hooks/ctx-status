@@ -82,10 +82,20 @@ def session_signal_path(key):
 
 
 def signal_path(key):
-    """This session's signal file, or the shared one when the session has none yet."""
-    if key is not None and os.path.isfile(session_signal_path(key)):
-        return session_signal_path(key)
-    return shared_signal_path()
+    """This session's signal file. The shared one is read only when the event names no session,
+    because it holds whichever session wrote last."""
+    if key is None:
+        return shared_signal_path()
+    return session_signal_path(key)
+
+
+def json_object(text):
+    """The JSON object in `text`, or None for anything else, so a null, list or number line is skipped."""
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
 
 
 def read_signals(key=None):
@@ -93,11 +103,13 @@ def read_signals(key=None):
     path = signal_path(key)
     try:
         with open(path) as f:
-            data = json.load(f)
+            data = json_object(f.read())
+        if data is None:
+            return None, None, None, None
         tokens = data.get('tokens', 0)
         compactions = data.get('compactions', 0)
         growth = data.get('growth', {})
-        rate = growth.get('rate_per_turn', 0)
+        rate = growth.get('rate_per_turn', 0) if isinstance(growth, dict) else 0
         ts = data.get('ts', 0)
         return tokens, compactions, rate, ts
     except (OSError, ValueError, KeyError):
@@ -140,9 +152,8 @@ def last_compact_with_savings():
         with open(OUTCOMES_FILE) as f:
             lines = f.readlines()
         for line in reversed(lines):
-            try:
-                entry = json.loads(line)
-            except ValueError:
+            entry = json_object(line)
+            if entry is None:
                 continue
             if not entry.get('compacted'):
                 continue
@@ -179,9 +190,8 @@ def idle_compact_stats():
             lines = f.readlines()
         recent = lines[-50:]
         for line in recent:
-            try:
-                entry = json.loads(line)
-            except ValueError:
+            entry = json_object(line)
+            if entry is None:
                 continue
             if entry.get('hook') != 'idle-compact' and 'decision' not in entry:
                 continue
@@ -208,9 +218,8 @@ def recent_hook_health():
             lines = f.readlines()
         recent = lines[-CONFIDENCE_WINDOW_LOG_LINES:]
         for line in recent:
-            try:
-                entry = json.loads(line)
-            except ValueError:
+            entry = json_object(line)
+            if entry is None:
                 continue
             hook = entry.get('hook', '')
             result = entry.get('result', '')
@@ -260,7 +269,7 @@ def format_status(tokens, compactions, rate, version, health, staleness_secs, co
             ctx_line += f' (+~{int(rate)}/turn)'
         lines.append(ctx_line)
     else:
-        lines.append('Context: no data yet (run a prompt first)')
+        lines.append('Context: no data for this session yet (run a prompt first)')
 
     # Compaction dimension
     if compactions is not None:
@@ -311,9 +320,8 @@ def format_status(tokens, compactions, rate, version, health, staleness_secs, co
                 all_lines = f.readlines()
             recent_decisions = []
             for line in reversed(all_lines):
-                try:
-                    entry = json.loads(line)
-                except ValueError:
+                entry = json_object(line)
+                if entry is None:
                     continue
                 if entry.get('hook') != 'idle-compact' and 'decision' not in entry:
                     continue
@@ -335,17 +343,29 @@ def format_status(tokens, compactions, rate, version, health, staleness_secs, co
     return '\n'.join(lines)
 
 
+def command_words(event):
+    """The prompt's words when it is the /ctx-status command, else None. `/ctx-statusfoo` is not the command."""
+    prompt = str(event.get('prompt', '')) if isinstance(event, dict) else ''
+    words = prompt.split()
+    return words if words and words[0] == COMMAND else None
+
+
 def main():
+    try:
+        show_status()
+    except Exception:
+        return
+
+
+def show_status():
     try:
         event = json.loads(sys.stdin.buffer.read().decode("utf-8"))
     except (OSError, ValueError):
         return
-    prompt = ''
-    if isinstance(event, dict):
-        prompt = str(event.get('prompt', '')).strip()
-    if not prompt.startswith(COMMAND):
+    words = command_words(event)
+    if words is None:
         return
-    verbose = VERBOSE_FLAG in prompt
+    verbose = VERBOSE_FLAG in words[1:]
     tokens, compactions, rate, ts = read_signals(session_key(event))
     version = read_version()
     health = recent_hook_health()

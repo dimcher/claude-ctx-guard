@@ -243,10 +243,10 @@ class TestCtxStatus(HookProcessCase):
         import time as _time
 
         signals_dir = self.home / ".claude" / "context-guard" / "signals"
-        signals_dir.mkdir(parents=True, exist_ok=True)
+        (signals_dir / "sessions").mkdir(parents=True, exist_ok=True)
         import json as _json
 
-        (signals_dir / "ctxwarn.json").write_text(
+        (signals_dir / "sessions" / "entry-test.json").write_text(
             _json.dumps(
                 {
                     "tokens": 42000,
@@ -274,17 +274,17 @@ class TestCtxStatus(HookProcessCase):
         output = self.json_output(result)
         assert output is not None
         msg = output.get("systemMessage", "")
-        assert "no data yet" in msg
+        assert "no data for this session yet" in msg
         assert "no signal" in msg  # staleness reported when no signal file
 
     def test_ctx_status_verbose_shows_per_hook(self):
         import time as _time
 
         signals_dir = self.home / ".claude" / "context-guard" / "signals"
-        signals_dir.mkdir(parents=True, exist_ok=True)
+        (signals_dir / "sessions").mkdir(parents=True, exist_ok=True)
         import json as _json
 
-        (signals_dir / "ctxwarn.json").write_text(
+        (signals_dir / "sessions" / "entry-test.json").write_text(
             _json.dumps(
                 {
                     "tokens": 30000,
@@ -307,11 +307,11 @@ class TestCtxStatus(HookProcessCase):
         import time as _time
 
         signals_dir = self.home / ".claude" / "context-guard" / "signals"
-        signals_dir.mkdir(parents=True, exist_ok=True)
+        (signals_dir / "sessions").mkdir(parents=True, exist_ok=True)
         import json as _json
 
         # Signal from 10 minutes ago
-        (signals_dir / "ctxwarn.json").write_text(
+        (signals_dir / "sessions" / "entry-test.json").write_text(
             _json.dumps(
                 {
                     "tokens": 50000,

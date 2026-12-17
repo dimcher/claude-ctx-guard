@@ -4,10 +4,12 @@
 
 | Hook | Matcher | Budget | What the model sees |
 |---|---|---|---|
-| `bash-budget` | `Bash` | 8000 characters (stdout + stderr) | first ~3000 and last ~2000 of each stream, cut at line breaks, plus up to 20 error-looking lines from the hidden middle and the spill path |
+| `bash-budget` | `Bash` | 8000 characters (stdout + stderr) | one view of ~5000 characters shared by both streams: a stream gets up to half of it when the other one is longer, and the longer stream gets the rest. Each cut stream keeps its first 60% and last 40%, cut at line breaks, plus up to 20 error-looking lines from the hidden middle and the spill path |
 | `output-budget` | `mcp__.*` | `OUTPUT_BUDGET_BYTES` (20000) | the first `OUTPUT_BUDGET_HEAD` (6000) and the last `OUTPUT_BUDGET_TAIL` (2000) bytes, cut at line breaks, with a note between them that gives the spill path and says when the cut result was JSON |
 
-The tail is there because paged results put their cursor (`next_cursor`, `pageInfo`) at the end. `OUTPUT_BUDGET_TAIL=0` keeps only the head.
+The tail is there because paged results put their cursor (`next_cursor`, `pageInfo`) at the end. `OUTPUT_BUDGET_TAIL=0` keeps only the head. When head plus tail is more than `OUTPUT_BUDGET_BYTES`, both are scaled down in the same ratio so the result never grows past the budget.
+
+For bash-budget the budget is the size of both streams together, so two 4500-character streams are cut too, each to about 2500.
 
 Full output goes to `~/.claude/context-guard/spill/` (mode 600, pruned after 3 days).
 
@@ -22,7 +24,7 @@ Bash output in subagents *is* trimmed, on purpose: a subagent's own context fill
 
 ## Switches
 
-`BASH_BUDGET=off|log|trim` and `OUTPUT_BUDGET=off|log|trim`. `CONTEXT_GUARD=off` turns off both of them as well as context-guard. `log` changes nothing and records what would happen (`bash_shape`, `mcp_would_trim`), which is the way to measure before turning a budget on.
+`BASH_BUDGET=off|log|trim` and `OUTPUT_BUDGET=off|log|trim`. `CONTEXT_GUARD=off` (any case, spaces around it are fine) turns off both of them as well as context-guard. `log` changes nothing and records what would happen (`bash_shape`, `mcp_would_trim`), which is the way to measure before turning a budget on.
 
 ## Log events
 

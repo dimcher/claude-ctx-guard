@@ -218,7 +218,7 @@ class TestLaunchAgent(TrayHome):
         text = self.plist.read_text()
         self.assertIn(f"<string>{app}/Contents/MacOS/ctx-guard-desktop</string>", text)
         self.assertIn(str(self.home / "Library" / "Logs" / "ctx-guard-tray.log"), text)
-        self.assertNotIn("/tmp/", text)
+        self.assertNotIn("/tmp/", text.replace(str(self.home), ""))
 
     def test_paths_with_sed_and_xml_characters_are_written_literally(self):
         app = self.home / "A&B #1 <x>" / "CtxGuard.app"

@@ -29,7 +29,8 @@ fn start_of_first_whole_line(data: &[u8], start: usize) -> usize {
     }
 }
 
-fn temp_path_for(path: &Path) -> PathBuf {
+/// `.{name}.{pid}.tmp` beside `path`, the name `ctx_guard_log.temp_path_for` gives.
+pub fn temp_path_for(path: &Path) -> PathBuf {
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())

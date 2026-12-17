@@ -5,6 +5,7 @@ use crate::config::python_strip;
 
 pub const HEAD: usize = 3000;
 pub const TAIL: usize = 2000;
+pub const VIEW_CHARS: usize = HEAD + TAIL;
 const MAX_HITS: usize = 20;
 const HIT_LINE_CHARS: usize = 300;
 const ALERT: &str = r"(?i)\b(error|errors|fail|failed|failure|exception|traceback|fatal|denied|panic|not found|warning)\b";
@@ -13,16 +14,16 @@ fn index_of_newline(chars: &[char]) -> Option<usize> {
     chars.iter().position(|c| *c == '\n')
 }
 
-fn head_cut(chars: &[char]) -> usize {
-    match chars[HEAD / 2..HEAD].iter().rposition(|c| *c == '\n') {
-        Some(at) => HEAD / 2 + at + 1,
-        None => HEAD,
+fn head_cut(chars: &[char], head: usize) -> usize {
+    match chars[head / 2..head].iter().rposition(|c| *c == '\n') {
+        Some(at) => head / 2 + at + 1,
+        None => head,
     }
 }
 
-fn tail_cut(chars: &[char]) -> usize {
-    let start = chars.len() - TAIL;
-    match index_of_newline(&chars[start..start + TAIL / 2]) {
+fn tail_cut(chars: &[char], tail: usize) -> usize {
+    let start = chars.len() - tail;
+    match index_of_newline(&chars[start..start + tail / 2]) {
         Some(at) => start + at + 1,
         None => start,
     }
@@ -66,12 +67,23 @@ fn collect(chars: &[char]) -> String {
     chars.iter().collect()
 }
 
-pub fn capped_view(text: &str, name: &str, path: &str) -> String {
+/// Characters of the view one stream may keep: the smaller stream keeps up to half, the larger gets the rest.
+pub fn view_allowance(size: usize, other: usize) -> usize {
+    let small_share = size.min(other).min(VIEW_CHARS / 2);
+    if size <= other {
+        small_share
+    } else {
+        VIEW_CHARS - small_share
+    }
+}
+
+pub fn capped_view(text: &str, name: &str, path: &str, allowance: usize) -> String {
     let chars: Vec<char> = text.chars().collect();
-    if chars.len() <= HEAD + TAIL {
+    if chars.len() <= allowance {
         return text.to_string();
     }
-    let (head_end, tail_start) = (head_cut(&chars), tail_cut(&chars));
+    let head = allowance * HEAD / VIEW_CHARS;
+    let (head_end, tail_start) = (head_cut(&chars, head), tail_cut(&chars, allowance - head));
     let hits = error_lines(&collect(&chars[head_end..tail_start]));
     let note =
         cut_note(name, chars.len(), head_end, chars.len() - tail_start, path) + &hits_note(&hits);

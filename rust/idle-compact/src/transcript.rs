@@ -1,14 +1,14 @@
 //! Reads the tail of the session transcript and derives token totals and cache figures from it.
 use crate::pyfmt::{io_text, truthy, R};
-use serde_json::{Map, Value};
+use ctx_guard_common::usage::cache_creation_counts;
+pub use ctx_guard_common::usage::{cache_hit_ratio, usage_total, Entry};
+use serde_json::Value;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::sync::OnceLock;
 
 pub const TAIL_BYTES: u64 = 2_000_000;
 const CACHE_TTL_SCAN_USAGES: usize = 20;
-
-pub type Entry = Map<String, Value>;
 
 fn tail_bytes(path: &str) -> std::io::Result<Vec<u8>> {
     let mut file = File::open(path)?;
@@ -54,66 +54,6 @@ pub fn is_compact_marker(entry: &Entry) -> bool {
     is_compact_boundary(entry)
 }
 
-fn main_thread_usage(entry: &Entry) -> Option<&Entry> {
-    let message = object_at(entry, "message");
-    let usage = message
-        .and_then(|m| object_at(m, "usage"))
-        .filter(|u| !u.is_empty())?;
-    let synthetic =
-        message.and_then(|m| m.get("model")).and_then(Value::as_str) == Some("<synthetic>");
-    if flag(entry, "isSidechain") || synthetic {
-        return None;
-    }
-    Some(usage)
-}
-
-fn count(usage: &Entry, key: &str) -> i64 {
-    match usage.get(key) {
-        Some(Value::Number(number)) => number
-            .as_i64()
-            .unwrap_or_else(|| number.as_f64().unwrap_or(0.0) as i64),
-        _ => 0,
-    }
-}
-
-fn input_total(usage: &Entry) -> i64 {
-    count(usage, "input_tokens")
-        + count(usage, "cache_creation_input_tokens")
-        + count(usage, "cache_read_input_tokens")
-}
-
-pub fn usage_total(entry: &Entry) -> Option<i64> {
-    let total = input_total(main_thread_usage(entry)?);
-    (total != 0).then_some(total)
-}
-
-pub fn cache_hit_ratio(entry: &Entry) -> f64 {
-    let Some(usage) = main_thread_usage(entry) else {
-        return 0.0;
-    };
-    let total = input_total(usage);
-    if total == 0 {
-        return 0.0;
-    }
-    count(usage, "cache_read_input_tokens") as f64 / total as f64
-}
-
-struct CacheWrites {
-    long: i64,
-    short: i64,
-}
-
-fn cache_writes(entry: &Entry) -> CacheWrites {
-    let creation = object_at(entry, "message")
-        .and_then(|m| object_at(m, "usage"))
-        .and_then(|u| object_at(u, "cache_creation"));
-    let pick = |key: &str| creation.map_or(0, |c| count(c, key));
-    CacheWrites {
-        long: pick("ephemeral_1h_input_tokens"),
-        short: pick("ephemeral_5m_input_tokens"),
-    }
-}
-
 pub fn uses_long_cache(path: &str) -> R<bool> {
     let (mut long, mut short, mut seen) = (0, 0, 0);
     for line in read_tail_lines(path)?.iter().rev() {
@@ -126,9 +66,9 @@ pub fn uses_long_cache(path: &str) -> R<bool> {
         if is_compact_marker(&entry) {
             break;
         }
-        let writes = cache_writes(&entry);
-        long += writes.long;
-        short += writes.short;
+        let (long_writes, short_writes) = cache_creation_counts(&entry);
+        long += long_writes;
+        short += short_writes;
         seen += 1;
         if seen >= CACHE_TTL_SCAN_USAGES {
             break;
@@ -453,8 +393,7 @@ mod tests {
     fn cache_writes_read_both_ttl_counters() {
         let e = entry(json!({"message": {"usage": {"cache_creation": {
             "ephemeral_1h_input_tokens": 7, "ephemeral_5m_input_tokens": null}}}}));
-        let writes = cache_writes(&e);
-        assert_eq!((writes.long, writes.short), (7, 0));
+        assert_eq!(cache_creation_counts(&e), (7, 0));
     }
 
     #[test]

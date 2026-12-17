@@ -28,6 +28,7 @@ import math
 import os
 import re
 import signal
+import socketserver
 import sys
 import threading
 import time
@@ -48,6 +49,7 @@ DASHBOARD_DIST = DASHBOARD_HTML.parent / "dist"
 DEFAULT_PORT = 8765
 MIN_PORT = 1024
 MAX_PORT = 65535
+MAX_BODY_BYTES = 64 * 1024
 SSE_INTERVAL = 5  # seconds between SSE pushes
 
 # Global flag for graceful SSE shutdown
@@ -63,6 +65,7 @@ IDLE_SESSION_THRESHOLD_SECONDS = 1800  # 30 min — mark as idle after this, but
 # Implicit compaction detection thresholds
 IMPLICIT_COMPACT_MIN_DROP = 10000
 IMPLICIT_COMPACT_MAX_GAP = 600  # seconds
+EXPLICIT_COMPACT_MARGIN_SECONDS = 60
 
 
 # ── Data layer ───────────────────────────────────────────────────────────────
@@ -263,6 +266,47 @@ def _is_sorted_by_ts(records: list[dict]) -> bool:
     return True
 
 
+def _note_explicit_ts(explicit_ts_by_session: dict, session_id, ts) -> None:
+    """Remember when a session logged a compaction, whether or not its post_tokens are known."""
+    if session_id and isinstance(ts, (int, float)):
+        explicit_ts_by_session.setdefault(_short_session_id(session_id), set()).add(round(ts, 1))
+
+
+def _note_unpriced(unpriced_by_session: dict, session_id, ts, logged: dict) -> None:
+    """Remember a logged compaction that does not say what it saved, with its log entry."""
+    if session_id and isinstance(ts, (int, float)):
+        entries = unpriced_by_session.setdefault(_short_session_id(session_id), [])
+        entries.append((round(ts, 1), logged))
+
+
+def _has_known_savings(tokens, post_tokens) -> bool:
+    return (
+        isinstance(tokens, (int, float))
+        and isinstance(post_tokens, (int, float))
+        and tokens > post_tokens > 0
+    )
+
+
+def _sort_points_by_ts(points: list[tuple]) -> None:
+    """Order a session's (ts, tokens) points by time when any point is earlier than the one before."""
+    if any(curr[0] < prev[0] for prev, curr in zip(points, points[1:])):
+        points.sort()
+
+
+def _spans_explicit_compaction(implicit: dict, explicit_times) -> bool:
+    """An implicit drop is the same compaction as a logged one when that one falls inside
+    the two readings it was found between, give or take the margin."""
+    low = implicit["start_ts"] - EXPLICIT_COMPACT_MARGIN_SECONDS
+    high = implicit["ts"] + EXPLICIT_COMPACT_MARGIN_SECONDS
+    return any(low <= et <= high for et in explicit_times)
+
+
+def _spanned_unpriced_entry(implicit: dict, entries: list) -> dict | None:
+    """The log entry of the logged compaction this drop belongs to, when that one has no savings yet."""
+    spanned = [entry for et, entry in entries if _spans_explicit_compaction(implicit, (et,))]
+    return spanned[0] if spanned else None
+
+
 def is_real_compaction(outcome: dict) -> bool:
     """A regret record also carries compacted=True, but it is a later quality check
     on a compaction already logged, so counting it would count that compaction twice."""
@@ -372,7 +416,8 @@ def compute_dashboard_data(log_entries: list[dict], outcomes: list[dict]) -> dic
     # Implicit compaction detection: per-session ordered points
     session_points: dict[str, list[tuple[float, int]]] = {}
     # Explicit compaction timestamps per session (for dedup)
-    explicit_ts_by_session: dict[str, set[float]] = {}
+    priced_ts_by_session: dict[str, set[float]] = {}
+    unpriced_by_session: dict[str, list[tuple[float, dict]]] = {}
     explicit_marks: list[dict] = []
     session_full_ids: dict[str, str] = {}
     logged_compactions: list[dict] = []
@@ -438,27 +483,20 @@ def compute_dashboard_data(log_entries: list[dict], outcomes: list[dict]) -> dic
         # ── Stats: compaction tracking ───────────────────────────────────────
         if is_compacted:
             compacted_count += 1
-            logged_compactions.append(
-                {
-                    "session_id": _short_session_id(session_id) if session_id else None,
-                    "saved": _saved(tokens, post_tokens),
-                }
-            )
-            if (
-                isinstance(tokens, (int, float))
-                and isinstance(post_tokens, (int, float))
-                and tokens > post_tokens > 0
-            ):
+            logged = {
+                "session_id": _short_session_id(session_id) if session_id else None,
+                "saved": _saved(tokens, post_tokens),
+            }
+            logged_compactions.append(logged)
+            has_savings = _has_known_savings(tokens, post_tokens)
+            if has_savings:
+                _note_explicit_ts(priced_ts_by_session, session_id, ts)
+            else:
+                _note_unpriced(unpriced_by_session, session_id, ts, logged)
+            if has_savings:
                 saved = int(tokens - post_tokens)
                 total_savings += saved
                 savings_list.append(saved)
-
-                # Record explicit compaction timestamp for dedup
-                if session_id and isinstance(ts, (int, float)):
-                    short_id = _short_session_id(session_id)
-                    if short_id not in explicit_ts_by_session:
-                        explicit_ts_by_session[short_id] = set()
-                    explicit_ts_by_session[short_id].add(round(ts, 1))
 
                 # Compact event for timeline
                 compact_events.append(
@@ -482,9 +520,7 @@ def compute_dashboard_data(log_entries: list[dict], outcomes: list[dict]) -> dic
     # ── Implicit compaction detection ────────────────────────────────────────
     implicit_compactions: list[dict] = []
     for sid, points in session_points.items():
-        # Points were appended in order; sort only if needed
-        if len(points) > 1 and points[-1][0] < points[0][0]:
-            points.sort()
+        _sort_points_by_ts(points)
         for i in range(1, len(points)):
             prev_ts, prev_tokens = points[i - 1]
             curr_ts, curr_tokens = points[i]
@@ -505,14 +541,23 @@ def compute_dashboard_data(log_entries: list[dict], outcomes: list[dict]) -> dic
 
     # Deduplicate: remove implicit compactions overlapping with explicit ones
     deduped_compactions: list[dict] = []
+    absorbed_savings: list[int] = []
     for ic in implicit_compactions:
         sid = ic["session_id"]
-        explicit_times = explicit_ts_by_session.get(sid, set())
-        if any(abs(ic["ts"] - et) < 60 for et in explicit_times):
+        if _spans_explicit_compaction(ic, priced_ts_by_session.get(sid, set())):
+            continue
+        entry = _spanned_unpriced_entry(ic, unpriced_by_session.get(sid, []))
+        if entry is not None:
+            if entry["saved"] is None:
+                entry["saved"] = ic["saved"]
+                absorbed_savings.append(ic["saved"])
             continue
         deduped_compactions.append(ic)
 
     # Merge deduplicated implicit compactions into savings totals
+    for saved in absorbed_savings:
+        total_savings += saved
+        savings_list.append(saved)
     for ic in deduped_compactions:
         total_savings += ic["saved"]
         savings_list.append(ic["saved"])
@@ -1012,6 +1057,13 @@ class QuietHTTPServer(ThreadingHTTPServer):
 
     allow_reuse_address = True
 
+    def server_bind(self):
+        """Bind without HTTPServer's reverse DNS lookup of the host, which can stall start-up for a long time."""
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = host
+        self.server_port = port
+
     def handle_error(self, request, client_address):
         import sys
 
@@ -1074,6 +1126,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return None
         if length <= 0:
             self._send_error(400, "Empty request body")
+            return None
+        if length > MAX_BODY_BYTES:
+            self._send_error(413, "Request body too large")
             return None
         try:
             return json.loads(

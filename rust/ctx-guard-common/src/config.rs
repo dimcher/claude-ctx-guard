@@ -119,7 +119,7 @@ fn underscores_valid(text: &str) -> bool {
 }
 
 fn python_number_text(text: &str) -> Option<String> {
-    let trimmed = text.trim();
+    let trimmed = crate::pyint::py_strip(text);
     underscores_valid(trimmed).then(|| trimmed.replace('_', ""))
 }
 
@@ -182,7 +182,8 @@ fn clamp(key: &str, value: ConfigValue) -> ConfigValue {
 fn from_env(key: &str, ty: ValueType) -> Option<(ConfigValue, Source)> {
     let name = lookup_str(&ENV_MAP, key)?;
     let raw = env::var(name).ok()?;
-    cast_text(ty, &raw).map(|v| (v, Source::Env))
+    let value = cast_text(ty, &raw).filter(|value| in_range(key, *value))?;
+    Some((value, Source::Env))
 }
 
 fn from_config_json(key: &str, ty: ValueType) -> Option<(ConfigValue, Source)> {
