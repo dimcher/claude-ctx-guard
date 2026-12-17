@@ -356,6 +356,10 @@ class TestWorkflowSafety(unittest.TestCase):
                 if re.search(r"uses:\s*\S+@[0-9a-f]{40}", line):
                     assert re.search(r"@[0-9a-f]{40} # v\d+(\.\d+)*$", line), (workflow.name, line)
 
+    def test_macos_jobs_ask_for_a_fixed_runner_version(self):
+        for workflow in sorted(WORKFLOWS.glob("*.yml")):
+            assert "macos-latest" not in workflow.read_text(), workflow.name
+
     def test_the_release_plan_runs_only_on_master(self):
         plan = (
             workflow_text("auto-release.yml").split("  plan:\n", 1)[1].split("\n    runs-on", 1)[0]
