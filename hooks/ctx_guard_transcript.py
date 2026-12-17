@@ -80,4 +80,6 @@ def cache_creation_counts(entry):
     creation = usage.get("cache_creation") if isinstance(usage, dict) else None
     if not isinstance(creation, dict):
         return 0, 0
-    return token_count(creation, "ephemeral_1h_input_tokens"), token_count(creation, "ephemeral_5m_input_tokens")
+    return token_count(creation, "ephemeral_1h_input_tokens"), token_count(
+        creation, "ephemeral_5m_input_tokens"
+    )

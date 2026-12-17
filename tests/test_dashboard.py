@@ -272,7 +272,8 @@ class TestShutdown(unittest.TestCase):
             return sock.getsockname()[1]
 
     def wait_until_serving(self, port, proc):
-        for _ in range(50):
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
             if proc.poll() is not None:
                 self.fail(f"server exited early: {proc.stderr.read()!r}")
             try:
@@ -962,7 +963,9 @@ class TestDashboardHTMLStructure(unittest.TestCase):
         assert "prefers-reduced-motion" in self.html_content
 
     def test_chart_library_is_pinned_with_integrity_hash(self):
-        tag = re.search(r'<script src="https://cdn\.jsdelivr\.net/[^>]*chart\.js@[^>]*>', self.html_content)
+        tag = re.search(
+            r'<script src="https://cdn\.jsdelivr\.net/[^>]*chart\.js@[^>]*>', self.html_content
+        )
         assert tag
         assert re.search(r'integrity="sha384-[A-Za-z0-9+/]{64}"', tag.group(0))
         assert 'crossorigin="anonymous"' in tag.group(0)

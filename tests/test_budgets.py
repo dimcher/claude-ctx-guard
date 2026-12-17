@@ -184,7 +184,9 @@ class TestBashBudget(unittest.TestCase):
             "tool_name": "Bash",
             "tool_response": {"stdout": "a" * 4500, "stderr": "b" * 4500},
         }
-        updated = json.loads(run_hook("bash-budget", payload))["hookSpecificOutput"]["updatedToolOutput"]
+        updated = json.loads(run_hook("bash-budget", payload))["hookSpecificOutput"][
+            "updatedToolOutput"
+        ]
         assert updated["stdout"].startswith("a" * 1500 + "\n[bash-budget: stdout was 4500")
         assert updated["stdout"].endswith("]\n\n" + "a" * 1000)
         assert updated["stderr"].startswith("b" * 1500 + "\n[bash-budget: stderr was 4500")
@@ -195,7 +197,9 @@ class TestBashBudget(unittest.TestCase):
             "tool_name": "Bash",
             "tool_response": {"stdout": "a" * 9000, "stderr": "b" * 300},
         }
-        updated = json.loads(run_hook("bash-budget", payload))["hookSpecificOutput"]["updatedToolOutput"]
+        updated = json.loads(run_hook("bash-budget", payload))["hookSpecificOutput"][
+            "updatedToolOutput"
+        ]
         assert updated["stderr"] == "b" * 300
         assert updated["stdout"].startswith("a" * 2820 + "\n[bash-budget: stdout was 9000")
 
@@ -284,7 +288,11 @@ class TestOutputBudget(unittest.TestCase):
             run_hook(
                 "output-budget",
                 mcp_payload("y" * 3000),
-                {"OUTPUT_BUDGET_BYTES": "2000", "OUTPUT_BUDGET_HEAD": "500", "OUTPUT_BUDGET_TAIL": "300"},
+                {
+                    "OUTPUT_BUDGET_BYTES": "2000",
+                    "OUTPUT_BUDGET_HEAD": "500",
+                    "OUTPUT_BUDGET_TAIL": "300",
+                },
             )
         )
         head, rest = short.split("\n\n[output-budget", 1)
@@ -296,7 +304,11 @@ class TestOutputBudget(unittest.TestCase):
             run_hook(
                 "output-budget",
                 mcp_payload("y" * 9000),
-                {"OUTPUT_BUDGET_BYTES": "2000", "OUTPUT_BUDGET_HEAD": "3000", "OUTPUT_BUDGET_TAIL": "1000"},
+                {
+                    "OUTPUT_BUDGET_BYTES": "2000",
+                    "OUTPUT_BUDGET_HEAD": "3000",
+                    "OUTPUT_BUDGET_TAIL": "1000",
+                },
             )
         )
         head, rest = short.split("\n\n[output-budget", 1)

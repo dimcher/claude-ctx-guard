@@ -1578,7 +1578,7 @@ smoke_test_compiled_hooks() {
 }
 
 hook_compiles() {
-    "$PYTHON_BIN" -c 'import sys; compile(open(sys.argv[1]).read(), sys.argv[1], "exec")' "$1" 2>/dev/null
+    "$PYTHON_BIN" -c 'import sys; compile(open(sys.argv[1], "rb").read(), sys.argv[1], "exec")' "$1" 2>/dev/null
 }
 
 check_hook_syntax() {

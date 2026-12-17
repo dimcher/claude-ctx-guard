@@ -223,7 +223,10 @@ class TestSignals(ParityBase):
 
     def test_a_session_without_its_own_file_does_not_show_another_sessions_numbers(self):
         self.layout.signal({"tokens": 99000, "ts": self.ago(150)})
-        for payload in ({**COMMAND, "session_id": "s1"}, {**COMMAND, "transcript_path": "/t/y.jsonl"}):
+        for payload in (
+            {**COMMAND, "session_id": "s1"},
+            {**COMMAND, "transcript_path": "/t/y.jsonl"},
+        ):
             with self.subTest(payload=payload):
                 message = self.assert_printed(payload)
                 self.assertIn("no data for this session yet", message)

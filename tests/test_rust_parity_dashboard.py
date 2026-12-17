@@ -694,7 +694,13 @@ class DashboardParity(unittest.TestCase):
         logged = {"compacted": True, "decision": "sent"}
         sessions = ("aaaaaaaaaaaa-1", "bbbbbbbbbbbb-1", "cccccccccccc-1")
         return [
-            {"ts": base, "session_id": sessions[0], "tokens": 150000, "post_tokens": 40000, **logged},
+            {
+                "ts": base,
+                "session_id": sessions[0],
+                "tokens": 150000,
+                "post_tokens": 40000,
+                **logged,
+            },
             {"ts": base + 300, "session_id": sessions[0], "tokens": 40000},
             {"ts": base, "session_id": sessions[1], "tokens": 150000, **logged},
             {"ts": base + 180, "session_id": sessions[1], "tokens": 40000},

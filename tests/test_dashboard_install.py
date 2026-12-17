@@ -507,7 +507,8 @@ class TestCtxGuardDashboardFromInstall(InstalledHome):
         proc.stderr.close()
 
     def wait_until_serving(self, port, proc):
-        for _ in range(100):
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
             if proc.poll() is not None:
                 self.fail(f"ctx-guard dashboard exited: {proc.stderr.read()!r}")
             try:

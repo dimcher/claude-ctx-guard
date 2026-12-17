@@ -339,7 +339,9 @@ def start_blocked(command, home, lock_name, payload):
         process.stdin.close()
         time.sleep(1.0)
         waited = process.poll() is None
-    process.communicate(timeout=30)
+    process.stdout.read()
+    process.stdout.close()
+    process.wait(timeout=30)
     return waited, process.returncode
 
 

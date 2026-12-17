@@ -24,7 +24,14 @@ from rust_parity import binary_path
 
 HOOKS_DIR = Path(__file__).parent.parent / "hooks"
 BUDGET_HOOKS = ("context-guard", "bash-budget", "output-budget")
-EVERY_HOOK = ("ctxwarn", "context-guard", "bash-budget", "output-budget", "idle-compact", "ctx-status")
+EVERY_HOOK = (
+    "ctxwarn",
+    "context-guard",
+    "bash-budget",
+    "output-budget",
+    "idle-compact",
+    "ctx-status",
+)
 NOT_OBJECTS = ("[1]", "null", '"text"', "5", "true")
 
 
@@ -49,7 +56,9 @@ HOOK_SETTING_PREFIXES = ("CONTEXT_GUARD", "IDLE_COMPACT", "CTXWARN", "BASH_", "O
 
 
 def env_without_hook_settings():
-    return {key: value for key, value in os.environ.items() if not key.startswith(HOOK_SETTING_PREFIXES)}
+    return {
+        key: value for key, value in os.environ.items() if not key.startswith(HOOK_SETTING_PREFIXES)
+    }
 
 
 def run_command(command, stdin, home, env=None):
@@ -59,14 +68,23 @@ def run_command(command, stdin, home, env=None):
         capture_output=True,
         text=True,
         timeout=30,
-        env={**env_without_hook_settings(), "HOME": str(home), "IDLE_COMPACT": "off", **(env or {})},
+        env={
+            **env_without_hook_settings(),
+            "HOME": str(home),
+            "IDLE_COMPACT": "off",
+            **(env or {}),
+        },
     )
 
 
 def big_read_payload(home):
     path = Path(home) / "big.txt"
     path.write_text("".join(f"{index} some text here\n" for index in range(6000)), encoding="utf-8")
-    return {"hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": {"file_path": str(path)}}
+    return {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Read",
+        "tool_input": {"file_path": str(path)},
+    }
 
 
 def big_bash_payload(_home):
@@ -138,7 +156,9 @@ class TestContextGuardSwitch(HomeCase):
             for side, result in self.run_each(name, TRIMMING_PAYLOADS[name]):
                 with self.subTest(hook=name, side=side):
                     assert result.stdout.strip(), result.stderr[-300:]
-            for side, result in self.run_each(name, TRIMMING_PAYLOADS[name], {"CONTEXT_GUARD": " OFF "}):
+            for side, result in self.run_each(
+                name, TRIMMING_PAYLOADS[name], {"CONTEXT_GUARD": " OFF "}
+            ):
                 with self.subTest(hook=name, side=side, switch="off"):
                     assert result.returncode == 0
                     assert result.stdout.strip() == ""
@@ -161,7 +181,13 @@ class TestPayloadsThatAreNotObjects(HomeCase):
                         assert result.stdout.strip() == ""
 
     def test_fields_of_the_wrong_type_are_ignored(self):
-        payload = {"tool_name": 5, "tool_input": "x", "tool_response": [1], "transcript_path": 5, "prompt": 5}
+        payload = {
+            "tool_name": 5,
+            "tool_input": "x",
+            "tool_response": [1],
+            "transcript_path": 5,
+            "prompt": 5,
+        }
         for name in EVERY_HOOK:
             for side, result in self.run_each(name, lambda _home: payload):
                 with self.subTest(hook=name, side=side):
@@ -195,9 +221,11 @@ class TestConfigEnvRange(unittest.TestCase):
         assert self.env_value("idle_compact_tokens", "\u0667\u0660\u0660\u0660\u0660") is None
 
     def test_resolve_moves_on_to_the_default(self):
-        with patch.dict(os.environ, {"IDLE_COMPACT_TOKENS": "4000"}), patch.object(
-            ctx_guard_config, "load_config", return_value={}
-        ), patch.object(ctx_guard_config, "from_calibrated", return_value=None):
+        with (
+            patch.dict(os.environ, {"IDLE_COMPACT_TOKENS": "4000"}),
+            patch.object(ctx_guard_config, "load_config", return_value={}),
+            patch.object(ctx_guard_config, "from_calibrated", return_value=None),
+        ):
             assert ctx_guard_config.resolve("idle_compact_tokens") == (60000, "default")
 
 
@@ -217,7 +245,9 @@ class TestCtxwarnThreshold(unittest.TestCase):
     def test_a_bad_ctxwarn_tokens_falls_back(self):
         for bad in ("abc", "0", "-5", "\u0664\u0665\u0660\u0660\u0660"):
             with self.subTest(bad=bad):
-                assert self.threshold({"CTXWARN_TOKENS": bad, "IDLE_COMPACT_TOKENS": "90000"}) == 90000
+                assert (
+                    self.threshold({"CTXWARN_TOKENS": bad, "IDLE_COMPACT_TOKENS": "90000"}) == 90000
+                )
 
 
 class TestCtxwarnScanStateTemp(unittest.TestCase):
@@ -263,7 +293,14 @@ class TestContextGuardTranscriptLines(unittest.TestCase):
         cls.mod = load_hook("context-guard", {"CONTEXT_GUARD": "off"})
 
     def test_lines_that_are_not_objects_give_no_blocks(self):
-        for line in ("[1]", "null", "5", '{"message": [1]}', '{"message": {"content": "text"}}', "{"):
+        for line in (
+            "[1]",
+            "null",
+            "5",
+            '{"message": [1]}',
+            '{"message": {"content": "text"}}',
+            "{",
+        ):
             with self.subTest(line=line):
                 assert self.mod.content_blocks(line) == []
 
@@ -274,7 +311,12 @@ class TestContextGuardTranscriptLines(unittest.TestCase):
     def test_tool_rounds_survive_odd_lines_in_between(self):
         use = {"type": "tool_use", "id": "u1", "name": "Bash", "input": {}}
         result = {"type": "tool_result", "tool_use_id": "u1", "content": "abc"}
-        lines = ["[1]", json.dumps({"message": {"content": [use, 7]}}), "null", json.dumps({"message": {"content": [result]}})]
+        lines = [
+            "[1]",
+            json.dumps({"message": {"content": [use, 7]}}),
+            "null",
+            json.dumps({"message": {"content": [result]}}),
+        ]
         uses, results = self.mod.tool_uses_and_results(lines)
         assert list(uses) == ["u1"]
         assert [tool_id for tool_id, _size in results] == ["u1"]
@@ -286,7 +328,11 @@ def usage_entry(usage, **extra):
 
 class TestTranscriptUsage(unittest.TestCase):
     def test_main_thread_total_adds_input_and_both_caches(self):
-        usage = {"input_tokens": 10, "cache_read_input_tokens": 70, "cache_creation_input_tokens": 20}
+        usage = {
+            "input_tokens": 10,
+            "cache_read_input_tokens": 70,
+            "cache_creation_input_tokens": 20,
+        }
         assert ctx_guard_transcript.usage_total(usage_entry(usage)) == 100
         assert ctx_guard_transcript.cache_hit_ratio(usage_entry(usage)) == 0.7
 
@@ -305,7 +351,11 @@ class TestTranscriptUsage(unittest.TestCase):
                 assert ctx_guard_transcript.usage_total(entry) is None
 
     def test_counts_that_are_not_numbers_read_as_zero(self):
-        usage = {"input_tokens": "9", "cache_read_input_tokens": True, "cache_creation_input_tokens": float("nan")}
+        usage = {
+            "input_tokens": "9",
+            "cache_read_input_tokens": True,
+            "cache_creation_input_tokens": float("nan"),
+        }
         assert ctx_guard_transcript.context_size(usage) == 0
 
     def test_cache_creation_counts_read_both_lifetimes(self):
@@ -313,7 +363,6 @@ class TestTranscriptUsage(unittest.TestCase):
         entry = usage_entry({"input_tokens": 1, "cache_creation": creation})
         assert ctx_guard_transcript.cache_creation_counts(entry) == (7, 3)
         assert ctx_guard_transcript.cache_creation_counts({"message": {"usage": []}}) == (0, 0)
-
 
 
 def usage_transcript(home, tokens, extra_lines=()):
@@ -331,7 +380,10 @@ COMPACT_BOUNDARY = {"type": "system", "subtype": "compact_boundary"}
 
 
 def bash_of(size):
-    return "bash-budget", lambda _home: {"tool_name": "Bash", "tool_response": {"stdout": "x\n" * (size // 2), "stderr": ""}}
+    return "bash-budget", lambda _home: {
+        "tool_name": "Bash",
+        "tool_response": {"stdout": "x\n" * (size // 2), "stderr": ""},
+    }
 
 
 def mcp_of(size, tool="mcp__fake__fetch"):
@@ -339,7 +391,11 @@ def mcp_of(size, tool="mcp__fake__fetch"):
 
 
 def main_thread_bash(_home):
-    return {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "npm test"}}
+    return {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "tool_input": {"command": "npm test"},
+    }
 
 
 ENV_CHANGES = {
@@ -347,7 +403,10 @@ ENV_CHANGES = {
     "CTXWARN_COMPACTIONS": (ctxwarn_at(5000, [COMPACT_BOUNDARY]), {"CTXWARN_COMPACTIONS": "1"}),
     "IDLE_COMPACT_TOKENS": (ctxwarn_at(70000), {"IDLE_COMPACT_TOKENS": "100000"}),
     "CONTEXT_GUARD": (bash_of(20000), {"CONTEXT_GUARD": "off"}),
-    "CONTEXT_GUARD_BASH_WRAP": (("context-guard", main_thread_bash), {"CONTEXT_GUARD_BASH_WRAP": "off"}),
+    "CONTEXT_GUARD_BASH_WRAP": (
+        ("context-guard", main_thread_bash),
+        {"CONTEXT_GUARD_BASH_WRAP": "off"},
+    ),
     "BASH_BUDGET": (bash_of(20000), {"BASH_BUDGET": "off"}),
     "BASH_MAX_OUTPUT_LENGTH": (bash_of(20000), {"BASH_MAX_OUTPUT_LENGTH": "10000"}),
     "OUTPUT_BUDGET": (mcp_of(50000), {"OUTPUT_BUDGET": "off"}),
@@ -358,15 +417,42 @@ ENV_CHANGES = {
 }
 
 COVERED_BY_IDLE_COMPACT_TESTS = {
-    "IDLE_COMPACT_CEILING": ("test_hooks.TestIdleCompactBaseGuard.test_high_base_session_is_skipped_with_reason", "test_rust_parity_idle_compact.TestDecisionBranches.test_ceiling_from_env"),
-    "IDLE_COMPACT_CACHE_RATIO": ("test_hooks.TestIdleCompactBaseGuard.test_enough_gain_compacts", "test_rust_parity_idle_compact.TestDecisionBranches.test_cache_ratio_from_env"),
-    "IDLE_COMPACT_WAIT": ("test_hooks.TestIdleCompactLostOutcomes.test_a_longer_wait_setting_keeps_the_record_open_longer", "test_rust_parity_idle_compact.TestLostOutcomes.test_a_longer_wait_setting_keeps_the_record_open"),
-    "IDLE_COMPACT_MIN_GAIN": ("test_hooks.TestIdleCompactBaseGuard.test_min_gain_env_overrides_default", "test_rust_parity_idle_compact.TestDecisionBranches.test_threshold_from_env"),
-    "IDLE_COMPACT_CACHE_WAIT": ("test_budgets.TestIdleCompactTriggerAndCache.test_long_cache_session_waits_until_just_before_expiry", "test_rust_parity_idle_compact.TestWorker.test_cache_wait_off_mode_skips_the_candidate"),
-    "IDLE_COMPACT_AUTO_CALIBRATE": ("test_integration.TestAutoCalibrateSwitch.test_off_switch_never_starts_the_calibrator", "test_rust_parity_idle_compact.TestAutoCalibrate.test_enough_new_outcomes_start_a_run_until_the_switch_is_off"),
-    "CLAUDE_CODE_AUTO_COMPACT_WINDOW": ("test_budgets.TestIdleCompactTriggerAndCache.test_ceiling_follows_learned_compact_points", "test_rust_parity_idle_compact.TestDecisionBranches.test_window_setting_lowers_the_ceiling"),
-    "IDLE_COMPACT": ("test_rust_parity_idle_compact.TestShadowMode.test_shadow_logs_would_send_and_never_types", "test_rust_parity_idle_compact.TestDecisionBranches.test_idle_compact_off_does_nothing"),
-    "IDLE_COMPACT_CONFIRM_SECONDS": ("test_hooks.TestIdleCompactConfirmation.test_confirm_seconds_defaults_and_rejects_bad_values", "test_rust_parity_idle_compact.TestConfirmation.test_short_confirm_window_still_sees_the_boundary"),
+    "IDLE_COMPACT_CEILING": (
+        "test_hooks.TestIdleCompactBaseGuard.test_high_base_session_is_skipped_with_reason",
+        "test_rust_parity_idle_compact.TestDecisionBranches.test_ceiling_from_env",
+    ),
+    "IDLE_COMPACT_CACHE_RATIO": (
+        "test_hooks.TestIdleCompactBaseGuard.test_enough_gain_compacts",
+        "test_rust_parity_idle_compact.TestDecisionBranches.test_cache_ratio_from_env",
+    ),
+    "IDLE_COMPACT_WAIT": (
+        "test_hooks.TestIdleCompactLostOutcomes.test_a_longer_wait_setting_keeps_the_record_open_longer",
+        "test_rust_parity_idle_compact.TestLostOutcomes.test_a_longer_wait_setting_keeps_the_record_open",
+    ),
+    "IDLE_COMPACT_MIN_GAIN": (
+        "test_hooks.TestIdleCompactBaseGuard.test_min_gain_env_overrides_default",
+        "test_rust_parity_idle_compact.TestDecisionBranches.test_threshold_from_env",
+    ),
+    "IDLE_COMPACT_CACHE_WAIT": (
+        "test_budgets.TestIdleCompactTriggerAndCache.test_long_cache_session_waits_until_just_before_expiry",
+        "test_rust_parity_idle_compact.TestWorker.test_cache_wait_off_mode_skips_the_candidate",
+    ),
+    "IDLE_COMPACT_AUTO_CALIBRATE": (
+        "test_integration.TestAutoCalibrateSwitch.test_off_switch_never_starts_the_calibrator",
+        "test_rust_parity_idle_compact.TestAutoCalibrate.test_enough_new_outcomes_start_a_run_until_the_switch_is_off",
+    ),
+    "CLAUDE_CODE_AUTO_COMPACT_WINDOW": (
+        "test_budgets.TestIdleCompactTriggerAndCache.test_ceiling_follows_learned_compact_points",
+        "test_rust_parity_idle_compact.TestDecisionBranches.test_window_setting_lowers_the_ceiling",
+    ),
+    "IDLE_COMPACT": (
+        "test_rust_parity_idle_compact.TestShadowMode.test_shadow_logs_would_send_and_never_types",
+        "test_rust_parity_idle_compact.TestDecisionBranches.test_idle_compact_off_does_nothing",
+    ),
+    "IDLE_COMPACT_CONFIRM_SECONDS": (
+        "test_hooks.TestIdleCompactConfirmation.test_confirm_seconds_defaults_and_rejects_bad_values",
+        "test_rust_parity_idle_compact.TestConfirmation.test_short_confirm_window_still_sees_the_boundary",
+    ),
 }
 
 

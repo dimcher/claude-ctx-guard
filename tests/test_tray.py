@@ -31,6 +31,7 @@ cmd_tray = _cli.cmd_tray
 TRAY_APP_PATH = _cli.TRAY_APP_PATH
 
 
+@patch.object(_cli.sys, "platform", "darwin")
 class TestTrayStatus(unittest.TestCase):
     """Tests for 'ctx-guard tray status'."""
 
@@ -90,6 +91,7 @@ class TestTrayStatus(unittest.TestCase):
         self.assertEqual(mock_run.call_count, 2)
 
 
+@patch.object(_cli.sys, "platform", "darwin")
 class TestTrayStart(unittest.TestCase):
     """Tests for 'ctx-guard tray start'."""
 
@@ -129,6 +131,7 @@ class TestTrayStart(unittest.TestCase):
         self.assertEqual(ctx.exception.code, 1)
 
 
+@patch.object(_cli.sys, "platform", "darwin")
 class TestTrayStop(unittest.TestCase):
     """Tests for 'ctx-guard tray stop'."""
 
@@ -156,6 +159,7 @@ class TestTrayStop(unittest.TestCase):
         mock_run.assert_called_once()
 
 
+@patch.object(_cli.sys, "platform", "darwin")
 class TestTrayInstall(unittest.TestCase):
     """Tests for 'ctx-guard tray install'."""
 
@@ -213,6 +217,7 @@ class TestTrayInstall(unittest.TestCase):
         mock_copy2.assert_not_called()
 
 
+@patch.object(_cli.sys, "platform", "darwin")
 class TestTrayUninstall(unittest.TestCase):
     """Tests for 'ctx-guard tray uninstall'."""
 
@@ -241,6 +246,7 @@ class TestTrayUninstall(unittest.TestCase):
         self.assertEqual(mock_run.call_count, 2)
 
 
+@patch.object(_cli.sys, "platform", "darwin")
 class TestTrayDefaultAction(unittest.TestCase):
     """Tests for default action when no argument is given."""
 

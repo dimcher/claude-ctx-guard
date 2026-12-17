@@ -544,7 +544,7 @@ class TestSessionSnapshot(unittest.TestCase):
             self.outcomes.unlink(missing_ok=True)
             procs = [self.start_stop([usage(10000)]) for _ in range(2)]
             for proc in procs:
-                proc.communicate(timeout=30)
+                proc.wait(timeout=30)
             assert len(self.records()) == 1
 
     def start_stop(self, entries, session_id="s1"):
