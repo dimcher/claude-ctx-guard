@@ -11,6 +11,9 @@ export default defineConfig({
       name: 'ctxGuardDashboard',
       fileName: () => 'main.js',
     },
+    rolldownOptions: {
+      output: { strict: true },
+    },
   },
   test: {
     include: ['test/**/*.test.ts'],
