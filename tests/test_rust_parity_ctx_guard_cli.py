@@ -236,10 +236,18 @@ def last_line_if_crashed(stderr):
 
 class ParityCase(unittest.TestCase):
     def same(self, run):
-        python = run.side("python")
-        rust = run.side("rust")
+        python = self.comparable(run.side("python"))
+        rust = self.comparable(run.side("rust"))
         self.assertEqual(rust, python)
         return python
+
+    def comparable(self, side):
+        return side
+
+
+def without_delayed_browser(log):
+    lines = log.splitlines(keepends=True)
+    return "".join(line for line in lines if not line.startswith("browser ["))
 
 
 class FakeDashboard:
@@ -508,6 +516,11 @@ class TestCompactSession(ParityCase):
 @skip_without(BINARY)
 @skip_on_windows(SHELL_STUBS)
 class TestDashboard(ParityCase):
+    """The browser opens 1.5 s in; with a server that exits at once, its line depends on load."""
+
+    def comparable(self, side):
+        return {**side, "log": without_delayed_browser(side["log"])}
+
     def test_bad_port(self):
         for port in ("abc", "1.5", "", "0x10", "1__2"):
             with self.subTest(port=port):
@@ -580,8 +593,24 @@ class TestDashboard(ParityCase):
         result = self.same(Run(["dashboard", "--port", str(free_port())], setup))
         self.assertEqual(result["rc"], 5)
 
+    def test_another_service_on_the_port(self):
+        bodies = ((200, b'{"hooks": {}}'), (200, b"not json"), (200, b'["log_entries", "hooks"]'))
+        for status, body in bodies + ((500, b'{"log_entries": 1, "hooks": 1}'),):
+            with self.subTest(status=status, body=body), FakeDashboard(status, body) as fake:
+                setup = compose(default_setup, with_app_server)
+                self.same(Run(["dashboard", "--port", str(fake.port)], setup))
+
+    def test_no_dashboard_case_reaches_port_8765(self):
+        for args in ([], ["dashboard"], ["dashboard", "--port"], ["dashboard", "x", "--port"]):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                Run(args)
+
+
+@skip_without(BINARY)
+@skip_on_windows(SHELL_STUBS)
+class TestDashboardBrowser(ParityCase):
     def test_browser_opens_once_the_server_is_up(self):
-        server = "import time\nprint('up', flush=True)\ntime.sleep(2.5)\n"
+        server = "import time\nprint('up', flush=True)\ntime.sleep(4)\n"
         setup = compose(default_setup, lambda layout: with_app_server(layout, server))
         result = self.same(Run(["dashboard", "--port", str(free_port())], setup))
         self.assertIn("browser [http://localhost:", result["log"])
@@ -594,18 +623,6 @@ class TestDashboard(ParityCase):
                 result = self.same(Run(["dashboard", "--port", str(fake.port)], setup, env=env))
                 self.assertIn("already running", result["stdout"])
                 self.assertTrue(result["log"].endswith(f"browser [http://localhost:{fake.port}]\n"))
-
-    def test_another_service_on_the_port(self):
-        bodies = ((200, b'{"hooks": {}}'), (200, b"not json"), (200, b'["log_entries", "hooks"]'))
-        for status, body in bodies + ((500, b'{"log_entries": 1, "hooks": 1}'),):
-            with self.subTest(status=status, body=body), FakeDashboard(status, body) as fake:
-                setup = compose(default_setup, with_app_server)
-                self.same(Run(["dashboard", "--port", str(fake.port)], setup))
-
-    def test_no_dashboard_case_reaches_port_8765(self):
-        for args in ([], ["dashboard"], ["dashboard", "--port"], ["dashboard", "x", "--port"]):
-            with self.subTest(args=args), self.assertRaises(ValueError):
-                Run(args)
 
 
 PLIST = "<plist>tray</plist>\n"

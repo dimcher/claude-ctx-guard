@@ -33,6 +33,9 @@ TAIL = 2000
 VIEW_CHARS = HEAD + TAIL
 MAX_HITS = 20
 HIT_LINE_CHARS = 300
+LINES_AFTER_HIT = 2
+MAX_LINES_AFTER = 10
+AFTER_LINE_CHARS = 200
 STATE_DIR = os.path.expanduser("~/.claude/context-guard")
 SPILL_DIR = os.path.join(STATE_DIR, "spill")
 LOG_PATH = os.path.join(STATE_DIR, "log.jsonl")
@@ -63,7 +66,7 @@ def write_spill(response):
     os.makedirs(SPILL_DIR, exist_ok=True)
     ctx_guard_hook.prune_spill(SPILL_DIR)
     path = os.path.join(SPILL_DIR, f"bash-{int(time.time() * 1000)}-{os.getpid()}.txt")
-    with open(path, "w", encoding="utf-8") as handle:
+    with open(path, "w", encoding="utf-8", newline="") as handle:
         for name in STREAMS:
             text = stream_text(response, name)
             if text:
@@ -71,9 +74,42 @@ def write_spill(response):
     return path
 
 
+class ErrorScan:
+    """Error-looking lines, each with up to LINES_AFTER_HIT non-blank lines after it."""
+
+    def __init__(self):
+        self.rows, self.hits, self.after_left, self.following = [], 0, MAX_LINES_AFTER, 0
+
+    def add(self, line):
+        """Take one middle line; False once a hit past MAX_HITS ends the scan."""
+        if ALERT.search(line):
+            return self.add_hit(line)
+        if self.following and self.after_left and line.strip():
+            self.add_after(line)
+        else:
+            self.following = 0
+        return True
+
+    def add_hit(self, line):
+        if self.hits == MAX_HITS:
+            return False
+        self.hits += 1
+        self.following = LINES_AFTER_HIT
+        self.rows.append(f"- {line.strip()[:HIT_LINE_CHARS]}")
+        return True
+
+    def add_after(self, line):
+        self.following -= 1
+        self.after_left -= 1
+        self.rows.append(f"  {line.strip()[:AFTER_LINE_CHARS]}")
+
+
 def error_lines(middle):
-    hits = [line.strip()[:HIT_LINE_CHARS] for line in middle.split("\n") if ALERT.search(line)]
-    return hits[:MAX_HITS]
+    scan = ErrorScan()
+    for line in middle.split("\n"):
+        if not scan.add(line):
+            break
+    return scan.rows
 
 
 def head_cut(text, head):
@@ -102,8 +138,9 @@ def capped_view(text, name, path, allowance=VIEW_CHARS):
             f"Full output: {path}. Grep it or read only the part you need.]\n")
     hits = error_lines(text[head_end:tail_start])
     if hits:
-        note += f"[bash-budget: error-looking lines from the hidden middle, first {MAX_HITS} at most:]\n"
-        note += "".join(f"- {hit}\n" for hit in hits)
+        note += (f"[bash-budget: error-looking lines from the hidden middle, "
+                 f"first {MAX_HITS} at most, each with up to {LINES_AFTER_HIT} lines after it:]\n")
+        note += "".join(f"{row}\n" for row in hits)
     return text[:head_end] + note + "\n" + text[tail_start:]
 
 
