@@ -1,4 +1,4 @@
-//! Which sessions Claude Code's live-session files say have ended or are busy.
+//! Which sessions Claude Code's live-session files say have ended, are busy, or are still open.
 use ctx_guard_common::bounded::{run_capture, DEFAULT_TIMEOUT};
 use ctx_guard_common::endedstore;
 use ctx_guard_common::pyjson::{self, Value};
@@ -16,6 +16,8 @@ const SHORT_ID_CHARS: usize = 12;
 pub struct SessionState {
     pub ended: HashSet<String>,
     pub busy: HashSet<String>,
+    /// Short ids any session file names, or None when no file proved its process alive.
+    pub named: Option<HashSet<String>>,
 }
 
 struct Cached {
@@ -170,10 +172,21 @@ fn ended_ids(files: &[Value], now: f64) -> HashSet<String> {
         .collect()
 }
 
-fn state_of(files: &[Value], now: f64) -> SessionState {
+fn named_ids(files: &[Value]) -> HashSet<String> {
+    let mut named = current_ids(files);
+    named.extend(files.iter().flat_map(former_ids));
+    named.iter().map(|sid| short(sid)).collect()
+}
+
+fn open_ids(files: &[Value], live: &[Value], complete: bool) -> Option<HashSet<String>> {
+    (complete && !live.is_empty()).then(|| named_ids(files))
+}
+
+fn state_of(files: &[Value], complete: bool, live: &[Value], now: f64) -> SessionState {
     SessionState {
-        ended: ended_ids(files, now),
-        busy: busy_ids(files),
+        ended: ended_ids(live, now),
+        busy: busy_ids(live),
+        named: open_ids(files, live, complete),
     }
 }
 
@@ -189,15 +202,23 @@ fn json_paths(dir: &PathBuf) -> Vec<PathBuf> {
     paths
 }
 
-fn live_files(dir: &PathBuf, facts_of: &dyn Fn(i64) -> Option<ProcessFacts>) -> Vec<Value> {
-    json_paths(dir)
+/// The readable session files, and whether every file in the folder could be read.
+fn session_files(dir: &PathBuf) -> (Vec<Value>, bool) {
+    let paths = json_paths(dir);
+    let files: Vec<Value> = paths.iter().filter_map(read_session_file).collect();
+    let complete = files.len() == paths.len();
+    (files, complete)
+}
+
+fn live_of(files: &[Value], facts_of: &dyn Fn(i64) -> Option<ProcessFacts>) -> Vec<Value> {
+    files
         .iter()
-        .filter_map(read_session_file)
         .filter(|data| is_live_claude(data, facts_of))
+        .cloned()
         .collect()
 }
 
-/// The ended and busy sessions, read at most every few seconds; a missing directory or bad file changes nothing.
+/// The ended, busy and named sessions, read at most every few seconds; a missing directory or bad file changes nothing.
 pub fn session_state(now: f64) -> SessionState {
     let dir = sessions_dir();
     let mut cache = CACHE
@@ -208,7 +229,8 @@ pub fn session_state(now: f64) -> SessionState {
     if let (true, Some(state)) = (fresh, &cache.state) {
         return state.clone();
     }
-    let state = state_of(&live_files(&dir, &process_facts), now);
+    let (files, complete) = session_files(&dir);
+    let state = state_of(&files, complete, &live_of(&files, &process_facts), now);
     *cache = Cached {
         key: Some(dir),
         at: now,
@@ -235,6 +257,23 @@ mod tests {
         ];
         assert_eq!(detected_ended_ids(&files), ["oldoldoldold1"]);
         assert!(busy_ids(&files).contains("other1other1"));
+    }
+
+    #[test]
+    fn named_ids_cover_current_and_former_ids_of_every_file() {
+        let files = [parse(
+            r#"{"sessionId":"current-session-1","formerNames":[{"sessionId":"former-session-1"}]}"#,
+        )];
+        let named = named_ids(&files);
+        assert!(named.contains("current-sess") && named.contains("former-sessi"));
+    }
+
+    #[test]
+    fn nothing_is_named_without_a_live_file() {
+        let files = [parse(r#"{"sessionId":"current-session-1"}"#)];
+        assert!(open_ids(&files, &[], true).is_none());
+        assert!(open_ids(&files, &files, false).is_none());
+        assert!(open_ids(&files, &files, true).is_some());
     }
 
     #[test]

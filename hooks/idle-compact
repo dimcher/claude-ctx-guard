@@ -1622,7 +1622,8 @@ START_MATCH_SECONDS = 120
 def session_files(session_id):
     """Claude Code keeps ~/.claude/sessions/<pid>.json for each running session; a crash can leave a stale one."""
     paths = glob.glob(os.path.join(CLAUDE_SESSIONS_DIR, "*.json"))
-    return [data for data in map(read_session_file, paths) if data and data.get("sessionId") == session_id]
+    files = [data for data in map(read_session_file, paths) if data]
+    return [data for data in files if mentions_session(data, session_id)]
 
 
 def elapsed_seconds(etime):

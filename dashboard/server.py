@@ -65,6 +65,7 @@ SESSION_ID_PREFIX_LEN = 12
 # Live/idle session thresholds
 LIVE_SESSION_MAX_AGE_SECONDS = 14400  # 4 hours — keep sessions visible during long breaks
 IDLE_SESSION_THRESHOLD_SECONDS = 1800  # 30 min — mark as idle after this, but don't hide
+CLOSED_SESSION_SHOW_SECONDS = 600
 
 # Implicit compaction detection thresholds
 IMPLICIT_COMPACT_MIN_DROP = 10000
@@ -397,7 +398,7 @@ SESSION_START_MATCH_SECONDS = 120
 SESSION_PS_TIMEOUT_SECONDS = 5
 ENDED_KEEP_SECONDS = 24 * 3600
 CLAUDE_COMMANDS = ("claude", "node")
-_session_state_cache: dict = {"key": None, "at": 0.0, "value": (frozenset(), frozenset())}
+_session_state_cache: dict = {"key": None, "at": 0.0, "value": (frozenset(), frozenset(), None)}
 _session_state_lock = threading.Lock()
 
 
@@ -460,10 +461,11 @@ def _is_live_claude(data: dict) -> bool:
     )
 
 
-def _live_session_files(directory: str) -> list[dict]:
+def _session_files(directory: str) -> tuple[list[dict], bool]:
+    """The readable session files, and whether every file in the folder could be read."""
     paths = sorted(glob.glob(os.path.join(directory, "*.json")))
-    files = [data for data in map(_read_session_file, paths) if data]
-    return [data for data in files if _is_live_claude(data)]
+    files = [data for data in map(_read_session_file, paths) if data is not None]
+    return files, len(files) == len(paths)
 
 
 def _id_of(value) -> str | None:
@@ -535,6 +537,23 @@ def _update_ended(add: set[str], forget: set[str], now: float) -> dict[str, int]
     return ended
 
 
+def _named_session_ids(files: list[dict]) -> set[str]:
+    named = _current_session_ids(files).union(*map(_former_session_ids, files))
+    return {_short_session_id(sid) for sid in named}
+
+
+def _open_session_ids(
+    files: list[dict], live: list[dict], complete: bool
+) -> frozenset[str] | None:
+    """Short ids any session file names, or None when nothing may be called closed.
+
+    That needs one proven live file (not so with no sessions folder, an older Claude Code, a ps that
+    fails or a platform without it) and every file read (one caught mid-write could be the session's
+    own); otherwise the age rule decides. Every file counts, live or not, so a running session whose
+    ps check failed is never closed."""
+    return frozenset(_named_session_ids(files)) if live and complete else None
+
+
 def _ended_session_ids(files: list[dict], now: float) -> frozenset[str]:
     current = _current_session_ids(files)
     ended = _update_ended(_detected_ended_ids(files), current, now)
@@ -542,14 +561,18 @@ def _ended_session_ids(files: list[dict], now: float) -> frozenset[str]:
 
 
 def _refresh_session_state(directory: str, now: float) -> tuple[frozenset[str], frozenset[str]]:
-    files = _live_session_files(directory)
-    value = (_ended_session_ids(files, now), _busy_session_ids(files))
+    files, complete = _session_files(directory)
+    live = [data for data in files if _is_live_claude(data)]
+    named = _open_session_ids(files, live, complete)
+    value = (_ended_session_ids(live, now), _busy_session_ids(live), named)
     _session_state_cache.update(key=directory, at=now, value=value)
     return value
 
 
-def _session_state() -> tuple[frozenset[str], frozenset[str]]:
-    """Short ids of sessions that ended and of sessions that are busy, per Claude Code's live-session files.
+def _session_state() -> tuple[frozenset[str], frozenset[str], frozenset[str] | None]:
+    """Short ids of sessions that ended, that are busy, and that any session file names.
+
+    The third value is None when no file proved its process alive, so nothing counts as closed.
 
     Read at most every SESSION_STATE_CACHE_SECONDS; ended ids are also kept in ended-sessions.json for a day.
     One thread refreshes at a time, and while it does, the others get the last value instead of waiting
@@ -575,11 +598,15 @@ def _session_state_fresh(directory: str, now: float) -> bool:
     return cache["key"] == directory and 0 <= now - cache["at"] < SESSION_STATE_CACHE_SECONDS
 
 
-def _session_liveness(sid: str, age: float, ended: frozenset, busy: frozenset) -> str | None:
+def _session_liveness(
+    sid: str, age: float, ended: frozenset, busy: frozenset, named: frozenset | None
+) -> str | None:
     if sid in ended:
         return None
     if sid in busy:
         return "active"
+    if named is not None and sid not in named:
+        return "closed" if age <= CLOSED_SESSION_SHOW_SECONDS else None
     if age > LIVE_SESSION_MAX_AGE_SECONDS:
         return None
     return "idle" if age > IDLE_SESSION_THRESHOLD_SECONDS else "active"
@@ -588,14 +615,14 @@ def _session_liveness(sid: str, age: float, ended: frozenset, busy: frozenset) -
 def _classify_sessions(
     trajectories: dict[str, list[dict]], last_seen: dict[str, float], now: float
 ) -> tuple[dict[str, list[dict]], dict[str, str]]:
-    ended, busy = _session_state()
+    ended, busy, named = _session_state()
     live: dict[str, list[dict]] = {}
     status: dict[str, str] = {}
     for sid, points in trajectories.items():
         if not points:
             continue
         age = now - max(points[-1]["ts"], last_seen.get(sid, 0))
-        state = _session_liveness(sid, age, ended, busy)
+        state = _session_liveness(sid, age, ended, busy, named)
         if state:
             live[sid] = points
             status[sid] = state

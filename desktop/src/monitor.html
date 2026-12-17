@@ -73,6 +73,7 @@
  .state.ok { color: var(--ok); }
  .state.warn { color: var(--warn); }
  .state.danger { color: var(--danger); }
+ .state.muted { color: var(--muted); }
  .bar { position: relative; height: 5px; background: var(--track); border-radius: 3px; margin: 7px 0 6px; }
  .fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3px; }
  .tick { position: absolute; top: -2px; bottom: -2px; width: 1px; background: var(--muted); opacity: 0.7; }
@@ -168,9 +169,10 @@
   return { threshold: own.threshold || global.threshold, ceiling: own.ceiling || global.ceiling };
  }
 
- function stateFor(tokens, limits, isIdle) {
+ function stateFor(tokens, limits, session) {
+  if (session.closed) return { cls: 'muted', text: 'Closed' };
   if (limits.ceiling && tokens >= limits.ceiling) {
-   return { cls: 'danger', text: isIdle ? 'Over ceiling · compact pending' : 'Over ceiling · compacts when idle' };
+   return { cls: 'danger', text: session.idle ? 'Over ceiling · idle' : 'Over ceiling · compacts when idle' };
   }
   if (limits.threshold && tokens >= limits.threshold) return { cls: 'warn', text: 'Over threshold' };
   return { cls: 'ok', text: 'OK' };
@@ -184,9 +186,29 @@
    .map(function(sid) {
     const points = trajectories[sid];
     const fullId = (timeline.session_ids || {})[sid] || '';
-    return { sid: sid, fullId: fullId, idle: statuses[sid] === 'idle', tokens: points[points.length - 1].tokens };
+    return {
+     sid: sid,
+     fullId: fullId,
+     idle: statuses[sid] === 'idle',
+     closed: statuses[sid] === 'closed',
+     tokens: points[points.length - 1].tokens
+    };
    })
-   .sort(function(a, b) { return (a.idle - b.idle) || (b.tokens - a.tokens); });
+   .sort(function(a, b) { return (sessionRank(a) - sessionRank(b)) || (b.tokens - a.tokens); });
+ }
+
+ function sessionRank(session) {
+  if (session.closed) return 2;
+  return session.idle ? 1 : 0;
+ }
+
+ function openSessions(sessions) {
+  return sessions.filter(function(s) { return !s.closed; });
+ }
+
+ function badgeHtml(session) {
+  if (session.closed) return '<span class="badge">closed</span>';
+  return '<span class="badge' + (session.idle ? '' : ' active') + '">' + (session.idle ? 'idle' : 'working') + '</span>';
  }
 
  function markersBySession(timeline) {
@@ -237,7 +259,7 @@
   const text = note
    ? '<span class="note' + (note.ok ? ' ok' : '') + '">' + escapeHtml(note.text) + '</span>'
    : '<span class="last">' + escapeHtml(lastCompactionText(marker, now)) + '</span>';
-  const button = session.fullId
+  const button = session.fullId && !session.closed
    ? '<button class="mini" data-session="' + escapeHtml(session.fullId) + '" data-sid="' + escapeHtml(session.sid) + '"' +
      (note && note.busy ? ' disabled' : '') + ' title="Types /compact into this session\'s iTerm2 tab when its prompt is empty">' +
      (note && note.busy ? 'Compacting…' : 'Compact') + '</button>'
@@ -247,12 +269,12 @@
 
  function cardHtml(session, timeline, stats, marker, now) {
   const limits = sessionLimits(timeline, stats, session.sid);
-  const state = stateFor(session.tokens, limits, session.idle);
+  const state = stateFor(session.tokens, limits, session);
   const name = sessionName(timeline, session.sid);
   const limitText = limits.ceiling ? 'ceiling ' + shortTokens(limits.ceiling) : '';
-  return '<div class="card' + (session.idle ? ' idle' : '') + '">' +
+  return '<div class="card' + (session.idle || session.closed ? ' idle' : '') + '">' +
    '<div class="row"><span class="name" title="' + escapeHtml(name) + '">' + escapeHtml(name) + '</span>' +
-   '<span class="badge' + (session.idle ? '' : ' active') + '">' + (session.idle ? 'idle' : 'working') + '</span></div>' +
+   badgeHtml(session) + '</div>' +
    '<div class="row"><span class="big">' + shortTokens(session.tokens) + '<span class="unit">tokens</span></span>' +
    '<span class="state ' + state.cls + '">' + escapeHtml(state.text) + '<br><span class="last">' + escapeHtml(limitText) + '</span></span></div>' +
    barHtml(session.tokens, limits, state.cls) +
@@ -297,7 +319,7 @@
  function showFresh(data) {
   lastData = data;
   lastOkAt = Date.now();
-  setServer('ok', 'Server OK · ' + sessionCountText(liveSessions(data.timeline || {}).length));
+  setServer('ok', 'Server OK · ' + sessionCountText(openSessions(liveSessions(data.timeline || {})).length));
   setNotice('');
   renderSessions(data);
  }

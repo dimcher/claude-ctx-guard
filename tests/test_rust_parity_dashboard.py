@@ -1006,6 +1006,37 @@ class DashboardSessionFilesParity(unittest.TestCase):
         status = self.timeline(False, [REPLACED_SESSION_PID])["session_status"]
         self.assertIn(SESSION[:12], status)
 
+    @skip_on_windows("the fake ps is a shell script, and Windows has no ps")
+    def test_a_session_no_file_names_is_closed_while_another_is_live(self):
+        self.write_files = lambda layout: write_session_file(
+            layout, BUSY_SESSION_PID, BUSY_OLD_SESSION, status="busy"
+        )
+        status = self.timeline(True, [BUSY_SESSION_PID])["session_status"]
+        self.assertEqual(status[SESSION[:12]], "closed")
+        self.assertEqual(status[OTHER_SESSION[:12]], "closed")
+        self.assertEqual(status[BUSY_OLD_SESSION[:12]], "active")
+
+    @skip_on_windows("the fake ps is a shell script, and Windows has no ps")
+    def test_an_unreadable_session_file_closes_nothing(self):
+        def files(layout):
+            write_session_file(layout, BUSY_SESSION_PID, BUSY_OLD_SESSION, status="busy")
+            (layout.home / ".claude" / "sessions" / "5104.json").write_text('{"pid": 51')
+
+        self.write_files = files
+        status = self.timeline(True, [BUSY_SESSION_PID])["session_status"]
+        self.assertEqual(status[SESSION[:12]], "active")
+
+    @skip_on_windows("the fake ps is a shell script, and Windows has no ps")
+    def test_a_session_whose_process_check_failed_is_not_closed(self):
+        def files(layout):
+            write_session_file(layout, BUSY_SESSION_PID, BUSY_OLD_SESSION, status="busy")
+            write_session_file(layout, DEAD_SESSION_PID, SESSION)
+
+        self.write_files = files
+        status = self.timeline(True, [BUSY_SESSION_PID])["session_status"]
+        self.assertEqual(status[SESSION[:12]], "active")
+        self.assertEqual(status[OTHER_SESSION[:12]], "closed")
+
 
 @unittest.skipUnless(ON_PY313, "the dashboard port follows Python 3.13")
 @skip_without(BINARY)
