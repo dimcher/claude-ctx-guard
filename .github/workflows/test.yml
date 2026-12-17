@@ -228,6 +228,65 @@ jobs:
           if grep -q "/.claude/scripts/hooks/" "$SMOKE_HOME/.claude/settings.json"; then exit 1; fi
           test ! -e "$SMOKE_HOME/.claude/scripts/hooks/ctxwarn"
 
+  windows-powershell:
+    name: Install from Windows PowerShell with install.ps1
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      CTX_GUARD_NO_WINGET: "1"
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: irm | iex style run installs into USERPROFILE
+        run: |
+          $home_dir = Join-Path $env:RUNNER_TEMP 'home'
+          New-Item -ItemType Directory -Force -Path $home_dir | Out-Null
+          Add-Content -Path $env:GITHUB_ENV -Value "SMOKE_HOME=$home_dir" -Encoding ascii
+          $env:USERPROFILE = $home_dir
+          $env:CTX_GUARD_INSTALL_URL = 'file:///' + ((Join-Path $env:GITHUB_WORKSPACE 'install.sh') -replace '\\', '/')
+          $env:CTX_GUARD_INSTALL_ARGS = '--non-interactive'
+          $env:CTX_GUARD_REEXEC = '1'
+          $env:CTX_GUARD_CLONE_DIR = $env:GITHUB_WORKSPACE -replace '\\', '/'
+          $env:CTX_GUARD_NO_PATH = '1'
+          Get-Content -Raw install.ps1 | Invoke-Expression
+          if ($LASTEXITCODE -ne 0) { throw "install.ps1 exited $LASTEXITCODE" }
+          if (-not (Test-Path (Join-Path $home_dir '.claude\settings.json'))) { throw 'settings.json was not written' }
+          if (-not (Test-Path (Join-Path $home_dir '.claude\scripts\hooks\ctxwarn'))) { throw 'ctxwarn was not installed' }
+
+      - name: Run as a file, arguments reach install.sh and the exit code comes back
+        run: |
+          $env:USERPROFILE = $env:SMOKE_HOME
+          $env:CTX_GUARD_INSTALL_URL = 'file:///' + ((Join-Path $env:GITHUB_WORKSPACE 'install.sh') -replace '\\', '/')
+          $env:CTX_GUARD_REEXEC = '1'
+          $env:CTX_GUARD_CLONE_DIR = $env:GITHUB_WORKSPACE -replace '\\', '/'
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 --uninstall
+          if ($LASTEXITCODE -ne 0) { throw "install.ps1 --uninstall exited $LASTEXITCODE" }
+          if (Test-Path (Join-Path $env:SMOKE_HOME '.claude\scripts\hooks\ctxwarn')) { throw 'uninstall left ctxwarn behind' }
+          $env:CTX_GUARD_INSTALL_URL = 'file:///nonexistent/install.sh'
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
+          if ($LASTEXITCODE -eq 0) { throw 'a missing install.sh did not fail' }
+
+      - name: The one-line command works from CMD
+        shell: cmd
+        run: |
+          set "USERPROFILE=%SMOKE_HOME%"
+          set "CTX_GUARD_INSTALL_URL=file:///%GITHUB_WORKSPACE:\=/%/install.sh"
+          set "CTX_GUARD_INSTALL_ARGS=--non-interactive"
+          set "CTX_GUARD_REEXEC=1"
+          set "CTX_GUARD_CLONE_DIR=%GITHUB_WORKSPACE:\=/%"
+          set "CTX_GUARD_NO_PATH=1"
+          powershell -ExecutionPolicy Bypass -c "Get-Content -Raw install.ps1 | iex; exit $LASTEXITCODE"
+          if errorlevel 1 exit /b 1
+          if not exist "%SMOKE_HOME%\.claude\scripts\hooks\ctxwarn" exit /b 1
+
   lint:
     name: Lint (Rust + Python + Dashboard TS)
     runs-on: ubuntu-latest
