@@ -288,6 +288,78 @@ jobs:
           if errorlevel 1 exit /b 1
           if not exist "%SMOKE_HOME%\.claude\scripts\hooks\ctxwarn" exit /b 1
 
+  windows-no-python:
+    name: Install and run the hooks on Windows with no Python (Git Bash)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up the Python that only the smoke script uses
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Hide every Python the installer looks for behind broken stubs
+        run: |
+          echo "SMOKE_PYTHON=$(cygpath -m "$pythonLocation")/python.exe" >> "$GITHUB_ENV"
+          echo "RUSTUP_HOME=${RUSTUP_HOME:-$(cygpath -m "$USERPROFILE")/.rustup}" >> "$GITHUB_ENV"
+          echo "CARGO_HOME=${CARGO_HOME:-$(cygpath -m "$USERPROFILE")/.cargo}" >> "$GITHUB_ENV"
+          stub="$RUNNER_TEMP/stub"
+          mkdir -p "$stub"
+          for name in python python3 python3.10 python3.11 python3.12 python3.13 python3.14; do
+            printf '#!/bin/sh\necho "Python was not found" >&2\nexit 9009\n' > "$stub/$name"
+            chmod 755 "$stub/$name"
+          done
+          cygpath -w "$stub" >> "$GITHUB_PATH"
+
+      - name: Install from this checkout with no Python
+        run: |
+          if python -c '' || python3 -c ''; then echo "a working Python is still first on PATH"; exit 1; fi
+          home="$(cygpath -m "$RUNNER_TEMP")/home"
+          mkdir -p "$home"
+          echo "SMOKE_HOME=$home" >> "$GITHUB_ENV"
+          HOME="$home" USERPROFILE="$(cygpath -w "$home")" CTX_GUARD_NO_PATH=1 \
+            CTX_GUARD_REEXEC=1 CTX_GUARD_CLONE_DIR="$GITHUB_WORKSPACE" bash install.sh --non-interactive
+          test "$(cat "$home/.claude/context-guard/python")" = ""
+          if grep -q "/.claude/scripts/hooks/" "$home/.claude/settings.json"; then
+            echo "a hook is still wired to a Python script"; exit 1
+          fi
+          test -f "$home/.claude/scripts/bin/ctxwarn.exe"
+
+      - name: Run every installed hook through bash the way Claude Code does
+        run: |
+          HOME="$SMOKE_HOME" USERPROFILE="$(cygpath -w "$SMOKE_HOME")" SMOKE_BASH="$(cygpath -m "$(command -v bash)")" \
+            "$SMOKE_PYTHON" scripts/hook-smoke.py "$SMOKE_HOME/.claude/settings.json"
+
+      - name: The ctx-guard command runs the compiled CLI
+        run: |
+          HOME="$SMOKE_HOME" USERPROFILE="$(cygpath -w "$SMOKE_HOME")" "$SMOKE_HOME/.claude/scripts/bin/ctx-guard" help
+
+      - name: update.sh keeps the compiled-only wiring
+        env:
+          CTX_GUARD_REF: ${{ github.head_ref || github.ref_name }}
+        run: |
+          export HOME="$(cygpath -u "$SMOKE_HOME")" USERPROFILE="$(cygpath -w "$SMOKE_HOME")"
+          bash update.sh
+          bash update.sh --check
+          if grep -q "/.claude/scripts/hooks/" "$SMOKE_HOME/.claude/settings.json"; then exit 1; fi
+          SMOKE_BASH="$(cygpath -m "$(command -v bash)")" \
+            "$SMOKE_PYTHON" scripts/hook-smoke.py "$SMOKE_HOME/.claude/settings.json"
+
+      - name: Uninstall leaves no hook entries or binaries behind
+        run: |
+          HOME="$SMOKE_HOME" USERPROFILE="$(cygpath -w "$SMOKE_HOME")" \
+            CTX_GUARD_REEXEC=1 CTX_GUARD_CLONE_DIR="$GITHUB_WORKSPACE" bash install.sh --uninstall
+          test -f "$SMOKE_HOME/.claude/settings.json"
+          if grep -q "/.claude/scripts/bin/" "$SMOKE_HOME/.claude/settings.json"; then exit 1; fi
+          test ! -e "$SMOKE_HOME/.claude/scripts/bin/ctxwarn.exe"
+
   lint:
     name: Lint (Rust + Python + Dashboard TS)
     runs-on: ubuntu-latest
