@@ -31,7 +31,7 @@ TUNING_DEFAULTS = {
 TUNING_KEYS = tuple(TUNING_DEFAULTS)
 
 RECALL_DEFAULTS = {
-    "recall_enabled": 1,
+    "recall_enabled": 0,
     "recall_prompts": 3,
     "recall_max_snippets": 2,
     "recall_max_chars": 6000,

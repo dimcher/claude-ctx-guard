@@ -1,0 +1,42 @@
+[
+  {
+    "prompt": "why did the greenhouse irrigation relay keep tripping at dusk?",
+    "expected_substring": "pin seventeen"
+  },
+  {
+    "prompt": "how many trays came out of forty-one loaves in the bakery rounding bug?",
+    "expected_substring": "ceiling division"
+  },
+  {
+    "prompt": "what stopped the telescope mount drifting east?",
+    "expected_substring": "loose worm gear collar"
+  },
+  {
+    "prompt": "which file lists the rejected ISBN rows from the library import?",
+    "expected_substring": "rejected-isbn.txt"
+  },
+  {
+    "prompt": "why were Sunday sailings shown on public holidays on the ferry timetable?",
+    "expected_substring": "calendar was loaded after"
+  },
+  {
+    "prompt": "what did the conductor ask the tenors to do in the lullaby?",
+    "expected_substring": "softer entry"
+  },
+  {
+    "prompt": "what is a good recipe for homemade lasagna?",
+    "expected_substring": null
+  },
+  {
+    "prompt": "who won the football match last night?",
+    "expected_substring": null
+  },
+  {
+    "prompt": "can you continue with that?",
+    "expected_substring": null
+  },
+  {
+    "prompt": "does it all still work now?",
+    "expected_substring": null
+  }
+]

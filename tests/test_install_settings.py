@@ -805,6 +805,7 @@ class UninstallSandbox(unittest.TestCase):
                 "set -euo pipefail",
                 'ok() { echo "OK $*"; }',
                 'warn() { echo "WARN $*"; }',
+                'info() { echo "INFO $*"; }',
                 f'HOME="{self.home}"',
                 f'HOOKS_DIR="{self.hooks}"',
                 f'STATE_DIR="{self.state}"',
@@ -1180,7 +1181,7 @@ class TestVerifyCounting(UninstallSandbox):
         assert "All tests passed" in result.stdout
 
 
-STATE_FUNCTIONS = ("state_dir_is_safe_to_move", "retire_state_dir")
+STATE_FUNCTIONS = ("state_dir_is_safe_to_move", "note_recall_index", "retire_state_dir")
 
 
 class TestUninstallStateDir(UninstallSandbox):
@@ -1196,6 +1197,20 @@ class TestUninstallStateDir(UninstallSandbox):
         assert not self.state.exists()
         assert [(m / "config.json").read_text() for m in self.moved_copies()] == ["{}"]
         assert str(self.moved_copies()[0]) in out
+
+    def test_the_recall_index_is_named_when_it_is_kept(self):
+        (self.state / "recall.db").write_text("")
+        out = self.retire()
+        assert "recall.db" in out
+        assert str(self.moved_copies()[0]) in out
+
+    def test_nothing_is_said_about_recall_without_an_index(self):
+        (self.state / "config.json").write_text("{}")
+        assert "recall.db" not in self.retire()
+
+    def test_purge_does_not_mention_the_recall_index(self):
+        (self.state / "recall.db").write_text("")
+        assert "recall.db" not in self.retire(purge="true")
 
     def test_purge_deletes_the_state(self):
         (self.state / "config.json").write_text("{}")
