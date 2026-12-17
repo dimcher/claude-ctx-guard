@@ -26,7 +26,7 @@ MAX_SPILL_FILES = 20
 MAX_SPILL_CHARS = 200_000
 MAX_TOOL_INPUT_CHARS = 1000
 HEAD_BYTES = 1024
-SPILL_PATH = re.compile(re.escape(ctx_guard_recall.SPILL_DIR) + r"/[\w.\-]*\w")
+SPILL_PATH = re.compile(re.escape(ctx_guard_recall.SPILL_DIR) + r"[\\/][\w.\-]*\w")
 
 
 class Segment(NamedTuple):

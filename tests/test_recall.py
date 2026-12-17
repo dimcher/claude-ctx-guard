@@ -237,6 +237,22 @@ class TestInjection(RecallCase):
         self.compact_with(NEEDLE)
         assert self.prompt("refactor the button component styling").stdout == ""
 
+    def test_a_cut_emoji_in_the_transcript_does_not_block_recall(self):
+        self.compact_with("the zebrafish protocol uses quartz capillaries \ud83d and nothing else")
+        context = self.context_of(self.prompt("which capillaries does the zebrafish protocol use?"))
+        assert "quartz capillaries" in context
+        assert self.log_rows("recall_error") == []
+
+    def test_a_cut_emoji_in_the_prompt_still_finds_the_excerpt(self):
+        self.compact_with(NEEDLE)
+        assert "advisory lock" in self.context_of(self.prompt(NEEDLE_PROMPT + " \ud83d"))
+
+    def test_a_failed_prune_is_not_retried_on_every_prompt(self):
+        self.state.mkdir(parents=True)
+        self.db.mkdir()
+        self.prompt("hello")
+        assert (self.state / "recall-pruned").exists()
+
     def test_a_prompt_of_only_short_and_common_words_gets_nothing(self):
         self.compact_with(NEEDLE)
         assert self.prompt("what is the and for it").stdout == ""
@@ -326,6 +342,10 @@ class TestSettings(RecallCase):
 
 
 class TestSpillFiles(RecallCase):
+    def test_a_windows_spill_path_is_found(self):
+        mention = "Full output: " + ctx_guard_recall.SPILL_DIR + "\\bash-1-2.txt. Grep it."
+        assert scan.SPILL_PATH.findall(mention) == [ctx_guard_recall.SPILL_DIR + "\\bash-1-2.txt"]
+
     def write_spill(self, text):
         spill = self.state / "spill"
         spill.mkdir(parents=True, exist_ok=True)
@@ -597,6 +617,14 @@ class TestScoring(unittest.TestCase):
         self.add("s", "k", NEEDLE)
         assert len(ctx_guard_recall.query(self.conn, "s", NEEDLE_PROMPT)) == 1
 
+    def test_short_one_word_chunks_do_not_crowd_out_the_chunk_with_both_words(self):
+        crowd = [f"zephyr note {i}" for i in range(60)] + [f"quokka note {i}" for i in range(60)]
+        other = [f"plain filler text number {i} about nothing much" for i in range(600)]
+        both = "zephyr " + "longer body text " * 90 + "quokka"
+        self.add("s", "k", *crowd, *other, both)
+        hits = ctx_guard_recall.query(self.conn, "s", "zephyr quokka")
+        assert [hit.text for hit in hits] == [both]
+
     def test_a_two_chunk_session_returns_only_the_chunk_with_two_terms(self):
         self.add("s", "k", NEEDLE, "the postgres container image was rebuilt on friday")
         hits = ctx_guard_recall.query(self.conn, "s", "postgres migration advisory")
@@ -633,6 +661,35 @@ class TestScoring(unittest.TestCase):
         self.add_routine_session()
         hits = ctx_guard_recall.query(self.conn, "s", "check the tests for " + NEEDLE_PROMPT)
         assert [hit.text for hit in hits] == [NEEDLE]
+
+    def test_a_long_prompt_sharing_two_words_by_chance_is_not_a_hit(self):
+        self.add("s", "k", NEEDLE)
+        prompt = "explain the postgres replication setup and which advisory board approved the rollout budget"
+        assert ctx_guard_recall.query(self.conn, "s", prompt) == []
+
+    def test_chat_filler_prompts_find_nothing(self):
+        self.add(
+            "s",
+            "k",
+            "ok continue, looks good, next tell me what happened when you think it through",
+        )
+        for prompt in (
+            "ok continue",
+            "looks good, next",
+            "what do you think about this",
+            "tell me what happened",
+        ):
+            assert ctx_guard_recall.query(self.conn, "s", prompt) == [], prompt
+
+    def test_terms_needed_is_two_or_the_share_of_the_prompt(self):
+        assert [ctx_guard_recall.terms_needed(n) for n in (2, 3, 5, 6, 10, 12)] == [
+            2,
+            2,
+            2,
+            3,
+            4,
+            5,
+        ]
 
 
 class TestDeadlines(RecallCase):

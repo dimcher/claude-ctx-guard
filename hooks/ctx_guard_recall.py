@@ -7,6 +7,7 @@ the file raises sqlite3.Error on a bad or locked file; the hook catches it and d
 """
 
 import contextlib
+import math
 import os
 import re
 import sqlite3
@@ -29,9 +30,10 @@ CHUNK_WORDS = 300
 MIN_TERM_CHARS = 3
 MIN_SINGLE_TERM_CHARS = 5
 MAX_TERMS = 12
-CANDIDATE_LIMIT = 20
+CANDIDATE_LIMIT = 200
 COMMON_TERM_FRACTION = 0.2
 MIN_CHUNKS_FOR_RARITY = 10
+MIN_TERM_SHARE = 0.4
 PRIVATE_MODE = 0o600
 PRIVATE_DIR_MODE = 0o700
 DB_SUFFIXES = ("", "-wal", "-shm")
@@ -49,9 +51,13 @@ STOP_WORDS = frozenset(
     "them they these those about after again also because before being below between both "
     "did does doing down during each few further here how into just more most other over same "
     "some such only own very while why who whom your yours let lets please make want need "
-    "use using used get got going".split()
+    "use using used get got going ok okay yes yeah yep sure thanks thank fine good great nice cool "
+    "look looks next continue done now think tell said say show happened happens try know see "
+    "seems still right well really thing things something anything way give take keep wait maybe "
+    "actually".split()
 )
 WORD = re.compile(r"[^\W_]+")
+LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 ANGLE_BRACKETS = str.maketrans(
     {
         "<": "\u2039",
@@ -173,9 +179,14 @@ def split_chunks(text, words_per_chunk=CHUNK_WORDS):
     return [" ".join(piece) for piece in pieces]
 
 
+def without_lone_surrogates(text):
+    """The text with each lone surrogate, as a cut emoji leaves in JSON, replaced so SQLite can encode it."""
+    return LONE_SURROGATE.sub("\ufffd", text)
+
+
 def chunk_entries(source, origin, text):
     """(source, origin, piece) for each chunk of the text."""
-    return [(source, origin, piece) for piece in split_chunks(text)]
+    return [(source, origin, piece) for piece in split_chunks(without_lone_surrogates(text))]
 
 
 def mark_indexed(conn, session_id, key, stamp, extent=0):
@@ -231,7 +242,7 @@ def prompt_terms(prompt):
     """Distinct folded words of the first MAX_PROMPT_CHARS of the prompt that are long enough and not stop words."""
     seen = set()
     terms = []
-    for word in WORD.findall(prompt[:MAX_PROMPT_CHARS]):
+    for word in WORD.findall(without_lone_surrogates(prompt[:MAX_PROMPT_CHARS])):
         term = fold(word)
         if len(term) < MIN_TERM_CHARS or term in STOP_WORDS or term in seen:
             continue
@@ -256,7 +267,7 @@ def first_match_position(text, terms):
 
 
 def covers_enough_terms(text, terms):
-    """True when the text holds two of the prompt's terms, or the one term of a one-term prompt.
+    """True when the text holds terms_needed of the prompt's terms, or the one term of a one-term prompt.
 
     A one-term prompt must also have a term of MIN_SINGLE_TERM_CHARS or more, so short common
     words cannot pull in an excerpt. This rule, not the bm25 score, decides what counts as a hit:
@@ -266,7 +277,16 @@ def covers_enough_terms(text, terms):
     found = [term for term in terms if term in words]
     if len(terms) == 1:
         return bool(found) and len(terms[0]) >= MIN_SINGLE_TERM_CHARS
-    return len(found) >= 2
+    return len(found) >= terms_needed(len(terms))
+
+
+def terms_needed(term_count):
+    """How many of the prompt's terms a hit must hold: two, or MIN_TERM_SHARE of them when that is more.
+
+    Two shared words are easy to find by chance in a long chunk when the prompt has many words,
+    and an excerpt that does not answer the prompt costs context and can mislead.
+    """
+    return max(2, math.ceil(MIN_TERM_SHARE * term_count))
 
 
 def session_chunk_count(conn, session_id):

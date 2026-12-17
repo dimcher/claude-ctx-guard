@@ -364,9 +364,10 @@ def prune_daily():
     try:
         with ctx_guard_recall.connected() as conn:
             ctx_guard_recall.prune(conn)
-        touch_prune_stamp()
     except Exception:
-        return
+        pass
+    finally:
+        touch_prune_stamp()
 
 
 def window_open(state, prompts):
