@@ -62,7 +62,7 @@ pub const DEFAULTS: [(&str, ConfigValue); 8] = [
     ("idle_compact_ceiling", ConfigValue::Int(120000)),
     ("idle_compact_cache_ratio", ConfigValue::Float(0.85)),
     ("idle_compact_wait", ConfigValue::Int(300)),
-    ("recall_enabled", ConfigValue::Int(1)),
+    ("recall_enabled", ConfigValue::Int(0)),
     ("recall_prompts", ConfigValue::Int(3)),
     ("recall_max_snippets", ConfigValue::Int(2)),
     ("recall_max_chars", ConfigValue::Int(6000)),

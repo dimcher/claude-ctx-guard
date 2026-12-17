@@ -92,7 +92,7 @@ CREATE_STATEMENTS = (
 )
 INSERT_CHUNK = "INSERT INTO chunks(text, session_id, source, origin, ts) VALUES (?, ?, ?, ?, ?)"
 SEARCH = (
-    "SELECT source, origin, text, -bm25(chunks) FROM chunks "
+    "SELECT source, origin, text, -bm25(chunks), rowid FROM chunks "
     "WHERE chunks MATCH ? AND session_id = ? ORDER BY bm25(chunks) LIMIT ?"
 )
 
@@ -107,6 +107,20 @@ class Hit(NamedTuple):
     text: str
     score: float
     terms: tuple = ()
+    rowid: int = 0
+    matched: int = 0
+
+
+def fts5_available():
+    """True when this Python's SQLite can create an FTS5 table."""
+    conn = sqlite3.connect(":memory:")
+    try:
+        conn.execute("CREATE VIRTUAL TABLE probe USING fts5(text)")
+    except sqlite3.Error:
+        return False
+    finally:
+        conn.close()
+    return True
 
 
 def settings():
@@ -310,9 +324,15 @@ def distinctive_terms(conn, session_id, terms):
     return [term for term in terms if term_chunk_count(conn, session_id, term) <= ceiling]
 
 
+def matched_term_count(text, terms):
+    """How many of the prompt's terms the text holds."""
+    words = {fold(word) for word in WORD.findall(text)}
+    return sum(1 for term in terms if term in words)
+
+
 def make_hit(row, terms):
-    source, origin, text, score = row
-    return Hit(source, origin, text, score, tuple(terms))
+    source, origin, text, score, rowid = row
+    return Hit(source, origin, text, score, tuple(terms), rowid, matched_term_count(text, terms))
 
 
 def query(conn, session_id, prompt, limit=2):

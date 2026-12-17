@@ -30,6 +30,7 @@ A `config.json` value must be a number (not a bool or a string) inside the key's
 - `show` — effective values **with source attribution** (each line tagged `[default]` / `[config]` / `[calibrated]` / `[env]`), so you can always see *why* a threshold is what it is;
 - `set <key> <value>` — one validated setting;
 - `wizard` — interactive walkthrough with presets (Conservative / Balanced / Aggressive).
+- `recall purge` — delete the recall index (`recall.db` and its side files) and `recall-state/`.
 
 ## Presets
 

@@ -2,6 +2,7 @@
 
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -13,7 +14,8 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 HOOKS_DIR = Path(__file__).parent.parent / "hooks"
 sys.path.insert(0, str(HOOKS_DIR))
@@ -94,6 +96,11 @@ class RecallCase(unittest.TestCase):
         self.log = self.state / "log.jsonl"
         self.transcript = Path(self.home) / "t.jsonl"
         self.transcript.write_text("")
+        self.write_config({"recall_enabled": 1})
+
+    def write_config(self, values):
+        ctx_guard_recall.make_private_dirs(str(self.state))
+        (self.state / "config.json").write_text(json.dumps(values))
 
     def append(self, entries):
         with open(self.transcript, "a") as handle:
@@ -248,7 +255,7 @@ class TestInjection(RecallCase):
         assert "advisory lock" in self.context_of(self.prompt(NEEDLE_PROMPT + " \ud83d"))
 
     def test_a_failed_prune_is_not_retried_on_every_prompt(self):
-        self.state.mkdir(parents=True)
+        self.state.mkdir(parents=True, exist_ok=True)
         self.db.mkdir()
         self.prompt("hello")
         assert (self.state / "recall-pruned").exists()
@@ -291,6 +298,19 @@ class TestInjection(RecallCase):
         assert row["chars"] == len(context)
         assert row["top_score"] > 0
 
+    def test_an_injection_logs_each_excerpts_chunk_id_and_matched_terms_only(self):
+        self.compact_with(NEEDLE)
+        self.prompt(NEEDLE_PROMPT)
+        row = self.log_rows("recall_inject")[0]
+        conn = sqlite3.connect(self.db)
+        self.addCleanup(conn.close)
+        ids = [r[0] for r in conn.execute("SELECT rowid FROM chunks WHERE text LIKE '%advisory%'")]
+        assert [entry["chunk"] for entry in row["excerpts"]] == ids
+        assert all(set(entry) == {"chunk", "terms"} for entry in row["excerpts"])
+        assert all(entry["terms"] >= 2 for entry in row["excerpts"])
+        assert NEEDLE_PROMPT not in json.dumps(row)
+        assert "advisory" not in json.dumps(row)
+
 
 class TestSettings(RecallCase):
     def test_the_switch_turns_the_hook_off(self):
@@ -300,10 +320,27 @@ class TestSettings(RecallCase):
         assert not self.db.exists()
 
     def test_the_switch_can_be_set_in_config_json(self):
-        self.state.mkdir(parents=True)
-        (self.state / "config.json").write_text(json.dumps({"recall_enabled": 0}))
+        self.write_config({"recall_enabled": 0})
         self.compact_with(NEEDLE)
         assert self.prompt(NEEDLE_PROMPT).stdout == ""
+
+    def test_the_hook_is_off_until_it_is_switched_on(self):
+        self.write_config({})
+        self.compact_with(NEEDLE)
+        assert self.prompt(NEEDLE_PROMPT).stdout == ""
+        assert not self.db.exists()
+
+    def test_the_environment_variable_switches_it_on(self):
+        self.write_config({})
+        env = {"RECALL_ENABLED": "1"}
+        self.compact_with(NEEDLE, env=env)
+        assert "advisory" in self.context_of(self.prompt(NEEDLE_PROMPT, env=env))
+
+    def test_the_config_command_switches_it_on(self):
+        self.write_config({})
+        assert self.run_config_tool("set", "recall_enabled", "1").returncode == 0
+        self.compact_with(NEEDLE)
+        assert "advisory" in self.context_of(self.prompt(NEEDLE_PROMPT))
 
     def test_context_guard_off_turns_the_hook_off(self):
         env = {"CONTEXT_GUARD": "off"}
@@ -339,6 +376,147 @@ class TestSettings(RecallCase):
         self.compact_with(NEEDLE, env=env)
         replies = [self.context_of(self.prompt(NEEDLE_PROMPT, env=env)) for _ in range(4)]
         assert [bool(reply) for reply in replies] == [True, True, True, False]
+
+
+class TestNoFts5(RecallCase):
+    def run_without_fts5(self, available=False):
+        hook = load_hook()
+        hook.LOG_PATH = str(self.log)
+        hook.NO_FTS5_STAMP = str(self.state / "recall-no-fts5")
+        event = json.dumps(
+            {"session_id": "s1", "transcript_path": str(self.transcript), "prompt": NEEDLE_PROMPT}
+        )
+        stdin = SimpleNamespace(buffer=io.BytesIO(event.encode("utf-8")))
+        with (
+            patch.object(ctx_guard_recall, "fts5_available", return_value=available),
+            patch.object(ctx_guard_recall, "settings", return_value={"recall_enabled": 1}),
+            patch.object(sys, "stdin", stdin),
+        ):
+            hook.main()
+
+    def test_without_fts5_the_hook_does_nothing_and_logs_once(self):
+        for _ in range(3):
+            self.run_without_fts5()
+        rows = self.log_rows("recall_unavailable")
+        assert len(rows) == 1
+        assert rows[0]["hook"] == "recall"
+        assert not self.db.exists()
+
+    def test_fts5_coming_back_clears_the_marker_so_a_later_loss_logs_again(self):
+        self.run_without_fts5()
+        self.run_without_fts5(available=True)
+        assert not (self.state / "recall-no-fts5").exists()
+        self.run_without_fts5()
+        assert len(self.log_rows("recall_unavailable")) == 2
+
+    def test_without_fts5_nothing_is_printed(self):
+        with patch("builtins.print") as shown:
+            self.run_without_fts5()
+        shown.assert_not_called()
+
+    def test_the_probe_sees_a_working_fts5(self):
+        assert ctx_guard_recall.fts5_available() is True
+
+    def test_the_probe_sees_a_missing_fts5(self):
+        fake = MagicMock()
+        fake.execute.side_effect = sqlite3.OperationalError("no such module: fts5")
+        with patch.object(ctx_guard_recall.sqlite3, "connect", return_value=fake):
+            assert ctx_guard_recall.fts5_available() is False
+        fake.close.assert_called_once()
+
+
+class TestPurge(RecallCase):
+    def make_leftovers(self):
+        self.compact_with(NEEDLE)
+        self.prompt(NEEDLE_PROMPT)
+        for suffix in ("-wal", "-shm"):
+            (self.state / f"recall.db{suffix}").write_text("x")
+
+    def test_purge_deletes_the_index_its_side_files_and_the_state_folder(self):
+        self.make_leftovers()
+        result = self.run_config_tool("recall", "purge")
+        assert result.returncode == 0
+        assert "Deleted" in result.stdout
+        for name in ("recall.db", "recall.db-wal", "recall.db-shm", "recall-state"):
+            assert not (self.state / name).exists()
+
+    def test_purge_keeps_the_config_and_the_log(self):
+        self.make_leftovers()
+        self.run_config_tool("recall", "purge")
+        assert (self.state / "config.json").exists()
+        assert self.log.exists()
+
+    def test_purge_with_nothing_to_delete_says_so(self):
+        result = self.run_config_tool("recall", "purge")
+        assert result.returncode == 0
+        assert "No recall index" in result.stdout
+
+    def test_recall_without_purge_is_a_usage_error(self):
+        for args in (("recall",), ("recall", "wipe"), ("recall", "purge", "now")):
+            with self.subTest(args=args):
+                result = self.run_config_tool(*args)
+                assert result.returncode == 1
+                assert "Usage" in result.stderr
+
+    def test_after_a_purge_the_hook_starts_again(self):
+        self.make_leftovers()
+        self.run_config_tool("recall", "purge")
+        self.compact_with(NEEDLE, session="s2")
+        assert "advisory" in self.context_of(self.prompt(NEEDLE_PROMPT, session="s2"))
+
+
+class TestEvalScript(unittest.TestCase):
+    def run_eval(self, *extra):
+        script = Path(__file__).parent.parent / "scripts" / "recall-eval.py"
+        fixtures = Path(__file__).parent / "fixtures"
+        return subprocess.run(
+            [
+                sys.executable,
+                str(script),
+                str(fixtures / "recall-eval-transcript.jsonl"),
+                str(fixtures / "recall-eval-questions.json"),
+                *extra,
+            ],
+            text=True,
+            capture_output=True,
+            timeout=60,
+        )
+
+    def test_the_fixture_run_finds_every_answer_and_injects_nothing_wrong(self):
+        result = self.run_eval("--json")
+        assert result.returncode == 0, result.stderr
+        summary = json.loads(result.stdout)
+        assert summary["hits"] == summary["answerable"] == 6
+        assert summary["wrong_excerpt_injections"] == 0
+        assert summary["false_injections"] == 0
+        assert summary["wrong_per_injection"] == 0
+
+    def test_the_text_report_names_the_main_number(self):
+        assert "wrong excerpts / injection: 0.0" in self.run_eval().stdout
+
+    def test_a_ceiling_the_run_exceeds_fails_it(self):
+        result = self.run_eval("--limit", "5", "--max-wrong-per-injection", "-1")
+        assert result.returncode == 1
+
+    def test_wrong_and_false_injections_are_counted(self):
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, True)
+        conn = ctx_guard_recall.open_db(os.path.join(folder, "eval.db"))
+        self.addCleanup(conn.close)
+        ctx_guard_recall.index_once(conn, "eval", "k", [("t", "user", "alpha beta gamma delta")])
+        spec = importlib.util.spec_from_file_location(
+            "recall_eval", Path(__file__).parent.parent / "scripts" / "recall-eval.py"
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        questions = [
+            {"prompt": "alpha beta question", "expected_substring": "omega"},
+            {"prompt": "alpha gamma question", "expected_substring": None},
+        ]
+        summary = module.summarize(module.run_questions(conn, questions, 2), 1)
+        assert summary["wrong_excerpt_injections"] == 1
+        assert summary["false_injections"] == 1
+        assert summary["wrong_per_injection"] == 1.0
 
 
 class TestSpillFiles(RecallCase):
@@ -580,7 +758,7 @@ class TestExcerptWindow(unittest.TestCase):
     def test_the_excerpt_is_centered_on_the_first_matched_term(self):
         text = "filler " * 600 + "the zebra crossing sensor failed " + "filler " * 600
         terms = ctx_guard_recall.prompt_terms("zebra crossing sensor")
-        hit = ctx_guard_recall.make_hit(("transcript", "user", text, 1.0), terms)
+        hit = ctx_guard_recall.make_hit(("transcript", "user", text, 1.0, 7), terms)
         shown = ctx_guard_recall.format_snippets([hit], 800)
         assert "zebra crossing sensor" in shown
         assert len(shown) <= 800
@@ -990,7 +1168,7 @@ class TestMatchPosition(unittest.TestCase):
     def test_an_excerpt_stays_on_the_match_when_lowercasing_changes_lengths(self):
         text = "\u0130" * 800 + " the zebra crossing sensor failed " + "filler " * 300
         terms = ctx_guard_recall.prompt_terms("zebra crossing sensor")
-        hit = ctx_guard_recall.make_hit(("transcript", "user", text, 1.0), terms)
+        hit = ctx_guard_recall.make_hit(("transcript", "user", text, 1.0, 7), terms)
         assert "zebra crossing sensor" in ctx_guard_recall.format_snippets([hit], 700)
 
 
@@ -1246,7 +1424,7 @@ class TestModule(unittest.TestCase):
                 del os.environ[name]
             found = ctx_guard_recall.settings()
         assert found == {
-            "recall_enabled": 1,
+            "recall_enabled": 0,
             "recall_prompts": 3,
             "recall_max_snippets": 2,
             "recall_max_chars": 6000,

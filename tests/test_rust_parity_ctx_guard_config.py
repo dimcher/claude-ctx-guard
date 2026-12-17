@@ -402,6 +402,24 @@ class ConfigParity(unittest.TestCase):
             ]
         )
 
+    def test_recall_purge(self):
+        def leftovers(home, state):
+            (state / "recall.db").write_text("x")
+            (state / "recall.db-wal").write_text("x")
+            (state / "recall-state").mkdir()
+            (state / "recall-state" / "s1.json").write_text("{}")
+
+        self.cases(
+            [
+                Case(["recall", "purge"]),
+                Case(["recall", "purge"], setup=leftovers),
+                Case(["recall", "purge"], setup=leftovers, config='{"recall_enabled": 1}'),
+                Case(["recall"]),
+                Case(["recall", "wipe"]),
+                Case(["recall", "purge", "now"]),
+            ]
+        )
+
     def test_wizard(self):
         stdins = [
             "",

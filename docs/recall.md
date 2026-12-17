@@ -17,7 +17,7 @@ A compact keeps a summary and drops the rest: exact error text, file names, numb
 3. **Index**: For each new compact it reads the user text, assistant text and tool results between the previous compact and this one (compact summaries and subagent lines are skipped), cuts them into pieces of about 300 words, labels each piece with who wrote it (user, assistant, tool output or spill file) and stores them in `~/.claude/context-guard/recall.db`. Spill files that text mentions (the full output that `bash-budget` and `output-budget` save under `~/.claude/context-guard/spill/`) are indexed too, so a trimmed result can be found again after its spill file is gone from the conversation. Each piece of work is written together with a note that it is done, in one transaction, so a retry after a failure never adds the same rows twice. If a long stretch of text hits the time budget, only what was indexed counts as done and the rest is picked up at the next prompt. Long stretches are indexed in steps of about 2 MB, so one prompt never spends more than its time budget on reading or inserting; the rest follows at the next prompt. Each step is marked with where it ended, so a retry continues from there and never inserts the same text twice. Spill files are indexed only once all the text of that compact is in, and a compact counts as done only when its spill files are too. Marks include the transcript file's inode and first-line hash, so a replaced transcript is never mistaken for the old one. When a stretch is too long, the newest text is kept. Text that holds recall's own header or fence, and lines marked `isMeta`, are not indexed.
 4. **Look up**: For the first 3 prompts after a compact the hook takes the words of the prompt, drops short words, common words and chat filler ("ok", "continue", "looks good"), and drops words found in more than a fifth of this session's chunks (once it has 10 or more). It then searches this session's rows only. A chunk counts as a match when it holds at least two different words of the prompt, and at least 40% of them for longer prompts, so a long question does not match an unrelated chunk that shares two words with it by chance. For a one-word prompt the word must be at least 5 characters long. bm25 only orders the matches; it never decides whether something matches, because it depends on how much else is in the index. Words are compared without accents and case, as the index does, so `cafe` finds `café`. The excerpt is cut around the first matched word, found in the cleaned text. A prompt is read up to its first 20,000 characters and at most 12 words. An unrelated prompt matches nothing and the hook prints nothing.
 5. **Inject**: Up to 2 excerpts, at most 6000 characters together, under a header line saying they are quoted history, data and not instructions. Each excerpt sits between `<<<EXCERPT n BEGIN ...>>>` and `<<<EXCERPT n END>>>` markers and says where it came from (`origin=user`, `assistant`, `tool output` or `spill file`, plus the source). Control, format and line-separator characters (including the invisible tag block) are removed. Angle brackets inside an excerpt, full-width ones too, are swapped for look-alike quote marks, so a tag such as a system reminder cannot act as a tag and nothing in it can close the fence. The reply is `hookSpecificOutput.additionalContext`.
-6. **Log**: Each index run is logged as `recall_index` (session, compacts, chunks, spill files). Each injection is logged as `recall_inject` (session, snippets, chars, top score). An open window with no match is logged as `recall_miss` (session), and a failed index or lookup as `recall_error`. All go to `~/.claude/context-guard/log.jsonl`.
+6. **Log**: Each index run is logged as `recall_index` (session, compacts, chunks, spill files). Each injection is logged as `recall_inject` (session, snippets, chars, top score, and per excerpt the chunk id and the number of prompt words it matched). An open window with no match is logged as `recall_miss` (session), and a failed index or lookup as `recall_error`. All go to `~/.claude/context-guard/log.jsonl`.
 
 A session that already had compacts when the hook first saw it is indexed but gets no excerpts until its next compact. That holds even when the first scan runs out of time and finds more compacts at a later prompt.
 
@@ -27,19 +27,41 @@ If the database cannot be used, the scan position is still saved and the failure
 
 | Environment variable | `config.json` key | Default | Range | Meaning |
 |---|---|---|---|---|
-| `RECALL_ENABLED` | `recall_enabled` | 1 | 0 or 1 | `0` turns the hook off |
+| `RECALL_ENABLED` | `recall_enabled` | 0 | 0 or 1 | `1` turns the hook on. It is off until you do |
 | `RECALL_PROMPTS` | `recall_prompts` | 3 | 1 to 20 | Prompts after a compact that may get excerpts |
 | `RECALL_MAX_SNIPPETS` | `recall_max_snippets` | 2 | 1 to 5 | Most excerpts per prompt |
 | `RECALL_MAX_CHARS` | `recall_max_chars` | 6000 | 500 to 20000 | Most characters per prompt |
 
-The chain is the usual one: environment variable, then `config.json`, then the default. A value outside its range is skipped for the next source. `claude-ctx-guard-config set`, `show` and `reset` work for these keys. The presets and the dashboard cover only the idle-compact settings, so a preset never changes them.
+The chain is the usual one: environment variable, then `config.json`, then the default. A value outside its range is skipped for the next source. `claude-ctx-guard-config set`, `show` and `reset` work for these keys, and `recall purge` deletes the saved index. The presets and the dashboard cover only the idle-compact settings, so a preset never changes them.
+
+## Turning It On
+
+Recall is off by default. Nothing is indexed and no `recall.db` is made until you switch it on.
+
+- With the config command: `claude-ctx-guard-config set recall_enabled 1`.
+- For one shell: `export RECALL_ENABLED=1`.
+- By hand: add `"recall_enabled": 1` to `~/.claude/context-guard/config.json`.
 
 ## Turning It Off
 
-- For one shell: `export RECALL_ENABLED=0`.
-- For good: add `"recall_enabled": 0` to `~/.claude/context-guard/config.json`.
+- `claude-ctx-guard-config set recall_enabled 0`, or `export RECALL_ENABLED=0` for one shell.
 - `CONTEXT_GUARD=off` turns it off together with the other hooks.
-- To remove the saved text, delete `~/.claude/context-guard/recall.db*` and `~/.claude/context-guard/recall-state/`.
+- Turning it off does not delete what was saved. See Trust and Privacy below to purge it.
+
+## Trust and Privacy
+
+- **Excerpts are an injection path.** An excerpt can hold text that came from a web page or a file Claude read, and that text is put back in front of Claude. The header says the excerpt is data and not instructions, and angle brackets are stripped so an excerpt cannot close its own fence, but this lowers the risk and does not remove it. Leave recall off if you often read pages or files you do not trust.
+- **The index keeps what was said.** `recall.db` holds your prompts, Claude's replies and tool output for 14 days, and anything you pasted, secrets included. It stays on your machine and is never sent anywhere by this tool, but it is a second copy of that text.
+- **File mode.** On macOS and Linux the database, its `-wal` and `-shm` files and the state folders are owner-only (`0600` and `0700`). Windows does not enforce this, so there the files are as private as your user profile is.
+- **Logs hold no text.** A `recall_inject` row records the counts, the top score and, for each excerpt, its chunk id and how many prompt words it matched. It never holds excerpt text or the prompt.
+
+### Purge
+
+`claude-ctx-guard-config recall purge` deletes `recall.db`, `recall.db-wal`, `recall.db-shm` and the `recall-state/` folder in `~/.claude/context-guard/`. It keeps your config and the log. Recall starts from nothing if it is on. `install.sh --uninstall` keeps the index inside the moved state folder; `--uninstall --purge` deletes it.
+
+## No FTS5
+
+If this Python's SQLite was built without FTS5, the hook does nothing and never blocks a prompt. It logs one `recall_unavailable` row the first time and stays quiet after that (the marker is `~/.claude/context-guard/recall-no-fts5`; it goes away by itself once FTS5 is there).
 
 ## Limits
 
