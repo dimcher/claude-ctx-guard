@@ -176,6 +176,26 @@ class TestBashBudgetParity(ParityCase):
         middle = "terror\nFAILED\nerrors found\nno Warning here\nundenied\nDENIED access\nnot  found\nNot Found\nfailures\n"
         self.check_cut(bash(long_text(400, middle, 400)))
 
+    def test_lean_error_keeps_the_two_lines_after_it(self):
+        middle = (
+            "error: ./././Foo.lean:3:8: type mismatch\n  rfl\nhas type\n  ?a = ?a : Prop\n"
+            "warning: ./././Bar.lean:9:0: declaration uses 'sorry'\n\nnext\n"
+        )
+        python = self.check_cut(bash(long_text(400, middle, 400)))
+        shown = json.dumps(python.stdout)
+        kept = "- error: ./././Foo.lean:3:8: type mismatch\\n  rfl\\n  has type\\n- warning"
+        assert kept in shown
+        assert "?a = ?a" not in shown
+
+    def test_lines_after_hits_stop_at_a_blank_line_and_at_ten_in_all(self):
+        middle = "".join(f"fatal {index}\n  more {index}\n\n  gone {index}\n" for index in range(3))
+        middle += "".join(f"error {index}\nafter {index}a\nafter {index}b\n" for index in range(8))
+        self.check_cut(bash(long_text(400, middle, 400)))
+
+    def test_lines_after_a_hit_are_stripped_and_capped_at_200_characters(self):
+        middle = "error here\n   \t" + "q" * 300 + "  \n" + "é" * 250 + "\n"
+        self.check_cut(bash(long_text(400, middle, 400)))
+
     def test_error_in_the_visible_head_or_tail_is_not_repeated(self):
         self.check_cut(bash("error at top\n" + numbered_lines(1500) + "fatal at end\n"))
 
