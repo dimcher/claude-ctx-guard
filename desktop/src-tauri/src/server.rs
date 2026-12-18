@@ -1,4 +1,3 @@
-#[cfg(not(target_os = "windows"))]
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -90,45 +89,44 @@ fn find_server_script() -> Option<String> {
 }
 
 /// Find a usable Python 3 interpreter across platforms.
-fn find_python() -> String {
-    #[cfg(target_os = "windows")]
-    {
-        let local_app_data = std::env::var("LOCALAPPDATA").unwrap_or_default();
-        let program_files =
-            std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".to_string());
-        let candidates = [
-            // Python Launcher for Windows (always on PATH when Python is installed)
-            "py.exe".to_string(),
-            // User-installed Python via python.org installer
-            format!(r"{}\Programs\Python\Python313\python.exe", local_app_data),
-            format!(r"{}\Programs\Python\Python312\python.exe", local_app_data),
-            format!(r"{}\Programs\Python\Python311\python.exe", local_app_data),
-            format!(r"{}\Programs\Python\Python310\python.exe", local_app_data),
-            // System-wide installs
-            format!(r"{}\Python313\python.exe", program_files),
-            format!(r"{}\Python312\python.exe", program_files),
-            format!(r"{}\Python311\python.exe", program_files),
-            // Fallback
-            "python.exe".to_string(),
-            "python3.exe".to_string(),
-        ];
-        for p in &candidates {
-            if std::path::Path::new(p).is_file() {
-                return p.clone();
-            }
-        }
-        // Last resort: hope it's on PATH
-        "python".to_string()
-    }
+#[cfg(target_os = "windows")]
+pub fn find_python() -> String {
+    recorded_python()
+        .or_else(|| known_windows_python().find(|p| Path::new(p).is_file()))
+        .or_else(|| on_path(["py.exe", "python.exe", "python3.exe"]))
+        .unwrap_or_else(|| "python".to_string())
+}
 
-    #[cfg(not(target_os = "windows"))]
-    {
-        pick_python(recorded_python(), &python_search_dirs())
-    }
+#[cfg(target_os = "windows")]
+fn known_windows_python() -> impl Iterator<Item = String> {
+    let local_app_data = std::env::var("LOCALAPPDATA").unwrap_or_default();
+    let program_files =
+        std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".to_string());
+    let user = ["313", "312", "311", "310"]
+        .map(|v| format!(r"{}\Programs\Python\Python{}\python.exe", local_app_data, v));
+    let system =
+        ["313", "312", "311"].map(|v| format!(r"{}\Python{}\python.exe", program_files, v));
+    user.into_iter().chain(system)
+}
+
+#[cfg(target_os = "windows")]
+fn on_path<const N: usize>(names: [&str; N]) -> Option<String> {
+    let path = std::env::var_os("PATH")?;
+    let dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
+    names.iter().find_map(|name| {
+        dirs.iter()
+            .map(|dir| dir.join(name))
+            .find(|candidate| candidate.is_file())
+            .map(|found| found.to_string_lossy().to_string())
+    })
+}
+
+#[cfg(not(target_os = "windows"))]
+fn find_python() -> String {
+    pick_python(recorded_python(), &python_search_dirs())
 }
 
 /// The interpreter the installer recorded in `~/.claude/context-guard/python`.
-#[cfg(not(target_os = "windows"))]
 fn recorded_python() -> Option<String> {
     let file = dirs::home_dir()?
         .join(".claude")
@@ -219,7 +217,12 @@ fn set_stopped_on_purpose(stopped: bool) {
 const DASHBOARD_PORT: u16 = 8765;
 
 /// File name of the compiled dashboard server in `~/.claude/scripts/bin`.
+#[cfg(not(windows))]
 const COMPILED_SERVER: &str = "ctx-guard-dashboard";
+
+/// File name of the compiled dashboard server in `~/.claude/scripts/bin`.
+#[cfg(windows)]
+const COMPILED_SERVER: &str = "ctx-guard-dashboard.exe";
 
 /// The compiled server when it is installed and executable and `CTX_GUARD_COMPILED`
 /// is not `off`, else the Python interpreter that runs `server.py`.
@@ -262,8 +265,8 @@ fn is_executable(path: &std::path::Path) -> bool {
 }
 
 #[cfg(not(unix))]
-fn is_executable(_path: &std::path::Path) -> bool {
-    false
+fn is_executable(path: &std::path::Path) -> bool {
+    path.is_file()
 }
 
 /// Arguments for `program`: the compiled server is told where the dashboard files are,
@@ -286,8 +289,9 @@ fn server_args(program: &str, script: &str) -> Vec<String> {
 }
 
 fn spawn_server(program: &str, script: &str) -> std::io::Result<(Child, StderrTail)> {
-    let mut child = Command::new(program)
-        .args(server_args(program, script))
+    let mut command = Command::new(program);
+    crate::proc::hide_console_async(command.args(server_args(program, script)));
+    let mut child = command
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()?;
@@ -626,9 +630,8 @@ pub async fn stop_dashboard_server() {
 
         #[cfg(windows)]
         {
-            // Windows: just kill (no SIGTERM equivalent for child processes)
-            let _ = child.kill().await;
-            log::info!("Dashboard server killed (Windows)");
+            kill_process_tree(&mut child).await;
+            log::info!("Dashboard server stopped (Windows)");
         }
 
         #[cfg(not(any(unix, windows)))]
@@ -637,6 +640,40 @@ pub async fn stop_dashboard_server() {
         }
     }
 }
+
+/// A `py.exe` launcher starts the real server as its child, so the whole tree is ended.
+#[cfg(windows)]
+async fn kill_process_tree(child: &mut Child) {
+    if let Some(pid) = child.id() {
+        let _ = tokio::task::spawn_blocking(move || crate::owned::taskkill(pid as i32, true)).await;
+    }
+    let _ = child.kill().await;
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn the_compiled_server_is_an_exe_and_is_told_where_the_dashboard_is() {
+        let program = r"C:\u\.claude\scripts\bin\ctx-guard-dashboard.exe";
+        assert!(is_compiled(program));
+        assert!(!is_compiled(r"C:\Python313\python.exe"));
+        let args = server_args(program, r"C:\u\.claude\scripts\dashboard\server.py");
+        assert_eq!(args[0], "--dir");
+        assert!(args[1].ends_with("dashboard"));
+    }
+
+    #[test]
+    fn any_existing_file_counts_as_an_executable_server() {
+        let file = std::env::temp_dir().join(format!("ctxguard-exe-{}.exe", std::process::id()));
+        std::fs::write(&file, "").unwrap();
+        assert!(is_executable(&file));
+        std::fs::remove_file(&file).unwrap();
+        assert!(!is_executable(&file));
+    }
+}
+
 #[cfg(all(test, not(target_os = "windows")))]
 mod tests {
     use super::*;

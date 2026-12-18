@@ -86,6 +86,8 @@ mod tests {
         h: 1964.0,
     };
 
+    const PANEL: (f64, f64) = (600.0, 680.0);
+
     #[test]
     fn the_panel_is_centred_under_the_icon() {
         let icon = Area {
@@ -94,7 +96,7 @@ mod tests {
             w: 44.0,
             h: 48.0,
         };
-        assert_eq!(panel_origin(icon, SCREEN, 600.0, 2.0), (1722.0, 60.0));
+        assert_eq!(panel_origin(icon, SCREEN, PANEL, 2.0), (1722.0, 60.0));
     }
 
     #[test]
@@ -106,9 +108,46 @@ mod tests {
             h: 48.0,
         };
         assert_eq!(
-            panel_origin(icon, SCREEN, 600.0, 2.0).0,
+            panel_origin(icon, SCREEN, PANEL, 2.0).0,
             3024.0 - 600.0 - 16.0
         );
+    }
+
+    #[test]
+    fn the_panel_opens_above_an_icon_in_the_lower_half_of_the_screen() {
+        let screen = Area {
+            x: 0.0,
+            y: 0.0,
+            w: 1920.0,
+            h: 1080.0,
+        };
+        let icon = Area {
+            x: 1800.0,
+            y: 1040.0,
+            w: 24.0,
+            h: 40.0,
+        };
+        let (x, y) = panel_origin(icon, screen, (300.0, 340.0), 1.0);
+        assert_eq!(y, 1040.0 - 340.0 - PANEL_GAP);
+        assert_eq!(x, 1920.0 - 300.0 - PANEL_MARGIN);
+    }
+
+    #[test]
+    fn the_panel_never_leaves_the_screen_vertically() {
+        let short = Area {
+            x: 0.0,
+            y: 0.0,
+            w: 800.0,
+            h: 400.0,
+        };
+        let low_icon = Area {
+            x: 700.0,
+            y: 360.0,
+            w: 24.0,
+            h: 40.0,
+        };
+        let (_, y) = panel_origin(low_icon, short, (300.0, 390.0), 1.0);
+        assert_eq!(y, PANEL_MARGIN);
     }
 
     #[test]
@@ -125,7 +164,7 @@ mod tests {
             w: 22.0,
             h: 24.0,
         };
-        let (x, _) = panel_origin(icon, left_screen, 300.0, 1.0);
+        let (x, _) = panel_origin(icon, left_screen, (300.0, 340.0), 1.0);
         assert!(x >= -1920.0 && x + 300.0 <= 0.0);
     }
 
@@ -159,6 +198,28 @@ mod tests {
         ];
         let unique: std::collections::HashSet<_> = ids.iter().collect();
         assert_eq!(unique.len(), ids.len());
+    }
+
+    #[test]
+    fn windows_runs_the_compiled_cli_before_the_python_script() {
+        let dir = std::env::temp_dir().join(format!("ctxguard-cli-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("ctx-guard"), "").unwrap();
+        let with_script = windows_invocation(&dir, || "py.exe".to_string());
+        assert_eq!(
+            with_script,
+            [
+                std::ffi::OsString::from("py.exe"),
+                dir.join("ctx-guard").into()
+            ]
+        );
+        std::fs::write(dir.join("ctx-guard-cli.exe"), "").unwrap();
+        let with_exe = windows_invocation(&dir, || "py.exe".to_string());
+        assert_eq!(
+            with_exe,
+            [std::ffi::OsString::from(dir.join("ctx-guard-cli.exe"))]
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -209,6 +270,7 @@ pub async fn trigger_compact_impl() -> Result<String, String> {
 
 const PANEL_LABEL: &str = "monitor";
 const PANEL_WIDTH: f64 = 300.0;
+const PANEL_HEIGHT: f64 = 340.0;
 const PANEL_GAP: f64 = 6.0;
 const PANEL_MARGIN: f64 = 8.0;
 /// A click on the icon while the panel is open first takes focus away from the
@@ -225,15 +287,37 @@ struct Area {
     h: f64,
 }
 
-/// Top-left corner for the panel: centred under the icon, kept inside the screen.
-fn panel_origin(icon: Area, screen: Area, panel_w: f64, scale: f64) -> (f64, f64) {
+fn panel_x(icon: Area, screen: Area, panel_w: f64, scale: f64) -> f64 {
     let margin = PANEL_MARGIN * scale;
     let centred = icon.x + icon.w / 2.0 - panel_w / 2.0;
     let left = screen.x + margin;
     let right = (screen.x + screen.w - panel_w - margin).max(left);
+    centred.clamp(left, right)
+}
+
+fn icon_in_lower_half(icon: Area, screen: Area) -> bool {
+    icon.y + icon.h / 2.0 > screen.y + screen.h / 2.0
+}
+
+fn panel_y(icon: Area, screen: Area, panel_h: f64, scale: f64) -> f64 {
+    let (margin, gap) = (PANEL_MARGIN * scale, PANEL_GAP * scale);
+    let wanted = if icon_in_lower_half(icon, screen) {
+        icon.y - panel_h - gap
+    } else {
+        icon.y + icon.h + gap
+    };
+    let top = screen.y + margin;
+    let bottom = (screen.y + screen.h - panel_h - margin).max(top);
+    wanted.clamp(top, bottom)
+}
+
+/// Top-left corner for the panel (`panel` is its width and height): centred on the icon,
+/// below it when the icon is in the upper half of its screen (macOS menu bar), above it when
+/// the icon is in the lower half (Windows taskbar), and kept inside the screen.
+fn panel_origin(icon: Area, screen: Area, panel: (f64, f64), scale: f64) -> (f64, f64) {
     (
-        centred.clamp(left, right),
-        icon.y + icon.h + PANEL_GAP * scale,
+        panel_x(icon, screen, panel.0, scale),
+        panel_y(icon, screen, panel.1, scale),
     )
 }
 
@@ -271,6 +355,13 @@ fn monitor_under(app: &AppHandle<Wry>, icon: Area) -> Option<tauri::Monitor> {
         .find(|m| contains(monitor_area(m), x, y))
 }
 
+fn panel_height(window: &tauri::WebviewWindow<Wry>, scale: f64) -> f64 {
+    match (window.outer_size(), window.scale_factor()) {
+        (Ok(size), Ok(own)) if own > 0.0 && size.height > 0 => f64::from(size.height) / own * scale,
+        _ => PANEL_HEIGHT * scale,
+    }
+}
+
 /// Works in the pixels of the screen that holds the icon and sets a logical
 /// position, so a panel last shown on a screen with another scale lands right.
 fn place_panel(app: &AppHandle<Wry>, window: &tauri::WebviewWindow<Wry>, rect: &tauri::Rect) {
@@ -279,7 +370,8 @@ fn place_panel(app: &AppHandle<Wry>, window: &tauri::WebviewWindow<Wry>, rect: &
         return;
     };
     let scale = monitor.scale_factor();
-    let (x, y) = panel_origin(icon, monitor_area(&monitor), PANEL_WIDTH * scale, scale);
+    let panel = (PANEL_WIDTH * scale, panel_height(window, scale));
+    let (x, y) = panel_origin(icon, monitor_area(&monitor), panel, scale);
     let _ = window.set_position(tauri::LogicalPosition::new(x / scale, y / scale));
 }
 
@@ -426,7 +518,7 @@ fn on_menu(app: &AppHandle<Wry>, id: &str) {
     }
 }
 
-/// Left click opens the panel; right click (or Control-click) shows a short menu.
+/// Left click opens the panel; right click shows a short menu.
 pub fn setup_tray(app: &AppHandle<Wry>) -> Result<(), Box<dyn std::error::Error>> {
     let mut builder =
         TrayIconBuilder::with_id(TRAY_ID).tooltip("CtxGuard — Context Window Monitor");
@@ -447,20 +539,59 @@ pub fn setup_tray(app: &AppHandle<Wry>) -> Result<(), Box<dyn std::error::Error>
     Ok(())
 }
 
+fn cli_override() -> Option<std::ffi::OsString> {
+    std::env::var_os("CTX_GUARD_CLI").filter(|p| !p.is_empty())
+}
+
+fn installed_bin_dir() -> Option<std::path::PathBuf> {
+    dirs::home_dir().map(|home| home.join(".claude").join("scripts").join("bin"))
+}
+
+/// The program and its leading arguments that run the installed `ctx-guard`.
 /// launchd starts the app with a bare PATH, so the installed copy is tried before PATH.
-fn ctx_guard_command() -> std::path::PathBuf {
-    if let Some(path) = std::env::var_os("CTX_GUARD_CLI").filter(|p| !p.is_empty()) {
-        return std::path::PathBuf::from(path);
+#[cfg(not(windows))]
+fn ctx_guard_invocation() -> Vec<std::ffi::OsString> {
+    let installed = installed_bin_dir()
+        .map(|dir| dir.join("ctx-guard"))
+        .filter(|path| path.is_file());
+    vec![installed.map_or_else(|| "ctx-guard".into(), Into::into)]
+}
+
+/// Windows cannot run the extensionless `ctx-guard` script itself: the compiled
+/// `ctx-guard-cli.exe` is preferred, else the recorded Python runs the script.
+#[cfg(windows)]
+fn ctx_guard_invocation() -> Vec<std::ffi::OsString> {
+    match installed_bin_dir() {
+        Some(dir) => windows_invocation(&dir, server::find_python),
+        None => vec!["ctx-guard-cli.exe".into()],
     }
-    dirs::home_dir()
-        .map(|home| {
-            home.join(".claude")
-                .join("scripts")
-                .join("bin")
-                .join("ctx-guard")
-        })
-        .filter(|path| path.is_file())
-        .unwrap_or_else(|| std::path::PathBuf::from("ctx-guard"))
+}
+
+#[cfg(any(windows, test))]
+fn windows_invocation(
+    bin_dir: &std::path::Path,
+    python: impl FnOnce() -> String,
+) -> Vec<std::ffi::OsString> {
+    let compiled = bin_dir.join("ctx-guard-cli.exe");
+    let script = bin_dir.join("ctx-guard");
+    if compiled.is_file() {
+        vec![compiled.into()]
+    } else if script.is_file() {
+        vec![python().into(), script.into()]
+    } else {
+        vec!["ctx-guard-cli.exe".into()]
+    }
+}
+
+fn ctx_guard_command(args: &[&str]) -> tokio::process::Command {
+    let mut parts = cli_override()
+        .map(|program| vec![program])
+        .unwrap_or_else(ctx_guard_invocation)
+        .into_iter();
+    let program = parts.next().unwrap_or_else(|| "ctx-guard".into());
+    let mut command = tokio::process::Command::new(program);
+    crate::proc::hide_console_async(command.args(parts).args(args));
+    command
 }
 
 fn health_text(output: std::io::Result<std::process::Output>) -> String {
@@ -504,8 +635,7 @@ pub async fn cmd_compact_session(session_id: String) -> Result<String, String> {
     if !is_session_id(&session_id) {
         return Err("Not a session id".to_string());
     }
-    let output = tokio::process::Command::new(ctx_guard_command())
-        .args(["compact-session", &session_id])
+    let output = ctx_guard_command(&["compact-session", &session_id])
         .output()
         .await;
     compact_reply(output)
@@ -514,10 +644,7 @@ pub async fn cmd_compact_session(session_id: String) -> Result<String, String> {
 /// Tauri command: run `ctx-guard health` and hand the text back to the panel.
 #[tauri::command]
 pub async fn cmd_health_check() -> Result<String, String> {
-    let output = tokio::process::Command::new(ctx_guard_command())
-        .arg("health")
-        .output()
-        .await;
+    let output = ctx_guard_command(&["health"]).output().await;
     Ok(health_text(output))
 }
 

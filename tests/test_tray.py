@@ -1,5 +1,6 @@
 """Tests for the ctx-guard tray subcommand."""
 
+import io
 import json
 import os
 import re
@@ -32,6 +33,96 @@ def _load_ctx_guard_cli():
 _cli = _load_ctx_guard_cli()
 cmd_tray = _cli.cmd_tray
 TRAY_APP_PATH = _cli.TRAY_APP_PATH
+
+
+TASKLIST_RUNNING = '"CtxGuard.exe","4242","Console","1","52,000 K"\r\n'
+TASKLIST_EMPTY = "INFO: No tasks are running which match the specified criteria.\r\n"
+
+
+def _windows_flags():
+    return patch.multiple(
+        _cli.subprocess, DETACHED_PROCESS=8, CREATE_NEW_PROCESS_GROUP=512, create=True
+    )
+
+
+@patch.object(_cli.sys, "platform", "win32")
+class TestWindowsTray(unittest.TestCase):
+    """Tests for 'ctx-guard tray' on Windows."""
+
+    def run_tray(self, args, run_results):
+        out = io.StringIO()
+        with patch("subprocess.run", side_effect=run_results) as mock_run:
+            with patch.object(urllib.request, "urlopen", side_effect=OSError("down")):
+                with patch("sys.stdout", out):
+                    cmd_tray(args)
+        return out.getvalue(), mock_run
+
+    def test_status_reports_pid_and_login_entry(self):
+        tasklist = MagicMock(returncode=0, stdout=TASKLIST_RUNNING)
+        reg = MagicMock(returncode=0)
+        out, mock_run = self.run_tray(["status"], [tasklist, reg])
+        self.assertIn("running (PID: 4242)", out)
+        self.assertIn("Start at login is registered", out)
+        self.assertEqual(mock_run.call_args_list[0][0][0][0], "tasklist")
+        self.assertEqual(mock_run.call_args_list[1][0][0][:2], ["reg", "query"])
+
+    def test_status_when_nothing_runs(self):
+        tasklist = MagicMock(returncode=0, stdout=TASKLIST_EMPTY)
+        reg = MagicMock(returncode=1)
+        out, _ = self.run_tray(["status"], [tasklist, reg])
+        self.assertIn("is not running", out)
+        self.assertIn("Start at login is not registered", out)
+
+    def test_stop_kills_every_known_image(self):
+        killed = MagicMock(returncode=0)
+        out, mock_run = self.run_tray(["stop"], [killed, killed])
+        images = [call[0][0][-1] for call in mock_run.call_args_list]
+        self.assertEqual(images, ["CtxGuard.exe", "ctx-guard-desktop.exe"])
+        self.assertIn("stopped", out)
+
+    def test_stop_when_nothing_runs(self):
+        missing = MagicMock(returncode=128)
+        out, _ = self.run_tray(["stop"], [missing, missing])
+        self.assertIn("was not running", out)
+
+    def test_start_launches_the_installed_program_apart(self):
+        tasklist = MagicMock(returncode=0, stdout=TASKLIST_EMPTY)
+        out = io.StringIO()
+        with _windows_flags(), patch("os.path.isfile", return_value=True):
+            with patch("subprocess.run", return_value=tasklist):
+                with patch("subprocess.Popen") as popen, patch("sys.stdout", out):
+                    cmd_tray(["start"])
+        self.assertEqual(popen.call_count, 1)
+        self.assertTrue(popen.call_args[0][0][0].endswith("CtxGuard.exe"))
+        self.assertEqual(popen.call_args[1]["creationflags"], 8 | 512)
+        self.assertIn("^ overflow", out.getvalue())
+
+    def test_start_does_nothing_when_already_running(self):
+        tasklist = MagicMock(returncode=0, stdout=TASKLIST_RUNNING)
+        out = io.StringIO()
+        with _windows_flags(), patch("os.path.isfile", return_value=True):
+            with patch("subprocess.run", return_value=tasklist):
+                with patch("subprocess.Popen") as popen, patch("sys.stdout", out):
+                    cmd_tray(["start"])
+        popen.assert_not_called()
+        self.assertIn("already running", out.getvalue())
+
+    def test_start_without_an_installed_program_fails(self):
+        with patch("os.path.isfile", return_value=False):
+            with self.assertRaises(SystemExit) as raised:
+                cmd_tray(["start"])
+        self.assertEqual(raised.exception.code, 1)
+
+    def test_install_is_not_offered(self):
+        with self.assertRaises(SystemExit) as raised:
+            cmd_tray(["install"])
+        self.assertEqual(raised.exception.code, 1)
+
+    def test_unknown_action_prints_the_windows_usage(self):
+        err = io.StringIO()
+        with patch("sys.stderr", err), self.assertRaises(SystemExit):
+            cmd_tray(["bogus"])
+        self.assertIn("Usage: ctx-guard tray [start|stop|status]", err.getvalue())
 
 
 @patch.object(_cli.sys, "platform", "darwin")

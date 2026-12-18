@@ -503,13 +503,134 @@ def cmd_dashboard(args):
 
 
 TRAY_APP_PATH = "/Applications/CtxGuard.app"
+WINDOWS_TRAY_IMAGES = ("CtxGuard.exe", "ctx-guard-desktop.exe")
+WINDOWS_RUN_KEY = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run"
+
+
+def _report_dashboard_server():
+    try:
+        import urllib.request
+        req = urllib.request.Request("http://localhost:8765/api/stats", method="GET")
+        with urllib.request.urlopen(req, timeout=2) as resp:
+            if resp.status == 200:
+                print("✅ Dashboard server is running on port 8765")
+            else:
+                print("⚠️  Dashboard server returned unexpected status")
+    except Exception:
+        print("⚠️  Dashboard server is not responding on port 8765")
+
+
+def _windows_tray_path():
+    base = os.environ.get("LOCALAPPDATA") or os.path.expanduser(r"~\AppData\Local")
+    return os.path.join(base, "Programs", "CtxGuard", "CtxGuard.exe")
+
+
+def _windows_tray_pids():
+    """PIDs of the running tray app, from one `tasklist` listing."""
+    result = subprocess.run(
+        ["tasklist", "/NH", "/FO", "CSV"],
+        capture_output=True, text=True, timeout=10,
+    )
+    wanted = {name.lower() for name in WINDOWS_TRAY_IMAGES}
+    pids = []
+    for line in result.stdout.splitlines():
+        fields = line.strip().strip('"').split('","')
+        if len(fields) > 1 and fields[0].lower() in wanted:
+            pids.append(fields[1])
+    return pids
+
+
+def _tray_status_windows():
+    try:
+        pids = _windows_tray_pids()
+        if pids:
+            print(f"✅ CtxGuard tray app is running (PID: {', '.join(pids)})")
+        else:
+            print("❌ CtxGuard tray app is not running")
+    except Exception as e:
+        print(f"Error checking status: {e}", file=sys.stderr)
+        sys.exit(1)
+    try:
+        result = subprocess.run(
+            ["reg", "query", WINDOWS_RUN_KEY, "/v", "CtxGuard"],
+            capture_output=True, text=True, timeout=5,
+        )
+        if result.returncode == 0:
+            print("✅ Start at login is registered")
+        else:
+            print("⚠️  Start at login is not registered (run the installer again)")
+    except Exception:
+        print("⚠️  Could not check the start at login entry")
+    _report_dashboard_server()
+
+
+def _tray_start_windows():
+    exe = _windows_tray_path()
+    if not os.path.isfile(exe):
+        print(f"Error: {exe} not found.", file=sys.stderr)
+        print("Build it first: cd desktop/src-tauri && cargo build --release", file=sys.stderr)
+        sys.exit(1)
+    try:
+        if _windows_tray_pids():
+            print("✅ CtxGuard tray app is already running")
+            return
+    except Exception:
+        pass
+    try:
+        subprocess.Popen(
+            [exe],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
+        )
+        print("🚀 Starting CtxGuard tray app...")
+        print("   The icon may sit in the ^ overflow of the taskbar. Drag it onto the taskbar to keep it in view.")
+    except Exception as e:
+        print(f"Error starting tray app: {e}", file=sys.stderr)
+        sys.exit(1)
+
+
+def _tray_stop_windows():
+    try:
+        stopped = False
+        for image in WINDOWS_TRAY_IMAGES:
+            result = subprocess.run(
+                ["taskkill", "/F", "/IM", image],
+                capture_output=True, text=True, timeout=10,
+            )
+            stopped = stopped or result.returncode == 0
+        if stopped:
+            print("🛑 CtxGuard tray app stopped")
+        else:
+            print("ℹ️  CtxGuard tray app was not running")
+    except Exception as e:
+        print(f"Error stopping tray app: {e}", file=sys.stderr)
+        sys.exit(1)
+
+
+def _tray_windows(action):
+    if action == "status":
+        _tray_status_windows()
+    elif action == "start":
+        _tray_start_windows()
+    elif action == "stop":
+        _tray_stop_windows()
+    elif action in ("install", "uninstall"):
+        print(f"ctx-guard tray {action} is for macOS. On Windows the installer sets up start at login.", file=sys.stderr)
+        sys.exit(1)
+    else:
+        print(f"Unknown tray action: {action}", file=sys.stderr)
+        print("Usage: ctx-guard tray [start|stop|status]", file=sys.stderr)
+        sys.exit(1)
 
 
 def cmd_tray(args):
     """Manage the CtxGuard tray app: start, stop, or check status."""
     action = args[0] if args else "status"
+    if sys.platform == "win32":
+        _tray_windows(action)
+        return
     if sys.platform != "darwin":
-        print("The CtxGuard tray app is macOS only.", file=sys.stderr)
+        print("The CtxGuard tray app runs on macOS and Windows only.", file=sys.stderr)
         sys.exit(1)
 
     if action == "status":
@@ -541,17 +662,7 @@ def cmd_tray(args):
         except Exception:
             print("⚠️  Could not check LaunchAgent status")
 
-        # Check dashboard server
-        try:
-            import urllib.request
-            req = urllib.request.Request("http://localhost:8765/api/stats", method="GET")
-            with urllib.request.urlopen(req, timeout=2) as resp:
-                if resp.status == 200:
-                    print("✅ Dashboard server is running on port 8765")
-                else:
-                    print("⚠️  Dashboard server returned unexpected status")
-        except Exception:
-            print("⚠️  Dashboard server is not responding on port 8765")
+        _report_dashboard_server()
         return
 
     if action == "start":

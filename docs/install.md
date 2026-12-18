@@ -44,12 +44,14 @@ To uninstall, set `CTX_GUARD_INSTALL_ARGS=--uninstall` before the one-line comma
 
 The installer puts `%USERPROFILE%\.claude\scripts\bin` on your Windows user PATH and writes `ctx-guard.cmd` there, so `ctx-guard` runs in CMD, PowerShell and Git Bash. Open a new window after the install. `--no-path` (or `CTX_GUARD_NO_PATH=1`) skips the PATH change; then run `%USERPROFILE%\.claude\scripts\bin\ctx-guard.cmd`. To see the web dashboard, run `ctx-guard dashboard start` and open http://127.0.0.1:8765.
 
-On Windows you get the context warnings, Read and output budgets, stats and the web dashboard. These parts stay macOS only:
+On Windows you get the context warnings, Read and output budgets, stats, the web dashboard and the tray app (see below). This part stays macOS only:
 
 - **Auto-compaction and the Compact buttons**: they read and type into an iTerm2 tab. On Windows the idle-compact hook does nothing; Claude Code's own idle compaction runs instead. To make it compact earlier than its default of 200k tokens, set `CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS` in the `env` block of `~/.claude/settings.json`.
-- **The menu bar app**.
+- **The Compact session button** in the tray app panel.
 
 The compiled hooks do install on Windows, as `.exe` files from the release (or built with cargo), for every hook but idle-compact. Without Python, idle-compact stays wired and exits at once, since it has no Windows build.
+
+The tray app is installed by `install.sh` too, as `%LOCALAPPDATA%\Programs\CtxGuard\CtxGuard.exe`, and starts at login through the `CtxGuard` value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. Windows puts a new tray icon in the ^ overflow next to the clock: drag the CtxGuard icon onto the taskbar to keep it in view. The release has the app as `ctx-guard-tray-windows.zip`. If the release has none and `cargo` is installed (with the Visual Studio C++ build tools), the installer builds it, which takes a few minutes. Use `--no-tray` to skip it. Uninstall removes the app and the login entry. The WebView2 data folder `%LOCALAPPDATA%\com.dimcher.ctx-guard` stays; delete it by hand if you want it gone.
 
 Inside WSL it works the same way, as long as Claude Code also runs inside WSL. The native Windows app does not read hooks installed in WSL.
 
@@ -62,7 +64,7 @@ Inside WSL it works the same way, as long as Claude Code also runs inside WSL. T
 | `--verify` | Check the installed copy without reinstalling: the same checks as an install, plus the test suite |
 | `--with-skill` | Also install the `/ctxGuard` skill to `~/.claude/skills/ctxGuard` (interactive mode always does). A `SKILL.md` there that is not ours is saved as `SKILL.md.bak.*` first |
 | `--no-path` | Do not add `~/.claude/scripts/bin` to PATH in your shell rc file (same as `CTX_GUARD_NO_PATH=1`) |
-| `--no-tray` | Do not install the CtxGuard menu bar app on macOS (same as `CTX_GUARD_NO_TRAY=1`) |
+| `--no-tray` | Do not install the CtxGuard tray app on macOS or Windows (same as `CTX_GUARD_NO_TRAY=1`) |
 | `--uninstall` | Remove the hooks and settings entries that are ours. A hook file you wrote yourself, or one of ours you changed, is left in place with a warning. The `/ctxGuard` skill is removed only if it is the copy we installed, and folders the installer created are removed only if they are empty. Only the `export SMART_COMPACT=observe` line older installers wrote is taken out of shell profiles. `settings.json` and shell profiles are backed up first, and the state directory (config, logs, learned data) is moved to `~/.claude/context-guard.removed-<timestamp>` |
 | `--uninstall --purge` | Same, but delete the state directory instead of moving it aside |
 

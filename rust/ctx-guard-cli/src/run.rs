@@ -250,6 +250,18 @@ pub fn start_detached(argv: &[String]) -> io::Result<()> {
         .map(|_| ())
 }
 
+/// `subprocess.Popen(argv, stdin=DEVNULL, stdout=DEVNULL, stderr=DEVNULL)` in its own session
+/// (on Windows detached from this console): the tray app keeps running after the command exits.
+pub fn start_apart(argv: &[String]) -> io::Result<()> {
+    let mut command = command(argv)?;
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    detach(&mut command);
+    command.spawn().map(|_| ())
+}
+
 /// `subprocess.Popen(argv, stdin=DEVNULL, stdout=log, stderr=log, start_new_session=True)`.
 pub fn spawn_logged(argv: &[String], log: std::fs::File) -> io::Result<Child> {
     let mut command = command(argv)?;

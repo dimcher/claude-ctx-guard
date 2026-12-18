@@ -484,7 +484,7 @@ class TestInstallerScripts(unittest.TestCase):
     def test_every_rm_rf_on_the_tray_app_guards_against_empty_variables(self):
         text = (ROOT / "install.sh").read_text()
         section = text[
-            text.index("# ─── Tray app (macOS only)") : text.index("# ─── Merge settings.json")
+            text.index("# ─── Tray app (macOS)") : text.index("# ─── Merge settings.json")
         ]
         lines = [line for line in section.splitlines() if "rm -rf" in line]
         assert lines
