@@ -4,6 +4,7 @@ import { liveStatusText } from './liveStatus';
 import { pollingDelayMs } from './streamFallback';
 import { requireElement } from './dom';
 import { recallCardView } from './recallCard';
+import { isTechTabActive, openTechTab, renderTechTab } from './techTab';
 
 /* ── State ──────────────────────────────────────────────────── */
 let savingsChart: ChartInstance | null = null;
@@ -37,6 +38,7 @@ function renderData(stats: StatsData, timeline: TimelineData): void {
   updateStats(stats, timeline);
   updateCharts(timeline, stats);
   updateHookTable(stats.hooks);
+  if (isTechTabActive()) renderTechTab(stats);
 }
 
 /* ── Theme ──────────────────────────────────────────────────── */
@@ -520,6 +522,7 @@ function switchTab(tabName: string): void {
   // Load settings data on first visit — coupled to tab visibility so it fires
   // reliably regardless of whether earlier JS initialization succeeded.
   if (tabName === 'settings' && !_settingsData) void loadSettings();
+  if (tabName === 'tech') void openTechTab(window.__lastStats);
 }
 
 /* ── Settings tab logic ─────────────────────────────────────── */
