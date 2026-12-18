@@ -895,8 +895,12 @@ class DashboardEnvParity(unittest.TestCase):
 
 FAKE_SESSION_PS = """#!/bin/sh
 [ -n "$FAKE_PS_BROKEN" ] && exit 1
-[ -f "$FAKE_PS_PROCS/$4" ] && cat "$FAKE_PS_PROCS/$4" && exit 0
-exec /bin/ps "$@"
+listed=$(/bin/ps "$@") || exit $?
+printf '%s\\n' "$listed" | awk '$1 < 5100 || $1 > 5199'
+for proc in "$FAKE_PS_PROCS"/*; do
+  [ -f "$proc" ] && printf '%s %s\\n' "${proc##*/}" "$(cat "$proc")"
+done
+exit 0
 """
 LIVE_CLAUDE_PS = "00:30 /usr/local/bin/claude\n"
 REPLACED_SESSION_PID = 5101
@@ -921,9 +925,11 @@ def write_session_file(layout, pid, current, former=(), status=None):
 
 REUSED_PS = "00:30 /bin/zsh\n"
 GARBLED_PS = "garbled\n"
+SPACED_CLAUDE_PS = "00:30 /Applications/My App/claude\n"
+HUGE_PID = 99999999999999999999
 
 
-def session_fake_bin(live_pids, reused_pids=(), garbled_pids=(), broken=False):
+def session_fake_bin(live_pids, reused_pids=(), garbled_pids=(), broken=False, spaced_pids=()):
     folder = Path(tempfile.mkdtemp(prefix="dashboard-fakeps-"))
     procs = folder / "procs"
     procs.mkdir()
@@ -935,6 +941,8 @@ def session_fake_bin(live_pids, reused_pids=(), garbled_pids=(), broken=False):
         (procs / str(pid)).write_text(REUSED_PS, encoding="utf-8", newline="\n")
     for pid in garbled_pids:
         (procs / str(pid)).write_text(GARBLED_PS, encoding="utf-8", newline="\n")
+    for pid in spaced_pids:
+        (procs / str(pid)).write_text(SPACED_CLAUDE_PS, encoding="utf-8", newline="\n")
     env = {"PATH": f"{folder}:/usr/bin:/bin", "FAKE_PS_PROCS": str(procs)}
     return {**env, "FAKE_PS_BROKEN": "1"} if broken else env
 
@@ -1038,7 +1046,20 @@ class DashboardSessionFilesParity(unittest.TestCase):
         self.assertEqual(status[SESSION[:12]], "active")
 
     @skip_on_windows("the fake ps is a shell script, and Windows has no ps")
-    def test_a_session_whose_process_check_failed_is_not_closed(self):
+    def test_odd_pids_and_a_command_path_with_spaces_agree(self):
+        def files(layout):
+            write_session_file(layout, BUSY_SESSION_PID, BUSY_OLD_SESSION, status="busy")
+            write_session_file(layout, HUGE_PID, SESSION)
+            write_session_file(layout, 123456, OTHER_SESSION)
+
+        self.write_files = files
+        status = self.timeline(True, [], spaced_pids=[BUSY_SESSION_PID])["session_status"]
+        self.assertEqual(status[BUSY_OLD_SESSION[:12]], "active")
+        self.assertNotEqual(status[SESSION[:12]], "closed")
+        self.assertEqual(status[OTHER_SESSION[:12]], "closed")
+
+    @skip_on_windows("the fake ps is a shell script, and Windows has no ps")
+    def test_an_unreadable_process_line_closes_nothing(self):
         def files(layout):
             write_session_file(layout, BUSY_SESSION_PID, BUSY_OLD_SESSION, status="busy")
             write_session_file(layout, DEAD_SESSION_PID, SESSION)
@@ -1046,7 +1067,7 @@ class DashboardSessionFilesParity(unittest.TestCase):
         self.write_files = files
         status = self.timeline(True, [BUSY_SESSION_PID], garbled_pids=[DEAD_SESSION_PID])
         self.assertNotEqual(status["session_status"][SESSION[:12]], "closed")
-        self.assertEqual(status["session_status"][OTHER_SESSION[:12]], "closed")
+        self.assertNotEqual(status["session_status"][OTHER_SESSION[:12]], "closed")
 
     @skip_on_windows("the fake ps is a shell script, and Windows has no ps")
     def test_a_crashed_session_with_a_stale_file_is_closed(self):

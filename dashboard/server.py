@@ -400,6 +400,9 @@ ENDED_KEEP_SECONDS = 24 * 3600
 CLAUDE_COMMANDS = ("claude", "node")
 WORKING_STATUSES = ("busy", "shell")
 PROCESS_GONE = "gone"
+PS_LINE_EDGE = " \t\r\x0b\x0c"
+INT64_MAX = 2**63 - 1
+ProcessTable = dict[int, dict]
 SessionState = tuple[frozenset[str], frozenset[str], frozenset[str], frozenset[str] | None]
 _session_state_cache: dict = {
     "key": None,
@@ -426,18 +429,27 @@ def _read_session_file(path: str) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
+def _digits(text: str) -> int:
+    if not re.fullmatch(r"[0-9]+", text):
+        raise ValueError(text)
+    return int(text)
+
+
 def _elapsed_seconds(etime: str) -> int:
-    days, _, clock = etime.strip().rpartition("-")
+    days, dash, clock = etime.rpartition("-")
     seconds = 0
     for part in clock.split(":"):
-        seconds = seconds * 60 + int(part)
-    return seconds + int(days or 0) * 86400
+        seconds = seconds * 60 + _digits(part)
+    total = seconds + (_digits(days) if dash else 0) * 86400
+    if total > INT64_MAX:
+        raise ValueError(etime)
+    return total
 
 
-def _ps_output(pid: int) -> subprocess.CompletedProcess | None:
+def _ps_table_output() -> subprocess.CompletedProcess | None:
     try:
         return subprocess.run(
-            ["ps", "-o", "etime=,comm=", "-p", str(pid)],
+            ["ps", "-A", "-o", "pid=,etime=,comm="],
             capture_output=True,
             text=True,
             errors="replace",
@@ -447,52 +459,71 @@ def _ps_output(pid: int) -> subprocess.CompletedProcess | None:
         return None
 
 
-def _parse_process_facts(output: str) -> dict | None:
-    fields = output.split(None, 1)
-    if len(fields) < 2:
+def _ps_fields(line: str) -> list[str]:
+    return re.split(r"[ \t]+", line.strip(PS_LINE_EDGE), maxsplit=2)
+
+
+def _is_pid_field(field: str) -> bool:
+    digits = re.fullmatch(r"[0-9]+", field) is not None and len(field) <= len(str(INT64_MAX))
+    return digits and int(field) <= INT64_MAX
+
+
+def _process_entry(fields: list[str], now: float) -> dict | None:
+    if len(fields) < 3:
         return None
     try:
-        started = time.time() - _elapsed_seconds(fields[0])
+        elapsed = _elapsed_seconds(fields[1])
     except ValueError:
         return None
-    return {"started": started, "command": os.path.basename(fields[1].strip())}
+    return {"started": now - elapsed, "command": os.path.basename(fields[2])}
 
 
-def _session_process_facts(pid: int) -> dict | str | None:
-    """The process's start time and command, PROCESS_GONE for ps's "no such process" answer (exit
-    code 1, nothing printed), or None when ps could not tell."""
-    done = _ps_output(pid)
-    if done is None:
+def _parse_process_table(output: str, now: float) -> ProcessTable | None:
+    """Facts by pid; a line that does not start with a pid (a header) is skipped, and a pid line
+    that cannot be read spoils the whole table, so its process is never taken for gone."""
+    table: ProcessTable = {}
+    for line in re.split(r"[\r\n]", output):
+        fields = _ps_fields(line)
+        if not _is_pid_field(fields[0]):
+            continue
+        facts = _process_entry(fields, now)
+        if facts is None:
+            return None
+        table[int(fields[0])] = facts
+    return table
+
+
+def _process_table() -> ProcessTable | None:
+    """Every process's start time and command from one ps run, or None when ps failed, timed out
+    or did not list this server's own process, so no file can be taken for gone."""
+    done = _ps_table_output()
+    if done is None or done.returncode != 0:
         return None
-    if done.returncode == 1 and not done.stdout.strip():
-        return PROCESS_GONE
-    return _parse_process_facts(done.stdout)
-
-
-def _ps_works() -> bool:
-    return isinstance(_session_process_facts(os.getpid()), dict)
+    table = _parse_process_table(done.stdout, time.time())
+    return table if table is not None and os.getpid() in table else None
 
 
 def _file_pid_and_start(data: dict) -> tuple[int, float] | None:
     pid = data.get("pid")
     started_ms = data.get("startedAt")
-    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 1:
+    if not isinstance(pid, int) or isinstance(pid, bool) or not 1 < pid <= INT64_MAX:
         return None
     if not isinstance(started_ms, (int, float)) or isinstance(started_ms, bool):
         return None
-    return pid, started_ms / 1000
+    try:
+        return pid, started_ms / 1000
+    except OverflowError:
+        return pid, math.inf
 
 
-def _file_process_state(data: dict) -> str:
+def _file_process_state(data: dict, table: ProcessTable | None) -> str:
     """live, gone or unknown: gone only when ps worked and the pid is absent or began at another
     time; a matching start with an unexpected command name proves nothing either way."""
     pid_and_start = _file_pid_and_start(data)
-    facts = _session_process_facts(pid_and_start[0]) if pid_and_start else None
-    if facts is None:
+    if table is None or pid_and_start is None:
         return "unknown"
-    if facts == PROCESS_GONE:
-        return PROCESS_GONE
-    if abs(facts["started"] - pid_and_start[1]) > SESSION_START_MATCH_SECONDS:
+    facts = table.get(pid_and_start[0])
+    if facts is None or abs(facts["started"] - pid_and_start[1]) > SESSION_START_MATCH_SECONDS:
         return PROCESS_GONE
     return "live" if facts["command"] in CLAUDE_COMMANDS else "unknown"
 
@@ -601,16 +632,19 @@ def _ended_session_ids(files: list[dict], now: float) -> frozenset[str]:
     return frozenset(_short_session_id(sid) for sid in ended if sid not in current)
 
 
-def _can_close_sessions(directory: str, complete: bool) -> bool:
-    return complete and os.path.isdir(directory) and _ps_works()
+def _can_close_sessions(directory: str, complete: bool, table: ProcessTable | None) -> bool:
+    return complete and os.path.isdir(directory) and table is not None
 
 
 def _refresh_session_state(directory: str, now: float) -> SessionState:
+    """The process table is taken after the files are read: one taken before would miss a session
+    that started in between and call it gone."""
     files, complete = _session_files(directory)
-    states = [_file_process_state(data) for data in files]
+    table = _process_table()
+    states = [_file_process_state(data, table) for data in files]
     live = [data for data, state in zip(files, states) if state == "live"]
     kept = [data for data, state in zip(files, states) if state != PROCESS_GONE]
-    named = _open_session_ids(kept, _can_close_sessions(directory, complete))
+    named = _open_session_ids(kept, _can_close_sessions(directory, complete, table))
     value = (
         _ended_session_ids(live, now),
         _working_session_ids(live),

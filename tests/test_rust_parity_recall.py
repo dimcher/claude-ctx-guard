@@ -204,12 +204,12 @@ def db_tables(conn, root):
 
 
 def normalize_db(tables, root):
-    tables = normalize_value(json.loads(json.dumps(tables, ensure_ascii=False)), root)
+    """Mask inodes before the general masks: a Windows file id can be 13+ digits and match them."""
     tables["indexed"] = [
         [session, INODE_KEY.sub(r"\1:<INODE>-", key), extent]
         for session, key, extent in tables["indexed"]
     ]
-    return tables
+    return normalize_value(json.loads(json.dumps(tables, ensure_ascii=False)), root)
 
 
 def file_modes(home):
