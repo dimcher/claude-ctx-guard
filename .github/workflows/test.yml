@@ -208,6 +208,47 @@ jobs:
           test "$(head -n 1 "$bin")" = "#!/usr/bin/env python"
           HOME="$SMOKE_HOME" USERPROFILE="$(cygpath -w "$SMOKE_HOME")" "$bin" help
 
+      - name: Installing again without --no-path puts the bin folder on the Windows user PATH
+        run: |
+          HOME="$SMOKE_HOME" USERPROFILE="$(cygpath -w "$SMOKE_HOME")" \
+            CTX_GUARD_REEXEC=1 CTX_GUARD_CLONE_DIR="$GITHUB_WORKSPACE" bash install.sh
+          bin="$(cygpath -w "$SMOKE_HOME/.claude/scripts/bin")"
+          user_path=$(powershell.exe -NoProfile -c "[Environment]::GetEnvironmentVariable('Path','User')" | tr -d '\r')
+          case ";$user_path;" in
+            *";$bin;"*) ;;
+            *) echo "the user PATH lacks $bin: $user_path"; exit 1 ;;
+          esac
+          test -f "$SMOKE_HOME/.claude/context-guard/windows-user-path"
+          test -f "$SMOKE_HOME/.claude/scripts/bin/ctx-guard.cmd"
+
+      - name: ctx-guard runs by name from PowerShell 7
+        shell: pwsh
+        run: |
+          $env:Path = [Environment]::GetEnvironmentVariable('Path', 'User') + ';' + $env:Path
+          $env:USERPROFILE = $env:SMOKE_HOME -replace '/', '\'
+          $found = (Get-Command ctx-guard).Source
+          if ($found -notlike '*\ctx-guard.cmd') { throw "ctx-guard resolved to $found" }
+          ctx-guard help
+          if ($LASTEXITCODE -ne 0) { throw "ctx-guard help exited $LASTEXITCODE" }
+
+      - name: ctx-guard runs by name from Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $env:Path = [Environment]::GetEnvironmentVariable('Path', 'User') + ';' + $env:Path
+          $env:USERPROFILE = $env:SMOKE_HOME -replace '/', '\'
+          $found = (Get-Command ctx-guard).Source
+          if ($found -notlike '*\ctx-guard.cmd') { throw "ctx-guard resolved to $found" }
+          ctx-guard help
+          if ($LASTEXITCODE -ne 0) { throw "ctx-guard help exited $LASTEXITCODE" }
+
+      - name: ctx-guard runs by name from CMD
+        shell: cmd
+        run: |
+          set "USERPROFILE=%SMOKE_HOME:/=\%"
+          set "PATH=%SMOKE_HOME:/=\%\.claude\scripts\bin;%PATH%"
+          call ctx-guard help
+          if errorlevel 1 exit /b 1
+
       - name: update.sh puts back a missing hook without wiring anything twice
         env:
           CTX_GUARD_REF: ${{ github.head_ref || github.ref_name }}
@@ -227,6 +268,12 @@ jobs:
           test -f "$SMOKE_HOME/.claude/settings.json"
           if grep -q "/.claude/scripts/hooks/" "$SMOKE_HOME/.claude/settings.json"; then exit 1; fi
           test ! -e "$SMOKE_HOME/.claude/scripts/hooks/ctxwarn"
+          test ! -e "$SMOKE_HOME/.claude/scripts/bin/ctx-guard.cmd"
+          bin="$(cygpath -w "$SMOKE_HOME/.claude/scripts/bin")"
+          user_path=$(powershell.exe -NoProfile -c "[Environment]::GetEnvironmentVariable('Path','User')" | tr -d '\r')
+          case ";$user_path;" in
+            *";$bin;"*) echo "uninstall left $bin on the user PATH: $user_path"; exit 1 ;;
+          esac
 
   windows-powershell:
     name: Install from Windows PowerShell with install.ps1
@@ -345,6 +392,15 @@ jobs:
       - name: The ctx-guard command runs the compiled CLI
         run: |
           HOME="$SMOKE_HOME" USERPROFILE="$(cygpath -w "$SMOKE_HOME")" "$SMOKE_HOME/.claude/scripts/bin/ctx-guard" help
+
+      - name: ctx-guard.cmd runs the compiled CLI from CMD
+        shell: cmd
+        run: |
+          set "USERPROFILE=%SMOKE_HOME:/=\%"
+          call "%SMOKE_HOME:/=\%\.claude\scripts\bin\ctx-guard.cmd" help
+          if errorlevel 1 exit /b 1
+          findstr /c:"python" "%SMOKE_HOME:/=\%\.claude\scripts\bin\ctx-guard.cmd" && exit /b 1
+          exit /b 0
 
       - name: update.sh keeps the compiled-only wiring
         env:

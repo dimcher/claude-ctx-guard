@@ -42,6 +42,8 @@ Do not run that one in CMD or PowerShell: there `bash` starts WSL, and it fails 
 
 To uninstall, set `CTX_GUARD_INSTALL_ARGS=--uninstall` before the one-line command: `set CTX_GUARD_INSTALL_ARGS=--uninstall` in CMD, `$env:CTX_GUARD_INSTALL_ARGS='--uninstall'` in PowerShell (there `set` makes a PowerShell variable, which the installer never sees). Clear it afterwards, or the next run in that window uninstalls again. With a saved copy of the script, run `powershell -ExecutionPolicy Bypass -File .\install.ps1 --uninstall`: Windows does not run a downloaded `.ps1` by default. Running it again updates. Without Python the compiled hooks do all the work. A `python3` command is not needed: a python.org install with only `python.exe` works. The hooks go into `%USERPROFILE%\.claude`, the folder Claude Code reads, even when Git Bash's `HOME` points somewhere else.
 
+The installer puts `%USERPROFILE%\.claude\scripts\bin` on your Windows user PATH and writes `ctx-guard.cmd` there, so `ctx-guard` runs in CMD, PowerShell and Git Bash. Open a new window after the install. `--no-path` (or `CTX_GUARD_NO_PATH=1`) skips the PATH change; then run `%USERPROFILE%\.claude\scripts\bin\ctx-guard.cmd`. To see the web dashboard, run `ctx-guard dashboard start` and open http://127.0.0.1:8765.
+
 On Windows you get the context warnings, Read and output budgets, stats and the web dashboard. These parts stay macOS only:
 
 - **Auto-compaction and the Compact buttons**: they read and type into an iTerm2 tab. On Windows the idle-compact hook does nothing; Claude Code's own idle compaction runs instead. To make it compact earlier than its default of 200k tokens, set `CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS` in the `env` block of `~/.claude/settings.json`.
