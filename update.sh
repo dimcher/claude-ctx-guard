@@ -606,7 +606,11 @@ load_rust_helpers() {
 
 refresh_rust_binaries() {
   load_rust_helpers || return 0
-  rust_cargo_available || info "cargo not found, so only prebuilt hooks can be installed; otherwise the Python hooks run"
+  if rust_cargo_too_old; then
+    warn "$(rust_old_cargo_note); only prebuilt hooks can be installed, otherwise the Python hooks run"
+  elif ! rust_cargo_available; then
+    info "cargo not found, so only prebuilt hooks can be installed; otherwise the Python hooks run"
+  fi
   local dashboard_before
   dashboard_before=$(compiled_dashboard_sha)
   rust_refresh_binaries
