@@ -197,6 +197,7 @@ class TestStopForUpgrade(RestartHome):
         done = self.run_shell("dashboard_stop_for_upgrade", "dashboard_finish_restart false")
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertLess(time.monotonic() - began, 15)
+        self.assertTrue(self.alive(self.started_pid()))
         self.assertIn("restarted with the new files", done.stdout)
 
     def test_the_new_server_starts_only_after_the_old_one_has_exited(self):
@@ -364,6 +365,7 @@ class TestUpdateHonoursTheMarker(RestartHome):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertLess(time.monotonic() - began, 15)
         self.assertTrue(self.gone(ours))
+        self.assertTrue(self.alive(self.started_pid()))
         self.assertIn("restarted with the new files", done.stdout)
 
     def test_update_with_a_tray_hands_the_start_to_the_tray(self):
