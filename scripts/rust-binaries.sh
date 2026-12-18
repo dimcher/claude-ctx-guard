@@ -113,8 +113,39 @@ rust_set_aside_unplaced() {
     fi
 }
 
+rust_required_version() {
+    sed -n 's/^rust-version = "\(.*\)"$/\1/p' "$CLONE_DIR/Cargo.toml" 2>/dev/null | head -n 1
+}
+
+rust_cargo_version() {
+    cargo --version 2>/dev/null | awk '{print $2}'
+}
+
+rust_version_older() {
+    awk -v have="$1" -v need="$2" 'BEGIN {
+        split(have, h, "."); split(need, n, ".")
+        for (i = 1; i <= 3; i++) {
+            if (h[i] + 0 < n[i] + 0) exit 0
+            if (h[i] + 0 > n[i] + 0) exit 1
+        }
+        exit 1
+    }'
+}
+
+rust_cargo_too_old() {
+    local need have
+    command -v cargo >/dev/null 2>&1 || return 1
+    need=$(rust_required_version)
+    have=$(rust_cargo_version)
+    [ -n "$need" ] && [ -n "$have" ] && rust_version_older "$have" "$need"
+}
+
+rust_old_cargo_note() {
+    echo "cargo $(rust_cargo_version) is older than Rust $(rust_required_version), which the compiled hooks need, so they are not built. Run rustup update to build them"
+}
+
 rust_cargo_available() {
-    command -v cargo >/dev/null 2>&1
+    command -v cargo >/dev/null 2>&1 && ! rust_cargo_too_old
 }
 
 rust_build_binary() {
