@@ -130,6 +130,7 @@
  let lastData = null;
  let lastOkAt = 0;
  const compactNotes = {};
+ const compactSupported = /Mac/.test(navigator.platform || navigator.userAgent || '');
 
  function escapeHtml(value) {
   return String(value).replace(/[&<>"']/g, function(ch) { return HTML_ESCAPES[ch]; });
@@ -256,7 +257,7 @@
  }
 
  function canCompact(session, state) {
-  return !session.closed && session.idle && (state.cls === 'danger' || state.cls === 'warn');
+  return compactSupported && !session.closed && session.idle && (state.cls === 'danger' || state.cls === 'warn');
  }
 
  function footHtml(session, state, marker, now) {

@@ -94,12 +94,12 @@ jobs:
           TAG=${TAG:-$HEAL_TAG}
           [ -n "$TAG" ] || exit 0
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          ASSETS='["macos","linux-x86_64","linux-aarch64","windows-x86_64","tray"]'
+          ASSETS='["macos","linux-x86_64","linux-aarch64","windows-x86_64","tray","tray-windows"]'
           gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
             | jq --arg t "$TAG" 'map(select(.tag_name == $t)) | first // empty | {isDraft: .draft, assets: [.assets[] | {name}]}' > release.json
           if [ -s release.json ]; then
             MISSING=$(jq -c --arg k "$KEY" --argjson p "$ASSETS" \
-              'def asset: if . == "tray" then "ctx-guard-tray-macos.zip" else "ctx-guard-bin-\($k)-\(.).tar.gz" end;
+              'def asset: if . == "tray" then "ctx-guard-tray-macos.zip" elif . == "tray-windows" then "ctx-guard-tray-windows.zip" else "ctx-guard-bin-\($k)-\(.).tar.gz" end;
                [.assets[].name] as $have | [$p[] | select(asset as $a | $have | index($a) == null)]' release.json)
             DRAFT=$(jq '.isDraft' release.json)
             [ "$DRAFT" != true ] || gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA"
@@ -262,8 +262,38 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  tray-windows:
+    needs: plan
+    if: contains(needs.plan.outputs.missing, '"tray-windows"')
+    runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the tray app
+        working-directory: desktop/src-tauri
+        run: cargo build --release --locked
+
+      - name: Check and zip the app
+        run: scripts/package-tray-windows.sh desktop/src-tauri/target/release/ctx-guard-desktop.exe dist
+
+      - name: Hand the archive to the attest job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: prebuilt-tray-windows
+          path: dist/ctx-guard-tray-windows.zip
+          if-no-files-found: error
+          retention-days: 1
+
   attest:
-    needs: [plan, binaries, linux-binaries, windows-binaries, tray]
+    needs: [plan, binaries, linux-binaries, windows-binaries, tray, tray-windows]
     if: always() && needs.plan.outputs.build == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -288,6 +318,7 @@ jobs:
           shopt -s nullglob
           files=(dist/ctx-guard-bin-"$KEY"-*.tar.gz)
           if [ -f dist/ctx-guard-tray-macos.zip ]; then files+=(dist/ctx-guard-tray-macos.zip); fi
+          if [ -f dist/ctx-guard-tray-windows.zip ]; then files+=(dist/ctx-guard-tray-windows.zip); fi
           printf '%s\n' "${files[@]}"
           {
             if [ "${#files[@]}" -gt 0 ]; then echo any=true; else echo any=false; fi
@@ -312,7 +343,7 @@ jobs:
           gh release upload "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
 
   publish:
-    needs: [plan, binaries, linux-binaries, windows-binaries, tray, attest]
+    needs: [plan, binaries, linux-binaries, windows-binaries, tray, tray-windows, attest]
     if: always() && needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -352,7 +383,7 @@ jobs:
           HAVE=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.assets[].name')
           MISSING=""
           for asset in ctx-guard-bin-"$KEY"-macos.tar.gz ctx-guard-bin-"$KEY"-linux-x86_64.tar.gz \
-              ctx-guard-bin-"$KEY"-linux-aarch64.tar.gz ctx-guard-tray-macos.zip; do
+              ctx-guard-bin-"$KEY"-linux-aarch64.tar.gz ctx-guard-tray-macos.zip ctx-guard-tray-windows.zip; do
             grep -qxF "$asset" <<<"$HAVE" || MISSING="$MISSING $asset"
           done
           [ -z "$MISSING" ] || { echo "::error::$TAG is published without:$MISSING. Re-run this workflow to add them."; exit 1; }

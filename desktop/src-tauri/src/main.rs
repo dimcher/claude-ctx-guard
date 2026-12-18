@@ -1,13 +1,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod owned;
+mod proc;
 mod server;
 mod tray;
 
 fn main() {
     env_logger::init();
 
-    tauri::Builder::default()
+    app_builder()
         .plugin(tauri_plugin_shell::init())
         .setup(|app| {
             // Start the Python dashboard server as a managed child process
@@ -44,6 +45,17 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running CtxGuard desktop");
+}
+
+/// A second launch (the login entry plus a manual start) hands over to the running copy and exits.
+#[cfg(windows)]
+fn app_builder() -> tauri::Builder<tauri::Wry> {
+    tauri::Builder::default().plugin(tauri_plugin_single_instance::init(|_app, _args, _cwd| {}))
+}
+
+#[cfg(not(windows))]
+fn app_builder() -> tauri::Builder<tauri::Wry> {
+    tauri::Builder::default()
 }
 
 /// Returns whether the dashboard server is responding.

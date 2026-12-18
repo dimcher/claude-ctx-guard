@@ -15,22 +15,58 @@ pub enum Listener {
 }
 
 fn tool_output(program: &str, args: &[&str]) -> Option<String> {
-    let done = Command::new(program).args(args).output().ok()?;
+    let mut command = Command::new(program);
+    crate::proc::hide_console(command.args(args));
+    let done = command.output().ok()?;
     Some(String::from_utf8_lossy(&done.stdout).to_string())
 }
 
+#[cfg(not(windows))]
 fn listener_pid(port: u16) -> Option<i32> {
     let spec = format!("-iTCP:{port}");
     let out = tool_output("lsof", &["-nP", &spec, "-sTCP:LISTEN", "-t"])?;
     out.split_whitespace().next()?.parse().ok()
 }
 
+#[cfg(windows)]
+fn listener_pid(port: u16) -> Option<i32> {
+    let out = tool_output("netstat", &["-ano", "-p", "TCP"])?;
+    netstat_listener(&out, port)
+}
+
+/// The pid on the first `netstat -ano` row that listens on `port`. A listening row has
+/// no remote peer (`:0`), which holds in every Windows language, unlike the state word.
+#[cfg(any(windows, test))]
+fn netstat_listener(text: &str, port: u16) -> Option<i32> {
+    let suffix = format!(":{port}");
+    text.lines().find_map(|line| {
+        let columns: Vec<&str> = line.split_whitespace().collect();
+        let [_, local, remote, .., pid] = columns[..] else {
+            return None;
+        };
+        (local.ends_with(&suffix) && remote.ends_with(":0")).then(|| pid.parse().ok())?
+    })
+}
+
+#[cfg(not(windows))]
 fn process_command(pid: i32) -> String {
     tool_output("ps", &["-p", &pid.to_string(), "-o", "command="])
         .map(|text| text.trim().to_string())
         .unwrap_or_default()
 }
 
+#[cfg(windows)]
+fn process_command(pid: i32) -> String {
+    let query = format!("(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine");
+    tool_output(
+        "powershell",
+        &["-NoProfile", "-NonInteractive", "-Command", &query],
+    )
+    .map(|text| text.trim().to_string())
+    .unwrap_or_default()
+}
+
+#[cfg(not(windows))]
 fn process_cwd(pid: i32) -> String {
     tool_output("lsof", &["-a", "-p", &pid.to_string(), "-d", "cwd", "-Fn"])
         .and_then(|text| {
@@ -40,12 +76,44 @@ fn process_cwd(pid: i32) -> String {
         .unwrap_or_default()
 }
 
-fn is_compiled_word(word: &str) -> bool {
-    word == "ctx-guard-dashboard" || word.ends_with("/ctx-guard-dashboard")
+#[cfg(windows)]
+fn process_cwd(_pid: i32) -> String {
+    String::new()
 }
 
-fn is_python_word(word: &str) -> bool {
-    word == "dashboard/server.py" || word.ends_with("/dashboard/server.py")
+/// A command word as a path with `/` separators, without quotes, in lower case,
+/// so `"C:\Users\u\bin\ctx-guard-dashboard.EXE"` and `/h/bin/ctx-guard-dashboard` read alike.
+fn path_word(word: &str) -> String {
+    let plain = word.trim_matches('"').replace('\\', "/").to_lowercase();
+    plain
+        .strip_suffix(".exe")
+        .map(str::to_string)
+        .unwrap_or(plain)
+}
+
+fn is_path_word(word: &str, tail: &str) -> bool {
+    let word = path_word(word);
+    word == tail || word.ends_with(&format!("/{tail}"))
+}
+
+fn is_compiled_word(word: &str) -> bool {
+    is_path_word(word, "ctx-guard-dashboard")
+}
+
+fn is_absolute_word(word: &str) -> bool {
+    word.starts_with('/') || word.as_bytes().get(1) == Some(&b':')
+}
+
+fn is_trusted_script(word: &str, trusted: &[String]) -> bool {
+    let word = path_word(word);
+    trusted.iter().any(|known| path_word(known) == word)
+}
+
+/// A `dashboard/server.py` word. An absolute path must be one of the places the app
+/// launches the server from; a relative one is left to the working directory rule.
+fn is_python_word(word: &str, trusted: &[String]) -> bool {
+    is_path_word(word, "dashboard/server.py")
+        && (!is_absolute_word(&path_word(word)) || is_trusted_script(word, trusted))
 }
 
 fn is_relative_script_word(word: &str) -> bool {
@@ -63,9 +131,13 @@ fn in_dashboard_dir(cwd: &str) -> bool {
 /// Whether the command line is our dashboard server: a whole path word matches, never a substring.
 /// A bare `server.py` counts only when the working directory is a dashboard directory.
 pub fn is_our_server(command: &str, cwd: &str) -> bool {
+    is_our_server_among(command, cwd, &crate::server::server_script_candidates())
+}
+
+fn is_our_server_among(command: &str, cwd: &str, trusted: &[String]) -> bool {
     command
         .split_whitespace()
-        .any(|word| is_compiled_word(word) || is_python_word(word))
+        .any(|word| is_compiled_word(word) || is_python_word(word, trusted))
         || (has_relative_script(command) && in_dashboard_dir(cwd))
 }
 
@@ -97,9 +169,33 @@ fn send_term(pid: i32) -> bool {
     sent || std::io::Error::last_os_error().raw_os_error() != Some(libc::EPERM)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn send_term(pid: i32) -> bool {
+    kill_tree(pid) || is_gone(pid)
+}
+
+#[cfg(not(any(unix, windows)))]
 fn send_term(_pid: i32) -> bool {
     true
+}
+
+#[cfg(windows)]
+fn force_stop(pid: i32) -> bool {
+    kill_tree(pid)
+}
+
+#[cfg(not(windows))]
+fn force_stop(_pid: i32) -> bool {
+    false
+}
+
+/// Ends a process and its children at once. A windowless console program such as the
+/// dashboard server ignores a polite `taskkill`, so there is no gentle form.
+#[cfg(windows)]
+pub fn kill_tree(pid: i32) -> bool {
+    let mut command = Command::new("taskkill");
+    crate::proc::hide_console(command.args(["/PID", &pid.to_string(), "/T", "/F"]));
+    command.output().is_ok_and(|done| done.status.success())
 }
 
 #[cfg(unix)]
@@ -108,9 +204,25 @@ fn is_gone(pid: i32) -> bool {
     !alive && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn is_gone(pid: i32) -> bool {
+    let filter = format!("PID eq {pid}");
+    tool_output("tasklist", &["/FI", &filter, "/NH", "/FO", "CSV"])
+        .is_none_or(|text| !tasklist_has(&text, pid))
+}
+
+#[cfg(not(any(unix, windows)))]
 fn is_gone(_pid: i32) -> bool {
     true
+}
+
+/// Whether `tasklist /FO CSV` lists the pid: its second quoted field.
+#[cfg(any(windows, test))]
+fn tasklist_has(text: &str, pid: i32) -> bool {
+    let wanted = pid.to_string();
+    text.lines()
+        .filter_map(|line| line.split(',').nth(1))
+        .any(|field| field.trim().trim_matches('"') == wanted)
 }
 
 async fn wait_gone(pid: i32) -> bool {
@@ -140,18 +252,31 @@ async fn stop_pid(pid: i32) -> Result<(), String> {
     if !send_term(pid) {
         return Err(format!("not allowed to stop the dashboard (pid {pid})"));
     }
-    if wait_gone(pid).await {
+    if wait_gone(pid).await || force_stop(pid) && wait_gone(pid).await {
         Ok(())
     } else {
         Err(format!(
-            "the dashboard (pid {pid}) is still running after SIGTERM"
+            "the dashboard (pid {pid}) is still running after the stop request"
         ))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::is_our_server;
+    use super::{is_our_server_among, netstat_listener, tasklist_has};
+
+    fn trusted() -> Vec<String> {
+        [
+            "/h/.claude/scripts/dashboard/server.py",
+            r"C:\Users\u\.claude\scripts\dashboard\server.py",
+        ]
+        .map(str::to_string)
+        .to_vec()
+    }
+
+    fn is_our_server(command: &str, cwd: &str) -> bool {
+        is_our_server_among(command, cwd, &trusted())
+    }
 
     #[test]
     fn only_whole_path_words_match() {
@@ -169,6 +294,24 @@ mod tests {
     }
 
     #[test]
+    fn a_dashboard_server_py_from_a_foreign_folder_is_not_ours() {
+        assert!(!is_our_server("python3 /opt/other/dashboard/server.py", ""));
+        assert!(!is_our_server(
+            r"python.exe C:\work\app\dashboard\server.py",
+            ""
+        ));
+        assert!(!is_our_server(
+            "python3 /h2/.claude/scripts/dashboard/server.py",
+            ""
+        ));
+    }
+
+    #[test]
+    fn a_relative_dashboard_server_py_is_still_accepted() {
+        assert!(is_our_server("python3 dashboard/server.py", ""));
+    }
+
+    #[test]
     fn a_bare_server_py_needs_a_dashboard_working_directory() {
         assert!(is_our_server(
             "python3 server.py --port 8765",
@@ -176,5 +319,51 @@ mod tests {
         ));
         assert!(!is_our_server("python3 server.py --port 8765", "/a/other"));
         assert!(!is_our_server("python3 server.py --port 8765", ""));
+    }
+
+    #[test]
+    fn windows_paths_match_with_either_separator_and_an_exe_suffix() {
+        assert!(is_our_server(
+            r#""C:\Users\u\.claude\scripts\bin\ctx-guard-dashboard.exe" --dir C:\x --port 8765"#,
+            ""
+        ));
+        assert!(is_our_server(
+            r"C:\Python313\python.exe C:\Users\u\.claude\scripts\dashboard\server.py --port 8765",
+            ""
+        ));
+        assert!(is_our_server(
+            "C:/Users/u/.claude/scripts/dashboard/server.py",
+            ""
+        ));
+        assert!(!is_our_server(r"C:\tools\x-ctx-guard-dashboard.exe", ""));
+        assert!(!is_our_server(r"C:\tools\notdashboard\server.py", ""));
+    }
+
+    const NETSTAT: &str = r#"
+Active Connections
+
+  Proto  Local Address          Foreign Address        State           PID
+  TCP    0.0.0.0:135            0.0.0.0:0              LISTENING       1020
+  TCP    127.0.0.1:18765        0.0.0.0:0              LISTENING       7
+  TCP    127.0.0.1:8765         0.0.0.0:0              LISTENING       4242
+  TCP    127.0.0.1:50000        127.0.0.1:8765         ESTABLISHED     99
+"#;
+
+    #[test]
+    fn netstat_gives_the_pid_that_listens_on_the_port() {
+        assert_eq!(netstat_listener(NETSTAT, 8765), Some(4242));
+        assert_eq!(netstat_listener(NETSTAT, 135), Some(1020));
+        assert_eq!(netstat_listener(NETSTAT, 9000), None);
+    }
+
+    #[test]
+    fn tasklist_lists_the_pid_only_when_it_is_running() {
+        let running = "\"python.exe\",\"4242\",\"Console\",\"1\",\"20,000 K\"\n";
+        assert!(tasklist_has(running, 4242));
+        assert!(!tasklist_has(running, 424));
+        assert!(!tasklist_has(
+            "INFO: No tasks are running which match the specified criteria.",
+            4242
+        ));
     }
 }
