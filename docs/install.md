@@ -53,6 +53,13 @@ The compiled hooks do install on Windows, as `.exe` files from the release (or b
 
 The tray app is installed by `install.sh` too, as `%LOCALAPPDATA%\Programs\CtxGuard\CtxGuard.exe`, and starts at login through the `CtxGuard` value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. Windows puts a new tray icon in the ^ overflow next to the clock: drag the CtxGuard icon onto the taskbar to keep it in view. The release has the app as `ctx-guard-tray-windows.zip`. If the release has none and `cargo` is installed (with the Visual Studio C++ build tools), the installer builds it, which takes a few minutes. Use `--no-tray` to skip it. Uninstall removes the app and the login entry. The WebView2 data folder `%LOCALAPPDATA%\com.dimcher.ctx-guard` stays; delete it by hand if you want it gone.
 
+#### Windows troubleshooting
+
+- **`claude` fails with "running scripts is disabled on this system"**: npm installs Claude Code as `claude.ps1`, and PowerShell blocks scripts by default. This is not from ctx-guard. Run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once (no admin needed), answer `Y`, then run `claude` again. Or run `claude.cmd`, which works with no policy change.
+- **`ctx-guard` is not found**: open a new window after the install, so it reads the new PATH.
+- **The install summary shows `?` boxes instead of check marks**: the old PowerShell window's font has no check mark. Everything listed is installed.
+- **"Compiled hooks: not installed"**: the Python hooks run instead; they work, just a bit slower. Run `gh auth login`, then the install command again, to get the compiled ones.
+
 Inside WSL it works the same way, as long as Claude Code also runs inside WSL. The native Windows app does not read hooks installed in WSL.
 
 ### Install Options
