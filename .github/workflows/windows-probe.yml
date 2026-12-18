@@ -1,0 +1,115 @@
+name: Windows probe
+
+on:
+  push:
+    branches: [temp/windows-probe]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CTX_GUARD_NO_WINGET: "1"
+  ONE_LINER: irm https://raw.githubusercontent.com/dimcher/claude-ctx-guard/master/install.ps1 | iex
+
+jobs:
+  one-liner:
+    name: One-liner from ${{ matrix.shell }}${{ matrix.profile && ' (odd profile path)' || '' }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shell: powershell
+          - shell: pwsh
+          - shell: cmd
+          - shell: powershell
+            profile: 'C:\probe\Jöhn Smith'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Point USERPROFILE at a fresh folder
+        shell: pwsh
+        run: |
+          $p = '${{ matrix.profile }}'
+          if (-not $p) { $p = Join-Path $env:RUNNER_TEMP 'home' }
+          New-Item -ItemType Directory -Force -Path $p | Out-Null
+          "USERPROFILE=$p" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "PROBE_HOME=$p" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Run the documented command from PowerShell 5.1
+        if: matrix.shell == 'powershell'
+        shell: powershell
+        run: |
+          powershell -ExecutionPolicy Bypass -c $env:ONE_LINER 2>&1 | Tee-Object -FilePath install.log
+          "outer exit code: $LASTEXITCODE"
+
+      - name: Run the documented command from PowerShell 7
+        if: matrix.shell == 'pwsh'
+        shell: pwsh
+        run: |
+          pwsh -ExecutionPolicy Bypass -c $env:ONE_LINER 2>&1 | Tee-Object -FilePath install.log
+          "outer exit code: $LASTEXITCODE"
+
+      - name: Run the documented command from CMD
+        if: matrix.shell == 'cmd'
+        shell: cmd
+        run: |
+          powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/dimcher/claude-ctx-guard/master/install.ps1 | iex" > install.log 2>&1
+          echo outer exit code: %ERRORLEVEL%
+          type install.log
+
+      - name: Show warnings and failures from the install
+        if: always()
+        shell: pwsh
+        run: Select-String -Path install.log -Pattern 'WARN|FAIL|error|Error|not found|skipped' | ForEach-Object { $_.Line }
+
+      - name: Feed every installed hook a sample event through Git Bash
+        if: always()
+        shell: pwsh
+        run: ./.github/probe/run-hooks.ps1
+
+      - name: Uninstall the way the README says, from PowerShell
+        if: always() && matrix.shell == 'powershell'
+        shell: powershell
+        run: |
+          set CTX_GUARD_INSTALL_ARGS=--uninstall
+          "env var after set: '$env:CTX_GUARD_INSTALL_ARGS'"
+          $env:CTX_GUARD_INSTALL_ARGS = '--uninstall'
+          powershell -ExecutionPolicy Bypass -c $env:ONE_LINER 2>&1 | Tee-Object -FilePath uninstall.log
+          "outer exit code: $LASTEXITCODE"
+          if (Test-Path (Join-Path $env:PROBE_HOME '.claude\scripts\hooks\ctxwarn')) { 'ctxwarn still installed after uninstall' }
+
+  no-python-no-rust:
+    name: One-liner with no Python and no Rust (gh ${{ matrix.unverified && 'skipped, unverified allowed' || 'not signed in' }})
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        unverified: ["", "1"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install with Python and cargo off PATH
+        shell: pwsh
+        env:
+          CTX_GUARD_ALLOW_UNVERIFIED: ${{ matrix.unverified }}
+        run: |
+          $home_dir = Join-Path $env:RUNNER_TEMP 'home'
+          New-Item -ItemType Directory -Force -Path $home_dir | Out-Null
+          "PROBE_HOME=$home_dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $env:USERPROFILE = $home_dir
+          $keep = $env:Path -split ';' | Where-Object { $_ -and $_ -notmatch 'Python|hostedtoolcache|\\.cargo|rustup|WindowsApps' }
+          $env:Path = $keep -join ';'
+          'python3 / python / cargo on PATH:'
+          Get-Command python3, python, cargo -ErrorAction SilentlyContinue | ForEach-Object { $_.Source }
+          powershell -ExecutionPolicy Bypass -c $env:ONE_LINER 2>&1 | Tee-Object -FilePath install.log
+          "outer exit code: $LASTEXITCODE"
+          "USERPROFILE=$home_dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Feed every installed hook a sample event through Git Bash
+        if: always()
+        shell: pwsh
+        run: ./.github/probe/run-hooks.ps1 -StripPath
