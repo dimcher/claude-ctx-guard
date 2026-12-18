@@ -53,6 +53,8 @@ DASHBOARD_MANIFEST="$STATE_DIR/installed-dashboard.sha256"
 SKILL_DIR="$HOME/.claude/skills/ctxGuard"
 SKILL_MANIFEST="$STATE_DIR/installed-skill.sha256"
 CREATED_DIRS_FILE="$STATE_DIR/created-dirs"
+WINDOWS_PATH_RECORD="$STATE_DIR/windows-user-path"
+CMD_SHIM="$BIN_DIR/ctx-guard.cmd"
 SMART_COMPACT_LINE='^[[:space:]]*export[[:space:]]+SMART_COMPACT=observe[[:space:]]*$'
 VERIFY_ERRORS=0
 CLONE_FETCHED=false
@@ -179,6 +181,7 @@ ADD_PATH=true
 WITH_TRAY=true
 [ "${CTX_GUARD_NO_PATH:-}" = 1 ] && ADD_PATH=false
 PATH_RC=""
+WINDOWS_PATH_ON=false
 PATH_LINE='if [ -d "$HOME/.claude/scripts/bin" ]; then export PATH="$HOME/.claude/scripts/bin:$PATH"; fi'
 
 parse_args() {
@@ -560,6 +563,13 @@ remove_bin_scripts() {
             ok "Removed $script"
         fi
     done
+    remove_windows_shim
+}
+
+remove_windows_shim() {
+    [ -f "$CMD_SHIM" ] && grep -q "claude-ctx-guard" "$CMD_SHIM" || return 0
+    rm "$CMD_SHIM"
+    ok "Removed ctx-guard.cmd"
 }
 
 latest_release_tag() {
@@ -731,6 +741,44 @@ remove_path_lines() {
     done < <(shell_rc_candidates)
 }
 
+windows_user_path() {
+    local script="$CLONE_DIR/scripts/windows-user-path.ps1"
+    [ -f "$script" ] && command -v powershell.exe >/dev/null 2>&1 || return 1
+    powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$(windows_path "$script")" \
+        -Action "$1" -Dir "$(windows_path "$BIN_DIR")" 2>/dev/null | tr -d '\r'
+}
+
+add_bin_dir_to_windows_path() {
+    is_windows && $ADD_PATH || return 0
+    local result
+    result=$(windows_user_path Add) || result=""
+    case "$result" in
+        added)
+            mkdir -p "$STATE_DIR"
+            windows_path "$BIN_DIR" > "$WINDOWS_PATH_RECORD"
+            WINDOWS_PATH_ON=true
+            ok "Added $(windows_path "$BIN_DIR") to your Windows user PATH"
+            ;;
+        present) WINDOWS_PATH_ON=true ;;
+        *) warn "Could not add $(windows_path "$BIN_DIR") to your Windows user PATH; in CMD and PowerShell run ctx-guard by its full path" ;;
+    esac
+}
+
+remove_bin_dir_from_windows_path() {
+    is_windows && [ -f "$WINDOWS_PATH_RECORD" ] || return 0
+    local result
+    result=$(windows_user_path Remove) || result=""
+    case "$result" in
+        removed) ok "Removed $(windows_path "$BIN_DIR") from your Windows user PATH" ;;
+        absent) ;;
+        *)
+            warn "Could not remove $(windows_path "$BIN_DIR") from your Windows user PATH; remove it in Environment Variables (search the Start menu for \"environment\")"
+            return 0
+            ;;
+    esac
+    rm -f "$WINDOWS_PATH_RECORD"
+}
+
 clean_shell_profiles() {
     local rc
     while IFS= read -r rc; do
@@ -881,6 +929,7 @@ do_uninstall() {
     remove_tray_app
     remove_skill
     remove_created_dirs
+    remove_bin_dir_from_windows_path
     retire_state_dir
     clean_shell_profiles
     remove_path_lines
@@ -979,6 +1028,29 @@ use_windows_shebang() {
     chmod 755 "$1"
 }
 
+# ctx-guard.cmd lets CMD and PowerShell, which cannot run the extensionless ctx-guard script, find it
+# through PATHEXT. It runs the Python found at install time, or ctx-guard-cli.exe once that Python is gone.
+windows_shim_text() {
+    printf '@echo off\r\n'
+    printf 'rem claude-ctx-guard: lets CMD and PowerShell run ctx-guard. Written by install.sh.\r\n'
+    if ! $COMPILED_ONLY && [ -n "$PYTHON_BIN" ]; then
+        printf 'if not exist "%s" goto compiled\r\n' "$(windows_path "$PYTHON_BIN")"
+        printf '"%s" "%%~dp0ctx-guard" %%*\r\n' "$(windows_path "$PYTHON_BIN")"
+        printf 'exit /b\r\n'
+        printf ':compiled\r\n'
+    fi
+    printf '"%%~dp0ctx-guard-cli.exe" %%*\r\n'
+}
+
+install_windows_shim() {
+    is_windows || return 0
+    if [ -f "$CMD_SHIM" ] && ! grep -q "claude-ctx-guard" "$CMD_SHIM"; then
+        warn "$CMD_SHIM exists and is not ours; left as is"
+        return 0
+    fi
+    windows_shim_text > "$CMD_SHIM"
+}
+
 bin_script_source() {
     if $COMPILED_ONLY && [ "$1" = ctx-guard ]; then
         echo "$CLONE_DIR/bin/ctx-guard-no-python"
@@ -999,6 +1071,7 @@ install_bin_scripts() {
         chmod 755 "$BIN_DIR/$script"
         use_windows_shebang "$BIN_DIR/$script"
     done
+    install_windows_shim
     ok "Helper scripts installed to $BIN_DIR (shrink, claude-roomy, ctx-guard)"
     install_dashboard_files
 }
@@ -1778,6 +1851,17 @@ print_path_hint() {
     echo ""
 }
 
+print_windows_path_hint() {
+    is_windows || return 0
+    if $WINDOWS_PATH_ON; then
+        echo "ctx-guard also runs in CMD and PowerShell: open a new window to use it there."
+    else
+        echo "In CMD and PowerShell run ctx-guard as \"$(windows_path "$CMD_SHIM")\"."
+    fi
+    echo "Web dashboard: run ctx-guard dashboard start, then open http://127.0.0.1:8765"
+    echo ""
+}
+
 print_uninstall_hint() {
     if is_windows; then
         echo "To uninstall, in CMD:  set CTX_GUARD_INSTALL_ARGS=--uninstall"
@@ -1854,6 +1938,7 @@ print_summary() {
     echo "  ctx-guard dashboard       # open the web dashboard"
     echo ""
     print_path_hint
+    print_windows_path_hint
     print_no_python_note
     print_windows_compiled_hint
     print_uninstall_hint
@@ -1936,6 +2021,7 @@ main() {
     restart_dashboard_after_install
     merge_settings
     add_bin_dir_to_path
+    add_bin_dir_to_windows_path
     verify_install
     print_summary
 
