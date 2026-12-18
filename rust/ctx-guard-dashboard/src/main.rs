@@ -1,6 +1,7 @@
 mod compute;
 mod config;
 mod http;
+mod info;
 mod isotime;
 mod jsonl;
 mod live;
@@ -114,6 +115,7 @@ fn make_app(port: u16, dir: PathBuf) -> &'static App {
     Box::leak(Box::new(App {
         port,
         dashboard_dir: dir,
+        started_at: info::now_seconds(),
         store: Mutex::new(store),
         shutdown: &SHUTDOWN,
     }))
