@@ -1601,7 +1601,7 @@ PANEL_REPLIES = {
     "no-iterm": "iTerm2 is not running",
     "no-match": "Could not find this session's iTerm2 tab",
     "screen-changed": "The screen changed, so nothing was typed. Try again",
-    "prompt-not-empty": "Not sent: there is text in the prompt",
+    "prompt-not-empty": "Not sent: the prompt shows text or a suggestion (turn off prompt suggestions in /config)",
     "dialog": "Not sent: a question or dialog is open",
     "background-work": "Not sent: the session is still working",
 }

@@ -644,8 +644,8 @@ class TestCompactSessionCommand(unittest.TestCase):
         assert code == 0
 
     def test_a_refusal_is_passed_on_with_a_failing_exit(self):
-        _, printed, code = self.run_cli("Not sent: there is text in the prompt\n", code=1)
-        printed.assert_called_with("Not sent: there is text in the prompt")
+        _, printed, code = self.run_cli("Not sent: the prompt shows text or a suggestion (turn off prompt suggestions in /config)\n", code=1)
+        printed.assert_called_with("Not sent: the prompt shows text or a suggestion (turn off prompt suggestions in /config)")
         assert code == 1
 
     def test_an_old_hook_that_says_nothing_is_reported(self):
