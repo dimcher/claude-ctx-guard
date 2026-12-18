@@ -16,7 +16,7 @@ BUNDLE_ID = "com.dimcher.ctx-guard"
 
 
 def tray_section():
-    start = INSTALL.index("# ─── Tray app (macOS only)")
+    start = INSTALL.index("# ─── Tray app (macOS)")
     end = INSTALL.index("# ─── Merge settings.json")
     return INSTALL[start:end]
 

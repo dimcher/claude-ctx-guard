@@ -1,5 +1,6 @@
 """Tests for the ctx-guard tray subcommand."""
 
+import io
 import json
 import os
 import re
@@ -32,6 +33,111 @@ def _load_ctx_guard_cli():
 _cli = _load_ctx_guard_cli()
 cmd_tray = _cli.cmd_tray
 TRAY_APP_PATH = _cli.TRAY_APP_PATH
+
+
+PIDS_RUNNING = "4242\r\n"
+PIDS_NONE = ""
+
+
+def _windows_flags():
+    return patch.multiple(
+        _cli.subprocess, DETACHED_PROCESS=8, CREATE_NEW_PROCESS_GROUP=512, create=True
+    )
+
+
+@patch.object(_cli.sys, "platform", "win32")
+class TestWindowsTray(unittest.TestCase):
+    """Tests for 'ctx-guard tray' on Windows."""
+
+    def run_tray(self, args, run_results):
+        out = io.StringIO()
+        with patch("subprocess.run", side_effect=run_results) as mock_run:
+            with patch.object(urllib.request, "urlopen", side_effect=OSError("down")):
+                with patch("sys.stdout", out):
+                    cmd_tray(args)
+        return out.getvalue(), mock_run
+
+    def test_status_reports_pid_and_login_entry(self):
+        tasklist = MagicMock(returncode=0, stdout=PIDS_RUNNING)
+        reg = MagicMock(returncode=0)
+        out, mock_run = self.run_tray(["status"], [tasklist, reg])
+        self.assertIn("running (PID: 4242)", out)
+        self.assertIn("Start at login is registered", out)
+        self.assertEqual(mock_run.call_args_list[0][0][0][0], "powershell")
+        self.assertEqual(mock_run.call_args_list[1][0][0][:2], ["reg", "query"])
+
+    def test_status_when_nothing_runs(self):
+        tasklist = MagicMock(returncode=0, stdout=PIDS_NONE)
+        reg = MagicMock(returncode=1)
+        out, _ = self.run_tray(["status"], [tasklist, reg])
+        self.assertIn("is not running", out)
+        self.assertIn("Start at login is not registered", out)
+
+    def test_stop_kills_the_installed_process_tree_by_pid(self):
+        found = MagicMock(returncode=0, stdout="4242\r\n77\r\n")
+        killed = MagicMock(returncode=0)
+        out, mock_run = self.run_tray(["stop"], [found, killed, killed])
+        commands = [call[0][0] for call in mock_run.call_args_list[1:]]
+        self.assertEqual(commands[0], ["taskkill", "/PID", "4242", "/T", "/F"])
+        self.assertEqual(commands[1], ["taskkill", "/PID", "77", "/T", "/F"])
+        self.assertIn("stopped", out)
+
+    def test_stop_never_kills_by_image_name(self):
+        found = MagicMock(returncode=0, stdout=PIDS_NONE)
+        out, mock_run = self.run_tray(["stop"], [found])
+        self.assertEqual(mock_run.call_count, 1)
+        self.assertIn("was not running", out)
+
+    def test_the_search_script_compares_the_recorded_path_as_a_long_path(self):
+        script = _cli._windows_pids_script("C:\\Users\\o'brien\\CtxGuard.exe")
+        self.assertIn("GetLongPathName", script)
+        self.assertIn("$t = Long 'C:\\Users\\o''brien\\CtxGuard.exe'", script)
+        self.assertIn("Get-Process -Name CtxGuard", script)
+
+    def test_the_recorded_path_comes_from_the_manifest(self):
+        manifest = "abc123  C:/Users/u/AppData/Local/Programs/CtxGuard/CtxGuard.exe\n"
+        with patch("builtins.open", unittest.mock.mock_open(read_data=manifest)):
+            recorded = _cli._recorded_windows_tray_path()
+        self.assertEqual(recorded, "C:\\Users\\u\\AppData\\Local\\Programs\\CtxGuard\\CtxGuard.exe")
+
+    def test_start_launches_the_installed_program_apart(self):
+        tasklist = MagicMock(returncode=0, stdout=PIDS_NONE)
+        out = io.StringIO()
+        with _windows_flags(), patch("os.path.isfile", return_value=True):
+            with patch("subprocess.run", return_value=tasklist):
+                with patch("subprocess.Popen") as popen, patch("sys.stdout", out):
+                    cmd_tray(["start"])
+        self.assertEqual(popen.call_count, 1)
+        self.assertTrue(popen.call_args[0][0][0].endswith("CtxGuard.exe"))
+        self.assertEqual(popen.call_args[1]["creationflags"], 8 | 512)
+        self.assertIn("^ overflow", out.getvalue())
+
+    def test_start_does_nothing_when_already_running(self):
+        tasklist = MagicMock(returncode=0, stdout=PIDS_RUNNING)
+        out = io.StringIO()
+        with _windows_flags(), patch("os.path.isfile", return_value=True):
+            with patch("subprocess.run", return_value=tasklist):
+                with patch("subprocess.Popen") as popen, patch("sys.stdout", out):
+                    cmd_tray(["start"])
+        popen.assert_not_called()
+        self.assertIn("already running", out.getvalue())
+
+    def test_start_without_an_installed_program_fails(self):
+        with patch("os.path.isfile", return_value=False):
+            with self.assertRaises(SystemExit) as raised:
+                cmd_tray(["start"])
+        self.assertEqual(raised.exception.code, 1)
+
+    def test_install_is_not_offered(self):
+        with self.assertRaises(SystemExit) as raised:
+            cmd_tray(["install"])
+        self.assertEqual(raised.exception.code, 1)
+
+    def test_unknown_action_prints_the_windows_usage(self):
+        err = io.StringIO()
+        with patch("sys.stderr", err), self.assertRaises(SystemExit):
+            cmd_tray(["bogus"])
+        self.assertIn("Usage: ctx-guard tray [start|stop|status]", err.getvalue())
 
 
 @patch.object(_cli.sys, "platform", "darwin")
@@ -562,6 +668,14 @@ class TestCompactSessionCommand(unittest.TestCase):
         assert "compact-session" in _cli.SUBCOMMANDS
 
 
+def fake_navigator(platform):
+    """The panel reads navigator.platform; Node fills it from the host, so tests pin it."""
+    value = json.dumps({"platform": platform, "userAgent": ""})
+    return (
+        f"Object.defineProperty(globalThis, 'navigator', {{value: {value}, configurable: true}});"
+    )
+
+
 @unittest.skipUnless(shutil.which("node"), "needs node to run the panel script")
 class TestMonitorSessionCards(unittest.TestCase):
     """Runs the panel's own card functions on a timeline, without a window."""
@@ -573,9 +687,10 @@ class TestMonitorSessionCards(unittest.TestCase):
         functions = re.findall(r"^ function \w+\(.*?\n }$", script, re.M | re.S)
         self.code = "\n".join(globals_ + functions)
 
-    def run_panel(self, expression, timeline):
+    def run_panel(self, expression, timeline, platform="MacIntel"):
         program = "\n".join(
             [
+                fake_navigator(platform),
                 self.code,
                 f"const timeline = {json.dumps(timeline)};",
                 f"console.log(JSON.stringify({expression}));",
@@ -592,9 +707,12 @@ class TestMonitorSessionCards(unittest.TestCase):
             "session_thresholds": {"aaaa1111": {"threshold": 60000, "ceiling": 120000}},
         }
 
-    def card(self, status, tokens=179000):
+    def card(self, status, tokens=179000, platform="MacIntel"):
         expression = "cardHtml(liveSessions(timeline)[0], timeline, {}, null, 0)"
-        return self.run_panel(expression, self.timeline(status, tokens))
+        return self.run_panel(expression, self.timeline(status, tokens), platform)
+
+    def test_an_idle_session_over_its_threshold_has_no_compact_button_on_windows(self):
+        assert "data-session=" not in self.card("idle", tokens=90000, platform="Win32")
 
     def test_a_working_session_has_no_compact_button(self):
         card = self.card("active")

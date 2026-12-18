@@ -166,6 +166,8 @@ jobs:
     name: Install and run the hooks on Windows (Git Bash)
     runs-on: windows-latest
     timeout-minutes: 40
+    env:
+      CTX_GUARD_NO_TRAY: "1"
     defaults:
       run:
         shell: bash
@@ -275,12 +277,91 @@ jobs:
             *";$bin;"*) echo "uninstall left $bin on the user PATH: $user_path"; exit 1 ;;
           esac
 
+  windows-tray:
+    name: Tray app builds, starts and uninstalls on Windows
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Tray app tests
+        working-directory: desktop/src-tauri
+        run: cargo test --locked
+
+      - name: Install from this checkout with a build of the tray app
+        run: |
+          home="$(cygpath -m "$RUNNER_TEMP")/home"
+          local_data="$(cygpath -m "$RUNNER_TEMP")/local"
+          mkdir -p "$home" "$local_data"
+          echo "SMOKE_HOME=$home" >> "$GITHUB_ENV"
+          echo "SMOKE_LOCAL=$local_data" >> "$GITHUB_ENV"
+          export RUSTUP_HOME="${RUSTUP_HOME:-$USERPROFILE\\.rustup}" CARGO_HOME="${CARGO_HOME:-$USERPROFILE\\.cargo}"
+          HOME="$home" USERPROFILE="$(cygpath -w "$home")" LOCALAPPDATA="$(cygpath -w "$local_data")" \
+            CTX_GUARD_NO_PATH=1 CTX_GUARD_REEXEC=1 CTX_GUARD_CLONE_DIR="$GITHUB_WORKSPACE" bash install.sh
+
+      - name: The tray app is installed and set to start at login
+        run: |
+          test -f "$SMOKE_LOCAL/Programs/CtxGuard/CtxGuard.exe"
+          MSYS2_ARG_CONV_EXCL='*' reg query 'HKCU\Software\Microsoft\Windows\CurrentVersion\Run' /v CtxGuard
+          grep -q "CtxGuard.exe" "$SMOKE_HOME/.claude/context-guard/installed-tray.sha256"
+
+      - name: The tray app serves the dashboard
+        run: |
+          for _ in $(seq 1 60); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8765/api/stats || true)
+            [ "$code" = 200 ] && exit 0
+            sleep 1
+          done
+          echo "dashboard did not answer on port 8765"
+          exit 1
+
+      - name: A second launch hands over to the running app and exits
+        run: |
+          exe="$SMOKE_LOCAL/Programs/CtxGuard/CtxGuard.exe"
+          "$exe" &
+          second=$!
+          for _ in $(seq 1 20); do
+            kill -0 "$second" 2>/dev/null || exit 0
+            sleep 1
+          done
+          echo "the second launch kept running"
+          exit 1
+
+      - name: ctx-guard tray status sees the running app
+        run: |
+          HOME="$SMOKE_HOME" USERPROFILE="$(cygpath -w "$SMOKE_HOME")" LOCALAPPDATA="$(cygpath -w "$SMOKE_LOCAL")" \
+            python "$SMOKE_HOME/.claude/scripts/bin/ctx-guard" tray status | tee status.txt
+          grep -q "tray app is running" status.txt
+
+      - name: ctx-guard tray stop ends the app
+        run: |
+          HOME="$SMOKE_HOME" USERPROFILE="$(cygpath -w "$SMOKE_HOME")" LOCALAPPDATA="$(cygpath -w "$SMOKE_LOCAL")" \
+            python "$SMOKE_HOME/.claude/scripts/bin/ctx-guard" tray stop
+          sleep 3
+          ! tasklist //FI "IMAGENAME eq CtxGuard.exe" | grep -qi CtxGuard.exe
+
+      - name: Uninstall removes the app and the start at login entry
+        run: |
+          HOME="$SMOKE_HOME" USERPROFILE="$(cygpath -w "$SMOKE_HOME")" LOCALAPPDATA="$(cygpath -w "$SMOKE_LOCAL")" \
+            CTX_GUARD_REEXEC=1 CTX_GUARD_CLONE_DIR="$GITHUB_WORKSPACE" bash install.sh --uninstall
+          test ! -e "$SMOKE_LOCAL/Programs/CtxGuard/CtxGuard.exe"
+          ! MSYS2_ARG_CONV_EXCL='*' reg query 'HKCU\Software\Microsoft\Windows\CurrentVersion\Run' /v CtxGuard
+
   windows-powershell:
     name: Install from Windows PowerShell with install.ps1
     runs-on: windows-latest
     timeout-minutes: 40
     env:
       CTX_GUARD_NO_WINGET: "1"
+      CTX_GUARD_NO_TRAY: "1"
     defaults:
       run:
         shell: powershell
@@ -346,6 +427,7 @@ jobs:
     timeout-minutes: 45
     env:
       GH_TOKEN: ${{ github.token }}
+      CTX_GUARD_NO_TRAY: "1"
     defaults:
       run:
         shell: bash

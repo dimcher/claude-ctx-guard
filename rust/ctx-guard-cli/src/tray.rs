@@ -2,7 +2,8 @@ use crate::hooks::brew_prefix;
 use crate::http;
 use crate::paths::{abspath, dirname, expand_home, is_dir, is_file, join};
 use crate::run::{
-    run_captured, spawn_error_text, start_detached, timeout_text, CaptureError, Captured, Input,
+    run_captured, spawn_error_text, start_apart, start_detached, timeout_text, CaptureError,
+    Captured, Input,
 };
 use ctx_guard_common::pyerror::traceback_line;
 use ctx_guard_common::pyint::py_strip;
@@ -14,6 +15,9 @@ const APP_PATH: &str = "/Applications/CtxGuard.app";
 const PROCESS: &str = "ctx-guard-desktop";
 const LABEL: &str = "com.ctxguard.tray";
 const PLIST: &str = "com.ctxguard.tray.plist";
+const WINDOWS_PROCESS: &str = "CtxGuard";
+const TRAY_MANIFEST: &str = ".claude/context-guard/installed-tray.sha256";
+const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 const SHORT: u64 = 5;
 const LONG: u64 = 10;
 
@@ -67,6 +71,160 @@ fn report_agent() {
         Ok(done) if done.status == 0 => say("✅ LaunchAgent is registered"),
         Ok(_) => say("⚠️  LaunchAgent is not registered (run 'ctx-guard tray install')"),
         Err(_) => say("⚠️  Could not check LaunchAgent status"),
+    }
+}
+
+fn default_windows_tray_path() -> String {
+    let base = std::env::var("LOCALAPPDATA")
+        .ok()
+        .filter(|path| !path.is_empty())
+        .unwrap_or_else(|| expand_home("AppData/Local"));
+    join(&[&base, "Programs", "CtxGuard", "CtxGuard.exe"])
+}
+
+/// The path after the checksum on the first line of the manifest, when it names a program.
+fn recorded_path(manifest: &str) -> Option<String> {
+    let line = manifest.lines().next()?;
+    let (_, path) = line.split_once("  ")?;
+    path.to_lowercase()
+        .ends_with(".exe")
+        .then(|| path.replace('/', "\\"))
+}
+
+fn windows_tray_path() -> String {
+    fs::read_to_string(expand_home(TRAY_MANIFEST))
+        .ok()
+        .and_then(|manifest| recorded_path(&manifest))
+        .unwrap_or_else(default_windows_tray_path)
+}
+
+/// PowerShell that prints the pids of the tray app whose full long path is `target`.
+fn pids_script(target: &str) -> String {
+    let quoted = target.replace('\'', "''");
+    [
+        "Add-Type -Namespace W -Name L -MemberDefinition '[DllImport(\"kernel32.dll\", CharSet=CharSet.Unicode)] public static extern uint GetLongPathName(string s, System.Text.StringBuilder b, uint n);'".to_string(),
+        "function Long($p) { $b = New-Object System.Text.StringBuilder 1024; if ([W.L]::GetLongPathName($p, $b, 1024) -gt 0) { $b.ToString() } else { $p } }".to_string(),
+        format!("$t = Long '{quoted}'"),
+        format!("Get-Process -Name {WINDOWS_PROCESS} -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -and ((Long $_.Path) -eq $t) }} | ForEach-Object {{ $_.Id }}"),
+        String::new(),
+    ]
+    .join("\n")
+}
+
+/// The pids in the output of `pids_script`: one number per line.
+fn parse_pids(output: &str) -> Vec<String> {
+    output
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && line.bytes().all(|b| b.is_ascii_digit()))
+        .map(str::to_string)
+        .collect()
+}
+
+fn windows_pids() -> Result<Vec<String>, String> {
+    let words = argv(&[
+        "powershell",
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "-",
+    ]);
+    let script = Input::Script(pids_script(&windows_tray_path()));
+    let done = run_captured(&words, script, Duration::from_secs(30))
+        .map_err(|error| error_text(&error, &words, 30))?;
+    Ok(parse_pids(&done.stdout))
+}
+
+fn windows_report_app() {
+    match windows_pids() {
+        Ok(pids) if !pids.is_empty() => say(&format!(
+            "✅ CtxGuard tray app is running (PID: {})",
+            pids.join(", ")
+        )),
+        Ok(_) => say("❌ CtxGuard tray app is not running"),
+        Err(error) => {
+            warn(&format!("Error checking status: {error}"));
+            exit(1)
+        }
+    }
+}
+
+fn windows_report_login() {
+    match capture(&argv(&["reg", "query", RUN_KEY, "/v", "CtxGuard"]), SHORT) {
+        Ok(done) if done.status == 0 => say("✅ Start at login is registered"),
+        Ok(_) => say("⚠️  Start at login is not registered (run the installer again)"),
+        Err(_) => say("⚠️  Could not check the start at login entry"),
+    }
+}
+
+fn windows_status() {
+    windows_report_app();
+    windows_report_login();
+    report_server();
+}
+
+fn windows_start() {
+    let exe = windows_tray_path();
+    if !is_file(&exe) {
+        warn(&format!("Error: {exe} not found."));
+        warn("Build it first: cd desktop/src-tauri && cargo build --release");
+        exit(1)
+    }
+    if matches!(windows_pids(), Ok(pids) if !pids.is_empty()) {
+        say("✅ CtxGuard tray app is already running");
+        return;
+    }
+    if let Err(error) = start_apart(std::slice::from_ref(&exe)) {
+        warn(&format!(
+            "Error starting tray app: {}",
+            spawn_error_text(&error, &exe)
+        ));
+        exit(1)
+    }
+    say("🚀 Starting CtxGuard tray app...");
+    say("   The icon may sit in the ^ overflow of the taskbar. Drag it onto the taskbar to keep it in view.");
+}
+
+fn kill_tree(pid: &str) -> Result<bool, String> {
+    let done = capture(&argv(&["taskkill", "/PID", pid, "/T", "/F"]), LONG)?;
+    Ok(done.status == 0)
+}
+
+fn kill_all(pids: &[String]) -> Result<bool, String> {
+    let mut stopped = false;
+    for pid in pids {
+        stopped = kill_tree(pid)? || stopped;
+    }
+    Ok(stopped)
+}
+
+fn windows_stop() {
+    match windows_pids().and_then(|pids| kill_all(&pids)) {
+        Ok(true) => say("🛑 CtxGuard tray app stopped"),
+        Ok(false) => say("ℹ️  CtxGuard tray app was not running"),
+        Err(error) => {
+            warn(&format!("Error stopping tray app: {error}"));
+            exit(1)
+        }
+    }
+}
+
+fn windows_tray(action: &str) {
+    match action {
+        "status" => windows_status(),
+        "start" => windows_start(),
+        "stop" => windows_stop(),
+        "install" | "uninstall" => {
+            warn(&format!(
+                "ctx-guard tray {action} is for macOS. On Windows the installer sets up start at login."
+            ));
+            exit(1)
+        }
+        other => {
+            warn(&format!("Unknown tray action: {other}"));
+            warn("Usage: ctx-guard tray [start|stop|status]");
+            exit(1)
+        }
     }
 }
 
@@ -218,11 +376,16 @@ fn uninstall() {
     let _ = capture(&argv(&["pkill", "-x", PROCESS]), SHORT);
 }
 
-/// `cmd_tray`: start, stop, status, install or uninstall the macOS tray app.
+/// `cmd_tray`: start, stop, status, install or uninstall the macOS tray app,
+/// or start, stop or check the Windows one.
 pub fn tray(args: &[String], cli_file: &str) {
     let action = args.first().map_or("status", String::as_str);
+    if cfg!(windows) {
+        windows_tray(action);
+        return;
+    }
     if !cfg!(target_os = "macos") {
-        warn("The CtxGuard tray app is macOS only.");
+        warn("The CtxGuard tray app runs on macOS and Windows only.");
         exit(1)
     }
     match action {
@@ -236,5 +399,33 @@ pub fn tray(args: &[String], cli_file: &str) {
             warn("Usage: ctx-guard tray [start|stop|status|install|uninstall]");
             exit(1)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_pids, pids_script, recorded_path};
+
+    #[test]
+    fn only_numbers_are_taken_as_pids() {
+        assert_eq!(parse_pids("4242\r\n77\n\nWARNING: x\n"), ["4242", "77"]);
+        assert!(parse_pids("").is_empty());
+    }
+
+    #[test]
+    fn the_recorded_path_must_be_a_program() {
+        assert_eq!(
+            recorded_path("abc  C:/Users/u/CtxGuard.exe\n").as_deref(),
+            Some("C:\\Users\\u\\CtxGuard.exe")
+        );
+        assert_eq!(recorded_path("abc  /Applications/CtxGuard.app\n"), None);
+    }
+
+    #[test]
+    fn the_script_resolves_long_paths_and_escapes_quotes() {
+        let script = pids_script("C:\\Users\\o'brien\\CtxGuard.exe");
+        assert!(script.contains("GetLongPathName"));
+        assert!(script.contains("$t = Long 'C:\\Users\\o''brien\\CtxGuard.exe'"));
+        assert!(script.contains("Get-Process -Name CtxGuard"));
     }
 }

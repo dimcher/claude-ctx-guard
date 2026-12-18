@@ -9,7 +9,7 @@
 #   ./install.sh --uninstall        # remove hooks and hook config; state is moved aside
 #   ./install.sh --uninstall --purge  # same, and delete the state directory
 #   ./install.sh --no-path          # do not add ~/.claude/scripts/bin to PATH in the shell rc file
-#   ./install.sh --no-tray          # do not install the CtxGuard menu bar app (macOS)
+#   ./install.sh --no-tray          # do not install the CtxGuard tray app (macOS menu bar, Windows notification area)
 
 set -euo pipefail
 
@@ -1286,7 +1286,7 @@ create_dirs() {
     ok "State directories ready"
 }
 
-# ─── Tray app (macOS only) ───────────────────────────────────────────
+# ─── Tray app (macOS) ────────────────────────────────────────────────
 
 TRAY_APP_NAME="CtxGuard.app"
 DASHBOARD_STOP_DONE=false
@@ -1591,6 +1591,7 @@ tray_explain_skip() {
 }
 
 install_tray_app() {
+    is_windows && { install_windows_tray; return 0; }
     tray_supported || { info "Tray app skipped (macOS only)"; return 0; }
     tray_wanted || { info "Tray app skipped (--no-tray)"; return 0; }
     local work
@@ -1630,12 +1631,291 @@ tray_warn_unrecorded_app() {
 }
 
 remove_tray_app() {
+    is_windows && { remove_windows_tray; return 0; }
     tray_supported || return 0
     info "Removing the CtxGuard tray app..."
     tray_unload
     tray_remove_plist
     tray_warn_unrecorded_app
     tray_remove_recorded_app
+    rm -f "$TRAY_MANIFEST"
+}
+
+# ─── Tray app (Windows) ──────────────────────────────────────────────
+
+WTRAY_ASSET="ctx-guard-tray-windows.zip"
+WTRAY_EXE_NAME="CtxGuard.exe"
+WTRAY_BUILT_NAME="ctx-guard-desktop.exe"
+WTRAY_RUN_KEY='HKCU\Software\Microsoft\Windows\CurrentVersion\Run'
+WTRAY_RUN_VALUE="CtxGuard"
+WTRAY_SOURCE_EXE=""
+
+# Git Bash rewrites arguments that start with a slash (reg's /v) unless told not to.
+wtray_native() {
+    MSYS2_ARG_CONV_EXCL='*' "$@"
+}
+
+wtray_install_dir() {
+    local base="${LOCALAPPDATA:-}"
+    [ -n "$base" ] || base="$HOME/AppData/Local"
+    mixed_path "$base/Programs/CtxGuard"
+}
+
+wtray_is_ours() {
+    local exe="$1" sha
+    [ -f "$exe" ] && [ ! -L "$exe" ] || return 1
+    sha=$(tray_recorded_sha) || return 1
+    [ "$(tray_recorded_path)" = "$exe" ] && [ -n "$sha" ] && [ "$sha" = "$(file_sha "$exe")" ]
+}
+
+wtray_record() {
+    local staged
+    mkdir -p "$STATE_DIR"
+    staged=$(mktemp "$TRAY_MANIFEST.XXXXXX") || return 1
+    printf '%s  %s\n' "$(file_sha "$1")" "$1" > "$staged"
+    mv -f "$staged" "$TRAY_MANIFEST"
+}
+
+wtray_pids_script_head() {
+    cat <<'PS'
+Add-Type -Namespace W -Name L -MemberDefinition '[DllImport("kernel32.dll", CharSet=CharSet.Unicode)] public static extern uint GetLongPathName(string s, System.Text.StringBuilder b, uint n);'
+function Long($p) { $b = New-Object System.Text.StringBuilder 1024; if ([W.L]::GetLongPathName($p, $b, 1024) -gt 0) { $b.ToString() } else { $p } }
+PS
+}
+
+wtray_pids_script_tail() {
+    echo 'Get-Process -Name CtxGuard -ErrorAction SilentlyContinue | Where-Object { $_.Path -and ((Long $_.Path) -eq $t) } | ForEach-Object { $_.Id }'
+}
+
+wtray_pids_script() {
+    local quote="'"
+    wtray_pids_script_head
+    printf '$t = Long %s%s%s\n' "$quote" "${1//$quote/$quote$quote}" "$quote"
+    wtray_pids_script_tail
+}
+
+wtray_pids() {
+    wtray_native powershell -NoProfile -NonInteractive -Command - 2>/dev/null \
+        < <(wtray_pids_script "$(windows_path "$1")") | tr -d '\r' | grep -E '^[0-9]+$' || true
+}
+
+wtray_kill_tree() {
+    wtray_native taskkill /PID "$1" /T /F >/dev/null 2>&1 || true
+}
+
+wtray_stop() {
+    local pid
+    for pid in $(wtray_pids "$1"); do
+        wtray_kill_tree "$pid"
+    done
+}
+
+wtray_delete_exe() {
+    local exe="$1" tries=0
+    while [ -e "$exe" ] && [ "$tries" -lt 5 ]; do
+        rm -f -- "$exe" 2>/dev/null || sleep 1
+        tries=$((tries + 1))
+    done
+    [ ! -e "$exe" ]
+}
+
+wtray_move_aside() {
+    local stale="$STATE_DIR/.stale"
+    mkdir -p "$stale" || return 1
+    mv "$1" "$stale/$WTRAY_EXE_NAME.$(date +%Y%m%d%H%M%S)" || return 1
+    warn "$1 was not installed by this installer; moved it to $stale"
+}
+
+wtray_rename_retry() {
+    local from="$1" to="$2" tries=0
+    while [ "$tries" -lt 5 ]; do
+        mv -f -- "$from" "$to" 2>/dev/null && return 0
+        sleep 1
+        tries=$((tries + 1))
+    done
+    return 1
+}
+
+wtray_retire_old() {
+    local dest="$1" backup="$2"
+    [ -e "$dest" ] || [ -L "$dest" ] || return 0
+    wtray_stop "$dest"
+    if wtray_is_ours "$dest"; then
+        wtray_rename_retry "$dest" "$backup"
+    else
+        wtray_move_aside "$dest"
+    fi
+}
+
+wtray_restore_old() {
+    local backup="$1" dest="$2"
+    [ -e "$backup" ] || return 0
+    rm -f -- "$dest"
+    wtray_rename_retry "$backup" "$dest"
+}
+
+wtray_place() {
+    local src="$1" dir="$2" dest="$2/$WTRAY_EXE_NAME"
+    local staged="$2/.$WTRAY_EXE_NAME.new" backup="$2/.$WTRAY_EXE_NAME.old"
+    mkdir -p "$dir" || return 1
+    rm -f -- "$staged" "$backup"
+    cp "$src" "$staged" || { rm -f -- "$staged"; return 1; }
+    wtray_retire_old "$dest" "$backup" || { rm -f -- "$staged"; wtray_restore_old "$backup" "$dest"; return 1; }
+    if mv "$staged" "$dest" && wtray_record "$dest"; then
+        rm -f -- "$backup"
+        return 0
+    fi
+    rm -f -- "$staged"
+    wtray_restore_old "$backup" "$dest"
+    return 1
+}
+
+wtray_run_data() {
+    printf '"%s"' "$(windows_path "$1")"
+}
+
+wtray_lower() {
+    printf '%s' "$1" | tr '[:upper:]' '[:lower:]'
+}
+
+wtray_autostart_set() {
+    wtray_native reg add "$WTRAY_RUN_KEY" /v "$WTRAY_RUN_VALUE" /t REG_SZ /d "$(wtray_run_data "$1")" /f >/dev/null 2>&1
+}
+
+wtray_autostart_value() {
+    wtray_native reg query "$WTRAY_RUN_KEY" /v "$WTRAY_RUN_VALUE" 2>/dev/null \
+        | sed -n "s/^[[:space:]]*${WTRAY_RUN_VALUE}[[:space:]][[:space:]]*REG_[A-Z_]*[[:space:]][[:space:]]*//p" | tr -d '\r'
+}
+
+wtray_autostart_is_ours() {
+    local value
+    value=$(wtray_autostart_value)
+    [ -n "$value" ] && [ "$(wtray_lower "$value")" = "$(wtray_lower "$(wtray_run_data "$1")")" ]
+}
+
+wtray_autostart_remove() {
+    local exe
+    exe=$(tray_recorded_path || true)
+    [ -n "$exe" ] && wtray_autostart_is_ours "$exe" || return 0
+    if wtray_native reg delete "$WTRAY_RUN_KEY" /v "$WTRAY_RUN_VALUE" /f >/dev/null 2>&1; then
+        ok "Removed the tray app start at login entry"
+    fi
+}
+
+wtray_start() {
+    local exe="$1"
+    if WTRAY_TARGET=$(windows_path "$exe") powershell -NoProfile -NonInteractive -Command \
+        'Start-Process -FilePath $env:WTRAY_TARGET' >/dev/null 2>&1; then
+        TRAY_STARTED=true
+        ok "Tray app started; it starts again at login"
+        info "Windows keeps new tray icons in the ^ overflow next to the clock. Drag the CtxGuard icon onto the taskbar to keep it in view"
+    else
+        warn "Could not start the tray app. Run: $exe"
+    fi
+}
+
+wtray_extract() {
+    if command -v unzip >/dev/null 2>&1; then
+        unzip -q -o "$1" -d "$2" 2>/dev/null
+    else
+        WTRAY_ZIP=$(windows_path "$1") WTRAY_DEST=$(windows_path "$2") powershell -NoProfile -NonInteractive -Command \
+            'Expand-Archive -LiteralPath $env:WTRAY_ZIP -DestinationPath $env:WTRAY_DEST -Force' >/dev/null 2>&1
+    fi
+}
+
+wtray_is_program() {
+    [ -f "$1" ] && [ "$(head -c 2 "$1")" = "MZ" ]
+}
+
+wtray_unpack() {
+    local zip="$1" dest="$2"
+    mkdir -p "$dest"
+    wtray_extract "$zip" "$dest" || { warn "The tray app archive could not be unpacked"; return 1; }
+    if [ "$(ls -A "$dest")" != "$WTRAY_EXE_NAME" ] || ! wtray_is_program "$dest/$WTRAY_EXE_NAME"; then
+        warn "The tray app archive was rejected"
+        return 1
+    fi
+}
+
+wtray_download() {
+    local tag="$1" work="$2"
+    curl -fsSL --proto =https --max-time 300 -o "$work/$WTRAY_ASSET" \
+        "https://github.com/$TRAY_REPO/releases/download/$tag/$WTRAY_ASSET" 2>/dev/null \
+        || { info "Release $tag has no prebuilt tray app"; return 1; }
+    tray_provenance_ok "$work/$WTRAY_ASSET" || return 1
+    wtray_unpack "$work/$WTRAY_ASSET" "$work/unpacked" || return 1
+    WTRAY_SOURCE_EXE="$work/unpacked/$WTRAY_EXE_NAME"
+}
+
+wtray_cargo_build() {
+    (cd "$1" && CARGO_TARGET_DIR="$1/target" cargo build --release --locked) >"$2" 2>&1
+}
+
+wtray_build_locally() {
+    local src="$CLONE_DIR/desktop/src-tauri" log="$1/tray-build.log" exe
+    exe="$src/target/release/$WTRAY_BUILT_NAME"
+    tray_build_allowed && command -v cargo >/dev/null 2>&1 || return 1
+    with_spinner "Building the tray app with cargo (takes a few minutes)..." wtray_cargo_build "$src" "$log" \
+        || { warn "The tray app build failed; see $log"; tail -n 20 "$log" >&2; return 1; }
+    wtray_is_program "$exe" || { warn "The tray app build did not produce $WTRAY_BUILT_NAME"; return 1; }
+    WTRAY_SOURCE_EXE="$exe"
+}
+
+wtray_obtain() {
+    local work="$1" tag
+    tag=$(tray_release_tag || true)
+    if [ -n "$tag" ] && wtray_download "$tag" "$work"; then
+        return 0
+    fi
+    wtray_build_locally "$work"
+}
+
+wtray_install_from() {
+    local dir exe
+    dir=$(wtray_install_dir)
+    exe="$dir/$WTRAY_EXE_NAME"
+    wtray_place "$1" "$dir" || { warn "Could not install $WTRAY_EXE_NAME into $dir"; return 0; }
+    ok "Installed $WTRAY_EXE_NAME to $dir"
+    wtray_autostart_set "$exe" || warn "Could not register the tray app to start at login"
+    wtray_start "$exe"
+}
+
+wtray_explain_skip() {
+    warn "Tray app not installed: this release has no prebuilt Windows app and cargo is not available"
+    warn "To build it here: install Rust (rustup) with the Visual Studio C++ build tools, then run the installer again"
+}
+
+install_windows_tray() {
+    tray_wanted || { info "Tray app skipped (--no-tray)"; return 0; }
+    local work
+    work=$(mktemp -d)
+    if wtray_obtain "$work"; then
+        wtray_install_from "$WTRAY_SOURCE_EXE"
+    else
+        wtray_explain_skip
+    fi
+    rm -rf -- "${work:?}"
+}
+
+wtray_remove_recorded_exe() {
+    local exe
+    exe=$(tray_recorded_path || true)
+    [ -n "$exe" ] && [ -e "$exe" ] || return 0
+    if wtray_is_ours "$exe"; then
+        wtray_stop "$exe"
+        if wtray_delete_exe "$exe"; then
+            ok "Removed $exe"
+            rmdir "$(dirname "$exe")" 2>/dev/null || true
+        fi
+    else
+        warn "$exe changed since it was installed; left as is"
+    fi
+}
+
+remove_windows_tray() {
+    info "Removing the CtxGuard tray app..."
+    wtray_autostart_remove
+    wtray_remove_recorded_exe
     rm -f "$TRAY_MANIFEST"
 }
 
