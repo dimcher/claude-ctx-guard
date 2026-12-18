@@ -2,7 +2,7 @@ use crate::interrupt;
 #[cfg(unix)]
 use crate::paths;
 use ctx_guard_common::pyerror::{class_name, errno_text, py_repr};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -166,6 +166,7 @@ pub enum CaptureError {
 pub enum Input {
     Inherit,
     Null,
+    Script(String),
 }
 
 fn reader(mut pipe: impl Read + Send + 'static) -> thread::JoinHandle<Vec<u8>> {
@@ -203,23 +204,37 @@ fn joined(handle: Option<thread::JoinHandle<Vec<u8>>>) -> String {
     decode_text(&bytes)
 }
 
+fn stdin_for(input: &Input) -> Stdio {
+    match input {
+        Input::Inherit => Stdio::inherit(),
+        Input::Null => Stdio::null(),
+        Input::Script(_) => Stdio::piped(),
+    }
+}
+
+fn feed_script(child: &mut Child, input: Input) {
+    let (Input::Script(text), Some(mut pipe)) = (input, child.stdin.take()) else {
+        return;
+    };
+    thread::spawn(move || {
+        let _ = pipe.write_all(text.as_bytes());
+    });
+}
+
 /// `subprocess.run(argv, capture_output=True, text=True, timeout=...)`.
 pub fn run_captured(
     argv: &[String],
     input: Input,
     timeout: Duration,
 ) -> Result<Captured, CaptureError> {
-    let stdin = match input {
-        Input::Inherit => Stdio::inherit(),
-        Input::Null => Stdio::null(),
-    };
     let mut child = command(argv)
         .map_err(CaptureError::Spawn)?
-        .stdin(stdin)
+        .stdin(stdin_for(&input))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(CaptureError::Spawn)?;
+    feed_script(&mut child, input);
     let out = child.stdout.take().map(reader);
     let err = child.stderr.take().map(reader);
     let status = wait_with_timeout(&mut child, timeout).ok_or(CaptureError::Timeout)?;

@@ -35,8 +35,8 @@ cmd_tray = _cli.cmd_tray
 TRAY_APP_PATH = _cli.TRAY_APP_PATH
 
 
-TASKLIST_RUNNING = '"CtxGuard.exe","4242","Console","1","52,000 K"\r\n'
-TASKLIST_EMPTY = "INFO: No tasks are running which match the specified criteria.\r\n"
+PIDS_RUNNING = "4242\r\n"
+PIDS_NONE = ""
 
 
 def _windows_flags():
@@ -58,35 +58,50 @@ class TestWindowsTray(unittest.TestCase):
         return out.getvalue(), mock_run
 
     def test_status_reports_pid_and_login_entry(self):
-        tasklist = MagicMock(returncode=0, stdout=TASKLIST_RUNNING)
+        tasklist = MagicMock(returncode=0, stdout=PIDS_RUNNING)
         reg = MagicMock(returncode=0)
         out, mock_run = self.run_tray(["status"], [tasklist, reg])
         self.assertIn("running (PID: 4242)", out)
         self.assertIn("Start at login is registered", out)
-        self.assertEqual(mock_run.call_args_list[0][0][0][0], "tasklist")
+        self.assertEqual(mock_run.call_args_list[0][0][0][0], "powershell")
         self.assertEqual(mock_run.call_args_list[1][0][0][:2], ["reg", "query"])
 
     def test_status_when_nothing_runs(self):
-        tasklist = MagicMock(returncode=0, stdout=TASKLIST_EMPTY)
+        tasklist = MagicMock(returncode=0, stdout=PIDS_NONE)
         reg = MagicMock(returncode=1)
         out, _ = self.run_tray(["status"], [tasklist, reg])
         self.assertIn("is not running", out)
         self.assertIn("Start at login is not registered", out)
 
-    def test_stop_kills_every_known_image(self):
+    def test_stop_kills_the_installed_process_tree_by_pid(self):
+        found = MagicMock(returncode=0, stdout="4242\r\n77\r\n")
         killed = MagicMock(returncode=0)
-        out, mock_run = self.run_tray(["stop"], [killed, killed])
-        images = [call[0][0][-1] for call in mock_run.call_args_list]
-        self.assertEqual(images, ["CtxGuard.exe", "ctx-guard-desktop.exe"])
+        out, mock_run = self.run_tray(["stop"], [found, killed, killed])
+        commands = [call[0][0] for call in mock_run.call_args_list[1:]]
+        self.assertEqual(commands[0], ["taskkill", "/PID", "4242", "/T", "/F"])
+        self.assertEqual(commands[1], ["taskkill", "/PID", "77", "/T", "/F"])
         self.assertIn("stopped", out)
 
-    def test_stop_when_nothing_runs(self):
-        missing = MagicMock(returncode=128)
-        out, _ = self.run_tray(["stop"], [missing, missing])
+    def test_stop_never_kills_by_image_name(self):
+        found = MagicMock(returncode=0, stdout=PIDS_NONE)
+        out, mock_run = self.run_tray(["stop"], [found])
+        self.assertEqual(mock_run.call_count, 1)
         self.assertIn("was not running", out)
 
+    def test_the_search_script_compares_the_recorded_path_as_a_long_path(self):
+        script = _cli._windows_pids_script("C:\\Users\\o'brien\\CtxGuard.exe")
+        self.assertIn("GetLongPathName", script)
+        self.assertIn("$t = Long 'C:\\Users\\o''brien\\CtxGuard.exe'", script)
+        self.assertIn("Get-Process -Name CtxGuard", script)
+
+    def test_the_recorded_path_comes_from_the_manifest(self):
+        manifest = "abc123  C:/Users/u/AppData/Local/Programs/CtxGuard/CtxGuard.exe\n"
+        with patch("builtins.open", unittest.mock.mock_open(read_data=manifest)):
+            recorded = _cli._recorded_windows_tray_path()
+        self.assertEqual(recorded, "C:\\Users\\u\\AppData\\Local\\Programs\\CtxGuard\\CtxGuard.exe")
+
     def test_start_launches_the_installed_program_apart(self):
-        tasklist = MagicMock(returncode=0, stdout=TASKLIST_EMPTY)
+        tasklist = MagicMock(returncode=0, stdout=PIDS_NONE)
         out = io.StringIO()
         with _windows_flags(), patch("os.path.isfile", return_value=True):
             with patch("subprocess.run", return_value=tasklist):
@@ -98,7 +113,7 @@ class TestWindowsTray(unittest.TestCase):
         self.assertIn("^ overflow", out.getvalue())
 
     def test_start_does_nothing_when_already_running(self):
-        tasklist = MagicMock(returncode=0, stdout=TASKLIST_RUNNING)
+        tasklist = MagicMock(returncode=0, stdout=PIDS_RUNNING)
         out = io.StringIO()
         with _windows_flags(), patch("os.path.isfile", return_value=True):
             with patch("subprocess.run", return_value=tasklist):

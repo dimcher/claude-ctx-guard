@@ -503,7 +503,8 @@ def cmd_dashboard(args):
 
 
 TRAY_APP_PATH = "/Applications/CtxGuard.app"
-WINDOWS_TRAY_IMAGES = ("CtxGuard.exe", "ctx-guard-desktop.exe")
+WINDOWS_TRAY_PROCESS = "CtxGuard"
+WINDOWS_TRAY_MANIFEST = os.path.join("~", ".claude", "context-guard", "installed-tray.sha256")
 WINDOWS_RUN_KEY = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run"
 
 
@@ -520,24 +521,48 @@ def _report_dashboard_server():
         print("⚠️  Dashboard server is not responding on port 8765")
 
 
-def _windows_tray_path():
+def _default_windows_tray_path():
     base = os.environ.get("LOCALAPPDATA") or os.path.expanduser(r"~\AppData\Local")
     return os.path.join(base, "Programs", "CtxGuard", "CtxGuard.exe")
 
 
+def _recorded_windows_tray_path():
+    try:
+        with open(os.path.expanduser(WINDOWS_TRAY_MANIFEST)) as f:
+            line = f.readline().rstrip("\r\n")
+    except OSError:
+        return None
+    recorded = line.split("  ", 1)[1] if "  " in line else ""
+    return recorded.replace("/", "\\") if recorded.lower().endswith(".exe") else None
+
+
+def _windows_tray_path():
+    return _recorded_windows_tray_path() or _default_windows_tray_path()
+
+
+def _windows_pids_script(target):
+    quoted = target.replace("'", "''")
+    return "\n".join([
+        "Add-Type -Namespace W -Name L -MemberDefinition "
+        "'[DllImport(\"kernel32.dll\", CharSet=CharSet.Unicode)] "
+        "public static extern uint GetLongPathName(string s, System.Text.StringBuilder b, uint n);'",
+        "function Long($p) { $b = New-Object System.Text.StringBuilder 1024; "
+        "if ([W.L]::GetLongPathName($p, $b, 1024) -gt 0) { $b.ToString() } else { $p } }",
+        f"$t = Long '{quoted}'",
+        f"Get-Process -Name {WINDOWS_TRAY_PROCESS} -ErrorAction SilentlyContinue "
+        "| Where-Object { $_.Path -and ((Long $_.Path) -eq $t) } | ForEach-Object { $_.Id }",
+        "",
+    ])
+
+
 def _windows_tray_pids():
-    """PIDs of the running tray app, from one `tasklist` listing."""
+    """PIDs of the tray app installed at the recorded path, matched by full long path."""
     result = subprocess.run(
-        ["tasklist", "/NH", "/FO", "CSV"],
-        capture_output=True, text=True, timeout=10,
+        ["powershell", "-NoProfile", "-NonInteractive", "-Command", "-"],
+        input=_windows_pids_script(_windows_tray_path()),
+        capture_output=True, text=True, timeout=30,
     )
-    wanted = {name.lower() for name in WINDOWS_TRAY_IMAGES}
-    pids = []
-    for line in result.stdout.splitlines():
-        fields = line.strip().strip('"').split('","')
-        if len(fields) > 1 and fields[0].lower() in wanted:
-            pids.append(fields[1])
-    return pids
+    return [line.strip() for line in result.stdout.splitlines() if line.strip().isdigit()]
 
 
 def _tray_status_windows():
@@ -589,16 +614,18 @@ def _tray_start_windows():
         sys.exit(1)
 
 
+def _kill_windows_tray_tree(pid):
+    result = subprocess.run(
+        ["taskkill", "/PID", pid, "/T", "/F"],
+        capture_output=True, text=True, timeout=10,
+    )
+    return result.returncode == 0
+
+
 def _tray_stop_windows():
     try:
-        stopped = False
-        for image in WINDOWS_TRAY_IMAGES:
-            result = subprocess.run(
-                ["taskkill", "/F", "/IM", image],
-                capture_output=True, text=True, timeout=10,
-            )
-            stopped = stopped or result.returncode == 0
-        if stopped:
+        killed = [_kill_windows_tray_tree(pid) for pid in _windows_tray_pids()]
+        if any(killed):
             print("🛑 CtxGuard tray app stopped")
         else:
             print("ℹ️  CtxGuard tray app was not running")

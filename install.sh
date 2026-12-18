@@ -1676,10 +1676,38 @@ wtray_record() {
     mv -f "$staged" "$TRAY_MANIFEST"
 }
 
+wtray_pids_script_head() {
+    cat <<'PS'
+Add-Type -Namespace W -Name L -MemberDefinition '[DllImport("kernel32.dll", CharSet=CharSet.Unicode)] public static extern uint GetLongPathName(string s, System.Text.StringBuilder b, uint n);'
+function Long($p) { $b = New-Object System.Text.StringBuilder 1024; if ([W.L]::GetLongPathName($p, $b, 1024) -gt 0) { $b.ToString() } else { $p } }
+PS
+}
+
+wtray_pids_script_tail() {
+    echo 'Get-Process -Name CtxGuard -ErrorAction SilentlyContinue | Where-Object { $_.Path -and ((Long $_.Path) -eq $t) } | ForEach-Object { $_.Id }'
+}
+
+wtray_pids_script() {
+    local quote="'"
+    wtray_pids_script_head
+    printf '$t = Long %s%s%s\n' "$quote" "${1//$quote/$quote$quote}" "$quote"
+    wtray_pids_script_tail
+}
+
+wtray_pids() {
+    wtray_native powershell -NoProfile -NonInteractive -Command - 2>/dev/null \
+        < <(wtray_pids_script "$(windows_path "$1")") | tr -d '\r' | grep -E '^[0-9]+$' || true
+}
+
+wtray_kill_tree() {
+    wtray_native taskkill /PID "$1" /T /F >/dev/null 2>&1 || true
+}
+
 wtray_stop() {
-    WTRAY_TARGET=$(windows_path "$1") powershell -NoProfile -NonInteractive -Command \
-        'Get-Process -Name CtxGuard -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $env:WTRAY_TARGET } | Stop-Process -Force' \
-        >/dev/null 2>&1 || true
+    local pid
+    for pid in $(wtray_pids "$1"); do
+        wtray_kill_tree "$pid"
+    done
 }
 
 wtray_delete_exe() {
@@ -1698,25 +1726,48 @@ wtray_move_aside() {
     warn "$1 was not installed by this installer; moved it to $stale"
 }
 
-wtray_clear_dest() {
-    local dest="$1"
+wtray_rename_retry() {
+    local from="$1" to="$2" tries=0
+    while [ "$tries" -lt 5 ]; do
+        mv -f -- "$from" "$to" 2>/dev/null && return 0
+        sleep 1
+        tries=$((tries + 1))
+    done
+    return 1
+}
+
+wtray_retire_old() {
+    local dest="$1" backup="$2"
     [ -e "$dest" ] || [ -L "$dest" ] || return 0
     wtray_stop "$dest"
     if wtray_is_ours "$dest"; then
-        wtray_delete_exe "$dest"
+        wtray_rename_retry "$dest" "$backup"
     else
         wtray_move_aside "$dest"
     fi
 }
 
+wtray_restore_old() {
+    local backup="$1" dest="$2"
+    [ -e "$backup" ] || return 0
+    rm -f -- "$dest"
+    wtray_rename_retry "$backup" "$dest"
+}
+
 wtray_place() {
-    local src="$1" dir="$2" dest="$2/$WTRAY_EXE_NAME" staged="$2/.$WTRAY_EXE_NAME.new"
+    local src="$1" dir="$2" dest="$2/$WTRAY_EXE_NAME"
+    local staged="$2/.$WTRAY_EXE_NAME.new" backup="$2/.$WTRAY_EXE_NAME.old"
     mkdir -p "$dir" || return 1
-    rm -f -- "$staged"
+    rm -f -- "$staged" "$backup"
     cp "$src" "$staged" || { rm -f -- "$staged"; return 1; }
-    wtray_clear_dest "$dest" || { rm -f -- "$staged"; return 1; }
-    mv "$staged" "$dest" || return 1
-    wtray_record "$dest"
+    wtray_retire_old "$dest" "$backup" || { rm -f -- "$staged"; wtray_restore_old "$backup" "$dest"; return 1; }
+    if mv "$staged" "$dest" && wtray_record "$dest"; then
+        rm -f -- "$backup"
+        return 0
+    fi
+    rm -f -- "$staged"
+    wtray_restore_old "$backup" "$dest"
+    return 1
 }
 
 wtray_run_data() {

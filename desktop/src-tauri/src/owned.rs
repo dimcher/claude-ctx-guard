@@ -100,8 +100,20 @@ fn is_compiled_word(word: &str) -> bool {
     is_path_word(word, "ctx-guard-dashboard")
 }
 
-fn is_python_word(word: &str) -> bool {
+fn is_absolute_word(word: &str) -> bool {
+    word.starts_with('/') || word.as_bytes().get(1) == Some(&b':')
+}
+
+fn is_trusted_script(word: &str, trusted: &[String]) -> bool {
+    let word = path_word(word);
+    trusted.iter().any(|known| path_word(known) == word)
+}
+
+/// A `dashboard/server.py` word. An absolute path must be one of the places the app
+/// launches the server from; a relative one is left to the working directory rule.
+fn is_python_word(word: &str, trusted: &[String]) -> bool {
     is_path_word(word, "dashboard/server.py")
+        && (!is_absolute_word(&path_word(word)) || is_trusted_script(word, trusted))
 }
 
 fn is_relative_script_word(word: &str) -> bool {
@@ -119,9 +131,13 @@ fn in_dashboard_dir(cwd: &str) -> bool {
 /// Whether the command line is our dashboard server: a whole path word matches, never a substring.
 /// A bare `server.py` counts only when the working directory is a dashboard directory.
 pub fn is_our_server(command: &str, cwd: &str) -> bool {
+    is_our_server_among(command, cwd, &crate::server::server_script_candidates())
+}
+
+fn is_our_server_among(command: &str, cwd: &str, trusted: &[String]) -> bool {
     command
         .split_whitespace()
-        .any(|word| is_compiled_word(word) || is_python_word(word))
+        .any(|word| is_compiled_word(word) || is_python_word(word, trusted))
         || (has_relative_script(command) && in_dashboard_dir(cwd))
 }
 
@@ -155,8 +171,7 @@ fn send_term(pid: i32) -> bool {
 
 #[cfg(windows)]
 fn send_term(pid: i32) -> bool {
-    taskkill(pid, false);
-    true
+    kill_tree(pid) || is_gone(pid)
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -166,7 +181,7 @@ fn send_term(_pid: i32) -> bool {
 
 #[cfg(windows)]
 fn force_stop(pid: i32) -> bool {
-    taskkill(pid, true)
+    kill_tree(pid)
 }
 
 #[cfg(not(windows))]
@@ -174,16 +189,12 @@ fn force_stop(_pid: i32) -> bool {
     false
 }
 
-/// Ends a process and its children. Without `force` it asks politely, which a console
-/// program such as the dashboard server ignores; with `force` it is ended at once.
+/// Ends a process and its children at once. A windowless console program such as the
+/// dashboard server ignores a polite `taskkill`, so there is no gentle form.
 #[cfg(windows)]
-pub fn taskkill(pid: i32, force: bool) -> bool {
-    let mut args = vec!["/PID".to_string(), pid.to_string(), "/T".to_string()];
-    if force {
-        args.push("/F".to_string());
-    }
+pub fn kill_tree(pid: i32) -> bool {
     let mut command = Command::new("taskkill");
-    crate::proc::hide_console(command.args(args));
+    crate::proc::hide_console(command.args(["/PID", &pid.to_string(), "/T", "/F"]));
     command.output().is_ok_and(|done| done.status.success())
 }
 
@@ -252,7 +263,20 @@ async fn stop_pid(pid: i32) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_our_server, netstat_listener, tasklist_has};
+    use super::{is_our_server_among, netstat_listener, tasklist_has};
+
+    fn trusted() -> Vec<String> {
+        [
+            "/h/.claude/scripts/dashboard/server.py",
+            r"C:\Users\u\.claude\scripts\dashboard\server.py",
+        ]
+        .map(str::to_string)
+        .to_vec()
+    }
+
+    fn is_our_server(command: &str, cwd: &str) -> bool {
+        is_our_server_among(command, cwd, &trusted())
+    }
 
     #[test]
     fn only_whole_path_words_match() {
@@ -267,6 +291,24 @@ mod tests {
         assert!(!is_our_server("vim /x/notdashboard/server.py", ""));
         assert!(!is_our_server("/bin/x-ctx-guard-dashboard-old", ""));
         assert!(!is_our_server("nginx: master process", ""));
+    }
+
+    #[test]
+    fn a_dashboard_server_py_from_a_foreign_folder_is_not_ours() {
+        assert!(!is_our_server("python3 /opt/other/dashboard/server.py", ""));
+        assert!(!is_our_server(
+            r"python.exe C:\work\app\dashboard\server.py",
+            ""
+        ));
+        assert!(!is_our_server(
+            "python3 /h2/.claude/scripts/dashboard/server.py",
+            ""
+        ));
+    }
+
+    #[test]
+    fn a_relative_dashboard_server_py_is_still_accepted() {
+        assert!(is_our_server("python3 dashboard/server.py", ""));
     }
 
     #[test]

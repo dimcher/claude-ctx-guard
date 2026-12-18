@@ -31,7 +31,13 @@ warn() { echo "WARN $*"; }
 sleep() { :; }
 date() { echo 20260101000000; }
 cygpath() { if [ "$1" = -m ]; then printf '%s\n' "$2"; else printf '%s\n' "$2"; fi; }
-powershell() { echo "powershell target=${WTRAY_TARGET:-} $*" >> "$CALLS"; }
+powershell() {
+    echo "powershell target=${WTRAY_TARGET:-} $*" >> "$CALLS"
+    case " $* " in
+        *" - "*) cat >> "$SCRIPTLOG"; [ -f "$PIDFILE" ] && cat "$PIDFILE"; return 0 ;;
+    esac
+}
+taskkill() { echo "taskkill $*" >> "$CALLS"; }
 with_spinner() { shift; "$@"; }
 reg() {
     echo "reg $*" >> "$CALLS"
@@ -79,6 +85,8 @@ class WindowsTrayInstall(unittest.TestCase):
             **os.environ,
             "CALLS": str(self.calls),
             "REGFILE": str(self.regfile),
+            "SCRIPTLOG": str(self.tmp / "script.log"),
+            "PIDFILE": str(self.tmp / "pids.txt"),
             **(extra_env or {}),
         }
         result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env)
@@ -133,13 +141,44 @@ class WindowsTrayInstall(unittest.TestCase):
         self.assertEqual([p.read_bytes() for p in stale], [b"MZ someone else"])
         self.assertIn("was not installed by this installer", out)
 
-    def test_place_stops_the_running_program_first(self):
+    def test_place_kills_the_running_tree_of_the_installed_program_by_pid(self):
         self.install_ours()
         self.calls.write_text("")
+        (self.tmp / "pids.txt").write_text("4242\r\n77\r\n")
         source = self.make_program()
-        self.run_wtray(f'wtray_place "{source}" "{self.install_dir}"')
-        self.assertIn(f"target={self.exe} ", self.calls_text())
-        self.assertIn("Stop-Process", self.calls_text())
+        code, out = self.run_wtray(f'wtray_place "{source}" "{self.install_dir}"')
+        self.assertEqual(code, 0, out)
+        self.assertIn("taskkill /PID 4242 /T /F", self.calls_text())
+        self.assertIn("taskkill /PID 77 /T /F", self.calls_text())
+        self.assertNotIn("/IM", self.calls_text())
+
+    def test_the_process_search_compares_long_paths_and_escapes_quotes(self):
+        code, out = self.run_wtray('wtray_pids "C:/Users/o\'brien/CtxGuard.exe"')
+        self.assertEqual(code, 0, out)
+        script = (self.tmp / "script.log").read_text()
+        self.assertIn("GetLongPathName", script)
+        self.assertIn("$t = Long 'C:/Users/o''brien/CtxGuard.exe'", script)
+        self.assertIn("Get-Process -Name CtxGuard", script)
+
+    def test_a_failed_move_puts_the_old_program_back(self):
+        self.install_ours()
+        newer = self.make_program(payload=PROGRAM + b" v2")
+        failing_mv = 'mv() { case "$1" in *.CtxGuard.exe.new) return 1 ;; esac; command mv "$@"; }'
+        code, out = self.run_wtray(failing_mv, f'wtray_place "{newer}" "{self.install_dir}"')
+        self.assertNotEqual(code, 0)
+        self.assertEqual(self.exe.read_bytes(), PROGRAM)
+        self.assertFalse((self.install_dir / ".CtxGuard.exe.old").exists())
+        self.assertFalse((self.install_dir / ".CtxGuard.exe.new").exists())
+        recorded = self.manifest.read_text().split("  ")[0]
+        self.assertEqual(len(recorded), 64)
+
+    def test_the_old_program_is_dropped_only_after_the_new_one_is_in_place(self):
+        self.install_ours()
+        newer = self.make_program(payload=PROGRAM + b" v2")
+        code, out = self.run_wtray(f'wtray_place "{newer}" "{self.install_dir}"')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.exe.read_bytes(), PROGRAM + b" v2")
+        self.assertFalse((self.install_dir / ".CtxGuard.exe.old").exists())
 
     def test_autostart_stores_the_quoted_path_under_the_run_key(self):
         code, out = self.run_wtray(f'wtray_autostart_set "{self.exe}"')
@@ -221,7 +260,7 @@ class WindowsTrayInstall(unittest.TestCase):
         self.assertFalse(self.regfile.exists())
         self.assertFalse(self.manifest.exists())
         self.assertLess(
-            self.calls_text().index("reg delete"), self.calls_text().index("Stop-Process")
+            self.calls_text().index("reg delete"), self.calls_text().index("powershell")
         )
 
     def test_remove_leaves_a_program_that_changed_since_install(self):

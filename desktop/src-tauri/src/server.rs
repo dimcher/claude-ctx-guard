@@ -37,55 +37,61 @@ const SYSTEM_PYTHON: &str = "/usr/bin/python3";
 
 type StderrTail = Arc<std::sync::Mutex<Vec<String>>>;
 
-/// Locate `dashboard/server.py` by searching known install paths.
-fn find_server_script() -> Option<String> {
-    // 1. Relative to the running executable (production bundle)
-    if let Ok(exe) = std::env::current_exe() {
-        let exe_dir = exe.parent()?;
-        // macOS .app bundle: CtxGuard.app/Contents/Resources/dashboard/server.py
-        let bundled = exe_dir
+fn bundle_script_candidates() -> Vec<String> {
+    let Some(exe_dir) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+    else {
+        return Vec::new();
+    };
+    [
+        exe_dir
             .join("Resources")
             .join("dashboard")
-            .join("server.py");
-        if bundled.is_file() {
-            return Some(bundled.to_string_lossy().to_string());
-        }
-        // Linux/Windows: sibling directory
-        let sibling = exe_dir.join("dashboard").join("server.py");
-        if sibling.is_file() {
-            return Some(sibling.to_string_lossy().to_string());
-        }
-    }
+            .join("server.py"),
+        exe_dir.join("dashboard").join("server.py"),
+    ]
+    .map(|path| path.to_string_lossy().to_string())
+    .to_vec()
+}
 
-    let home = dirs::home_dir()?;
-
-    #[cfg(target_os = "windows")]
-    let candidates = vec![
-        // Homebrew-equivalent on Windows is rare; check common manual installs
+#[cfg(target_os = "windows")]
+fn home_script_candidates(home: &Path) -> Vec<String> {
+    vec![
         format!(
             r"{}\GitHub\claude-ctx-guard\dashboard\server.py",
             home.display()
         ),
         format!(r"{}\.claude\scripts\dashboard\server.py", home.display()),
-    ];
+    ]
+}
 
-    #[cfg(not(target_os = "windows"))]
-    let candidates = vec![
-        // Development: repo checkout (generic, not user-specific)
+#[cfg(not(target_os = "windows"))]
+fn home_script_candidates(home: &Path) -> Vec<String> {
+    vec![
         format!(
             "{}/GitHub/claude-ctx-guard/dashboard/server.py",
             home.display()
         ),
-        // Homebrew install (Apple Silicon + Intel)
         "/opt/homebrew/opt/claude-ctx-guard/libexec/dashboard/server.py".to_string(),
         "/usr/local/opt/claude-ctx-guard/libexec/dashboard/server.py".to_string(),
-        // Manual/curl install
         format!("{}/.claude/scripts/dashboard/server.py", home.display()),
-    ];
+    ]
+}
 
-    candidates
+/// Every place the app launches `dashboard/server.py` from, in the order it looks.
+/// A running server whose script is anywhere else is not ours to stop.
+pub fn server_script_candidates() -> Vec<String> {
+    let home = crate::proc::home_dir().map(|home| home_script_candidates(&home));
+    let mut all = bundle_script_candidates();
+    all.extend(home.unwrap_or_default());
+    all
+}
+
+fn find_server_script() -> Option<String> {
+    server_script_candidates()
         .into_iter()
-        .find(|p| std::path::Path::new(p).is_file())
+        .find(|path| Path::new(path).is_file())
 }
 
 /// Find a usable Python 3 interpreter across platforms.
@@ -128,7 +134,7 @@ fn find_python() -> String {
 
 /// The interpreter the installer recorded in `~/.claude/context-guard/python`.
 fn recorded_python() -> Option<String> {
-    let file = dirs::home_dir()?
+    let file = crate::proc::home_dir()?
         .join(".claude")
         .join("context-guard")
         .join("python");
@@ -177,7 +183,7 @@ fn marker_in(home: &std::path::Path) -> std::path::PathBuf {
 }
 
 fn stop_marker_path() -> Option<std::path::PathBuf> {
-    dirs::home_dir().map(|home| marker_in(&home))
+    crate::proc::home_dir().map(|home| marker_in(&home))
 }
 
 /// Whether the user stopped the dashboard on purpose, from the menu or `ctx-guard dashboard stop`.
@@ -230,7 +236,7 @@ fn server_program() -> String {
     if COMPILED_FAILED.load(Ordering::Relaxed) {
         return find_python();
     }
-    let compiled = dirs::home_dir().map(|home| {
+    let compiled = crate::proc::home_dir().map(|home| {
         home.join(".claude")
             .join("scripts")
             .join("bin")
@@ -645,7 +651,7 @@ pub async fn stop_dashboard_server() {
 #[cfg(windows)]
 async fn kill_process_tree(child: &mut Child) {
     if let Some(pid) = child.id() {
-        let _ = tokio::task::spawn_blocking(move || crate::owned::taskkill(pid as i32, true)).await;
+        let _ = tokio::task::spawn_blocking(move || crate::owned::kill_tree(pid as i32)).await;
     }
     let _ = child.kill().await;
 }

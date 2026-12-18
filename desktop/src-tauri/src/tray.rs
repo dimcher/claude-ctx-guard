@@ -46,7 +46,7 @@ fn tooltip_for(has_sessions: bool) -> &'static str {
 /// Hiding the icon while no session is active is opt-in: it is turned on by
 /// creating `~/.claude/context-guard/tray-hide-when-idle`.
 fn hide_when_idle() -> bool {
-    dirs::home_dir()
+    crate::proc::home_dir()
         .map(|home| {
             home.join(".claude")
                 .join("context-guard")
@@ -544,7 +544,7 @@ fn cli_override() -> Option<std::ffi::OsString> {
 }
 
 fn installed_bin_dir() -> Option<std::path::PathBuf> {
-    dirs::home_dir().map(|home| home.join(".claude").join("scripts").join("bin"))
+    crate::proc::home_dir().map(|home| home.join(".claude").join("scripts").join("bin"))
 }
 
 /// The program and its leading arguments that run the installed `ctx-guard`.
