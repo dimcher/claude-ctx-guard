@@ -2,11 +2,12 @@ use crate::anomalies::{detect_anomalies, Anomaly};
 use crate::budgets::{budget_summary, BudgetFiles, Budgets};
 use crate::compiled::{compiled_summary, Compiled};
 use crate::hooks::{hook_reports, hooks_value, HookReport};
-use crate::load::{log_entries, outcomes, outcomes_in_window, rust_key, settings_env};
+use crate::load::{log_entries, outcomes, outcomes_in_window, rust_key, settings, settings_env};
 use crate::py::{count, dict, text};
 use crate::sends::{idle_compact_sends, Sends};
 use crate::sessions::{session_summary, sessions_value, Sessions};
 use crate::signals::{signal_staleness, staleness_value, Signal};
+use crate::suggestions::{prompt_suggestion_anomaly, prompt_suggestions_off};
 use ctx_guard_common::pyjson::Value;
 use ctx_guard_common::pynum::Crash;
 use std::path::{Path, PathBuf};
@@ -61,14 +62,19 @@ pub fn generate_report(days: &str, window: &impl Window, paths: &Paths) -> Resul
     let entries = log_entries(&paths.log, window.cutoff()?)?;
     let hooks = hook_reports(&entries)?;
     let signals = signal_staleness(&paths.signals);
-    let anomalies = detect_anomalies(&entries)?;
+    let mut anomalies = detect_anomalies(&entries)?;
     let sessions = session_summary(&outcomes(&paths.outcomes)?)?;
+    let settings = settings(&paths.settings)?;
+    let env = settings_env(&settings);
+    anomalies.extend(prompt_suggestion_anomaly(
+        &entries,
+        prompt_suggestions_off(&settings, &env),
+    ));
     let files = BudgetFiles {
         trim_check: &paths.trim_check,
         compact_points: &paths.compact_points,
     };
     let budgets = budget_summary(&entries, &files)?;
-    let env = settings_env(&paths.settings)?;
     let compiled = compiled_summary(&env, rust_key(&paths.rust_key)?, &paths.bin_dir);
     let recent_outcomes = outcomes_in_window(&paths.outcomes, window.cutoff()?)?;
     let sends = idle_compact_sends(&entries, &recent_outcomes)?;
