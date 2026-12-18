@@ -69,12 +69,17 @@ class RestartHome(unittest.TestCase):
         self.cli_calls = self.tmp / "cli-calls.log"
 
     def clean_up(self):
-        for pid in self.pids:
+        for pid in self.pids + self.recorded_started_pid():
             with contextlib.suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGKILL)
         for path in sorted(self.tmp.rglob("*"), reverse=True):
             path.rmdir() if path.is_dir() else path.unlink()
         self.tmp.rmdir()
+
+    def recorded_started_pid(self):
+        pid_file = self.home / "started.pid"
+        text = pid_file.read_text().strip() if pid_file.exists() else ""
+        return [int(text)] if text.isdigit() else []
 
     def start_listener(self, folder_name, script_name):
         folder = self.tmp / folder_name
@@ -197,6 +202,7 @@ class TestStopForUpgrade(RestartHome):
         done = self.run_shell("dashboard_stop_for_upgrade", "dashboard_finish_restart false")
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertLess(time.monotonic() - began, 15)
+        self.assertTrue(self.alive(self.started_pid()))
         self.assertIn("restarted with the new files", done.stdout)
 
     def test_the_new_server_starts_only_after_the_old_one_has_exited(self):
@@ -364,6 +370,7 @@ class TestUpdateHonoursTheMarker(RestartHome):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertLess(time.monotonic() - began, 15)
         self.assertTrue(self.gone(ours))
+        self.assertTrue(self.alive(self.started_pid()))
         self.assertIn("restarted with the new files", done.stdout)
 
     def test_update_with_a_tray_hands_the_start_to_the_tray(self):
