@@ -10,6 +10,7 @@ mod report;
 mod sends;
 mod sessions;
 mod signals;
+mod suggestions;
 mod text;
 
 use ctx_guard_common::home;
