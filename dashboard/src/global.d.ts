@@ -80,7 +80,9 @@ interface TokenStats {
 interface HookInfo {
   total: number;
   errors: number;
+  results?: Record<string, number>;
   last_error?: string;
+  last_ts?: number;
 }
 
 interface RecallStats {
@@ -108,9 +110,9 @@ interface StatsData {
 
 interface SettingsConfigInfo {
   value: number;
-  default?: number;
-  min?: number;
-  max?: number;
+  default?: number | null;
+  min?: number | null;
+  max?: number | null;
   source: string;
 }
 

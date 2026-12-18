@@ -602,6 +602,610 @@
 			empty: false
 		};
 	}
+	// src/techView.ts
+	var NO_RESULT_LABEL = "no result logged";
+	var GROUPS = {
+		decided: {
+			id: "decided",
+			label: "Decided to compact",
+			hint: "The hook chose to compact this session."
+		},
+		skipped: {
+			id: "skipped",
+			label: "Skipped",
+			hint: "The hook looked and chose not to compact."
+		},
+		blocked: {
+			id: "blocked",
+			label: "Blocked",
+			hint: "It wanted to compact but something stopped it."
+		},
+		waiting: {
+			id: "waiting",
+			label: "Waiting",
+			hint: "It held off for now and will look again."
+		},
+		error: {
+			id: "error",
+			label: "Error",
+			hint: "The hook failed."
+		},
+		none: {
+			id: "none",
+			label: "No result logged",
+			hint: "The hook ran but wrote no result name."
+		},
+		other: {
+			id: "other",
+			label: "Other",
+			hint: "Results this page does not know yet."
+		}
+	};
+	var GROUP_ORDER = [
+		"decided",
+		"skipped",
+		"blocked",
+		"waiting",
+		"error",
+		"none",
+		"other"
+	];
+	var GROUP_BY_RESULT = {
+		"needs-compact": "decided",
+		queued: "decided",
+		sent: "decided",
+		"compact-confirmed": "decided",
+		"panel-compact": "decided",
+		"ceiling-floor-applied": "decided",
+		skipped: "skipped",
+		"skipped-cache": "skipped",
+		"skipped-low-gain": "skipped",
+		"already-handled": "skipped",
+		"screen-not-safe": "blocked",
+		"no-tty": "blocked",
+		"no-transcript": "blocked",
+		"compact-missed": "blocked",
+		"compact-unconfirmed": "blocked",
+		paused: "blocked",
+		"paused-after-misses": "blocked",
+		"cache-wait-candidate": "waiting",
+		"activity-during-wait": "waiting",
+		error: "error",
+		unknown: "none"
+	};
+	/** Which group a result name belongs to; names we do not know go to "other". */
+	function classifyResult(name) {
+		return GROUP_BY_RESULT[name] ?? "other";
+	}
+	function resultLabel(name) {
+		return name === "unknown" ? NO_RESULT_LABEL : name;
+	}
+	function sortedByCount(results) {
+		return Object.entries(results).map(([name, count]) => ({
+			name,
+			count
+		})).sort((a, b) => b.count - a.count);
+	}
+	function sum(items) {
+		return items.reduce((total, item) => total + item.count, 0);
+	}
+	/** Result counts split into the groups of GROUP_ORDER; empty groups are left out. */
+	function groupResults(results) {
+		const items = sortedByCount(results);
+		return GROUP_ORDER.map((id) => {
+			const inGroup = items.filter((item) => classifyResult(item.name) === id);
+			return {
+				group: GROUPS[id],
+				total: sum(inGroup),
+				items: inGroup
+			};
+		}).filter((entry) => entry.items.length > 0);
+	}
+	function percent(part, whole) {
+		return whole > 0 ? Math.round(part / whole * 100) : 0;
+	}
+	/** One plain sentence about the most common skip, or an empty string when nothing was skipped. */
+	function mostCommonSkipText(results) {
+		const skips = sortedByCount(results).filter((item) => classifyResult(item.name) === "skipped");
+		if (skips.length === 0) return "";
+		const total = sum(skips);
+		return "Most common skip: " + skips[0].name + ", " + String(percent(skips[0].count, total)) + "% of skips";
+	}
+	function truncate(text, max) {
+		return text.length <= max ? text : text.slice(0, max - 1) + "…";
+	}
+	function formatUptime(seconds) {
+		const minutes = Math.floor(seconds / 60);
+		if (minutes < 1) return "under 1 min";
+		const days = Math.floor(minutes / 1440);
+		const hours = Math.floor(minutes % 1440 / 60);
+		const rest = minutes % 60;
+		if (days > 0) return String(days) + " d " + String(hours) + " h";
+		if (hours > 0) return String(hours) + " h " + String(rest) + " min";
+		return String(rest) + " min";
+	}
+	function formatBytes(bytes) {
+		if (bytes === null) return "not found";
+		if (bytes >= 1048576) return (bytes / 1048576).toFixed(1) + " MB";
+		if (bytes >= 1024) return (bytes / 1024).toFixed(1) + " KB";
+		return String(bytes) + " B";
+	}
+	/** "2 min ago" for an epoch time in seconds; `nowMs` is passed in so tests do not depend on the clock. */
+	function formatAgo(epochSeconds, nowMs) {
+		if (!epochSeconds) return "";
+		const seconds = Math.max(0, Math.floor(nowMs / 1e3 - epochSeconds));
+		if (seconds < 60) return "just now";
+		const minutes = Math.floor(seconds / 60);
+		if (minutes < 60) return String(minutes) + " min ago";
+		const hours = Math.floor(minutes / 60);
+		if (hours < 48) return String(hours) + " h ago";
+		return String(Math.floor(hours / 24)) + " d ago";
+	}
+	function hookSegments(results) {
+		return sortedByCount(results).map((item) => ({
+			label: resultLabel(item.name),
+			count: item.count,
+			group: classifyResult(item.name)
+		}));
+	}
+	function hookRow(name, info, nowMs) {
+		const lastError = info.last_error ?? "";
+		return {
+			name,
+			runs: info.total,
+			errors: info.errors,
+			errorRate: info.total > 0 ? info.errors / info.total * 100 : 0,
+			lastError: truncate(lastError, 80),
+			lastErrorFull: lastError,
+			lastRunAgo: formatAgo(info.last_ts, nowMs),
+			segments: hookSegments(info.results ?? {})
+		};
+	}
+	/** One row per hook, busiest first. */
+	function hookRows(hooks, nowMs) {
+		return Object.entries(hooks).map(([name, info]) => hookRow(name, info, nowMs)).sort((a, b) => b.runs - a.runs);
+	}
+	function hasLastRun(rows) {
+		return rows.some((row) => row.lastRunAgo !== "");
+	}
+	function rangeText(entry) {
+		if (entry.min == null || entry.max == null) return "";
+		return String(entry.min) + " to " + String(entry.max);
+	}
+	function configRow(key, entry) {
+		const hasDefault = entry.default != null;
+		return {
+			key,
+			value: String(entry.value),
+			defaultValue: hasDefault ? String(entry.default) : "",
+			source: entry.source,
+			range: rangeText(entry),
+			changed: hasDefault && entry.value !== entry.default
+		};
+	}
+	function configRows(config) {
+		return Object.entries(config).map(([key, entry]) => configRow(key, entry));
+	}
+	var MAX_STRING = 120;
+	var MAX_ITEMS = 3;
+	/** A copy of a payload for display: long strings are cut and long lists show their first items. */
+	function shrinkForDisplay(value) {
+		if (typeof value === "string") return truncate(value, MAX_STRING);
+		if (Array.isArray(value)) return shrinkList(value);
+		if (value !== null && typeof value === "object") return shrinkObject(value);
+		return value;
+	}
+	function shrinkList(list) {
+		const shown = list.slice(0, MAX_ITEMS).map(shrinkForDisplay);
+		return list.length > MAX_ITEMS ? [...shown, "… " + String(list.length - MAX_ITEMS) + " more"] : shown;
+	}
+	function shrinkObject(object) {
+		const keys = Object.keys(object);
+		const shown = keys.slice(0, 12);
+		const copy = {};
+		for (const key of shown) copy[key] = shrinkForDisplay(object[key]);
+		if (keys.length > shown.length) copy["…"] = String(keys.length - shown.length) + " more keys";
+		return copy;
+	}
+	function payloadText(payload) {
+		return payload === null || payload === void 0 ? "Nothing loaded yet." : JSON.stringify(shrinkForDisplay(payload), null, 2);
+	}
+	function isServerInfo(value) {
+		if (value === null || typeof value !== "object") return false;
+		const info = value;
+		return typeof info.server === "string" && typeof info.version === "string" && Array.isArray(info.files);
+	}
+	/** Seconds since the server started, counted from the page clock so it keeps moving between fetches. */
+	function uptimeSeconds(info, nowMs) {
+		if (!Number.isFinite(info.started_at)) return info.uptime_s;
+		return Math.max(0, nowMs / 1e3 - info.started_at);
+	}
+	// src/techTab.ts
+	/** The Claude Code event that runs each hook. Checked against scripts/hooks.list by tests/test_tech_tab_components.py. */
+	var HOOK_GROUPS = [
+		{
+			event: "PreToolUse",
+			note: "Before Bash and Read",
+			hooks: ["context-guard"]
+		},
+		{
+			event: "PostToolUse",
+			note: "After Bash and MCP tools",
+			hooks: ["bash-budget", "output-budget"]
+		},
+		{
+			event: "SessionStart",
+			note: "After a compact",
+			hooks: ["context-guard"]
+		},
+		{
+			event: "UserPromptSubmit",
+			note: "Every prompt",
+			hooks: [
+				"ctxwarn",
+				"ctx-status",
+				"recall"
+			]
+		},
+		{
+			event: "Notification",
+			note: "Session goes idle",
+			hooks: ["idle-compact"]
+		},
+		{
+			event: "Stop",
+			note: "Turn ends",
+			hooks: ["session-snapshot"]
+		},
+		{
+			event: "By hand or from another hook",
+			note: "Reports and helpers",
+			hooks: [
+				"calibrate-thresholds",
+				"health-dashboard",
+				"context-base",
+				"context-guard-filter"
+			]
+		}
+	];
+	var DATA_FILES = [
+		{
+			name: "log.jsonl",
+			writtenBy: "every hook"
+		},
+		{
+			name: "session-outcomes.jsonl",
+			writtenBy: "session-snapshot and idle-compact"
+		},
+		{
+			name: "recall.db",
+			writtenBy: "recall"
+		}
+	];
+	var DOCS_BASE = "https://github.com/dimcher/claude-ctx-guard/blob/master/docs/";
+	var DOC_LINKS = [
+		["How it works", "how-it-works"],
+		["Observability", "observability"],
+		["Dashboard", "dashboard"],
+		["Configuration", "configuration"]
+	];
+	var state = {
+		info: null,
+		config: null
+	};
+	/** API rows the user opened, so a live re-render keeps them open. */
+	var openApiPaths = /* @__PURE__ */ new Set();
+	var loading = null;
+	function el(tag, className = "", text = "", title = "") {
+		const node = document.createElement(tag);
+		if (className) node.className = className;
+		if (text) node.textContent = text;
+		if (title) node.title = title;
+		return node;
+	}
+	function section(title, note = "") {
+		const box = el("div", "tech-section");
+		box.append(el("h2", "", title));
+		if (note) box.append(el("p", "tech-note", note));
+		return box;
+	}
+	function tableWrap(headers, rows) {
+		const wrap = el("div", "table-wrapper");
+		const table = el("table", "hook-table");
+		const head = el("tr");
+		head.append(...headers.map((text) => el("th", "", text)));
+		const thead = el("thead");
+		thead.append(head);
+		table.append(thead);
+		const body = el("tbody");
+		body.append(...rows);
+		table.append(body);
+		wrap.append(table);
+		return wrap;
+	}
+	function cell(text, className = "", title = "") {
+		return el("td", className, text, title);
+	}
+	function systemFact(label, value) {
+		const fact = el("div", "tech-fact");
+		fact.append(el("span", "tech-fact-label", label), el("span", "tech-fact-value", value));
+		return fact;
+	}
+	function fileLine(file, nowMs) {
+		const ago = formatAgo(file.mtime, nowMs);
+		const line = el("div", "tech-file", "", file.path);
+		line.append(el("span", "tech-file-name", file.name));
+		line.append(el("span", "tech-file-size", formatBytes(file.bytes)));
+		line.append(el("span", "tech-file-time", ago ? "updated " + ago : ""));
+		return line;
+	}
+	function renderSystem(info, nowMs) {
+		if (!info) return null;
+		const box = section("System");
+		const facts = el("div", "tech-facts");
+		facts.append(systemFact("Server", info.server === "rust" ? "Rust" : "Python"), systemFact("Version", info.version), systemFact("Running for", formatUptime(uptimeSeconds(info, nowMs))), systemFact("Port", String(info.port)));
+		box.append(facts);
+		const files = el("div", "tech-files");
+		files.append(...info.files.map((file) => fileLine(file, nowMs)));
+		box.append(files);
+		return box;
+	}
+	function configTableRow(row) {
+		const tr = el("tr", row.changed ? "tech-changed" : "");
+		tr.append(cell(row.key, "hook-name"), cell(row.value));
+		tr.append(cell(row.defaultValue), cell(row.source), cell(row.range));
+		if (row.changed) tr.title = "Different from the default";
+		return tr;
+	}
+	function renderConfig(config) {
+		if (!config) return null;
+		const box = section("Settings in use", "Rows in colour are different from the default.");
+		const rows = configRows(config).map(configTableRow);
+		box.append(tableWrap([
+			"Setting",
+			"Value",
+			"Default",
+			"Source",
+			"Allowed range"
+		], rows));
+		return box;
+	}
+	function resultsBar(row) {
+		const summary = row.segments.map((s) => s.label + ": " + String(s.count)).join(", ");
+		const bar = el("div", "tech-stack", "", summary);
+		bar.setAttribute("role", "img");
+		bar.setAttribute("aria-label", summary);
+		row.segments.forEach((segment) => {
+			const part = el("span", "tech-seg tech-g-" + segment.group, "", segment.label + ": " + String(segment.count));
+			part.style.flexGrow = String(segment.count);
+			bar.append(part);
+		});
+		return bar;
+	}
+	function hookTableRow(row, showLastRun) {
+		const tr = el("tr");
+		const lastError = row.lastError ? cell(row.lastError, "tech-error", row.lastErrorFull) : cell("none");
+		tr.append(cell(row.name, "hook-name"), cell(String(row.runs)), cell(String(row.errors)));
+		tr.append(cell(row.errorRate.toFixed(1) + "%"), lastError);
+		if (showLastRun) tr.append(cell(row.lastRunAgo));
+		const barCell = el("td", "tech-bar-cell");
+		barCell.append(resultsBar(row));
+		tr.append(barCell);
+		return tr;
+	}
+	function renderHooks(stats, nowMs) {
+		const box = section("Hooks, for the selected range", "Bars show what each hook logged. Hover a part to see its count.");
+		if (!stats || Object.keys(stats.hooks).length === 0) {
+			box.append(el("p", "tech-empty", "No hook data in this range."));
+			return box;
+		}
+		const rows = hookRows(stats.hooks, nowMs);
+		const showLastRun = hasLastRun(rows);
+		const headers = [
+			"Hook",
+			"Runs",
+			"Errors",
+			"Error rate",
+			"Last error"
+		];
+		if (showLastRun) headers.push("Last run");
+		headers.push("Results");
+		box.append(tableWrap(headers, rows.map((row) => hookTableRow(row, showLastRun))));
+		return box;
+	}
+	function eventRow(name, count, max, group) {
+		const row = el("div", "tech-event", "", resultLabel(name) + ": " + String(count));
+		const track = el("div", "tech-track");
+		const fill = el("div", "tech-fill tech-g-" + group);
+		fill.style.width = String(max > 0 ? Math.max(2, count / max * 100) : 0) + "%";
+		track.append(fill);
+		row.append(el("span", "tech-event-name", resultLabel(name)), track, el("span", "tech-event-count", String(count)));
+		return row;
+	}
+	function eventGroup(entry, max) {
+		const box = el("div", "tech-event-group", "", entry.group.hint);
+		const head = el("div", "tech-event-head");
+		head.append(el("span", "tech-g-dot tech-g-" + entry.group.id), el("strong", "", entry.group.label));
+		head.append(el("span", "tech-event-total", String(entry.total) + " events"));
+		box.append(head);
+		box.append(...entry.items.map((item) => eventRow(item.name, item.count, max, entry.group.id)));
+		return box;
+	}
+	function renderIdleEvents(stats) {
+		const box = section("Idle-compact events, for the selected range");
+		const results = stats?.hooks["idle-compact"]?.results ?? {};
+		const groups = groupResults(results);
+		if (groups.length === 0) {
+			box.append(el("p", "tech-empty", "No idle-compact events in this range."));
+			return box;
+		}
+		const max = Math.max(...groups.flatMap((g) => g.items.map((i) => i.count)));
+		const skipLine = mostCommonSkipText(results);
+		if (skipLine) box.append(el("p", "tech-highlight", skipLine));
+		box.append(...groups.map((entry) => eventGroup(entry, max)));
+		box.append(el("p", "tech-note", "These are events in the log, not runs. One run can write several events."));
+		return box;
+	}
+	function chip(name) {
+		return el("span", "tech-chip", name);
+	}
+	function groupBox(group) {
+		const box = el("div", "tech-comp-box");
+		box.append(el("strong", "", group.event), el("span", "tech-comp-note", group.note));
+		const chips = el("div", "tech-chips");
+		chips.append(...group.hooks.map((hook) => chip(hook)));
+		box.append(chips);
+		return box;
+	}
+	function fileBox(file) {
+		const box = el("div", "tech-comp-box tech-comp-file");
+		box.append(el("strong", "", file.name), el("span", "tech-comp-note", "written by " + file.writtenBy));
+		return box;
+	}
+	function layer(label, boxes) {
+		const row = el("div", "tech-layer");
+		row.append(el("div", "tech-layer-label", label));
+		const items = el("div", "tech-layer-items");
+		items.append(...boxes);
+		row.append(items);
+		return row;
+	}
+	function serverBox(info) {
+		const kind = info ? info.server === "rust" ? "Rust" : "Python" : "Python or Rust";
+		const box = el("div", "tech-comp-box tech-comp-server");
+		box.append(el("strong", "", "Dashboard server"), el("span", "tech-comp-note", kind + ", reads the files, serves this page"));
+		return box;
+	}
+	function trayBox() {
+		const box = el("div", "tech-comp-box tech-comp-server");
+		box.append(el("strong", "", "Tray app"), el("span", "tech-comp-note", "menu bar icon, opens this dashboard"));
+		return box;
+	}
+	function renderComponents(info) {
+		const box = section("How the parts fit", "Claude Code runs the hooks. The hooks write files. The server reads them.");
+		const diagram = el("div", "tech-diagram");
+		diagram.append(layer("Claude Code event runs", HOOK_GROUPS.map(groupBox)), layer("Files in ~/.claude/context-guard", DATA_FILES.map(fileBox)), layer("Viewers", [serverBox(info), trayBox()]));
+		box.append(diagram);
+		return box;
+	}
+	function apiEntries() {
+		return [
+			{
+				path: "/api/stats",
+				text: "Counts per hook, tokens, compaction and idle-compact totals.",
+				payload: () => window.__lastStats
+			},
+			{
+				path: "/api/timeline",
+				text: "Tokens over time, compactions and activity per hour.",
+				payload: () => window.__lastTimeline
+			},
+			{
+				path: "/api/live",
+				text: "Live stream. Sends the stats and timeline again every few seconds.",
+				payload: () => window.__lastStats
+			},
+			{
+				path: "/api/config",
+				text: "Every setting with its value, default and allowed range.",
+				payload: () => state.config && { config: state.config }
+			},
+			{
+				path: "/api/info",
+				text: "Server kind, version, uptime and data files.",
+				payload: () => state.info
+			}
+		];
+	}
+	function rememberOpen(path, open) {
+		if (open) openApiPaths.add(path);
+		else openApiPaths.delete(path);
+	}
+	function apiItem(entry) {
+		const details = el("details", "tech-api");
+		details.open = openApiPaths.has(entry.path);
+		details.addEventListener("toggle", () => {
+			rememberOpen(entry.path, details.open);
+		});
+		const summary = el("summary");
+		summary.append(el("code", "", entry.path), el("span", "tech-api-text", entry.text));
+		details.append(summary, el("pre", "tech-payload", payloadText(entry.payload())));
+		return details;
+	}
+	function renderApi() {
+		const box = section("API", "Open a row to see the last answer this page received.");
+		box.append(...apiEntries().map((entry) => apiItem(entry)));
+		return box;
+	}
+	function renderMore() {
+		const box = section("More");
+		const list = el("ul", "tech-links");
+		DOC_LINKS.forEach(([label, page]) => {
+			const link = el("a", "", label);
+			link.href = DOCS_BASE + page + ".md";
+			link.target = "_blank";
+			link.rel = "noopener noreferrer";
+			const item = el("li");
+			item.append(link);
+			list.append(item);
+		});
+		box.append(list);
+		return box;
+	}
+	/** Draws every section of the tab from the latest stats and what the tab fetched. */
+	function renderTechTab(stats) {
+		const root = document.getElementById("tech-root");
+		if (!root) return;
+		const nowMs = Date.now();
+		const parts = [
+			renderSystem(state.info, nowMs),
+			renderConfig(state.config),
+			renderHooks(stats, nowMs),
+			renderIdleEvents(stats),
+			renderComponents(state.info),
+			renderApi(),
+			renderMore()
+		];
+		root.replaceChildren(...parts.filter((part) => part !== null));
+	}
+	async function fetchJson(path) {
+		const response = await fetch(path, { signal: AbortSignal.timeout(1e4) });
+		if (!response.ok) throw new Error("HTTP " + String(response.status));
+		return response.json();
+	}
+	async function loadInfo() {
+		try {
+			const body = await fetchJson("/api/info");
+			state.info = isServerInfo(body) ? body : null;
+		} catch {
+			state.info = null;
+		}
+	}
+	async function loadConfig() {
+		try {
+			state.config = (await fetchJson("/api/config")).config;
+		} catch {
+			state.config = null;
+		}
+	}
+	/** Called when the tab opens: shows what is known now, then fetches info and config and draws again. */
+	async function openTechTab(stats) {
+		safeRender(stats);
+		loading ??= Promise.all([loadInfo(), loadConfig()]).then(() => void 0);
+		await loading;
+		loading = null;
+		if (isTechTabActive()) safeRender(window.__lastStats);
+	}
+	function safeRender(stats) {
+		try {
+			renderTechTab(stats);
+		} catch (error) {
+			console.error("Technical Details tab failed to draw", error);
+		}
+	}
+	function isTechTabActive() {
+		return document.getElementById("panel-tech")?.classList.contains("active") ?? false;
+	}
 	// src/main.ts
 	var savingsChart = null;
 	var idleChart = null;
@@ -629,6 +1233,7 @@
 		updateStats(stats, timeline);
 		updateCharts(timeline, stats);
 		updateHookTable(stats.hooks);
+		if (isTechTabActive()) renderTechTab(stats);
 	}
 	function getPreferredTheme() {
 		const stored = localStorage.getItem("ctx-guard-theme");
@@ -1097,6 +1702,7 @@
 			panel.classList.toggle("active", panel.id === "panel-" + tabName);
 		});
 		if (tabName === "settings" && !_settingsData) loadSettings();
+		if (tabName === "tech") openTechTab(window.__lastStats);
 	}
 	var _settingsData = null;
 	var SETTING_LABELS = {
