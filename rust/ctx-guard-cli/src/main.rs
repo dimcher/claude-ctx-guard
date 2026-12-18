@@ -81,13 +81,9 @@ fn unknown(subcommand: &str) -> ! {
     exit(1)
 }
 
-fn has_separator(text: &str) -> bool {
-    text.contains('/') || (cfg!(windows) && text.contains('\\'))
-}
-
 /// What the Python script's `__file__` would be: the path this was started by, made absolute.
 fn cli_file(argv0: &str) -> String {
-    if has_separator(argv0) {
+    if paths::has_separator(argv0) {
         return paths::abspath(argv0);
     }
     std::env::current_exe()

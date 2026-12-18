@@ -4,14 +4,14 @@ claude-ctx-guard installer for Windows PowerShell. Finds Git Bash and runs insta
 
 .DESCRIPTION
     irm https://raw.githubusercontent.com/dimcher/claude-ctx-guard/master/install.ps1 | iex
-    .\install.ps1 --uninstall
+    powershell -ExecutionPolicy Bypass -File .\install.ps1 --uninstall
 
 From CMD, Git Bash or the Run box:
     powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/dimcher/claude-ctx-guard/master/install.ps1 | iex"
 
 When Git Bash is missing it installs Git for Windows with winget, unless CTX_GUARD_NO_WINGET=1.
 Arguments go to install.sh. Under "irm | iex" there are none; set CTX_GUARD_INSTALL_ARGS
-(for example "--uninstall") instead. CTX_GUARD_INSTALL_URL replaces the install.sh address.
+(for example "--uninstall": `set` in CMD, $env: in PowerShell) instead. CTX_GUARD_INSTALL_URL replaces the install.sh address.
 Git Bash is found from CLAUDE_CODE_GIT_BASH_PATH, git on PATH, the Git for Windows registry key,
 then the usual install folders. System32's bash.exe starts WSL and is never used.
 #>

@@ -1,6 +1,6 @@
 use crate::paths::{
-    dirname, executable, expand_home, is_file, join, readable_executable, realpath, runnable_file,
-    which,
+    dirname, executable, expand_home, has_program_extension, is_file, join, readable_executable,
+    realpath, runnable_file, same_path, which,
 };
 use crate::python::own_python;
 use crate::run::{check_output, run_inherit, run_inherit_with, spawn_crash_line, Ended};
@@ -31,7 +31,8 @@ fn home_hook(name: &str) -> String {
 /// `resolve_hook(name)`: PATH, then Homebrew's libexec, then `~/.claude/scripts/hooks`.
 /// `skip` is left out of the PATH match, so a failed compiled tool is not found again.
 pub fn resolve_hook(name: &str, skip: Option<&str>) -> Option<String> {
-    if let Some(found) = which(name).filter(|found| Some(found.as_str()) != skip) {
+    let skipped = |found: &String| skip.is_some_and(|skip| same_path(found, skip));
+    if let Some(found) = which(name).filter(|found| !skipped(found)) {
         return Some(found);
     }
     let usable = |path: &String| is_file(path) && readable_executable(path);
@@ -58,7 +59,8 @@ pub fn compiled_tool(name: &str) -> Option<String> {
     if std::env::var("CTX_GUARD_COMPILED").as_deref() == Ok("off") {
         return None;
     }
-    Some(expand_home(&format!(".claude/scripts/bin/{name}"))).filter(|p| runnable_file(p))
+    let file = format!(".claude/scripts/bin/{name}{}", std::env::consts::EXE_SUFFIX);
+    Some(expand_home(&file)).filter(|p| runnable_file(p))
 }
 
 fn first_line(path: &str) -> String {
@@ -114,10 +116,15 @@ fn not_found(hook: &str) -> ! {
     exit(1)
 }
 
+/// Windows starts only files with a `PATHEXT` extension, so a hook script there runs through Python.
+fn windows_script(path: &str) -> bool {
+    cfg!(windows) && !has_program_extension(path)
+}
+
 /// The command `main()` builds: Python scripts by name or without the execute bit get Python.
 fn hook_command(hook: &str, path: &str, remaining: &[String]) -> Vec<String> {
     let mut argv = Vec::new();
-    if path.ends_with(".py") || !executable(path) {
+    if path.ends_with(".py") || !executable(path) || windows_script(path) {
         argv.push(own_python().unwrap_or_else(|| needs_python(hook, path)));
     } else if python_script_without_python(path) {
         needs_python(hook, path);

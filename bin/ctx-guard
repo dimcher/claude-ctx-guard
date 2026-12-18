@@ -731,13 +731,54 @@ def hand_over_to_compiled():
     if not compiled_is_same_release():
         return
     env = dict(os.environ, CTX_GUARD_CLI_PYTHON=sys.executable)
+    argv = [os.path.abspath(__file__), *sys.argv[1:]]
     try:
-        os.execve(COMPILED_CLI, [os.path.abspath(__file__), *sys.argv[1:]], env)
+        if os.name == "nt":
+            run_compiled_and_exit(argv, env)
+        os.execve(COMPILED_CLI, argv, env)
     except OSError:
         return
 
 
+def run_compiled_and_exit(argv, env):
+    """Windows has no exec: os.execve starts a new process and this one exits at once, so the
+    prompt comes back early and the exit code is lost. Wait for the compiled CLI instead."""
+    try:
+        result = subprocess.run(argv, executable=COMPILED_CLI, env=env)
+    except KeyboardInterrupt:
+        sys.exit(130)
+    sys.exit(result.returncode)
+
+
+def use_utf8_output():
+    """Under Git Bash, Windows Python writes to a pipe in the ANSI code page, where the emoji
+    this script prints raise UnicodeEncodeError."""
+    if os.name != "nt":
+        return
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            continue
+
+
+def has_program_extension(path):
+    """True when Windows can start the file as it is: its extension is in PATHEXT."""
+    extensions = (os.environ.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD").upper().split(";")
+    return any(ext and path.upper().endswith(ext) for ext in extensions)
+
+
+def hook_command(hook_path, remaining):
+    """Python hooks run with this interpreter, programs run directly. Windows starts only files
+    with a PATHEXT extension, so there a hook script without one gets the interpreter."""
+    windows_script = os.name == "nt" and not has_program_extension(hook_path)
+    if hook_path.endswith(".py") or not os.access(hook_path, os.X_OK) or windows_script:
+        return [sys.executable, hook_path] + remaining
+    return [hook_path] + remaining
+
+
 def main():
+    use_utf8_output()
     hand_over_to_compiled()
     args = sys.argv[1:]
     subcommand = args[0] if args else "dashboard"
@@ -777,11 +818,7 @@ def main():
         print("Install via: brew install dimcher/tap/claude-ctx-guard", file=sys.stderr)
         sys.exit(1)
 
-    # Python hooks run with this interpreter, shell scripts run directly
-    if hook_path.endswith(".py") or not os.access(hook_path, os.X_OK):
-        cmd = [sys.executable, hook_path] + remaining
-    else:
-        cmd = [hook_path] + remaining
+    cmd = hook_command(hook_path, remaining)
 
     try:
         result = subprocess.run(cmd)
