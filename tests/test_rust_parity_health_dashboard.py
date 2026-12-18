@@ -524,6 +524,28 @@ class TestCompiled(ParityBase):
                 self.assert_finished()
                 self.assert_same(env={"CTX_GUARD_COMPILED": "off"})
 
+    def test_prompt_suggestion_warning_follows_the_setting_and_env(self):
+        home = self.home
+        home.log(
+            home.entry(
+                hook="idle-compact", result="screen-not-safe", failed_check="prompt-not-empty"
+            ),
+            home.entry(hook="idle-compact", result="screen-not-safe", failed_check="dialog"),
+        )
+        for settings in (
+            '{"promptSuggestionEnabled": false}',
+            '{"promptSuggestionEnabled": 0}',
+            '{"promptSuggestionEnabled": true}',
+            '{"env": {"CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION": "false"}}',
+            '{"env": {"CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION": false}}',
+            "{}",
+            "not json",
+        ):
+            with self.subTest(settings=settings):
+                home.write(Path(".claude") / "settings.json", settings)
+                self.assert_finished()
+                self.assert_same(env={"CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION": "false"})
+
     def test_blank_key_reads_as_none(self):
         self.home.write(STATE_REL / "rust-binaries.key", " \n")
         self.assert_finished()

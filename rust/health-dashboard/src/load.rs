@@ -87,20 +87,25 @@ pub fn rust_key(path: &Path) -> Result<Option<String>, Crash> {
 }
 
 /// `load_settings(path).get("env")` as a dict; any `UnreadableSettings` reads as `{}`.
-pub fn settings_env(path: &Path) -> Result<Vec<(String, Value)>, Crash> {
+/// settings.json as a dict; empty when it is missing, unreadable or not an object.
+pub fn settings(path: &Path) -> Result<Value, Crash> {
     if !path.exists() {
-        return Ok(Vec::new());
+        return Ok(Value::Dict(Vec::new()));
     }
     let text = match read_text(path) {
         Text::Read(text) => text,
-        Text::Unreadable | Text::NotUtf8 => return Ok(Vec::new()),
+        Text::Unreadable | Text::NotUtf8 => return Ok(Value::Dict(Vec::new())),
     };
     match loads(&text)? {
-        Some(settings @ Value::Dict(_)) => match settings.get("env") {
-            Some(Value::Dict(env)) => Ok(env.clone()),
-            _ => Ok(Vec::new()),
-        },
-        _ => Ok(Vec::new()),
+        Some(settings @ Value::Dict(_)) => Ok(settings),
+        _ => Ok(Value::Dict(Vec::new())),
+    }
+}
+
+pub fn settings_env(settings: &Value) -> Vec<(String, Value)> {
+    match settings.get("env") {
+        Some(Value::Dict(env)) => env.clone(),
+        _ => Vec::new(),
     }
 }
 
