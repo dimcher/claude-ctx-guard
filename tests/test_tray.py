@@ -484,7 +484,9 @@ class TestTrayMenuAndStopMarker(unittest.TestCase):
         owned = (TAURI_DIR / "src" / "owned.rs").read_text()
         every = self.function_body(self.server_rs, "stop_every_dashboard")
         assert "stop_dashboard_server()" in every and "stop_owned_listener(DASHBOARD_PORT)" in every
-        assert "stop_every_dashboard()" in self.function_body(self.server_rs, "stop_dashboard_on_purpose")
+        assert "stop_every_dashboard()" in self.function_body(
+            self.server_rs, "stop_dashboard_on_purpose"
+        )
         restart = self.function_body(self.server_rs, "restart_dashboard_on_purpose")
         assert "stop_every_dashboard().await?" in restart
         assert "SIGTERM" in owned and "SIGKILL" not in owned
@@ -493,7 +495,9 @@ class TestTrayMenuAndStopMarker(unittest.TestCase):
         assert "pub async fn stop_dashboard_on_purpose() -> Result<(), String>" in self.server_rs
         assert "held by another program" in (TAURI_DIR / "src" / "owned.rs").read_text()
 
-    def test_a_restart_keeps_the_marker_until_the_new_server_starts_so_the_monitor_stays_quiet(self):
+    def test_a_restart_keeps_the_marker_until_the_new_server_starts_so_the_monitor_stays_quiet(
+        self,
+    ):
         restart = self.function_body(self.server_rs, "restart_dashboard_on_purpose")
         assert restart.index("set_stopped_on_purpose(true)") < restart.index("stop_every_dashboard")
         assert restart.index("stop_every_dashboard") < restart.rindex("start_dashboard_on_purpose")

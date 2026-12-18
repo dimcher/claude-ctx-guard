@@ -105,9 +105,11 @@ def run_quiet_stop(state):
 
 class TestDashboardState(unittest.TestCase):
     def state_with(self, pid, command, answers=False):
-        with patch.object(_cli, "listener_pid", return_value=pid), patch.object(
-            _cli, "process_command", return_value=command
-        ), patch.object(_cli, "ours_is_running", return_value=answers):
+        with (
+            patch.object(_cli, "listener_pid", return_value=pid),
+            patch.object(_cli, "process_command", return_value=command),
+            patch.object(_cli, "ours_is_running", return_value=answers),
+        ):
             return _cli.dashboard_state(8765)
 
     def test_free_when_nothing_listens_and_nothing_answers(self):
@@ -126,9 +128,11 @@ class TestDashboardState(unittest.TestCase):
 
 class TestStop(HomeCase):
     def stop_with(self, state, gone=True):
-        with patch.object(_cli, "dashboard_state", return_value=state), patch.object(
-            _cli.os, "kill"
-        ) as kill, patch.object(_cli, "wait_until_gone", return_value=gone):
+        with (
+            patch.object(_cli, "dashboard_state", return_value=state),
+            patch.object(_cli.os, "kill") as kill,
+            patch.object(_cli, "wait_until_gone", return_value=gone),
+        ):
             result = run_quiet(_cli.stop_dashboard, 8765)
         return result, kill
 

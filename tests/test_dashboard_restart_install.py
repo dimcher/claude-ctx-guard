@@ -204,7 +204,9 @@ class TestStopForUpgrade(RestartHome):
         folder = self.tmp / "slow" / "dashboard"
         folder.mkdir(parents=True)
         (folder / "server.py").write_text(SLOW_TO_EXIT_LISTENER)
-        old = self.spawn_orphan(f'"{sys.executable}" "{folder / "server.py"}" --port {self.port}', folder)
+        old = self.spawn_orphan(
+            f'"{sys.executable}" "{folder / "server.py"}" --port {self.port}', folder
+        )
         done = self.run_shell("dashboard_stop_for_upgrade", "dashboard_finish_restart false")
         self.assertTrue(self.gone(old))
         self.assertIn("restarted with the new files", done.stdout)

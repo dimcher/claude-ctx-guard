@@ -169,7 +169,9 @@ class TestDashboardControlParity(unittest.TestCase):
                 seen = []
                 for side in (python, rust):
                     side.start_relative_listener(folder)
-                    seen.append((side.transcript(("status", "stop", "status")), side.marker_exists()))
+                    seen.append(
+                        (side.transcript(("status", "stop", "status")), side.marker_exists())
+                    )
                 self.assertEqual(seen[1], seen[0])
                 self.assertEqual(seen[0][1], stops)
 
