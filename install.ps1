@@ -113,6 +113,13 @@ function Invoke-CtxGuardInstall($given) {
     }
 }
 
+function Assert-InstallSucceeded($code) {
+    if ($code -ne 0) {
+        throw "ctx-guard install failed (exit code $code). The [FAIL] line above says what to do."
+    }
+}
+
 Invoke-CtxGuardInstall $args
 $global:LASTEXITCODE = $CtxGuardExitCode
 if ($PSCommandPath) { exit $CtxGuardExitCode }
+Assert-InstallSucceeded $CtxGuardExitCode
