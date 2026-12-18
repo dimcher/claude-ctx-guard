@@ -394,6 +394,9 @@ jobs:
           if ((($env:Path -split ';') -eq 'C:\ctx-guard-test').Count -ne 1) { throw 'the gh folder was not added once' }
           $env:Path = $before
 
+      - name: The GitHub CLI offer installs gh with winget and signs in when the user says yes
+        run: .\tests\windows\gh-offer.ps1
+
       - name: irm | iex style run installs into USERPROFILE
         run: |
           $home_dir = Join-Path $env:RUNNER_TEMP 'home'
