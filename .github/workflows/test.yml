@@ -273,6 +273,11 @@ jobs:
           $env:CTX_GUARD_INSTALL_URL = 'file:///nonexistent/install.sh'
           powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
           if ($LASTEXITCODE -eq 0) { throw 'a missing install.sh did not fail' }
+          $ErrorActionPreference = 'Continue'
+          $failed = powershell -NoProfile -ExecutionPolicy Bypass -c "Get-Content -Raw install.ps1 | iex" 2>&1 | Out-String
+          $ErrorActionPreference = 'Stop'
+          if ($LASTEXITCODE -eq 0) { throw 'a failed irm | iex style install exited 0' }
+          if ($failed -notmatch 'ctx-guard install failed') { throw "a failed irm | iex style install did not say so: $failed" }
           $global:LASTEXITCODE = 0
 
       - name: The one-line command works from CMD
