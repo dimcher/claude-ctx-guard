@@ -38,7 +38,7 @@ Update or uninstall:
 | | Update | Uninstall |
 |---|---|---|
 | macOS, Linux | `curl -fsSL https://raw.githubusercontent.com/dimcher/claude-ctx-guard/master/update.sh \| bash` | `curl -fsSL https://raw.githubusercontent.com/dimcher/claude-ctx-guard/master/install.sh \| bash -s -- --uninstall` |
-| Windows | run the install command again | set `CTX_GUARD_INSTALL_ARGS=--uninstall`, then run the install command |
+| Windows | run the install command again | in CMD `set CTX_GUARD_INSTALL_ARGS=--uninstall` (in PowerShell `$env:CTX_GUARD_INSTALL_ARGS='--uninstall'`), then run the install command |
 | Homebrew | `brew update && brew upgrade claude-ctx-guard` | see [Homebrew](docs/install.md#homebrew-recommended) |
 
 For options, manual setup, Without Python and Windows details, see [docs/install.md](docs/install.md).

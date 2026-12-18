@@ -41,6 +41,7 @@ All notable changes to claude-ctx-guard are documented here.
 - `log.jsonl` and `session-outcomes.jsonl` are cut to their newest lines (about 0.5 MB) when they pass 1 MB, in the Python and the compiled hooks alike. Every hook now writes its log lines through one shared module (`ctx_guard_log.py`, and `ctx-guard-common` in Rust).
 
 ### Documentation
+- Windows uninstall: `$env:CTX_GUARD_INSTALL_ARGS` in PowerShell, where `set` makes a PowerShell variable; a saved `install.ps1` runs with `-ExecutionPolicy Bypass -File`. The provenance check names `master`, the branch it checks.
 - The README is now a short front page. The details moved to `docs/install.md`, `docs/how-it-works.md`, `docs/configuration.md`, `docs/observability.md` and `docs/development.md`, and `docs/README.md` lists them. The environment variable table now lives in `docs/configuration.md`.
 
 ### Security
@@ -61,6 +62,9 @@ All notable changes to claude-ctx-guard are documented here.
 - ctxwarn's cache-drop and slow-response warnings. They read a signal file that only the smart score wrote, so they could not fire. The growth, size and compaction warnings stay. `CTXWARN_SMART_THRESHOLD` is gone.
 
 ### Fixes
+- Windows: the compiled `ctx-guard` CLI finds its `.exe` tools and `python.exe` (`which` tries `PATHEXT`), so `ctx-guard status`, `health`, `calibrate`, `base` and `config` no longer say they need Python 3 when the compiled tools are installed. Paths follow Windows rules (`C:/...` stays absolute, `\` splits folders), so `ctx-guard dashboard` finds `server.py`. A hook script there always runs through Python, since Windows starts only programs.
+- Windows: the Python `ctx-guard` waits for the compiled CLI and passes on its exit code; `os.execve` there started a new process and returned to the prompt at once. Its output is UTF-8, so the emoji it prints no longer raise `UnicodeEncodeError` under Git Bash.
+- Windows install summary: idle-compact shows as off, a line says how to get the compiled hooks when none were installed, and the uninstall line gives the CMD and PowerShell forms and says to clear the variable after.
 - Installer and `update.sh`: a `cargo` older than the Rust version the hooks need (1.89) is no longer used. Before, it failed the same way for every compiled hook ("invalid type: map, expected a string for key `package.rust-version`"), 14 times. Now one warning names both versions and says to run `rustup update`, and the Python hooks run as before.
 - Installer on Windows: the closing text says the commands run in Git Bash, and the uninstall line shows how to do it from CMD with the PowerShell command (`CTX_GUARD_INSTALL_ARGS=--uninstall`), since `curl | bash` does not work there. Without cargo, the hint points to https://rustup.rs instead of `brew install rust`.
 - Without Python, when the compiled hooks cannot be installed, the installer and `update.sh` now list every way out: sign in with `gh auth login` so the prebuilt hooks can be checked (with the command to get `gh`), install Python 3, install Rust, or set `CTX_GUARD_ALLOW_UNVERIFIED=1`. Before, only Python and Rust were named, so a Windows machine with neither had no hint that the prebuilt hooks were one sign-in away.

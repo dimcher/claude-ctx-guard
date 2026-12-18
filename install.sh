@@ -1780,8 +1780,10 @@ print_path_hint() {
 
 print_uninstall_hint() {
     if is_windows; then
-        echo "To uninstall:  set CTX_GUARD_INSTALL_ARGS=--uninstall in CMD, then run the PowerShell install command again"
-        echo "               (in Git Bash: curl -fsSL .../install.sh | bash -s -- --uninstall)"
+        echo "To uninstall, in CMD:  set CTX_GUARD_INSTALL_ARGS=--uninstall"
+        echo "               then run the same PowerShell command, then: set CTX_GUARD_INSTALL_ARGS="
+        echo '               In PowerShell use $env:CTX_GUARD_INSTALL_ARGS='"'"'--uninstall'"'"' instead of set.'
+        echo "               In Git Bash: curl -fsSL .../install.sh | bash -s -- --uninstall"
         return 0
     fi
     echo "To uninstall:  curl -fsSL .../install.sh | bash -s -- --uninstall"
@@ -1793,6 +1795,23 @@ print_no_python_note() {
     echo "the ctx-guard command run as compiled binaries. A ctx-guard subcommand whose tool has no compiled"
     echo "build says it needs Python 3; install it and run the installer again to get the full set."
     echo ""
+}
+
+print_windows_compiled_hint() {
+    is_windows || return 0
+    [ ! -f "$BIN_DIR/ctx-guard-cli.exe" ] || return 0
+    echo "Compiled hooks: not installed, the Python hooks run. To get the faster compiled ones, do one of"
+    echo "these, then run the install command again: gh auth login; set CTX_GUARD_ALLOW_UNVERIFIED=1 to"
+    echo "skip the build check; or install or update Rust from https://rustup.rs (rustup update)."
+    echo ""
+}
+
+idle_compact_summary_line() {
+    if is_windows; then
+        printf '  - %-16s (%s)\n' idle-compact "off on Windows: Claude Code's own idle compaction runs"
+        return 0
+    fi
+    summary_line idle-compact "Notification auto-compaction"
 }
 
 summary_line() {
@@ -1816,7 +1835,7 @@ print_summary() {
     summary_line output-budget "PostToolUse MCP result capping"
     summary_line ctxwarn "UserPromptSubmit context warnings"
     summary_line ctx-status "UserPromptSubmit /ctx-status command"
-    summary_line idle-compact "Notification auto-compaction"
+    idle_compact_summary_line
     summary_line calibrate-thresholds "cross-session calibration"
     summary_line health-dashboard "system health reporting"
     summary_line context-base "what fills the context at start and after a compact"
@@ -1836,6 +1855,7 @@ print_summary() {
     echo ""
     print_path_hint
     print_no_python_note
+    print_windows_compiled_hint
     print_uninstall_hint
     echo "Restart Claude Code to activate hooks."
     echo ""
