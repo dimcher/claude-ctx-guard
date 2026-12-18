@@ -7,17 +7,17 @@ on:
     inputs:
       ref:
         description: Branch or tag whose install.ps1 and install.sh are probed
-        default: bug/windows-cli-fixes
+        default: bug/iex-exit-code
 
 permissions:
   contents: read
 
 env:
   CTX_GUARD_NO_WINGET: "1"
-  PROBE_REF: ${{ inputs.ref || 'bug/windows-cli-fixes' }}
-  ONE_LINER: irm https://raw.githubusercontent.com/dimcher/claude-ctx-guard/${{ inputs.ref || 'bug/windows-cli-fixes' }}/install.ps1 | iex
-  CTX_GUARD_REF: ${{ inputs.ref || 'bug/windows-cli-fixes' }}
-  CTX_GUARD_INSTALL_URL: https://raw.githubusercontent.com/dimcher/claude-ctx-guard/${{ inputs.ref || 'bug/windows-cli-fixes' }}/install.sh
+  PROBE_REF: ${{ inputs.ref || 'bug/iex-exit-code' }}
+  ONE_LINER: irm https://raw.githubusercontent.com/dimcher/claude-ctx-guard/${{ inputs.ref || 'bug/iex-exit-code' }}/install.ps1 | iex
+  CTX_GUARD_REF: ${{ inputs.ref || 'bug/iex-exit-code' }}
+  CTX_GUARD_INSTALL_URL: https://raw.githubusercontent.com/dimcher/claude-ctx-guard/${{ inputs.ref || 'bug/iex-exit-code' }}/install.sh
 
 jobs:
   one-liner:
