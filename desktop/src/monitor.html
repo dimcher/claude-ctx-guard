@@ -113,6 +113,7 @@
   <div class="actions">
    <button class="btn" id="btn-dashboard">Dashboard</button>
    <button class="btn" id="btn-health">Health</button>
+   <button class="btn" id="btn-restart">Restart</button>
   </div>
   <div class="result" id="result"></div>
  </div>
@@ -329,7 +330,13 @@
   renderSessions(data);
  }
 
- function showStale() {
+ function showStale(reason) {
+  if (String(reason).indexOf('stopped-on-purpose') >= 0) {
+   setServer('danger', 'Stopped on purpose');
+   setNotice('You stopped the dashboard. Press Restart, or run: ctx-guard dashboard start');
+   document.getElementById('empty').style.display = 'none';
+   return;
+  }
   setServer('danger', 'Server down');
   if (lastData) {
    setNotice('Showing data from ' + ago((Date.now() - lastOkAt) / 1000));
@@ -350,7 +357,7 @@
   try {
    showFresh(await tauriInvoke('cmd_panel_data'));
   } catch (e) {
-   showStale();
+   showStale(String(e));
   }
   fitWindow();
  }
@@ -407,9 +414,26 @@
   });
  }
 
+ async function restartDashboard(button) {
+  button.disabled = true;
+  button.textContent = 'Restarting…';
+  showResult('');
+  try {
+   await tauriInvoke('cmd_restart_dashboard');
+   showResult('Dashboard restarted');
+  } catch (e) {
+   showResult('Restart failed: ' + String(e));
+  } finally {
+   button.disabled = false;
+   button.textContent = 'Restart';
+  }
+ }
+
  function wireButtons() {
   const dashboard = document.getElementById('btn-dashboard');
   const health = document.getElementById('btn-health');
+  const restart = document.getElementById('btn-restart');
+  restart.addEventListener('click', function() { restartDashboard(restart); });
   dashboard.addEventListener('click', function() { runButton(dashboard, 'cmd_open_browser', ''); });
   health.addEventListener('click', function() {
    showResult('Running health check…');

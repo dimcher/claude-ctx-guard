@@ -250,6 +250,36 @@ pub fn start_detached(argv: &[String]) -> io::Result<()> {
         .map(|_| ())
 }
 
+/// `subprocess.Popen(argv, stdin=DEVNULL, stdout=log, stderr=log, start_new_session=True)`.
+pub fn spawn_logged(argv: &[String], log: std::fs::File) -> io::Result<Child> {
+    let mut command = command(argv)?;
+    command
+        .stdin(Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log);
+    detach(&mut command);
+    command.spawn()
+}
+
+#[cfg(unix)]
+fn detach(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    unsafe {
+        command.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+}
+
+#[cfg(windows)]
+fn detach(command: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+}
+
 /// `subprocess.Popen(argv).wait() == 0`, as `webbrowser`'s generic browser runs a command.
 pub fn run_ok(argv: &[String]) -> bool {
     command(argv)

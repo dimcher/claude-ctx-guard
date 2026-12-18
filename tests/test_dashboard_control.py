@@ -1,0 +1,317 @@
+"""Tests for ctx-guard dashboard start|stop|restart|status and the stop marker."""
+
+import contextlib
+import io
+import os
+import re
+import signal
+import socket
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from isolated_home import IsolatedHome
+from test_tray import _load_ctx_guard_cli
+
+REPO_DIR = Path(__file__).resolve().parent.parent
+CLI = REPO_DIR / "bin" / "ctx-guard"
+OURS_PYTHON = "/usr/bin/python3 /home/u/.claude/scripts/dashboard/server.py --port 8765"
+OURS_COMPILED = "/home/u/.claude/scripts/bin/ctx-guard-dashboard --dir /x --port 8765"
+OTHER = "nginx: master process"
+PID_TEXT = re.compile(r"pid (\d+)")
+
+_cli = _load_ctx_guard_cli()
+
+
+def free_port():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def run_quiet(function, *args):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = function(*args)
+    return code, out.getvalue(), err.getvalue()
+
+
+class HomeCase(unittest.TestCase):
+    def setUp(self):
+        self.isolated = IsolatedHome()
+        self.isolated.start()
+        self.addCleanup(self.isolated.stop)
+        self.marker = Path(_cli.stop_marker_path())
+
+    def make_marker(self):
+        self.marker.parent.mkdir(parents=True, exist_ok=True)
+        self.marker.touch()
+
+
+class TestServerKind(unittest.TestCase):
+    def test_recognises_our_compiled_and_python_servers(self):
+        self.assertEqual(_cli.server_kind(OURS_COMPILED), "compiled")
+        self.assertEqual(_cli.server_kind(OURS_PYTHON), "python")
+
+    def test_anything_else_is_not_ours(self):
+        for command in (OTHER, "python3 -m http.server 8765", ""):
+            with self.subTest(command=command):
+                self.assertIsNone(_cli.server_kind(command))
+
+
+class TestServerKindMatchesWholeWords(unittest.TestCase):
+    def test_a_substring_of_a_longer_name_is_not_ours(self):
+        for command in (
+            "vim /x/notdashboard/server.py",
+            "/bin/x-ctx-guard-dashboard-old --port 1",
+            "python3 /x/dashboard/server.pyc",
+        ):
+            with self.subTest(command=command):
+                self.assertIsNone(_cli.server_kind(command))
+
+    def test_a_relative_server_py_is_ours_only_from_a_dashboard_folder(self):
+        command = "python3 server.py --port 8765"
+        self.assertEqual(_cli.server_kind(command, "/a/b/dashboard"), "python")
+        self.assertEqual(_cli.server_kind("python3 ./server.py", "/a/dashboard/"), "python")
+        self.assertIsNone(_cli.server_kind(command, "/a/b/other"))
+        self.assertIsNone(_cli.server_kind(command))
+
+    def test_the_working_directory_is_only_read_for_a_relative_script(self):
+        with patch.object(_cli, "process_cwd", return_value="/a/dashboard") as cwd:
+            self.assertEqual(_cli.command_kind(5, "python3 server.py"), "python")
+            self.assertIsNone(_cli.command_kind(5, "nginx: master process"))
+        cwd.assert_called_once_with(5)
+
+
+class TestSendTerm(HomeCase):
+    def test_a_pid_that_is_already_gone_counts_as_sent(self):
+        with patch.object(_cli.os, "kill", side_effect=ProcessLookupError):
+            self.assertTrue(_cli.send_term(1))
+
+    def test_a_refusal_is_reported_not_raised(self):
+        with patch.object(_cli.os, "kill", side_effect=PermissionError):
+            self.assertFalse(_cli.send_term(1))
+            code, _, err = run_quiet_stop(("ours", 1, "python"))
+        self.assertEqual(code, 1)
+        self.assertIn("not allowed to stop the dashboard (pid 1)", err)
+
+
+def run_quiet_stop(state):
+    with patch.object(_cli, "dashboard_state", return_value=state):
+        return run_quiet(_cli.stop_dashboard, 8765)
+
+
+class TestDashboardState(unittest.TestCase):
+    def state_with(self, pid, command, answers=False):
+        with patch.object(_cli, "listener_pid", return_value=pid), patch.object(
+            _cli, "process_command", return_value=command
+        ), patch.object(_cli, "ours_is_running", return_value=answers):
+            return _cli.dashboard_state(8765)
+
+    def test_free_when_nothing_listens_and_nothing_answers(self):
+        self.assertEqual(self.state_with(None, ""), ("free", None, None))
+
+    def test_ours_without_pid_when_it_answers_but_the_pid_is_unknown(self):
+        self.assertEqual(self.state_with(None, "", answers=True), ("ours", None, None))
+
+    def test_ours_when_the_listener_runs_our_server(self):
+        self.assertEqual(self.state_with(42, OURS_PYTHON), ("ours", 42, "python"))
+        self.assertEqual(self.state_with(42, OURS_COMPILED), ("ours", 42, "compiled"))
+
+    def test_foreign_when_another_program_holds_the_port(self):
+        self.assertEqual(self.state_with(42, OTHER, answers=True), ("foreign", 42, None))
+
+
+class TestStop(HomeCase):
+    def stop_with(self, state, gone=True):
+        with patch.object(_cli, "dashboard_state", return_value=state), patch.object(
+            _cli.os, "kill"
+        ) as kill, patch.object(_cli, "wait_until_gone", return_value=gone):
+            result = run_quiet(_cli.stop_dashboard, 8765)
+        return result, kill
+
+    def test_sends_sigterm_to_our_server_and_writes_the_marker(self):
+        (code, out, _), kill = self.stop_with(("ours", 4242, "python"))
+        self.assertEqual(code, 0)
+        kill.assert_called_once_with(4242, signal.SIGTERM)
+        self.assertIn("stopped (pid 4242)", out)
+        self.assertTrue(self.marker.exists())
+
+    def test_never_touches_a_program_that_is_not_ours(self):
+        (code, _, err), kill = self.stop_with(("foreign", 4242, None))
+        self.assertEqual(code, 1)
+        kill.assert_not_called()
+        self.assertIn("held by another program (pid 4242)", err)
+        self.assertFalse(self.marker.exists())
+
+    def test_reports_failure_when_the_server_does_not_go_away(self):
+        (code, _, err), _ = self.stop_with(("ours", 4242, "python"), gone=False)
+        self.assertEqual(code, 1)
+        self.assertIn("still running", err)
+
+    def test_the_status_words_do_not_promise_that_an_old_tray_obeys_the_marker(self):
+        self.make_marker()
+        with patch.object(_cli, "dashboard_state", return_value=("free", None, None)):
+            _, out, _ = run_quiet(_cli.status_dashboard, 8765)
+        self.assertIn("a tray app of this version will not start it (older trays may)", out)
+
+    def test_not_running_still_writes_the_marker(self):
+        (code, out, _), kill = self.stop_with(("free", None, None))
+        self.assertEqual(code, 0)
+        kill.assert_not_called()
+        self.assertIn("not running", out)
+        self.assertTrue(self.marker.exists())
+
+    def test_refuses_to_guess_the_process_when_the_pid_is_unknown(self):
+        (code, _, err), kill = self.stop_with(("ours", None, None))
+        self.assertEqual(code, 1)
+        kill.assert_not_called()
+        self.assertIn("cannot find the dashboard process", err)
+
+    def test_is_not_supported_on_windows(self):
+        with patch.object(_cli.os, "name", "nt"):
+            code, _, err = run_quiet(_cli.stop_dashboard, 8765)
+        self.assertEqual(code, 1)
+        self.assertIn("not supported on Windows", err)
+
+
+class TestStartAndStatus(HomeCase):
+    def with_state(self, state):
+        return patch.object(_cli, "dashboard_state", return_value=state)
+
+    def test_start_removes_the_marker_and_does_nothing_when_already_running(self):
+        self.make_marker()
+        with self.with_state(("ours", 7, "python")), patch.object(_cli, "spawn_detached") as spawn:
+            code, out, _ = run_quiet(_cli.start_dashboard, 8765)
+        self.assertEqual(code, 0)
+        spawn.assert_not_called()
+        self.assertIn("already running", out)
+        self.assertFalse(self.marker.exists())
+
+    def test_start_refuses_a_port_held_by_another_program(self):
+        self.make_marker()
+        with self.with_state(("foreign", 7, None)), patch.object(_cli, "spawn_detached") as spawn:
+            code, _, err = run_quiet(_cli.start_dashboard, 8765)
+        self.assertEqual(code, 1)
+        spawn.assert_not_called()
+        self.assertIn("another program", err)
+        self.assertTrue(self.marker.exists())
+
+    def test_status_names_the_server_and_the_pid(self):
+        with self.with_state(("ours", 7, "compiled")):
+            code, out, _ = run_quiet(_cli.status_dashboard, 8765)
+        self.assertEqual(code, 0)
+        self.assertIn("running at http://localhost:8765 (pid 7, compiled server)", out)
+
+    def test_status_is_nonzero_when_it_is_not_running(self):
+        with self.with_state(("free", None, None)):
+            code, out, _ = run_quiet(_cli.status_dashboard, 8765)
+        self.assertEqual(code, 1)
+        self.assertIn("not running on port 8765", out)
+        self.assertNotIn("Stopped on purpose", out)
+
+    def test_status_mentions_the_stop_marker(self):
+        self.make_marker()
+        with self.with_state(("free", None, None)):
+            _, out, _ = run_quiet(_cli.status_dashboard, 8765)
+        self.assertIn("Stopped on purpose", out)
+
+    def test_restart_stops_then_starts(self):
+        calls = []
+
+        def step(name):
+            return lambda port: calls.append(name) or 0
+
+        with patch.object(_cli, "stop_dashboard", side_effect=step("stop")):
+            with patch.object(_cli, "start_dashboard", side_effect=step("start")):
+                self.assertEqual(_cli.restart_dashboard(1), 0)
+        self.assertEqual(calls, ["stop", "start"])
+
+    def test_restart_does_not_start_after_a_failed_stop(self):
+        with patch.object(_cli, "stop_dashboard", return_value=1):
+            with patch.object(_cli, "start_dashboard") as start:
+                self.assertEqual(_cli.restart_dashboard(1), 1)
+        start.assert_not_called()
+
+
+class TestParsePort(unittest.TestCase):
+    def test_default_and_last_port_wins(self):
+        self.assertEqual(_cli.parse_port([]), 8765)
+        self.assertEqual(_cli.parse_port(["--port", "1", "--port", "9000"]), 9000)
+
+    def test_bad_port_exits(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            _cli.parse_port(["--port", "abc"])
+
+
+class TestHelp(unittest.TestCase):
+    def test_help_lists_the_actions(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            _cli.cmd_help()
+        self.assertIn("start|stop|restart|status", out.getvalue())
+
+
+class TestRealServerLifecycle(unittest.TestCase):
+    """Starts a real server on a free port in a scratch HOME and stops only what it started."""
+
+    def setUp(self):
+        self.isolated = IsolatedHome()
+        self.isolated.start()
+        self.addCleanup(self.isolated.stop)
+        self.port = free_port()
+        self.started = set()
+        self.addCleanup(self.stop_what_we_started)
+
+    def stop_what_we_started(self):
+        for pid in self.started:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGTERM)
+
+    def ctx(self, action):
+        env = {**os.environ, "CTX_GUARD_COMPILED": "off"}
+        done = subprocess.run(
+            [sys.executable, str(CLI), "dashboard", action, "--port", str(self.port)],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.started.update(int(pid) for pid in PID_TEXT.findall(done.stdout))
+        return done
+
+    def marker(self):
+        return Path(self.isolated.home) / ".claude" / "context-guard" / "dashboard-stopped"
+
+    @unittest.skipIf(os.name == "nt", "stop is not supported on Windows")
+    def test_start_status_restart_stop(self):
+        self.assertEqual(self.ctx("status").returncode, 1)
+        started = self.ctx("start")
+        self.assertEqual(started.returncode, 0, started.stderr)
+        self.assertIn(f"Dashboard started at http://localhost:{self.port}", started.stdout)
+        self.assertIn("already running", self.ctx("start").stdout)
+        self.assertIn("Python server.py", self.ctx("status").stdout)
+        self.assertEqual(self.ctx("restart").returncode, 0)
+        stopped = self.ctx("stop")
+        self.assertEqual(stopped.returncode, 0, stopped.stderr)
+        self.assertTrue(self.marker().exists())
+        self.assertEqual(self.ctx("status").returncode, 1)
+        self.assertEqual(self.ctx("start").returncode, 0)
+        self.assertFalse(self.marker().exists())
+        self.assertEqual(self.ctx("stop").returncode, 0)
+
+    @unittest.skipIf(os.name == "nt", "lsof is not on Windows")
+    def test_stop_leaves_a_foreign_listener_alone(self):
+        with socket.socket() as holder:
+            holder.bind(("127.0.0.1", self.port))
+            holder.listen()
+            done = self.ctx("stop")
+            self.assertEqual(done.returncode, 1)
+            self.assertIn("held by another program", done.stderr)
+            self.assertFalse(self.marker().exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -414,27 +414,26 @@ sync_dashboard_file() {
   fi
 }
 
-dashboard_server_pids() {
-  pgrep -f -- "$DASHBOARD_DIR/server.py --port" 2>/dev/null || true
-  pgrep -f -- "$HOME/.claude/scripts/bin/ctx-guard-dashboard --dir " 2>/dev/null || true
-}
-
 tray_is_running() {
   pgrep -x ctx-guard-desktop >/dev/null 2>&1
 }
 
 restart_dashboard_server() {
-  local pids
   $DASHBOARD_SERVER_UPDATED || return 0
   is_windows && return 0
-  pids=$(dashboard_server_pids)
-  [ -n "$pids" ] || return 0
-  kill $pids 2>/dev/null || true
+  load_dashboard_restart || return 0
+  dashboard_stop_for_upgrade
   if tray_is_running; then
-    ok "dashboard server: stopped the old copy; the tray starts the new one within 2 minutes"
+    dashboard_finish_restart true
   else
-    ok "dashboard server: stopped the old copy; run 'ctx-guard dashboard' to start the new one"
+    dashboard_finish_restart false
   fi
+}
+
+load_dashboard_restart() {
+  declare -f dashboard_stop_for_upgrade >/dev/null && return 0
+  [ -f "$CLONE_DIR/scripts/dashboard-restart.sh" ] || return 1
+  source "$CLONE_DIR/scripts/dashboard-restart.sh"
 }
 
 for file in "${DASHBOARD_FILES[@]}"; do
