@@ -4,6 +4,7 @@ Each micro-service in claude-ctx-guard explained on its own page, with its role,
 
 ## Guides
 
+- [getting-started.md](getting-started.md): install, first check and daily use, with screenshots
 - [install.md](install.md): install options, manual setup, Without Python, Windows, upgrading
 - [how-it-works.md](how-it-works.md): architecture, the three layers, measured savings, safety design
 - [configuration.md](configuration.md): config file, presets, environment variables

@@ -97,6 +97,7 @@ More in [docs/observability.md](docs/observability.md#user-commands).
 
 ## Docs
 
+- [Getting started](docs/getting-started.md): install, first check and daily use, with screenshots
 - [Install](docs/install.md): options, manual setup, Without Python, Windows, upgrading
 - [How it works](docs/how-it-works.md): architecture, the three layers, measured savings, safety
 - [Configuration](docs/configuration.md): config file, presets, environment variables
