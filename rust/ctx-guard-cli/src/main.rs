@@ -1,5 +1,6 @@
 mod browser;
 mod compact;
+mod control;
 mod dashboard;
 mod hooks;
 mod http;
@@ -44,7 +45,11 @@ const SUBCOMMANDS: [(&str, Option<&str>, &str); 10] = [
         Some("claude-ctx-guard-config"),
         "View or set configuration values",
     ),
-    ("dashboard", None, "Start web dashboard (default port 8765)"),
+    (
+        "dashboard",
+        None,
+        "Web dashboard (default port 8765): run it, or start|stop|restart|status",
+    ),
     (
         "tray",
         None,

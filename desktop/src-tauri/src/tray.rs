@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -17,12 +18,13 @@ pub fn start_visibility_monitor(app: &AppHandle<Wry>) {
             ticker.tick().await;
             let has_sessions = server::has_active_sessions().await;
             apply_session_state(&handle, has_sessions);
+            refresh_menu(&handle);
         }
     });
 }
 
 fn apply_session_state(handle: &AppHandle<Wry>, has_sessions: bool) {
-    let Some(tray) = handle.tray_by_id("ctx-guard-tray") else {
+    let Some(tray) = handle.tray_by_id(TRAY_ID) else {
         return;
     };
     let _ = tray.set_visible(icon_visible(has_sessions, hide_when_idle()));
@@ -139,6 +141,24 @@ mod tests {
         assert!(is_left_click_release(&click(MouseButton::Left, MouseButtonState::Up)).is_some());
         assert!(is_left_click_release(&click(MouseButton::Left, MouseButtonState::Down)).is_none());
         assert!(is_left_click_release(&click(MouseButton::Right, MouseButtonState::Up)).is_none());
+    }
+
+    #[test]
+    fn the_menu_offers_start_only_while_the_dashboard_is_stopped() {
+        assert_eq!(toggle_label(true), "Start Dashboard");
+        assert_eq!(toggle_label(false), "Stop Dashboard");
+    }
+
+    #[test]
+    fn the_menu_item_ids_are_all_different() {
+        let ids = [
+            MENU_OPEN_DASHBOARD,
+            MENU_RESTART_DASHBOARD,
+            MENU_TOGGLE_DASHBOARD,
+            MENU_QUIT,
+        ];
+        let unique: std::collections::HashSet<_> = ids.iter().collect();
+        assert_eq!(unique.len(), ids.len());
     }
 
     #[test]
@@ -318,21 +338,82 @@ fn is_left_click_release(event: &TrayIconEvent) -> Option<tauri::Rect> {
     }
 }
 
+fn toggle_label(stopped: bool) -> &'static str {
+    if stopped {
+        "Start Dashboard"
+    } else {
+        "Stop Dashboard"
+    }
+}
+
+/// What the menu's Stop/Start item says now, so the menu is only rebuilt when that changes.
+static MENU_SHOWS_STOPPED: AtomicBool = AtomicBool::new(false);
+
 fn build_menu(app: &AppHandle<Wry>) -> tauri::Result<tauri::menu::Menu<Wry>> {
+    let stopped = server::stopped_on_purpose();
+    MENU_SHOWS_STOPPED.store(stopped, Ordering::Relaxed);
     tauri::menu::MenuBuilder::new(app)
         .text(MENU_OPEN_DASHBOARD, "Open Dashboard")
+        .text(MENU_RESTART_DASHBOARD, "Restart Dashboard")
+        .text(MENU_TOGGLE_DASHBOARD, toggle_label(stopped))
         .separator()
         .text(MENU_QUIT, "Quit CtxGuard")
         .build()
 }
 
+/// Rebuild the menu so "Stop Dashboard" / "Start Dashboard" matches the stop marker.
+fn refresh_menu(app: &AppHandle<Wry>) {
+    let Some(tray) = app.tray_by_id(TRAY_ID) else {
+        return;
+    };
+    if MENU_SHOWS_STOPPED.load(Ordering::Relaxed) == server::stopped_on_purpose() {
+        return;
+    }
+    if let Ok(menu) = build_menu(app) {
+        let _ = tray.set_menu(Some(menu));
+    }
+}
+
+async fn restart_and_refresh(app: &AppHandle<Wry>) -> Result<(), String> {
+    let result = server::restart_dashboard_on_purpose().await;
+    refresh_menu(app);
+    result
+}
+
+async fn toggle_and_refresh(app: &AppHandle<Wry>) {
+    let result = if server::stopped_on_purpose() {
+        server::start_dashboard_on_purpose().await
+    } else {
+        server::stop_dashboard_on_purpose().await
+    };
+    if let Err(error) = result {
+        log::error!("Could not change the dashboard: {}", error);
+    }
+    refresh_menu(app);
+}
+
+const TRAY_ID: &str = "ctx-guard-tray";
 const MENU_OPEN_DASHBOARD: &str = "open-dashboard";
+const MENU_RESTART_DASHBOARD: &str = "restart-dashboard";
+const MENU_TOGGLE_DASHBOARD: &str = "toggle-dashboard";
 const MENU_QUIT: &str = "quit";
 
 fn on_menu(app: &AppHandle<Wry>, id: &str) {
     match id {
         MENU_OPEN_DASHBOARD => {
             let _ = open::that_detached("http://localhost:8765");
+        }
+        MENU_RESTART_DASHBOARD => {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(error) = restart_and_refresh(&app).await {
+                    log::error!("Could not restart the dashboard: {}", error);
+                }
+            });
+        }
+        MENU_TOGGLE_DASHBOARD => {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move { toggle_and_refresh(&app).await });
         }
         MENU_QUIT => {
             let app = app.clone();
@@ -348,7 +429,7 @@ fn on_menu(app: &AppHandle<Wry>, id: &str) {
 /// Left click opens the panel; right click (or Control-click) shows a short menu.
 pub fn setup_tray(app: &AppHandle<Wry>) -> Result<(), Box<dyn std::error::Error>> {
     let mut builder =
-        TrayIconBuilder::with_id("ctx-guard-tray").tooltip("CtxGuard — Context Window Monitor");
+        TrayIconBuilder::with_id(TRAY_ID).tooltip("CtxGuard — Context Window Monitor");
     if let Some(icon) = app.default_window_icon().cloned() {
         builder = builder.icon(icon);
     }
@@ -444,6 +525,12 @@ pub async fn cmd_health_check() -> Result<String, String> {
 #[tauri::command]
 pub async fn cmd_panel_data() -> Result<serde_json::Value, String> {
     server::panel_data().await
+}
+
+/// Tauri command: restart the dashboard server and return once it answers (the panel's Restart button).
+#[tauri::command]
+pub async fn cmd_restart_dashboard(app: AppHandle) -> Result<(), String> {
+    restart_and_refresh(&app).await
 }
 
 /// Tauri command: close the panel (Esc).

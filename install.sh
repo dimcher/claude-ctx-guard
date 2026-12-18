@@ -1200,6 +1200,8 @@ create_dirs() {
 # ─── Tray app (macOS only) ───────────────────────────────────────────
 
 TRAY_APP_NAME="CtxGuard.app"
+DASHBOARD_STOP_DONE=false
+TRAY_STARTED=false
 TRAY_LABEL="com.ctxguard.tray"
 TRAY_PLIST_NAME="$TRAY_LABEL.plist"
 TRAY_PLIST_DEST="$HOME/Library/LaunchAgents/$TRAY_PLIST_NAME"
@@ -1452,16 +1454,39 @@ tray_start() {
     tray_wait_unloaded
     tray_stop_app "$app"
     if tray_bootstrap; then
+        TRAY_STARTED=true
         ok "Tray app started; it starts again at login (log: $TRAY_LOG)"
     else
         warn "Could not register the tray app with launchd. Run: launchctl bootstrap $(tray_domain) $TRAY_PLIST_DEST"
     fi
 }
 
+load_dashboard_restart() {
+    declare -f dashboard_stop_for_upgrade >/dev/null && return 0
+    [ -f "$CLONE_DIR/scripts/dashboard-restart.sh" ] || return 1
+    source "$CLONE_DIR/scripts/dashboard-restart.sh"
+}
+
+stop_old_dashboard_server() {
+    is_windows && return 0
+    $DASHBOARD_STOP_DONE && return 0
+    load_dashboard_restart || return 0
+    DASHBOARD_STOP_DONE=true
+    dashboard_stop_for_upgrade
+}
+
+restart_dashboard_after_install() {
+    is_windows && return 0
+    stop_old_dashboard_server
+    declare -f dashboard_finish_restart >/dev/null || return 0
+    dashboard_finish_restart "$TRAY_STARTED"
+}
+
 tray_install_from() {
     local dir
     dir=$(tray_pick_install_dir)
     tray_unload
+    stop_old_dashboard_server
     tray_place "$1" "$dir" || { warn "Could not install $TRAY_APP_NAME into $dir"; return 0; }
     ok "Installed $TRAY_APP_NAME to $dir"
     if tray_render_plist "$dir/$TRAY_APP_NAME"; then
@@ -1858,6 +1883,7 @@ main() {
     fi
     create_dirs
     install_tray_app
+    restart_dashboard_after_install
     merge_settings
     add_bin_dir_to_path
     verify_install

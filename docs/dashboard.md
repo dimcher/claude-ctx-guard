@@ -9,6 +9,8 @@ python3 dashboard/server.py              # http://127.0.0.1:8765
 python3 dashboard/server.py --port 9000  # custom port
 ```
 
+To run it in the background and control it, use `ctx-guard dashboard start|stop|restart|status [--port N]`. `stop` only stops our own server (it checks the port and the process command line), and it writes `~/.claude/context-guard/dashboard-stopped` so the menu bar app does not bring the server back. `start` removes that file. A tray app older than this feature ignores the file, and when the server is stopped from outside it counts that as a compiled-server failure and runs `server.py` with Python from then on; update the tray app to avoid that. See [observability.md](observability.md#web-dashboard) for the details and the menu bar app's Restart Dashboard, Stop Dashboard and Start Dashboard items.
+
 The server binds to **127.0.0.1 only** — it is not reachable from other machines. Press `Ctrl+C` to stop; the server tells open SSE streams to stop and exits without waiting for them.
 
 ## Architecture

@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod owned;
 mod server;
 mod tray;
 
@@ -38,6 +39,7 @@ fn main() {
             tray::cmd_health_check,
             tray::cmd_compact_session,
             tray::cmd_panel_data,
+            tray::cmd_restart_dashboard,
             tray::cmd_hide_panel,
         ])
         .run(tauri::generate_context!())

@@ -415,6 +415,104 @@ class TestMonitorWindowLoad(unittest.TestCase):
         assert "&quot;" in self.html
 
 
+class TestPanelRestartButton(unittest.TestCase):
+    def setUp(self):
+        self.html = (REPO_DIR / "desktop" / "src" / "monitor.html").read_text()
+        self.main_rs = (TAURI_DIR / "src" / "main.rs").read_text()
+        self.tray_rs = (TAURI_DIR / "src" / "tray.rs").read_text()
+
+    def restart_function(self):
+        start = self.html.index("async function restartDashboard")
+        return self.html[start : self.html.index("function wireButtons", start)]
+
+    def action_buttons(self):
+        row = self.html.split('<div class="actions">')[1].split("</div>")[0]
+        return re.findall(r'<button class="btn" id="([^"]+)">([^<]+)</button>', row)
+
+    def test_the_bottom_row_has_dashboard_health_and_restart_in_the_same_style(self):
+        assert self.action_buttons() == [
+            ("btn-dashboard", "Dashboard"),
+            ("btn-health", "Health"),
+            ("btn-restart", "Restart"),
+        ]
+
+    def test_the_button_restarts_through_a_tauri_command_not_the_server(self):
+        assert "tauriInvoke('cmd_restart_dashboard')" in self.html
+        assert "tray::cmd_restart_dashboard" in self.main_rs
+        assert "pub async fn cmd_restart_dashboard" in self.tray_rs
+
+    def test_the_button_shows_a_busy_state_then_goes_back(self):
+        body = self.restart_function()
+        assert "button.disabled = true" in body and "'Restarting…'" in body
+        assert "finally" in body and "button.disabled = false" in body
+        assert "button.textContent = 'Restart'" in body
+
+    def test_a_failed_restart_shows_a_short_error(self):
+        body = self.restart_function()
+        assert "catch (e)" in body and "Restart failed" in body
+
+
+class TestTrayMenuAndStopMarker(unittest.TestCase):
+    def setUp(self):
+        self.tray_rs = (TAURI_DIR / "src" / "tray.rs").read_text()
+        self.server_rs = (TAURI_DIR / "src" / "server.rs").read_text()
+
+    def function_body(self, source, name):
+        start = source.index(f"fn {name}(")
+        return source[start : source.index("\n}\n", start)]
+
+    def test_the_menu_has_restart_and_stop_start_items(self):
+        menu = self.function_body(self.tray_rs, "build_menu")
+        assert "Restart Dashboard" in menu
+        assert "toggle_label(stopped)" in menu
+        assert '"Stop Dashboard"' in self.tray_rs and '"Start Dashboard"' in self.tray_rs
+
+    def test_the_marker_has_the_same_name_as_the_cli_writes(self):
+        assert 'STOP_MARKER: &str = "dashboard-stopped"' in self.server_rs
+        assert _cli.STOP_MARKER == "dashboard-stopped"
+
+    def test_the_tray_does_not_start_the_server_while_the_marker_exists(self):
+        start = self.function_body(self.server_rs, "start_dashboard_server")
+        assert "stopped_on_purpose()" in start and "return Ok(())" in start
+
+    def test_the_health_monitor_does_not_restart_the_server_while_the_marker_exists(self):
+        monitor = self.function_body(self.server_rs, "start_health_monitor")
+        assert monitor.index("stopped_on_purpose()") < monitor.index("check_server_health")
+        assert monitor.index("stopped_on_purpose()") < monitor.index("restart_server")
+
+    def test_stop_and_restart_act_on_any_server_of_ours_on_the_port(self):
+        owned = (TAURI_DIR / "src" / "owned.rs").read_text()
+        every = self.function_body(self.server_rs, "stop_every_dashboard")
+        assert "stop_dashboard_server()" in every and "stop_owned_listener(DASHBOARD_PORT)" in every
+        assert "stop_every_dashboard()" in self.function_body(
+            self.server_rs, "stop_dashboard_on_purpose"
+        )
+        restart = self.function_body(self.server_rs, "restart_dashboard_on_purpose")
+        assert "stop_every_dashboard().await?" in restart
+        assert "SIGTERM" in owned and "SIGKILL" not in owned
+
+    def test_a_failed_stop_is_reported_not_hidden(self):
+        assert "pub async fn stop_dashboard_on_purpose() -> Result<(), String>" in self.server_rs
+        assert "held by another program" in (TAURI_DIR / "src" / "owned.rs").read_text()
+
+    def test_a_restart_keeps_the_marker_until_the_new_server_starts_so_the_monitor_stays_quiet(
+        self,
+    ):
+        restart = self.function_body(self.server_rs, "restart_dashboard_on_purpose")
+        assert restart.index("set_stopped_on_purpose(true)") < restart.index("stop_every_dashboard")
+        assert restart.index("stop_every_dashboard") < restart.rindex("start_dashboard_on_purpose")
+
+    def test_the_panel_says_when_the_dashboard_was_stopped_on_purpose(self):
+        panel = self.function_body(self.server_rs, "panel_data")
+        assert "STOPPED_ON_PURPOSE_REASON" in panel and "stopped_on_purpose()" in panel
+        html = (REPO_DIR / "desktop" / "src" / "monitor.html").read_text()
+        assert "indexOf('stopped-on-purpose')" in html and "ctx-guard dashboard start" in html
+
+    def test_the_menu_and_the_panel_share_one_restart_path(self):
+        assert self.tray_rs.count("server::restart_dashboard_on_purpose()") == 1
+        assert self.tray_rs.count("restart_and_refresh(") >= 3
+
+
 if __name__ == "__main__":
     unittest.main()
 

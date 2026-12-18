@@ -58,7 +58,7 @@ Claude Code, installed and configured. Python 3.8+ is optional (see above). Auto
 | `recall` | Brings back excerpts from before a compact (off by default) | [recall.md](docs/recall.md) |
 | `calibrate-thresholds` | Learns per-project thresholds from past outcomes | [calibrate-thresholds.md](docs/calibrate-thresholds.md) |
 | `context-base` | Report: what fills the context at start and after a compact | [context-base.md](docs/context-base.md) |
-| Web dashboard and menu bar app | Token timelines, hook health, idle-compact funnel, config editor | [dashboard.md](docs/dashboard.md) |
+| Web dashboard and menu bar app | Token timelines, hook health, idle-compact funnel, config editor; start, stop and restart it from the CLI or the menu bar | [dashboard.md](docs/dashboard.md) |
 
 ## Platform support
 
