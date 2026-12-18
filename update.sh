@@ -568,12 +568,32 @@ missing_compiled_hooks() {
   echo "${missing[*]:-}"
 }
 
+gh_source_hint() {
+  if is_windows; then
+    echo "winget install GitHub.cli"
+  else
+    echo "brew install gh, or your package manager"
+  fi
+}
+
+python_source_hint() {
+  if is_windows; then
+    echo "https://www.python.org/downloads/windows/, ticking \"Add python.exe to PATH\""
+  else
+    echo "brew install python3, or your package manager"
+  fi
+}
+
+compiled_fix_choices() {
+  echo "sign in to GitHub with gh auth login so the prebuilt hooks can be checked (get gh with: $(gh_source_hint)), install Python 3 ($(python_source_hint)), or install Rust (https://rustup.rs). CTX_GUARD_ALLOW_UNVERIFIED=1 uses the prebuilt hooks without the check"
+}
+
 require_compiled_hooks() {
   local missing
   compiled_only || return 0
   missing=$(missing_compiled_hooks)
   [ -n "$missing" ] || return 0
-  echo -e "${RED}[FAIL]${NC} Python 3 was not found and these compiled hooks could not be installed: $missing. settings.json was left as is. Install Python 3 or Rust (https://rustup.rs), then run update.sh again" >&2
+  echo -e "${RED}[FAIL]${NC} Python 3 was not found and these compiled hooks could not be installed: $missing. settings.json was left as is. Do one of these, then run update.sh again: $(compiled_fix_choices)" >&2
   exit 1
 }
 

@@ -333,7 +333,7 @@ class TestInstallWithoutPython(NoPythonHarness):
         self.settings.write_bytes(original)
         result = self.install()
         assert result.returncode != 0
-        assert "Install Python 3" in result.stdout + result.stderr
+        assert "install Python 3" in result.stdout + result.stderr
         assert "Rust" in result.stdout + result.stderr
         assert self.settings.read_bytes() == original
         assert list(self.settings.parent.glob("settings.json.bak.*")) == []
@@ -391,7 +391,8 @@ class TestUpdateWithoutPython(NoPythonHarness):
         (self.home / ".claude/context-guard/rust-binaries.key").write_text("other\n")
         result = self.update()
         assert result.returncode != 0
-        assert "Install Python 3 or Rust" in result.stderr
+        assert "gh auth login" in result.stderr
+        assert "install Rust" in result.stderr
         assert self.settings.read_text() == "{}\n"
 
 
