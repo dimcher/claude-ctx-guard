@@ -668,6 +668,14 @@ class TestCompactSessionCommand(unittest.TestCase):
         assert "compact-session" in _cli.SUBCOMMANDS
 
 
+def fake_navigator(platform):
+    """The panel reads navigator.platform; Node fills it from the host, so tests pin it."""
+    value = json.dumps({"platform": platform, "userAgent": ""})
+    return (
+        f"Object.defineProperty(globalThis, 'navigator', {{value: {value}, configurable: true}});"
+    )
+
+
 @unittest.skipUnless(shutil.which("node"), "needs node to run the panel script")
 class TestMonitorSessionCards(unittest.TestCase):
     """Runs the panel's own card functions on a timeline, without a window."""
@@ -679,9 +687,10 @@ class TestMonitorSessionCards(unittest.TestCase):
         functions = re.findall(r"^ function \w+\(.*?\n }$", script, re.M | re.S)
         self.code = "\n".join(globals_ + functions)
 
-    def run_panel(self, expression, timeline):
+    def run_panel(self, expression, timeline, platform="MacIntel"):
         program = "\n".join(
             [
+                fake_navigator(platform),
                 self.code,
                 f"const timeline = {json.dumps(timeline)};",
                 f"console.log(JSON.stringify({expression}));",
@@ -698,9 +707,12 @@ class TestMonitorSessionCards(unittest.TestCase):
             "session_thresholds": {"aaaa1111": {"threshold": 60000, "ceiling": 120000}},
         }
 
-    def card(self, status, tokens=179000):
+    def card(self, status, tokens=179000, platform="MacIntel"):
         expression = "cardHtml(liveSessions(timeline)[0], timeline, {}, null, 0)"
-        return self.run_panel(expression, self.timeline(status, tokens))
+        return self.run_panel(expression, self.timeline(status, tokens), platform)
+
+    def test_an_idle_session_over_its_threshold_has_no_compact_button_on_windows(self):
+        assert "data-session=" not in self.card("idle", tokens=90000, platform="Win32")
 
     def test_a_working_session_has_no_compact_button(self):
         card = self.card("active")

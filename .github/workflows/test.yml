@@ -303,6 +303,7 @@ jobs:
           mkdir -p "$home" "$local_data"
           echo "SMOKE_HOME=$home" >> "$GITHUB_ENV"
           echo "SMOKE_LOCAL=$local_data" >> "$GITHUB_ENV"
+          export RUSTUP_HOME="${RUSTUP_HOME:-$USERPROFILE\\.rustup}" CARGO_HOME="${CARGO_HOME:-$USERPROFILE\\.cargo}"
           HOME="$home" USERPROFILE="$(cygpath -w "$home")" LOCALAPPDATA="$(cygpath -w "$local_data")" \
             CTX_GUARD_NO_PATH=1 CTX_GUARD_REEXEC=1 CTX_GUARD_CLONE_DIR="$GITHUB_WORKSPACE" bash install.sh
 
