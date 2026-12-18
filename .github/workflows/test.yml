@@ -373,6 +373,27 @@ jobs:
         with:
           python-version: "3.13"
 
+      - name: The GitHub sign-in offer stays out of uninstall, CI and opted-out runs
+        run: |
+          $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD 'install.ps1'), [ref]$null, [ref]$null)
+          $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false) |
+            ForEach-Object { . ([scriptblock]::Create($_.Extent.Text)) }
+          if (Test-WantsGitHubSignIn @()) { throw 'the offer ran under CI' }
+          $env:CI = ''; $env:GITHUB_ACTIONS = ''
+          if (Test-WantsGitHubSignIn @('--uninstall')) { throw 'the offer ran on uninstall' }
+          $env:CTX_GUARD_NO_GH = '1'
+          if (Test-WantsGitHubSignIn @()) { throw 'CTX_GUARD_NO_GH=1 did not skip the offer' }
+          $env:CTX_GUARD_NO_GH = ''
+          $env:CTX_GUARD_ALLOW_UNVERIFIED = '1'
+          if (Test-WantsGitHubSignIn @()) { throw 'CTX_GUARD_ALLOW_UNVERIFIED=1 did not skip the offer' }
+          $gh = Find-GitHubCli
+          if (-not $gh) { throw 'gh on the runner was not found' }
+          $before = $env:Path
+          Add-ToProcessPath 'C:\ctx-guard-test\gh.exe'
+          Add-ToProcessPath 'C:\ctx-guard-test\gh.exe'
+          if ((($env:Path -split ';') -eq 'C:\ctx-guard-test').Count -ne 1) { throw 'the gh folder was not added once' }
+          $env:Path = $before
+
       - name: irm | iex style run installs into USERPROFILE
         run: |
           $home_dir = Join-Path $env:RUNNER_TEMP 'home'
