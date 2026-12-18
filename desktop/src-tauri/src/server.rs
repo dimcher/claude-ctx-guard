@@ -171,6 +171,53 @@ fn pick_python(recorded: Option<String>, dirs: &[PathBuf]) -> String {
     "python3".to_string()
 }
 
+/// File in `~/.claude/context-guard` that tells the tray not to start the dashboard server.
+const STOP_MARKER: &str = "dashboard-stopped";
+
+fn marker_in(home: &std::path::Path) -> std::path::PathBuf {
+    home.join(".claude").join("context-guard").join(STOP_MARKER)
+}
+
+fn stop_marker_path() -> Option<std::path::PathBuf> {
+    dirs::home_dir().map(|home| marker_in(&home))
+}
+
+/// Whether the user stopped the dashboard on purpose, from the menu or `ctx-guard dashboard stop`.
+pub fn stopped_on_purpose() -> bool {
+    stop_marker_path().is_some_and(|path| path.exists())
+}
+
+fn write_marker(path: &std::path::Path) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::File::create(path).map(|_| ())
+}
+
+fn remove_marker(path: &std::path::Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+fn set_stopped_on_purpose(stopped: bool) {
+    let Some(path) = stop_marker_path() else {
+        return;
+    };
+    let result = if stopped {
+        write_marker(&path)
+    } else {
+        remove_marker(&path)
+    };
+    if let Err(error) = result {
+        log::warn!("Could not update {}: {}", path.display(), error);
+    }
+}
+
+/// Port the dashboard server listens on.
+const DASHBOARD_PORT: u16 = 8765;
+
 /// File name of the compiled dashboard server in `~/.claude/scripts/bin`.
 const COMPILED_SERVER: &str = "ctx-guard-dashboard";
 
@@ -299,6 +346,14 @@ async fn server_exit_status() -> Option<std::process::ExitStatus> {
 pub async fn start_dashboard_server(
     _app: &AppHandle,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    if stopped_on_purpose() {
+        log::info!("Dashboard was stopped on purpose, not starting it");
+        return Ok(());
+    }
+    launch_server().await
+}
+
+async fn launch_server() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if let Ok(true) = check_server_health().await {
         log::info!("Dashboard server already running on port 8765, reusing existing instance");
         return Ok(());
@@ -318,6 +373,34 @@ pub async fn start_dashboard_server(
         }
         result => result.map_err(Into::into),
     }
+}
+
+/// The user stops the server: the marker keeps the health monitor from bringing it back.
+pub async fn stop_dashboard_on_purpose() -> Result<(), String> {
+    set_stopped_on_purpose(true);
+    stop_every_dashboard().await
+}
+
+/// Stop the server the tray spawned, then any other server of ours on the port (started by the CLI or the installer).
+async fn stop_every_dashboard() -> Result<(), String> {
+    stop_dashboard_server().await;
+    crate::owned::stop_owned_listener(DASHBOARD_PORT)
+        .await
+        .map(|_| ())
+}
+
+/// The user starts the server: the marker goes away, then the server starts.
+pub async fn start_dashboard_on_purpose() -> Result<(), String> {
+    set_stopped_on_purpose(false);
+    launch_server().await.map_err(|error| error.to_string())
+}
+
+/// The user restarts the server: the marker holds the health monitor off while it stops and starts again.
+/// Fails with the reason when the port is held by another program or the old server will not stop.
+pub async fn restart_dashboard_on_purpose() -> Result<(), String> {
+    set_stopped_on_purpose(true);
+    stop_every_dashboard().await?;
+    start_dashboard_on_purpose().await
 }
 
 /// Spawn `program` for `script` and wait up to five seconds for it to answer.
@@ -368,6 +451,9 @@ pub async fn check_server_health() -> Result<bool, Box<dyn std::error::Error + S
     Ok(resp.status().is_success())
 }
 
+/// The panel's error text when the server is down because the user stopped it.
+const STOPPED_ON_PURPOSE_REASON: &str = "stopped-on-purpose";
+
 /// Today's stats and timeline for the menu bar panel, fetched here so the
 /// panel's page never needs the dashboard to allow its `tauri://` origin.
 pub async fn panel_data() -> Result<serde_json::Value, String> {
@@ -375,7 +461,15 @@ pub async fn panel_data() -> Result<serde_json::Value, String> {
         .timeout(Duration::from_secs(3))
         .build()
         .map_err(|e| e.to_string())?;
-    let stats = fetch_json(&client, "http://localhost:8765/api/stats?days=1").await?;
+    let stats = fetch_json(&client, "http://localhost:8765/api/stats?days=1")
+        .await
+        .map_err(|error| {
+            if stopped_on_purpose() {
+                STOPPED_ON_PURPOSE_REASON.to_string()
+            } else {
+                error
+            }
+        })?;
     let timeline = fetch_json(&client, "http://localhost:8765/api/timeline?days=1").await?;
     Ok(serde_json::json!({ "stats": stats, "timeline": timeline }))
 }
@@ -439,6 +533,11 @@ pub fn start_health_monitor() {
 
         loop {
             ticker.tick().await;
+
+            if stopped_on_purpose() {
+                consecutive_failures = 0;
+                continue;
+            }
 
             match check_server_health().await {
                 Ok(true) => {
@@ -560,6 +659,35 @@ mod tests {
         let dir = dir_with(&["python3.13"]);
         let picked = pick_python(Some("/recorded/python".to_string()), &[dir]);
         assert_eq!(picked, "/recorded/python");
+    }
+
+    fn scratch_home(name: &str) -> PathBuf {
+        let home = std::env::temp_dir().join(format!("ctx-guard-{}-{}", name, std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        home
+    }
+
+    #[test]
+    fn the_stop_marker_sits_in_the_context_guard_folder() {
+        let marker = marker_in(Path::new("/home/u"));
+        assert_eq!(
+            marker,
+            Path::new("/home/u/.claude/context-guard/dashboard-stopped")
+        );
+    }
+
+    #[test]
+    fn the_marker_is_written_and_removed_and_removing_twice_is_fine() {
+        let home = scratch_home("marker");
+        let marker = marker_in(&home);
+        write_marker(&marker).unwrap();
+        assert!(marker.exists());
+        remove_marker(&marker).unwrap();
+        assert!(!marker.exists());
+        remove_marker(&marker).unwrap();
+        std::fs::remove_dir(marker.parent().unwrap()).unwrap();
+        std::fs::remove_dir(home.join(".claude")).unwrap();
+        std::fs::remove_dir(&home).unwrap();
     }
 
     #[test]

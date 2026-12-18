@@ -46,6 +46,19 @@ ctx-guard dashboard --port 9000  # custom port
 python3 dashboard/server.py      # from a git checkout
 ```
 
+`ctx-guard dashboard` runs in the foreground and Ctrl+C stops it. To keep it running in the background, use the control commands. Each takes `--port N` (default 8765):
+
+```bash
+ctx-guard dashboard start     # background, log in ~/.claude/context-guard/dashboard.log
+ctx-guard dashboard status    # running or not, the pid, compiled server or Python server.py
+ctx-guard dashboard restart   # stop, then start
+ctx-guard dashboard stop      # SIGTERM, then waits for it to exit
+```
+
+`start` prints the URL once the server answers, and does nothing if one already answers on the port. `stop` only stops a process that listens on the port and whose command line names our `server.py` (a path ending in `dashboard/server.py`, or a bare `server.py` run from a folder called `dashboard`) or `ctx-guard-dashboard` as a whole path word; a name that merely contains those letters does not count, and only SIGTERM is sent. If another program holds the port it says so, stops nothing and exits non-zero. `status` exits 0 when the dashboard runs and 1 when it does not. `stop` needs `lsof`; on Windows `start` and `status` work and `stop` says it is not supported (end the process in Task Manager).
+
+`stop` also creates `~/.claude/context-guard/dashboard-stopped`. While that file exists the menu bar app does not start the server, and its health check does not bring it back. `start` and `restart` remove the file. `status` mentions it when it is there. Only a tray app of this version obeys the file; an older tray app does not know it and may start the server again.
+
 `install.sh` and `update.sh` put the dashboard in `~/.claude/scripts/dashboard/` and `ctx-guard` in `~/.claude/scripts/bin/`; Homebrew puts it in its `libexec`. `ctx-guard dashboard` runs the compiled server `~/.claude/scripts/bin/ctx-guard-dashboard` when it is installed, else `server.py` with the Python the installer recorded (`CTX_GUARD_COMPILED=off` forces Python). If `~/.claude/scripts/bin` is not on your PATH, `install.sh` adds one line to `~/.zshrc` (bash on macOS: the first of `~/.bash_profile`, `~/.bash_login`, `~/.profile` that exists, else `~/.bash_profile`; bash elsewhere: `~/.bashrc`), backs the file up first, and removes the line again on uninstall. If the file cannot be written, the install goes on and prints the line to add. Open a new terminal after installing. Pass `--no-path` to skip this; for other shells it prints the line to add. You can always run `~/.claude/scripts/bin/ctx-guard dashboard`.
 
 The dashboard shows token usage timelines (input / output / cached) with compaction markers, per-session trajectories for active sessions, hook invocation stats with error rates, an idle-compact funnel (sent → confirmed → skipped with reasons), and a live config editor that validates thresholds before writing. Updates stream via SSE every 5 s; the server binds to localhost only and requires no authentication. See [docs/dashboard.md](dashboard.md) for the full endpoint reference, security model, and development setup.
@@ -55,6 +68,8 @@ The dashboard shows token usage timelines (input / output / cached) with compact
 On macOS, `install.sh` also installs `CtxGuard.app`, a menu bar icon that opens the dashboard. It takes the prebuilt app from the release it installs and checks it with `gh attestation verify`, like the prebuilt hooks (without a signed-in `gh`, set `CTX_GUARD_ALLOW_UNVERIFIED=1` to accept it unverified). When the release has no app and `cargo tauri` is installed (`cargo install tauri-cli --locked`), it builds the app instead. The app goes to `/Applications`, or to `~/Applications` when `/Applications` cannot be written, and a LaunchAgent starts it at login. Its log is `~/Library/Logs/ctx-guard-tray.log`.
 
 The installer records the app's checksum in `~/.claude/context-guard/installed-tray.sha256`. An upgrade replaces only that app; a `CtxGuard.app` it did not install is moved to `~/.claude/context-guard/.stale/`, and uninstall leaves it in place. The icon stays in the menu bar and its tooltip says whether a session is active. To hide it while no session is active, create `~/.claude/context-guard/tray-hide-when-idle`. `ctx-guard tray status|start|stop` manages the running app.
+
+The app starts the dashboard server and restarts it when it stops answering. Right-click the icon for the menu: Open Dashboard, Restart Dashboard, Stop Dashboard (it reads Start Dashboard while the server is stopped on purpose) and Quit CtxGuard. Stop and Start use the same `dashboard-stopped` file as `ctx-guard dashboard stop`, so a stopped server stays stopped until you start it, also after the app restarts. The panel that opens on left click has a Restart button next to Dashboard and Health. It restarts the server through the app, shows "Restarting…" while it runs, and goes back to "Restart" once the server answers (or shows a short error). Stop and Restart act on any dashboard server of ours that listens on port 8765, including one started by `ctx-guard dashboard start` or by the installer (same ownership check as the CLI, SIGTERM only). If another program holds the port, or the old server will not exit, nothing is killed and the panel shows the reason instead of "Dashboard restarted". While the dashboard is stopped on purpose, the panel says so and tells you to press Restart or run `ctx-guard dashboard start`.
 
 ## What fills the context (`context-base`)
 

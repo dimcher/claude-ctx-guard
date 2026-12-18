@@ -1,4 +1,5 @@
 use crate::browser;
+use crate::control::{run_action, ACTIONS};
 use crate::hooks::{brew_prefix, compiled_tool};
 use crate::http;
 use crate::paths::{abspath, dirname, expand_home, is_file, join, realpath};
@@ -14,7 +15,7 @@ const DEFAULT_PORT: i64 = 8765;
 const BROWSER_DELAY: Duration = Duration::from_millis(1500);
 
 /// The `--port N` loop: the last valid `--port` wins; a bad number stops with an error.
-fn parse_port(args: &[String]) -> PyInt {
+pub(crate) fn parse_port(args: &[String]) -> PyInt {
     let mut port = PyInt::from_i64(DEFAULT_PORT);
     let mut i = 0;
     while i < args.len() {
@@ -52,7 +53,7 @@ fn server_candidates(cli_file: &str) -> Vec<String> {
     candidates
 }
 
-fn find_server(cli_file: &str) -> String {
+pub(crate) fn find_server(cli_file: &str) -> String {
     let found = server_candidates(cli_file).into_iter().find(|c| is_file(c));
     match found {
         Some(path) => abspath(&path),
@@ -82,7 +83,7 @@ fn json_body(bytes: &[u8]) -> Option<Value> {
 }
 
 /// Whether our dashboard already answers on this port.
-fn ours_is_running(port: &str) -> bool {
+pub(crate) fn ours_is_running(port: &str) -> bool {
     let Ok(port) = port.parse::<i64>() else {
         return false;
     };
@@ -95,12 +96,12 @@ fn ours_is_running(port: &str) -> bool {
         .is_some_and(|data| contains(&data, "log_entries") && contains(&data, "hooks"))
 }
 
-fn python_server(server: &str, port: &str) -> Option<Vec<String>> {
+pub(crate) fn python_server(server: &str, port: &str) -> Option<Vec<String>> {
     let python = preferred_python()?;
     Some(vec![python, server.into(), "--port".into(), port.into()])
 }
 
-fn compiled_server(server: &str, port: &str) -> Option<Vec<String>> {
+pub(crate) fn compiled_server(server: &str, port: &str) -> Option<Vec<String>> {
     let binary = compiled_tool("ctx-guard-dashboard")?;
     Some(vec![
         binary,
@@ -111,7 +112,7 @@ fn compiled_server(server: &str, port: &str) -> Option<Vec<String>> {
     ])
 }
 
-fn no_python(server: &str) -> ! {
+pub(crate) fn no_python(server: &str) -> ! {
     warn(&format!(
         "Error: {server} needs Python 3, and python3 was not found."
     ));
@@ -150,6 +151,9 @@ fn open_browser_later(url: String) {
 
 /// `cmd_dashboard`: start the web dashboard and open it, or open the one already running.
 pub fn dashboard(args: &[String], cli_file: &str) -> ! {
+    if let Some(action) = args.first().filter(|a| ACTIONS.contains(&a.as_str())) {
+        run_action(action, &parse_port(&args[1..]).to_string(), cli_file)
+    }
     let port = parse_port(args).to_string();
     let server = find_server(cli_file);
     let url = format!("http://localhost:{port}");

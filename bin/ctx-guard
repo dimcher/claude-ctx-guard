@@ -10,11 +10,15 @@ Usage:
     ctx-guard compact-session ID        Compact one session in its own iTerm2 tab, if its prompt is empty
     ctx-guard config [show|set|reset|preset|wizard]  View or set config
     ctx-guard dashboard [--port N]      Start web dashboard (default port 8765)
+    ctx-guard dashboard start|stop|restart|status [--port N]
+                                        Run it in the background and control it
     ctx-guard help                      Show this help message
 """
 import os
+import signal
 import subprocess
 import sys
+import time
 
 HOOKS_SEARCH_PATHS = [
     # Homebrew install
@@ -26,6 +30,12 @@ HOOKS_SEARCH_PATHS = [
     lambda name: os.path.expanduser(f"~/.claude/scripts/hooks/{name}"),
 ]
 
+DEFAULT_PORT = 8765
+STOP_MARKER = "dashboard-stopped"
+DASHBOARD_LOG = "dashboard.log"
+START_WAIT_SECONDS = 10
+STOP_WAIT_SECONDS = 5
+
 SUBCOMMANDS = {
     "status":    {"hook": "ctx-status",          "desc": "Context size, version, health"},
     "health":    {"hook": "health-dashboard",     "desc": "Full health dashboard with timing, anomalies"},
@@ -34,7 +44,7 @@ SUBCOMMANDS = {
     "compact":   {"hook": None,                   "desc": "Trigger manual compaction via iTerm2"},
     "compact-session": {"hook": None,             "desc": "Compact one session in its own iTerm2 tab, if its prompt is empty"},
     "config":    {"hook": "claude-ctx-guard-config", "desc": "View or set configuration values"},
-    "dashboard": {"hook": None,                   "desc": "Start web dashboard (default port 8765)"},
+    "dashboard": {"hook": None,                   "desc": "Web dashboard (default port 8765): run it, or start|stop|restart|status"},
     "tray":      {"hook": None,                   "desc": "Manage CtxGuard tray app (start|stop|status|install|uninstall)"},
     "help":      {"hook": None,                   "desc": "Show this help message"},
 }
@@ -149,11 +159,9 @@ def run_dashboard(command, server_script, port):
     return subprocess.run([dashboard_python(), server_script, "--port", str(port)]).returncode
 
 
-def cmd_dashboard(args):
-    """Start the web dashboard server and open it in the default browser."""
-    import webbrowser
-    port = 8765
-    # Parse --port from remaining args
+def parse_port(args):
+    """The last valid --port N in args (default 8765); a bad number stops with an error."""
+    port = DEFAULT_PORT
     i = 0
     while i < len(args):
         if args[i] == "--port" and i + 1 < len(args):
@@ -165,50 +173,315 @@ def cmd_dashboard(args):
             i += 2
         else:
             i += 1
+    return port
 
-    # Locate dashboard/server.py relative to this script or via Homebrew
+
+def server_script_candidates():
     script_dir = os.path.dirname(os.path.realpath(__file__))
     candidates = [
-        os.path.join(script_dir, "..", "dashboard", "server.py"),  # repo layout
-        os.path.join(script_dir, "dashboard", "server.py"),        # if installed alongside bin
+        os.path.join(script_dir, "..", "dashboard", "server.py"),
+        os.path.join(script_dir, "dashboard", "server.py"),
         os.path.join(script_dir, "..", "libexec", "dashboard", "server.py"),
     ]
-    # Also check Homebrew libexec
     try:
         bp = subprocess.check_output(["brew", "--prefix"], text=True).strip()
         candidates.append(os.path.join(bp, "opt", "claude-ctx-guard", "libexec", "dashboard", "server.py"))
     except Exception:
         pass
-    # Manual install
     candidates.append(os.path.expanduser("~/.claude/scripts/dashboard/server.py"))
+    return candidates
 
-    server_script = None
-    for c in candidates:
-        if os.path.isfile(c):
-            server_script = os.path.abspath(c)
-            break
 
-    if not server_script:
-        print("Error: dashboard/server.py not found.", file=sys.stderr)
-        print("Searched: repo dashboard/, Homebrew libexec/dashboard/, ~/.claude/scripts/dashboard/", file=sys.stderr)
-        sys.exit(1)
+def find_server_script():
+    for candidate in server_script_candidates():
+        if os.path.isfile(candidate):
+            return os.path.abspath(candidate)
+    print("Error: dashboard/server.py not found.", file=sys.stderr)
+    print("Searched: repo dashboard/, Homebrew libexec/dashboard/, ~/.claude/scripts/dashboard/", file=sys.stderr)
+    sys.exit(1)
 
-    # Check if a dashboard is already running on this port (safe connect-probe)
-    url = f"http://localhost:{port}"
+
+def ours_is_running(port):
+    """Whether our dashboard answers on this port (not just any service)."""
+    import json
+    import urllib.request
     try:
-        import json
-        import urllib.request
-        req = urllib.request.Request(f"{url}/api/stats", method="GET")
+        req = urllib.request.Request(f"http://localhost:{port}/api/stats", method="GET")
         with urllib.request.urlopen(req, timeout=2) as resp:
-            if resp.status == 200:
-                data = json.loads(resp.read())
-                # Verify it's actually our dashboard, not some other service
-                if "log_entries" in data and "hooks" in data:
-                    print(f"✅ Dashboard already running at {url}")
-                    webbrowser.open(url)
-                    sys.exit(0)
+            if resp.status != 200:
+                return False
+            data = json.loads(resp.read())
+            return "log_entries" in data and "hooks" in data
     except Exception:
-        pass  # Port free or not our server — proceed to start
+        return False
+
+
+def context_dir():
+    return os.path.expanduser("~/.claude/context-guard")
+
+
+def stop_marker_path():
+    return os.path.join(context_dir(), STOP_MARKER)
+
+
+def dashboard_log_path():
+    return os.path.join(context_dir(), DASHBOARD_LOG)
+
+
+def write_stop_marker():
+    os.makedirs(context_dir(), exist_ok=True)
+    with open(stop_marker_path(), "w"):
+        pass
+
+
+def remove_stop_marker():
+    try:
+        os.remove(stop_marker_path())
+    except FileNotFoundError:
+        pass
+
+
+def listener_pid(port):
+    """The pid listening on the port, from lsof; None when nothing listens or lsof is missing."""
+    if os.name == "nt":
+        return None
+    try:
+        done = subprocess.run(["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-t"],
+                              capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    words = done.stdout.split()
+    return int(words[0]) if words and words[0].isdigit() else None
+
+
+def process_command(pid):
+    try:
+        done = subprocess.run(["ps", "-p", str(pid), "-o", "command="],
+                              capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return done.stdout.strip()
+
+
+def command_tokens(command):
+    return command.split()
+
+
+def is_compiled_token(token):
+    return token == "ctx-guard-dashboard" or token.endswith("/ctx-guard-dashboard")
+
+
+def is_python_token(token):
+    return token == "dashboard/server.py" or token.endswith("/dashboard/server.py")
+
+
+def is_relative_script_token(token):
+    return token in ("server.py", "./server.py")
+
+
+def has_relative_script(command):
+    return any(is_relative_script_token(token) for token in command_tokens(command))
+
+
+def process_cwd(pid):
+    """The working directory of a process from lsof; "" when it cannot be read."""
+    try:
+        done = subprocess.run(["lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"],
+                              capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    names = [line[1:] for line in done.stdout.splitlines() if line.startswith("n")]
+    return names[0] if names else ""
+
+
+def server_kind(command, cwd=""):
+    """"compiled" or "python" when the command line is our dashboard server, else None.
+
+    Matches whole path words, never substrings. A bare server.py counts only when cwd is a dashboard directory.
+    """
+    tokens = command_tokens(command)
+    if any(is_compiled_token(token) for token in tokens):
+        return "compiled"
+    if any(is_python_token(token) for token in tokens):
+        return "python"
+    if has_relative_script(command) and os.path.basename(cwd.rstrip("/")) == "dashboard":
+        return "python"
+    return None
+
+
+def command_kind(pid, command):
+    """server_kind of a listener, reading its working directory only when the command needs it."""
+    cwd = process_cwd(pid) if has_relative_script(command) else ""
+    return server_kind(command, cwd)
+
+
+def dashboard_state(port):
+    """("ours", pid, kind), ("foreign", pid, None) or ("free", None, None) for the port."""
+    pid = listener_pid(port)
+    if pid is None:
+        return ("ours", None, None) if ours_is_running(port) else ("free", None, None)
+    kind = command_kind(pid, process_command(pid))
+    return ("ours", pid, kind) if kind else ("foreign", pid, None)
+
+
+def print_port_in_use(port, pid):
+    print(f"Error: port {port} is held by another program (pid {pid}), not the ctx-guard dashboard.",
+          file=sys.stderr)
+    print("Nothing was stopped. Use --port to pick another port.", file=sys.stderr)
+
+
+def spawn_detached(command, log_path):
+    """Start the server in the background with its output in the log file."""
+    os.makedirs(os.path.dirname(log_path), exist_ok=True)
+    options = {"start_new_session": True}
+    if os.name == "nt":
+        options = {"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP}
+    with open(log_path, "ab") as log:
+        return subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=log, **options)
+
+
+def wait_until_answers(port, child):
+    deadline = time.monotonic() + START_WAIT_SECONDS
+    while time.monotonic() < deadline:
+        if child.poll() is not None:
+            return False
+        if ours_is_running(port):
+            return True
+        time.sleep(0.2)
+    return False
+
+
+def process_is_gone(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        return False
+    return False
+
+
+def send_term(pid):
+    """SIGTERM the pid; False only when the system refuses (not allowed). A pid already gone counts as sent."""
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        return False
+    return True
+
+
+def wait_until_gone(pid):
+    deadline = time.monotonic() + STOP_WAIT_SECONDS
+    while time.monotonic() < deadline:
+        if process_is_gone(pid):
+            return True
+        time.sleep(0.1)
+    return process_is_gone(pid)
+
+
+def server_label(kind):
+    return "compiled server" if kind == "compiled" else "Python server.py"
+
+
+def describe_running(url, pid, kind):
+    if pid is None:
+        return f"✅ Dashboard is running at {url}"
+    return f"✅ Dashboard is running at {url} (pid {pid}, {server_label(kind)})"
+
+
+def start_dashboard(port):
+    """Start the server in the background; 0 when it answers, 1 when it does not."""
+    url = f"http://localhost:{port}"
+    state, pid, kind = dashboard_state(port)
+    if state == "foreign":
+        print_port_in_use(port, pid)
+        return 1
+    remove_stop_marker()
+    if state == "ours":
+        print(f"✅ Dashboard already running at {url}")
+        return 0
+    server_script = find_server_script()
+    command = dashboard_command(server_script, port)
+    print(f"📊 Starting ctx-guard dashboard at {url}")
+    print(f"   Server: {command[0] if command[0] == COMPILED_DASHBOARD else server_script}")
+    print(f"   Log: {dashboard_log_path()}")
+    child = spawn_detached(command, dashboard_log_path())
+    if wait_until_answers(port, child):
+        print(f"✅ Dashboard started at {url} (pid {child.pid})")
+        return 0
+    print(f"Error: the dashboard did not answer on port {port}. See {dashboard_log_path()}", file=sys.stderr)
+    return 1
+
+
+def stop_dashboard(port):
+    """Stop our server with SIGTERM and write the stop marker; 0 when it is down, 1 otherwise."""
+    if os.name == "nt":
+        print("Stopping the dashboard is not supported on Windows. End the process in Task Manager.",
+              file=sys.stderr)
+        return 1
+    state, pid, kind = dashboard_state(port)
+    if state == "foreign":
+        print_port_in_use(port, pid)
+        return 1
+    if state == "ours" and pid is None:
+        print("Error: cannot find the dashboard process. Install lsof, or stop it by hand.", file=sys.stderr)
+        return 1
+    write_stop_marker()
+    if state == "free":
+        print(f"ℹ️  Dashboard is not running on port {port}")
+        return 0
+    if not send_term(pid):
+        print(f"Error: not allowed to stop the dashboard (pid {pid}).", file=sys.stderr)
+        return 1
+    if wait_until_gone(pid):
+        print(f"🛑 Dashboard stopped (pid {pid})")
+        return 0
+    print(f"Error: the dashboard (pid {pid}) is still running {STOP_WAIT_SECONDS} seconds after SIGTERM.",
+          file=sys.stderr)
+    return 1
+
+
+def restart_dashboard(port):
+    return stop_dashboard(port) or start_dashboard(port)
+
+
+def status_dashboard(port):
+    """Print whether the dashboard runs; 0 when it does, 1 when it does not."""
+    state, pid, kind = dashboard_state(port)
+    if state == "foreign":
+        print_port_in_use(port, pid)
+        return 1
+    if state == "ours":
+        print(describe_running(f"http://localhost:{port}", pid, kind))
+    else:
+        print(f"❌ Dashboard is not running on port {port}")
+    if os.path.exists(stop_marker_path()):
+        print("   Stopped on purpose: a tray app of this version will not start it (older trays may). Run 'ctx-guard dashboard start' to undo.")
+    return 0 if state == "ours" else 1
+
+
+DASHBOARD_ACTIONS = {
+    "start": start_dashboard,
+    "stop": stop_dashboard,
+    "restart": restart_dashboard,
+    "status": status_dashboard,
+}
+
+
+def cmd_dashboard(args):
+    """Run the web dashboard in the foreground, or start|stop|restart|status it in the background."""
+    if args and args[0] in DASHBOARD_ACTIONS:
+        sys.exit(DASHBOARD_ACTIONS[args[0]](parse_port(args[1:])))
+    import webbrowser
+    port = parse_port(args)
+    server_script = find_server_script()
+    url = f"http://localhost:{port}"
+    if ours_is_running(port):
+        print(f"✅ Dashboard already running at {url}")
+        webbrowser.open(url)
+        sys.exit(0)
     print(f"📊 Starting ctx-guard dashboard at {url}")
     command = dashboard_command(server_script, port)
     print(f"   Server: {command[0] if command[0] == COMPILED_DASHBOARD else server_script}")
