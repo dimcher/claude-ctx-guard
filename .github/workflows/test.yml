@@ -351,7 +351,7 @@ jobs:
       - name: Uninstall removes the app and the start at login entry
         run: |
           HOME="$SMOKE_HOME" USERPROFILE="$(cygpath -w "$SMOKE_HOME")" LOCALAPPDATA="$(cygpath -w "$SMOKE_LOCAL")" \
-            bash install.sh --uninstall
+            CTX_GUARD_REEXEC=1 CTX_GUARD_CLONE_DIR="$GITHUB_WORKSPACE" bash install.sh --uninstall
           test ! -e "$SMOKE_LOCAL/Programs/CtxGuard/CtxGuard.exe"
           ! MSYS2_ARG_CONV_EXCL='*' reg query 'HKCU\Software\Microsoft\Windows\CurrentVersion\Run' /v CtxGuard
 
