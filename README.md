@@ -23,6 +23,8 @@ Windows (CMD, PowerShell or Windows Terminal):
 powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/dimcher/claude-ctx-guard/master/install.ps1 | iex"
 ```
 
+If `claude` then fails in PowerShell with "running scripts is disabled", run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once, or use `claude.cmd`. More in [Windows troubleshooting](docs/install.md#windows-troubleshooting).
+
 Homebrew:
 
 ```bash
