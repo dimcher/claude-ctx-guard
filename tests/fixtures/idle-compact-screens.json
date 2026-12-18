@@ -211,5 +211,49 @@
    "❯"
   ],
   "expected": "safe"
+ },
+ {
+  "name": "agent view placeholder",
+  "screen": [
+   "────",
+   "❯ Message @general-purpose…",
+   "────"
+  ],
+  "expected": "safe"
+ },
+ {
+  "name": "agent view placeholder with a plain space",
+  "screen": [
+   "❯ Message @general-purpose…"
+  ],
+  "expected": "safe"
+ },
+ {
+  "name": "Try hint after a no-break space",
+  "screen": [
+   "❯ Try \"how does <filepath> work?\""
+  ],
+  "expected": "safe"
+ },
+ {
+  "name": "text typed after an agent placeholder",
+  "screen": [
+   "❯ Message @general-purpose… hi"
+  ],
+  "expected": "prompt-not-empty"
+ },
+ {
+  "name": "agent message typed without the ellipsis",
+  "screen": [
+   "❯ Message @general-purpose"
+  ],
+  "expected": "prompt-not-empty"
+ },
+ {
+  "name": "agent placeholder with two spaces is typed text",
+  "screen": [
+   "❯  Message @general-purpose…"
+  ],
+  "expected": "prompt-not-empty"
  }
 ]

@@ -28,7 +28,7 @@ const BUSY_PATTERN: &str =
     r"(?m)esc to interrupt|\d+ (agents?|shells?|tasks?|monitors?)\b|↓ to manage|^\s*◯ \S";
 const AGENT_VIEW_PILL: &str = r"←\s*\d+ agents?\b";
 const PROMPT_CHAR: &str = "❯";
-const PROMPT_HINT: &str = r#"^❯ Try "[^"]*"$"#;
+const PROMPT_HINT: &str = r#"^❯[ \x{a0}](?:Try "[^"]*"|Message @[^\s…]+…)$"#;
 
 const ITERM_SCRIPT: &str = r#"
 on run argv
@@ -236,7 +236,8 @@ fn prompt_is_empty(lines: &[String]) -> bool {
         .is_some_and(|last| shows_no_typed_text(last))
 }
 
-/// A fresh empty prompt shows a grey hint like `Try "how does <filepath> work?"`, which is not typed text.
+/// An empty prompt shows a grey hint, `Try "how does <filepath> work?"` or, with an agent selected,
+/// `Message @<agent>…`; neither is typed text.
 fn shows_no_typed_text(prompt: &str) -> bool {
     prompt == PROMPT_CHAR || Regex::new(PROMPT_HINT).is_ok_and(|hint| hint.is_match(prompt))
 }

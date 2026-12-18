@@ -219,7 +219,7 @@ DIALOG_MARKERS = ("Esc to cancel", "Do you want", "Enter to select", "Enter to c
 BUSY_PATTERN = re.compile(r"esc to interrupt|\d+ (agents?|shells?|tasks?|monitors?)\b|↓ to manage|^\s*◯ \S", re.M)
 AGENT_VIEW_PILL = re.compile(r"←\s*\d+ agents?\b")
 PROMPT_CHAR = "❯"
-PROMPT_HINT = re.compile(r'❯ Try "[^"]*"')
+PROMPT_HINT = re.compile(r'❯[ \u00a0](?:Try "[^"]*"|Message @[^\s…]+…)')
 
 
 def read_tail_lines(path, tail_bytes=TAIL_BYTES):
@@ -901,7 +901,8 @@ def prompt_is_empty(lines):
 
 
 def shows_no_typed_text(prompt):
-    """A fresh empty prompt shows a grey hint like 'Try "how does <filepath> work?"', which is not typed text."""
+    """An empty prompt shows a grey hint, 'Try "how does <filepath> work?"' or, with an agent selected,
+    'Message @<agent>…'; neither is typed text."""
     return prompt == PROMPT_CHAR or bool(PROMPT_HINT.fullmatch(prompt))
 
 
@@ -1600,7 +1601,7 @@ PANEL_REPLIES = {
     "no-iterm": "iTerm2 is not running",
     "no-match": "Could not find this session's iTerm2 tab",
     "screen-changed": "The screen changed, so nothing was typed. Try again",
-    "prompt-not-empty": "Not sent: there is text in the prompt",
+    "prompt-not-empty": "Not sent: the prompt shows text or a suggestion (turn off prompt suggestions in /config)",
     "dialog": "Not sent: a question or dialog is open",
     "background-work": "Not sent: the session is still working",
 }
