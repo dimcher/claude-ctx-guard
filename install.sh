@@ -1095,8 +1095,20 @@ python_source_hint() {
     fi
 }
 
+gh_source_hint() {
+    if is_windows; then
+        echo "winget install GitHub.cli"
+    else
+        echo "brew install gh, or your package manager"
+    fi
+}
+
+compiled_fix_choices() {
+    echo "sign in to GitHub with gh auth login so the prebuilt hooks can be checked (get gh with: $(gh_source_hint)), install Python 3 ($(python_source_hint)), or install Rust (https://rustup.rs). CTX_GUARD_ALLOW_UNVERIFIED=1 uses the prebuilt hooks without the check"
+}
+
 no_python_hint() {
-    echo "Python 3 was not found, so the hooks can only run compiled. $1. Install Python 3 ($(python_source_hint)) or Rust (https://rustup.rs), then run the installer again"
+    echo "Python 3 was not found, so the hooks can only run compiled. $1. Do one of these, then run the installer again: $(compiled_fix_choices)"
 }
 
 require_compiled_hooks() {
