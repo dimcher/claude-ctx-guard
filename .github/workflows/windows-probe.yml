@@ -4,13 +4,20 @@ on:
   push:
     branches: [temp/windows-probe]
   workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch or tag whose install.ps1 and install.sh are probed
+        default: bug/windows-cli-fixes
 
 permissions:
   contents: read
 
 env:
   CTX_GUARD_NO_WINGET: "1"
-  ONE_LINER: irm https://raw.githubusercontent.com/dimcher/claude-ctx-guard/master/install.ps1 | iex
+  PROBE_REF: ${{ inputs.ref || 'bug/windows-cli-fixes' }}
+  ONE_LINER: irm https://raw.githubusercontent.com/dimcher/claude-ctx-guard/${{ inputs.ref || 'bug/windows-cli-fixes' }}/install.ps1 | iex
+  CTX_GUARD_REF: ${{ inputs.ref || 'bug/windows-cli-fixes' }}
+  CTX_GUARD_INSTALL_URL: https://raw.githubusercontent.com/dimcher/claude-ctx-guard/${{ inputs.ref || 'bug/windows-cli-fixes' }}/install.sh
 
 jobs:
   one-liner:
@@ -35,6 +42,8 @@ jobs:
           $p = '${{ matrix.profile }}'
           if (-not $p) { $p = Join-Path $env:RUNNER_TEMP 'home' }
           New-Item -ItemType Directory -Force -Path $p | Out-Null
+          "RUSTUP_HOME=$(Join-Path $env:USERPROFILE '.rustup')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "CARGO_HOME=$(Join-Path $env:USERPROFILE '.cargo')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "USERPROFILE=$p" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "PROBE_HOME=$p" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
@@ -42,8 +51,10 @@ jobs:
         if: matrix.shell == 'powershell'
         shell: powershell
         run: |
+          $ErrorActionPreference = 'Continue'
           powershell -ExecutionPolicy Bypass -c $env:ONE_LINER 2>&1 | Tee-Object -FilePath install.log
           "outer exit code: $LASTEXITCODE"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
 
       - name: Run the documented command from PowerShell 7
         if: matrix.shell == 'pwsh'
@@ -51,14 +62,17 @@ jobs:
         run: |
           pwsh -ExecutionPolicy Bypass -c $env:ONE_LINER 2>&1 | Tee-Object -FilePath install.log
           "outer exit code: $LASTEXITCODE"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
 
       - name: Run the documented command from CMD
         if: matrix.shell == 'cmd'
         shell: cmd
         run: |
-          powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/dimcher/claude-ctx-guard/master/install.ps1 | iex" > install.log 2>&1
-          echo outer exit code: %ERRORLEVEL%
+          powershell -ExecutionPolicy Bypass -c "%ONE_LINER%" > install.log 2>&1
+          set "CODE=%ERRORLEVEL%"
           type install.log
+          echo outer exit code: %CODE%
+          if not "%CODE%"=="0" exit /b 1
 
       - name: Show warnings and failures from the install
         if: always()
@@ -74,6 +88,7 @@ jobs:
         if: always() && matrix.shell == 'powershell'
         shell: powershell
         run: |
+          $ErrorActionPreference = 'Continue'
           set CTX_GUARD_INSTALL_ARGS=--uninstall
           "env var after set: '$env:CTX_GUARD_INSTALL_ARGS'"
           $env:CTX_GUARD_INSTALL_ARGS = '--uninstall'
@@ -100,16 +115,21 @@ jobs:
           $home_dir = Join-Path $env:RUNNER_TEMP 'home'
           New-Item -ItemType Directory -Force -Path $home_dir | Out-Null
           "PROBE_HOME=$home_dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "RUSTUP_HOME=$(Join-Path $env:USERPROFILE '.rustup')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           $env:USERPROFILE = $home_dir
           $keep = $env:Path -split ';' | Where-Object { $_ -and $_ -notmatch 'Python|hostedtoolcache|\\.cargo|rustup|WindowsApps' }
           $env:Path = $keep -join ';'
           'python3 / python / cargo on PATH:'
           Get-Command python3, python, cargo -ErrorAction SilentlyContinue | ForEach-Object { $_.Source }
           powershell -ExecutionPolicy Bypass -c $env:ONE_LINER 2>&1 | Tee-Object -FilePath install.log
-          "outer exit code: $LASTEXITCODE"
+          $code = $LASTEXITCODE
+          "outer exit code: $code"
           "USERPROFILE=$home_dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          if ('${{ matrix.unverified }}' -and $code -ne 0) { 'the install failed although unverified prebuilt hooks were allowed'; exit 1 }
+          if (-not '${{ matrix.unverified }}' -and $code -eq 0) { 'the install could not work here but still reported success'; exit 1 }
+          exit 0
 
       - name: Feed every installed hook a sample event through Git Bash
-        if: always()
+        if: always() && matrix.unverified
         shell: pwsh
         run: ./.github/probe/run-hooks.ps1 -StripPath
