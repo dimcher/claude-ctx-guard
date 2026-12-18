@@ -31,9 +31,10 @@ dashboard/
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/` | Dashboard HTML. Self-contained; no build step needed to view. |
-| `GET` | `/api/stats` | Aggregated statistics: hook counts, error rates, idle-compact funnel, cache ratios, hourly/minute activity heatmaps. Accepts `?days=N` to limit every section to the last N days (0 or missing means all time). |
+| `GET` | `/api/stats` | Aggregated statistics: hook counts, error rates, idle-compact funnel, cache ratios, hourly/minute activity heatmaps. Accepts `?days=N` to limit every section to the last N days (0 or missing means all time). Each `hooks[name]` object carries `last_ts`, the epoch timestamp of that hook's newest log entry, or `null` when none has a numeric `ts`. |
 | `GET` | `/api/timeline` | Per-event time series: token usage (input/output/cached), compaction markers, cache-ratio samples, session trajectories. Accepts `?days=N` like `/api/stats`. Hour and minute buckets use the local time of the machine running the server. |
 | `GET` | `/api/live` | Server-Sent Events stream. Pushes an update every 5 s from the shared incremental cache. Accepts `?days=N`. |
+| `GET` | `/api/info` | Static facts about the running server: `{ "server": "python" or "rust", "version", "started_at" (epoch seconds), "uptime_s", "port", "pid", "files": [{ "name", "path", "bytes", "mtime" }] }`. `version` is the first line of `~/.claude/scripts/VERSION` (`unknown` when missing). `files` lists `log.jsonl`, `session-outcomes.jsonl` and `config.json` with `~` for the home folder; `bytes` and `mtime` are `null` for a missing file. Not part of the `/api/live` stream. The Python and Rust servers answer alike apart from `server`, `started_at`, `uptime_s` and `pid`. |
 | `GET` | `/api/config` | Current resolved thresholds from `ctx_guard_config`. Read-only snapshot. |
 | `POST` | `/api/config` | Update one or more numeric thresholds. Body: `{ "KEY": value, … }`. Validates type and min/max bounds before writing. Returns `{ "status": "ok", "updated": [...] }` or a 400 with per-key errors. |
 

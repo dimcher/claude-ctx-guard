@@ -857,6 +857,174 @@ class DashboardParity(unittest.TestCase):
         write_fixtures(self.layout)
 
 
+INFO_VARYING = ("server", "pid", "started_at", "uptime_s", "port")
+INFO_KEYS = ["server", "version", "started_at", "uptime_s", "port", "pid", "files"]
+FILE_KEYS = ["name", "path", "bytes", "mtime"]
+
+
+def split_answer(answer):
+    """(status line, headers without the varying ones, parsed JSON body) of one answer."""
+    head, _, body = answer.partition(b"\r\n\r\n")
+    lines = head.decode().split("\r\n")
+    varying = ("Date: ", "Server: ", "Content-Length: ")
+    kept = [line for line in lines[1:] if not line.startswith(varying)]
+    return lines[0], kept, json.loads(body)
+
+
+def info_of(port):
+    """The parsed /api/info answer of one server."""
+    return split_answer(exchange(port, get(b"/api/info")))
+
+
+def without_varying(info):
+    return {key: value for key, value in info.items() if key not in INFO_VARYING}
+
+
+@unittest.skipUnless(ON_PY313, "the dashboard port follows Python 3.13")
+@skip_without(BINARY)
+class DashboardInfoParity(unittest.TestCase):
+    maxDiff = None
+
+    @classmethod
+    def setUpClass(cls):
+        cls.temp = tempfile.TemporaryDirectory()
+        cls.layout = Layout(cls.temp.name)
+        write_fixtures(cls.layout)
+        scripts = cls.layout.home / ".claude" / "scripts"
+        scripts.mkdir(parents=True)
+        (scripts / "VERSION").write_text("v9.8.7\nsecond line\n", encoding="utf-8", newline="\n")
+        cls.pair = Pair(cls.layout)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.pair.stop()
+        cls.temp.cleanup()
+
+    def both(self):
+        python = info_of(self.pair.python_port)
+        rust = info_of(self.pair.rust_port)
+        return python, rust
+
+    def test_same_status_headers_and_document_apart_from_the_varying_fields(self):
+        (py_status, py_headers, py_info), (rs_status, rs_headers, rs_info) = self.both()
+        self.assertEqual(rs_status, py_status)
+        self.assertEqual(rs_headers, py_headers)
+        self.assertEqual(without_varying(rs_info), without_varying(py_info))
+
+    def test_the_varying_fields_have_the_same_types_and_their_own_values(self):
+        (_, _, py_info), (_, _, rs_info) = self.both()
+        self.assertEqual(list(py_info), INFO_KEYS)
+        self.assertEqual(list(rs_info), INFO_KEYS)
+        self.assertEqual((py_info["server"], rs_info["server"]), ("python", "rust"))
+        self.assertEqual(py_info["port"], self.pair.python_port)
+        self.assertEqual(rs_info["port"], self.pair.rust_port)
+        self.assertEqual(py_info["pid"], self.pair.python.pid)
+        self.assertEqual(rs_info["pid"], self.pair.rust.pid)
+        for info in (py_info, rs_info):
+            self.assertIsInstance(info["started_at"], float)
+            self.assertIsInstance(info["uptime_s"], (int, float))
+            self.assertGreaterEqual(info["uptime_s"], 0)
+            self.assertAlmostEqual(info["started_at"] + info["uptime_s"], time.time(), delta=5)
+
+    def test_the_version_comes_from_the_installed_version_file(self):
+        (_, _, py_info), (_, _, rs_info) = self.both()
+        self.assertEqual((py_info["version"], rs_info["version"]), ("v9.8.7", "v9.8.7"))
+
+    def test_files_list_the_three_data_files_with_tilde_paths(self):
+        (_, _, py_info), (_, _, rs_info) = self.both()
+        for info in (py_info, rs_info):
+            self.assertEqual(
+                [(f["name"], f["path"]) for f in info["files"]],
+                [
+                    ("log.jsonl", "~/.claude/context-guard/log.jsonl"),
+                    ("session-outcomes.jsonl", "~/.claude/context-guard/session-outcomes.jsonl"),
+                    ("config.json", "~/.claude/context-guard/config.json"),
+                ],
+            )
+            self.assertTrue(all(list(f) == FILE_KEYS for f in info["files"]))
+
+    def test_a_missing_file_is_null_and_a_present_one_has_its_size_and_mtime(self):
+        config = self.layout.state / "config.json"
+        config.unlink(missing_ok=True)
+        (_, _, py_info), (_, _, rs_info) = self.both()
+        self.assertEqual(py_info["files"], rs_info["files"])
+        self.assertEqual(py_info["files"][2]["bytes"], None)
+        self.assertEqual(py_info["files"][2]["mtime"], None)
+        config.write_text('{"a": 1}', encoding="utf-8", newline="\n")
+        try:
+            (_, _, py_info), (_, _, rs_info) = self.both()
+            self.assertEqual(py_info["files"], rs_info["files"])
+            self.assertEqual(py_info["files"][2]["bytes"], 8)
+            self.assertIsInstance(py_info["files"][2]["mtime"], float)
+        finally:
+            config.unlink()
+
+    def test_a_missing_version_file_reads_unknown_on_both(self):
+        version = self.layout.home / ".claude" / "scripts" / "VERSION"
+        kept = version.read_bytes()
+        version.unlink()
+        try:
+            (_, _, py_info), (_, _, rs_info) = self.both()
+            self.assertEqual((py_info["version"], rs_info["version"]), ("unknown", "unknown"))
+        finally:
+            replace_bytes(version, kept)
+
+    def test_odd_line_breaks_in_the_version_file_read_the_same(self):
+        version = self.layout.home / ".claude" / "scripts" / "VERSION"
+        kept = version.read_bytes()
+        cases = (
+            b"1.2\x0c3\r\n",
+            b"4.0\r5\n",
+            b"1.2\xc2\x853\n",
+            b" \x1c1.0\x1c\n",
+            b"\t v2.0 \r\n",
+            b"\xef\xbb\xbf2.0\n",
+            b"\xff\xfe3.0\n",
+            b"\n5.0\n",
+        )
+        try:
+            for content in cases:
+                replace_bytes(version, content)
+                (_, _, py_info), (_, _, rs_info) = self.both()
+                with self.subTest(content):
+                    self.assertEqual(py_info["version"], rs_info["version"])
+        finally:
+            replace_bytes(version, kept)
+
+    def test_refusals_match_the_other_endpoints(self):
+        cases = (
+            b"GET /api/info HTTP/1.1\r\nHost: evil.example\r\n\r\n",
+            b"GET /api/info HTTP/1.1\r\n\r\n",
+        )
+        for raw in cases:
+            python = masked(exchange(self.pair.python_port, raw), self.pair.python_port)
+            rust = masked(exchange(self.pair.rust_port, raw), self.pair.rust_port)
+            with self.subTest(raw):
+                self.assertEqual(rust, python)
+
+    def test_a_foreign_origin_gets_no_cors_header(self):
+        raw = get(b"/api/info", b"Origin: http://evil.example\r\n")
+        for port in (self.pair.python_port, self.pair.rust_port):
+            _, headers, _ = split_answer(exchange(port, raw))
+            self.assertFalse([h for h in headers if h.startswith("Access-Control")])
+
+    def test_last_ts_per_hook_matches_and_is_the_newest_timestamp(self):
+        python = exchange(self.pair.python_port, get(b"/api/stats"))
+        rust = exchange(self.pair.rust_port, get(b"/api/stats"))
+        py_hooks = split_answer(python)[2]["hooks"]
+        rs_hooks = split_answer(rust)[2]["hooks"]
+        self.assertEqual(rs_hooks, py_hooks)
+        self.assertTrue(py_hooks)
+        for name, stat in py_hooks.items():
+            with self.subTest(name):
+                self.assertIn("last_ts", stat)
+        self.assertTrue(any(stat["last_ts"] is not None for stat in py_hooks.values()))
+
+    def test_live_stream_does_not_carry_info(self):
+        answer = exchange(self.pair.rust_port, get(b"/api/live"), read_event=True)
+        self.assertNotIn(b'"uptime_s"', answer)
+
+
 @unittest.skipUnless(ON_PY313, "the dashboard port follows Python 3.13")
 @skip_without(BINARY)
 class DashboardEnvParity(unittest.TestCase):

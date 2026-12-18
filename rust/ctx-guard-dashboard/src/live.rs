@@ -60,6 +60,10 @@ impl Store {
         }
     }
 
+    pub fn state_dir(&self) -> &Path {
+        &self.state_dir
+    }
+
     pub fn paths(&self) -> &Paths {
         &self.paths
     }
