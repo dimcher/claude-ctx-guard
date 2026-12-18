@@ -601,6 +601,35 @@ class TestPlatformBinaries(unittest.TestCase):
                     assert self.runs_here(system, binary)
 
 
+class TestCargoVersion(unittest.TestCase):
+    """A cargo older than the workspace rust-version cannot even read the manifests, so it
+    counts as no cargo and the installer says to update it instead of failing every build."""
+
+    def cargo_check(self, cargo_version, call="rust_cargo_available"):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        (root / "Cargo.toml").write_text('[workspace.package]\nrust-version = "1.89"\n')
+        (root / "cargo").write_text(f'#!/bin/sh\necho "cargo {cargo_version} (abc 2024-01-01)"\n')
+        (root / "cargo").chmod(0o755)
+        script = f'export PATH="{root}:$PATH"\nCLONE_DIR="{root}"\nsource "{HELPERS}"\n{call}\n'
+        return subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+
+    def test_an_older_cargo_is_not_used(self):
+        for version in ("1.60.0", "1.88.9", "0.99.0"):
+            with self.subTest(version=version):
+                assert self.cargo_check(version).returncode != 0
+
+    def test_the_required_or_a_newer_cargo_is_used(self):
+        for version in ("1.89.0", "1.90.1", "2.0.0"):
+            with self.subTest(version=version):
+                assert self.cargo_check(version).returncode == 0
+
+    def test_the_note_names_both_versions_and_the_fix(self):
+        note = self.cargo_check("1.60.0", "rust_old_cargo_note").stdout
+        assert "cargo 1.60.0 is older than Rust 1.89" in note
+        assert "rustup update" in note
+
+
 class TestContentKey(unittest.TestCase):
     """The release job and the installer must name the same sources with the same key."""
 

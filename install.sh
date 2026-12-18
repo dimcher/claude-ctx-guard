@@ -1111,6 +1111,22 @@ no_python_hint() {
     echo "Python 3 was not found, so the hooks can only run compiled. $1. Do one of these, then run the installer again: $(compiled_fix_choices)"
 }
 
+rust_source_hint() {
+    if is_windows; then
+        echo "https://rustup.rs"
+    else
+        echo "brew install rust"
+    fi
+}
+
+note_cargo_state() {
+    if rust_cargo_too_old; then
+        warn "$(rust_old_cargo_note); without a prebuilt release the Python hooks run"
+    elif ! rust_cargo_available; then
+        info "cargo not found — without a prebuilt release the Python hooks run. Install with: $(rust_source_hint)"
+    fi
+}
+
 require_compiled_hooks() {
     local missing
     $COMPILED_ONLY || return 0
@@ -1126,7 +1142,7 @@ install_rust_filter() {
         return 0
     fi
     info "Installing compiled hooks (${RUST_BINARIES[*]}): prebuilt from the release, else built with cargo..."
-    rust_cargo_available || info "cargo not found — without a prebuilt release the Python hooks run. Install with: brew install rust"
+    note_cargo_state
     rust_refresh_binaries
     require_compiled_hooks
 }
@@ -1746,6 +1762,11 @@ bin_dir_on_path() {
 
 print_path_hint() {
     bin_dir_on_path && return 0
+    if [ -n "$PATH_RC" ] && is_windows; then
+        echo "The commands above run in Git Bash: open a new Git Bash window to use them."
+        echo ""
+        return 0
+    fi
     if [ -n "$PATH_RC" ]; then
         echo "Open a new terminal (or run: source $PATH_RC) to use ctx-guard."
         echo ""
@@ -1755,6 +1776,15 @@ print_path_hint() {
     echo "To fix it, add this line to your shell rc file (~/.zshrc or ~/.bashrc):"
     echo "  export PATH=\"\$HOME/.claude/scripts/bin:\$PATH\""
     echo ""
+}
+
+print_uninstall_hint() {
+    if is_windows; then
+        echo "To uninstall:  set CTX_GUARD_INSTALL_ARGS=--uninstall in CMD, then run the PowerShell install command again"
+        echo "               (in Git Bash: curl -fsSL .../install.sh | bash -s -- --uninstall)"
+        return 0
+    fi
+    echo "To uninstall:  curl -fsSL .../install.sh | bash -s -- --uninstall"
 }
 
 print_no_python_note() {
@@ -1806,7 +1836,7 @@ print_summary() {
     echo ""
     print_path_hint
     print_no_python_note
-    echo "To uninstall:  curl -fsSL .../install.sh | bash -s -- --uninstall"
+    print_uninstall_hint
     echo "Restart Claude Code to activate hooks."
     echo ""
 }
