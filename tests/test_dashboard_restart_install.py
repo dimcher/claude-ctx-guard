@@ -69,12 +69,17 @@ class RestartHome(unittest.TestCase):
         self.cli_calls = self.tmp / "cli-calls.log"
 
     def clean_up(self):
-        for pid in self.pids:
+        for pid in self.pids + self.recorded_started_pid():
             with contextlib.suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGKILL)
         for path in sorted(self.tmp.rglob("*"), reverse=True):
             path.rmdir() if path.is_dir() else path.unlink()
         self.tmp.rmdir()
+
+    def recorded_started_pid(self):
+        pid_file = self.home / "started.pid"
+        text = pid_file.read_text().strip() if pid_file.exists() else ""
+        return [int(text)] if text.isdigit() else []
 
     def start_listener(self, folder_name, script_name):
         folder = self.tmp / folder_name
