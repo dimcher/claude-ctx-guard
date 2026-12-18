@@ -15,15 +15,32 @@ permissions:
 env:
   CTX_GUARD_NO_WINGET: "1"
   PROBE_REF: ${{ inputs.ref || 'bug/iex-exit-code' }}
-  ONE_LINER: irm https://raw.githubusercontent.com/dimcher/claude-ctx-guard/${{ inputs.ref || 'bug/iex-exit-code' }}/install.ps1 | iex
-  CTX_GUARD_REF: ${{ inputs.ref || 'bug/iex-exit-code' }}
-  CTX_GUARD_INSTALL_URL: https://raw.githubusercontent.com/dimcher/claude-ctx-guard/${{ inputs.ref || 'bug/iex-exit-code' }}/install.sh
 
 jobs:
+  resolve:
+    name: Resolve the probed ref to a commit
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.sha.outputs.sha }}
+    steps:
+      - id: sha
+        shell: bash
+        run: |
+          if ! [[ "$PROBE_REF" =~ ^[A-Za-z0-9._/-]+$ ]]; then echo "unexpected characters in ref: $PROBE_REF"; exit 1; fi
+          sha=$(git ls-remote "https://github.com/${GITHUB_REPOSITORY}.git" "refs/heads/$PROBE_REF" "refs/tags/$PROBE_REF" | head -1 | cut -f1)
+          if [ -z "$sha" ]; then echo "no branch or tag named $PROBE_REF"; exit 1; fi
+          echo "$PROBE_REF is $sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
   one-liner:
     name: One-liner from ${{ matrix.shell }}${{ matrix.profile && ' (odd profile path)' || '' }}
     runs-on: windows-latest
     timeout-minutes: 30
+    needs: resolve
+    env:
+      ONE_LINER: irm https://raw.githubusercontent.com/dimcher/claude-ctx-guard/${{ needs.resolve.outputs.sha }}/install.ps1 | iex
+      CTX_GUARD_REF: ${{ inputs.ref || 'bug/iex-exit-code' }}
+      CTX_GUARD_INSTALL_URL: https://raw.githubusercontent.com/dimcher/claude-ctx-guard/${{ needs.resolve.outputs.sha }}/install.sh
     strategy:
       fail-fast: false
       matrix:
@@ -42,8 +59,8 @@ jobs:
           $p = '${{ matrix.profile }}'
           if (-not $p) { $p = Join-Path $env:RUNNER_TEMP 'home' }
           New-Item -ItemType Directory -Force -Path $p | Out-Null
-          "RUSTUP_HOME=$(Join-Path $env:USERPROFILE '.rustup')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "CARGO_HOME=$(Join-Path $env:USERPROFILE '.cargo')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          if (-not $env:RUSTUP_HOME) { "RUSTUP_HOME=$(Join-Path $env:USERPROFILE '.rustup')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8 }
+          if (-not $env:CARGO_HOME) { "CARGO_HOME=$(Join-Path $env:USERPROFILE '.cargo')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8 }
           "USERPROFILE=$p" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "PROBE_HOME=$p" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
@@ -97,9 +114,14 @@ jobs:
           if (Test-Path (Join-Path $env:PROBE_HOME '.claude\scripts\hooks\ctxwarn')) { 'ctxwarn still installed after uninstall' }
 
   no-python-no-rust:
-    name: One-liner with no Python and no Rust (gh ${{ matrix.unverified && 'skipped, unverified allowed' || 'not signed in' }})
+    name: One-liner with no Python and no Rust (${{ matrix.unverified && 'unverified prebuilt allowed, must succeed' || 'no gh sign-in, must fail' }})
     runs-on: windows-latest
     timeout-minutes: 30
+    needs: resolve
+    env:
+      ONE_LINER: irm https://raw.githubusercontent.com/dimcher/claude-ctx-guard/${{ needs.resolve.outputs.sha }}/install.ps1 | iex
+      CTX_GUARD_REF: ${{ inputs.ref || 'bug/iex-exit-code' }}
+      CTX_GUARD_INSTALL_URL: https://raw.githubusercontent.com/dimcher/claude-ctx-guard/${{ needs.resolve.outputs.sha }}/install.sh
     strategy:
       fail-fast: false
       matrix:
@@ -115,8 +137,8 @@ jobs:
           $home_dir = Join-Path $env:RUNNER_TEMP 'home'
           New-Item -ItemType Directory -Force -Path $home_dir | Out-Null
           "PROBE_HOME=$home_dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "RUSTUP_HOME=$(Join-Path $env:USERPROFILE '.rustup')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           $env:USERPROFILE = $home_dir
+          Remove-Item Env:GH_TOKEN, Env:GITHUB_TOKEN -ErrorAction SilentlyContinue
           $keep = $env:Path -split ';' | Where-Object { $_ -and $_ -notmatch 'Python|hostedtoolcache|\\.cargo|rustup|WindowsApps' }
           $env:Path = $keep -join ';'
           'python3 / python / cargo on PATH:'
@@ -125,8 +147,15 @@ jobs:
           $code = $LASTEXITCODE
           "outer exit code: $code"
           "USERPROFILE=$home_dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          if ('${{ matrix.unverified }}' -and $code -ne 0) { 'the install failed although unverified prebuilt hooks were allowed'; exit 1 }
-          if (-not '${{ matrix.unverified }}' -and $code -eq 0) { 'the install could not work here but still reported success'; exit 1 }
+          $log = Get-Content -Raw install.log
+          if ('${{ matrix.unverified }}') {
+            if ($code -ne 0) { 'the install failed although unverified prebuilt hooks were allowed'; exit 1 }
+            if ($log -notmatch 'All compiled hooks are in place') { 'the install did not say the compiled hooks are in place'; exit 1 }
+          } else {
+            if ($code -eq 0) { 'the install could not work here but still reported success'; exit 1 }
+            if ($log -notmatch 'gh is not signed in') { 'the install failed, but not because gh is not signed in'; exit 1 }
+            if ($log -notmatch 'ctx-guard install failed') { 'install.ps1 did not report the failure'; exit 1 }
+          }
           exit 0
 
       - name: Feed every installed hook a sample event through Git Bash
