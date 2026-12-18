@@ -9,6 +9,7 @@ Endpoints:
     GET /                → dashboard HTML (inline, no external deps except Chart.js CDN)
     GET /api/stats       → aggregated statistics as JSON
     GET /api/timeline    → per-event timeline data for charts
+    GET /api/info        → server identity, version, uptime and data files
     GET /api/live        → Server-Sent Events stream (updates every 5s)
     The three data endpoints accept ?days=N to limit every section to the last N days.
 
@@ -50,6 +51,9 @@ PROJECTS_DIR = Path.home() / ".claude" / "projects"
 DASHBOARD_HTML = Path(__file__).resolve().parent / "index.html"
 DASHBOARD_DIST = DASHBOARD_HTML.parent / "dist"
 
+STARTED_AT = time.time()
+VERSION_EDGE = " \t\r\x0b\x0c"
+UNKNOWN_VERSION = "unknown"
 DEFAULT_PORT = 8765
 MIN_PORT = 1024
 MAX_PORT = 65535
@@ -984,8 +988,9 @@ def compute_dashboard_data(log_entries: list[dict], outcomes: list[dict]) -> dic
 
         # Hook stats
         if hook not in hook_stats:
-            hook_stats[hook] = {"total": 0, "results": {}, "errors": 0}
+            hook_stats[hook] = {"total": 0, "results": {}, "errors": 0, "last_ts": None}
         hook_stats[hook]["total"] += 1
+        _note_last_ts(hook_stats[hook], entry_ts)
         hook_stats[hook]["results"][result] = hook_stats[hook]["results"].get(result, 0) + 1
 
         # Error tracking: keep only the most recent error per hook (no list, no sort)
@@ -1474,6 +1479,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             "/api/timeline",
             "/api/live",
             "/api/config",
+            "/api/info",
         }
     )
 
@@ -1548,6 +1554,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._serve_json(live_dashboard_data(*load_window(days))["timeline"])
         elif path == "/api/config":
             self._serve_config_get()
+        elif path == "/api/info":
+            self._serve_json(info_payload(self.server.server_address[1]))
         elif path == "/api/live":
             self._serve_sse(days)
 
@@ -1655,7 +1663,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         try:
             cfg_mod = _load_config_module()
         except Exception as e:
-            self._send_json(500, {"error": f"Failed to load config module: {e}"})
+            self._send_error(500, f"Failed to load config module: {e}")
             return
 
         resolved = cfg_mod.resolve_all()
@@ -1712,6 +1720,62 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         """Suppress default stderr logging for cleaner output."""
         pass
+
+
+def _note_last_ts(stat: dict, ts) -> None:
+    """Keep the newest numeric timestamp seen for a hook."""
+    if not isinstance(ts, (int, float)):
+        return
+    known = stat["last_ts"]
+    if known is None or ts > known:
+        stat["last_ts"] = ts
+
+
+def installed_version() -> str:
+    """First line of ~/.claude/scripts/VERSION, the file the installer writes."""
+    try:
+        data = (Path.home() / ".claude" / "scripts" / "VERSION").read_bytes()
+    except OSError:
+        return UNKNOWN_VERSION
+    first_line = data.decode("utf-8", errors="replace").split("\n", 1)[0]
+    return first_line.strip(VERSION_EDGE) or UNKNOWN_VERSION
+
+
+def _display_path(path: Path) -> str:
+    """The path with the home folder shown as ~."""
+    try:
+        return "~/" + path.relative_to(Path.home()).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def _file_entry(name: str, path: Path) -> dict:
+    """Name, shown path, size and mtime of one data file; nulls when it is missing."""
+    entry = {"name": name, "path": _display_path(path), "bytes": None, "mtime": None}
+    try:
+        info = path.stat()
+    except OSError:
+        return entry
+    entry["bytes"] = info.st_size
+    entry["mtime"] = info.st_mtime
+    return entry
+
+
+def info_payload(port: int) -> dict:
+    """The /api/info answer: server identity, version, uptime and the data files it reads."""
+    return {
+        "server": "python",
+        "version": installed_version(),
+        "started_at": STARTED_AT,
+        "uptime_s": time.time() - STARTED_AT,
+        "port": port,
+        "pid": os.getpid(),
+        "files": [
+            _file_entry("log.jsonl", LOG_FILE),
+            _file_entry("session-outcomes.jsonl", OUTCOMES_FILE),
+            _file_entry("config.json", STATE_DIR / "config.json"),
+        ],
+    }
 
 
 def request_shutdown(server: HTTPServer) -> None:

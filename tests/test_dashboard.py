@@ -1031,6 +1031,131 @@ class TestLiveStream(LiveServerTestCase):
         assert set(self.first_event("")["stats"]["hooks"]) == {"new-hook", "old-hook"}
 
 
+class TestInfoApi(LiveServerTestCase):
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch.object(server.Path, "home", return_value=self.state_dir)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def get_info(self, host=None):
+        port = self.server.server_address[1]
+        conn = HTTPConnection("127.0.0.1", port, timeout=5)
+        self.addCleanup(conn.close)
+        conn.request("GET", "/api/info", headers={"Host": host or f"127.0.0.1:{port}"})
+        return conn.getresponse()
+
+    def files_by_name(self):
+        return {f["name"]: f for f in json.loads(self.get_info().read())["files"]}
+
+    def test_shape_and_key_order(self):
+        info = json.loads(self.get_info().read())
+        assert list(info) == [
+            "server",
+            "version",
+            "started_at",
+            "uptime_s",
+            "port",
+            "pid",
+            "files",
+        ]
+        assert info["server"] == "python"
+        assert info["port"] == self.server.server_address[1]
+        assert info["pid"] == os.getpid()
+        assert isinstance(info["started_at"], float)
+
+    def test_missing_files_give_nulls(self):
+        files = self.files_by_name()
+        assert list(files) == ["log.jsonl", "session-outcomes.jsonl", "config.json"]
+        for entry in files.values():
+            assert entry["bytes"] is None
+            assert entry["mtime"] is None
+            assert list(entry) == ["name", "path", "bytes", "mtime"]
+
+    def test_present_file_has_size_and_mtime(self):
+        path = self.write_jsonl("log.jsonl", [{"ts": 1, "hook": "h", "result": "r"}])
+        entry = self.files_by_name()["log.jsonl"]
+        assert entry["bytes"] == path.stat().st_size
+        assert entry["mtime"] == path.stat().st_mtime
+
+    def test_home_is_shown_as_tilde(self):
+        paths = [f["path"] for f in self.files_by_name().values()]
+        assert paths == ["~/log.jsonl", "~/session-outcomes.jsonl", "~/config.json"]
+
+    def test_path_outside_home_is_shown_in_full(self):
+        elsewhere = Path(tempfile.gettempdir()).resolve() / "elsewhere" / "log.jsonl"
+        with mock.patch.object(server.Path, "home", return_value=self.state_dir / "other"):
+            assert server._display_path(elsewhere) == str(elsewhere)
+
+    def test_version_comes_from_the_installed_version_file(self):
+        assert json.loads(self.get_info().read())["version"] == "unknown"
+        scripts = self.state_dir / ".claude" / "scripts"
+        scripts.mkdir(parents=True)
+        (scripts / "VERSION").write_text("v1.2.3\nignored\n")
+        assert json.loads(self.get_info().read())["version"] == "v1.2.3"
+
+    def test_only_the_first_line_break_ends_the_version(self):
+        scripts = self.state_dir / ".claude" / "scripts"
+        scripts.mkdir(parents=True)
+        (scripts / "VERSION").write_bytes(b"\t4.0\r5 \x0c\nignored\n")
+        assert json.loads(self.get_info().read())["version"] == "4.0\r5"
+
+    def test_uptime_grows_and_start_time_stays(self):
+        first = json.loads(self.get_info().read())
+        time.sleep(0.05)
+        second = json.loads(self.get_info().read())
+        assert second["uptime_s"] > first["uptime_s"]
+        assert second["started_at"] == first["started_at"]
+        assert first["started_at"] + first["uptime_s"] <= time.time()
+
+    def test_foreign_host_is_refused(self):
+        assert self.get_info(host="evil.example").status == 403
+
+    def test_security_headers_and_no_store(self):
+        response = self.get_info()
+        assert response.status == 200
+        assert response.getheader("Cache-Control") == "no-store"
+        assert response.getheader("X-Content-Type-Options") == "nosniff"
+        assert response.getheader("Access-Control-Allow-Origin") is None
+
+    def test_live_stream_does_not_carry_info(self):
+        event = self.first_event("")
+        assert "uptime_s" not in json.dumps(event)
+        assert "files" not in event["stats"]
+
+
+class TestHookLastTs(unittest.TestCase):
+    def hooks(self, entries):
+        return server.compute_stats(entries, [])["hooks"]
+
+    def test_is_the_newest_timestamp_per_hook(self):
+        hooks = self.hooks(
+            [
+                {"ts": 100.5, "hook": "a", "result": "sent"},
+                {"ts": 300.25, "hook": "a", "result": "sent"},
+                {"ts": 200, "hook": "a", "result": "sent"},
+                {"ts": 50, "hook": "b", "result": "sent"},
+            ]
+        )
+        assert hooks["a"]["last_ts"] == 300.25
+        assert hooks["b"]["last_ts"] == 50
+
+    def test_is_null_without_a_numeric_timestamp(self):
+        hooks = self.hooks([{"hook": "a", "result": "x"}, {"ts": "text", "hook": "a"}])
+        assert hooks["a"]["last_ts"] is None
+
+    def test_existing_keys_are_kept(self):
+        hooks = self.hooks([{"ts": 1, "hook": "a", "result": "error", "error": "boom"}])
+        assert list(hooks["a"]) == [
+            "total",
+            "results",
+            "errors",
+            "last_ts",
+            "last_error",
+            "last_error_ts",
+        ]
+
+
 class TestBuiltBundleIsTracked(unittest.TestCase):
     def test_gitignore_does_not_hide_the_served_bundle(self):
         lines = (REPO_DIR / ".gitignore").read_text().splitlines()
@@ -1236,6 +1361,17 @@ class TestChartLinesUseCurrentSettings(LiveServerTestCase):
     def test_broken_config_module_keeps_logged_lines(self):
         with mock.patch.object(server, "CONFIG_MODULE_PATH", self.state_dir / "missing.py"):
             assert self.stats_over_http()["thresholds"] == {"threshold": 80000, "ceiling": 150000}
+
+    def test_broken_config_module_answers_500_on_the_config_page(self):
+        port = self.server.server_address[1]
+        conn = HTTPConnection("127.0.0.1", port, timeout=5)
+        self.addCleanup(conn.close)
+        with mock.patch.object(server, "CONFIG_MODULE_PATH", self.state_dir / "missing.py"):
+            conn.request("GET", "/api/config")
+            response = conn.getresponse()
+            body = response.read().decode()
+        assert response.status == 500
+        assert body.startswith("Failed to load config module")
 
 
 class TestCompactionMarkers(unittest.TestCase):

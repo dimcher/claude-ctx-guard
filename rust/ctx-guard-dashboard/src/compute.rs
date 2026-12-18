@@ -504,6 +504,7 @@ struct HookStat {
     total: u64,
     results: OrderedMap<Norm, (String, u64)>,
     errors: u64,
+    last_ts: Option<Numeric>,
     last_error: Option<(Value, Value)>,
 }
 
@@ -513,6 +514,12 @@ impl HookStat {
             ("total".to_string(), count(self.total as usize)),
             ("results".to_string(), counts(&self.results)),
             ("errors".to_string(), count(self.errors as usize)),
+            (
+                "last_ts".to_string(),
+                self.last_ts
+                    .as_ref()
+                    .map_or(Value::Null, |ts| ts.raw.clone()),
+            ),
         ];
         if let Some((message, ts)) = &self.last_error {
             pairs.push(("last_error".to_string(), message.clone()));
@@ -576,9 +583,11 @@ impl Logs {
             total: 0,
             results: OrderedMap::default(),
             errors: 0,
+            last_ts: None,
             last_error: None,
         });
         stat.total += 1;
+        note_last_ts(stat, entry_ts.as_ref());
         bump(&mut stat.results, &result_key);
         if ERROR_RESULTS.iter().any(|r| is_str(&result, r)) {
             note_error(stat, entry, &entry_ts_raw)?;
@@ -646,6 +655,20 @@ impl Logs {
                 .map(|(_, stat)| (stat.text.clone(), stat.to_value()))
                 .collect(),
         )
+    }
+}
+
+/// `_note_last_ts`: keep the newest numeric timestamp seen for a hook.
+fn note_last_ts(stat: &mut HookStat, ts: Option<&Numeric>) {
+    let Some(ts) = ts else {
+        return;
+    };
+    let newer = stat
+        .last_ts
+        .as_ref()
+        .is_none_or(|known| ts.num.gt(&known.num));
+    if newer {
+        stat.last_ts = Some(ts.clone());
     }
 }
 
