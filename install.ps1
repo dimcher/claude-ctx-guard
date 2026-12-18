@@ -10,6 +10,8 @@ From CMD, Git Bash or the Run box:
     powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/dimcher/claude-ctx-guard/master/install.ps1 | iex"
 
 When Git Bash is missing it installs Git for Windows with winget, unless CTX_GUARD_NO_WINGET=1.
+Before an interactive install it offers to get the GitHub CLI (with winget) and sign in, so the
+prebuilt Rust hooks and the tray app can be checked and used instead of Python. CTX_GUARD_NO_GH=1 skips that.
 Arguments go to install.sh. Under "irm | iex" there are none; set CTX_GUARD_INSTALL_ARGS
 (for example "--uninstall": `set` in CMD, $env: in PowerShell) instead. CTX_GUARD_INSTALL_URL replaces the install.sh address.
 Git Bash is found from CLAUDE_CODE_GIT_BASH_PATH, git on PATH, the Git for Windows registry key,
@@ -78,6 +80,95 @@ function Write-NoGitBash {
     Write-Host 'If Git is installed somewhere else, set CLAUDE_CODE_GIT_BASH_PATH to its bin\bash.exe.'
 }
 
+function Test-IsInteractiveRun {
+    if ($env:CI -or $env:GITHUB_ACTIONS) { return $false }
+    [Environment]::UserInteractive -and -not [Console]::IsInputRedirected
+}
+
+function Test-WantsGitHubSignIn($installArgs) {
+    if ($env:CTX_GUARD_NO_GH -eq '1' -or $env:CTX_GUARD_ALLOW_UNVERIFIED -eq '1') { return $false }
+    foreach ($arg in $installArgs) {
+        if ($arg -in '--uninstall', '--purge', '--verify', '--non-interactive') { return $false }
+    }
+    Test-IsInteractiveRun
+}
+
+function Find-GitHubCli {
+    $gh = Get-Command gh.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($gh) { return $gh.Source }
+    foreach ($root in $env:ProgramFiles, (Join-Path "$env:LOCALAPPDATA" 'Programs')) {
+        if (-not $root) { continue }
+        $candidate = Join-Path $root 'GitHub CLI\gh.exe'
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+    }
+    return $null
+}
+
+<#
+.SYNOPSIS
+A gh that winget just installed is not on this window's PATH yet; install.sh runs in a child
+process and finds gh only through PATH.
+#>
+function Add-ToProcessPath($exe) {
+    $folder = Split-Path -Parent $exe
+    $parts = $env:Path -split ';'
+    if ($parts -notcontains $folder) { $env:Path = "$folder;$env:Path" }
+}
+
+function Confirm-Step($question) {
+    $answer = Read-Host "$question [Y/n]"
+    return (-not $answer) -or ($answer -match '^\s*y')
+}
+
+function Install-GitHubCliWithWinget {
+    if ($env:CTX_GUARD_NO_WINGET -eq '1') { return $false }
+    if (-not (Get-Command winget.exe -ErrorAction SilentlyContinue)) { return $false }
+    if (-not (Confirm-Step 'Install the GitHub CLI (gh) with winget?')) { return $false }
+    & winget.exe install --id GitHub.cli -e --source winget --silent --accept-package-agreements --accept-source-agreements | Out-Host
+    return ($LASTEXITCODE -eq 0)
+}
+
+function Find-OrInstallGitHubCli {
+    $gh = Find-GitHubCli
+    if ($gh) { return $gh }
+    if (Install-GitHubCliWithWinget) { return Find-GitHubCli }
+    return $null
+}
+
+function Test-GitHubSignedIn($gh) {
+    $ErrorActionPreference = 'Continue'
+    & $gh auth status --hostname github.com *> $null
+    return ($LASTEXITCODE -eq 0)
+}
+
+function Connect-GitHubCli($gh) {
+    if (Test-GitHubSignedIn $gh) { return }
+    if (-not (Confirm-Step 'Sign in to GitHub now? gh uses it to check the downloads.')) { return }
+    $login = '--hostname', 'github.com', '--web', '--git-protocol', 'https'
+    Start-Process -FilePath $gh -ArgumentList (@('auth', 'login') + $login) -NoNewWindow -Wait
+}
+
+function Write-GitHubSkipped {
+    Write-Host '[INFO] Without a signed-in gh the installer uses the Python hooks and skips the tray app.' -ForegroundColor Cyan
+    Write-Host '       To get the faster prebuilt hooks later: winget install GitHub.cli, gh auth login, then run this again.'
+}
+
+function Initialize-GitHubForPrebuilt($installArgs) {
+    if (-not (Test-WantsGitHubSignIn $installArgs)) { return }
+    try {
+        $gh = Find-GitHubCli
+        if ($gh -and (Test-GitHubSignedIn $gh)) { Add-ToProcessPath $gh; return }
+        Write-Host '[INFO] The prebuilt Rust hooks and the tray app are checked with the GitHub CLI before they are used.' -ForegroundColor Cyan
+        $gh = Find-OrInstallGitHubCli
+        if (-not $gh) { Write-GitHubSkipped; return }
+        Add-ToProcessPath $gh
+        Connect-GitHubCli $gh
+        if (-not (Test-GitHubSignedIn $gh)) { Write-GitHubSkipped }
+    } catch {
+        Write-GitHubSkipped
+    }
+}
+
 function New-BootstrapScript {
     $path = Join-Path ([IO.Path]::GetTempPath()) ("ctx-guard-install-{0}.sh" -f [Guid]::NewGuid().ToString('N'))
     $body = @(
@@ -102,11 +193,13 @@ function Invoke-CtxGuardInstall($given) {
         Write-NoGitBash
         return
     }
+    $installArgs = @(Get-InstallArgs $given)
+    Initialize-GitHubForPrebuilt $installArgs
     Write-Host "[INFO] Running install.sh in Git Bash: $bash" -ForegroundColor Cyan
     if (-not $env:CTX_GUARD_INSTALL_URL) { $env:CTX_GUARD_INSTALL_URL = $CtxGuardInstallUrl }
     $bootstrap = New-BootstrapScript
     try {
-        & $bash --login ($bootstrap -replace '\\', '/') @(Get-InstallArgs $given)
+        & $bash --login ($bootstrap -replace '\\', '/') @installArgs
         $script:CtxGuardExitCode = $LASTEXITCODE
     } finally {
         Remove-Item -LiteralPath $bootstrap -Force -ErrorAction SilentlyContinue
