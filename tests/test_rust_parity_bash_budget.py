@@ -106,6 +106,31 @@ class TestBashBudgetParity(ParityCase):
         python = self.check(bash("hello\n"))
         assert python.stdout is None
 
+    def test_log_mode_records_would_trim_without_spilling(self):
+        python = self.check(bash(numbered_lines(2500)), env={"BASH_BUDGET": "log"})
+        assert python.stdout is None
+        assert not [key for key in python.state if key.startswith("spill/")], (
+            "log mode should not write a spill file"
+        )
+        rows = [
+            row
+            for row in python.state["log.jsonl"]
+            if isinstance(row, dict) and row.get("event") == "bash_would_trim"
+        ]
+        assert rows and 0 < rows[-1]["bytes_kept"] < rows[-1]["bytes"]
+
+    def test_log_mode_at_the_harness_limit_records_the_skip(self):
+        python = self.check(
+            bash(numbered_lines(2500)),
+            env={"BASH_BUDGET": "log", "BASH_MAX_OUTPUT_LENGTH": "100"},
+        )
+        rows = [
+            row
+            for row in python.state["log.jsonl"]
+            if isinstance(row, dict) and row.get("event") == "bash_skip_persisted"
+        ]
+        assert rows
+
     def test_output_exactly_at_budget_is_left_alone_and_one_over_is_cut(self):
         self.check(bash("x" * 8000))
         self.assert_trimmed(self.check(bash("x" * 8001)))

@@ -78,10 +78,11 @@ fn decide(value: &Value, mode: Mode) -> Result<Option<String>, String> {
         return Ok(None);
     }
     if mode == Mode::Log {
+        let (head_bytes, tail_bytes) = config::shown_bytes(budget);
         log_event(
             HOOK,
             "mcp_would_trim",
-            json!({ "tool": tool_name, "bytes": size }),
+            json!({ "tool": tool_name, "bytes": size, "bytes_shown": head_bytes.saturating_add(tail_bytes) }),
         );
         return Ok(None);
     }

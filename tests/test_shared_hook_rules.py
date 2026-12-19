@@ -421,6 +421,10 @@ ENV_CHANGES = {
     "OUTPUT_BUDGET_HEAD": (mcp_of(50000), {"OUTPUT_BUDGET_HEAD": "100"}),
     "OUTPUT_BUDGET_TAIL": (mcp_of(50000), {"OUTPUT_BUDGET_TAIL": "0"}),
     "OUTPUT_BUDGET_EXEMPT": (mcp_of(50000), {"OUTPUT_BUDGET_EXEMPT": "mcp__fake__"}),
+    "CONTEXT_GUARD_READ": (
+        ("context-guard", big_read_payload),
+        {"CONTEXT_GUARD_READ": "log"},
+    ),
 }
 
 COVERED_BY_IDLE_COMPACT_TESTS = {

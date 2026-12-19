@@ -175,6 +175,26 @@ class TestBashBudget(unittest.TestCase):
             == ""
         )
 
+    def test_log_mode_records_what_a_trim_would_keep(self):
+        spill = Path(os.environ["HOME"]) / ".claude" / "context-guard" / "spill"
+        before = sorted(p.name for p in spill.glob("*")) if spill.exists() else []
+        raw = run_hook("bash-budget", bash_payload(numbered_lines(2500)), {"BASH_BUDGET": "log"})
+        assert raw.strip() == ""
+        events = [e for e in log_events() if e.get("event") == "bash_would_trim"]
+        assert events, "log mode should record what a trim would keep"
+        assert 0 < events[-1]["bytes_kept"] < events[-1]["bytes"]
+        after = sorted(p.name for p in spill.glob("*")) if spill.exists() else []
+        assert after == before, "log mode should not write a spill file"
+
+    def test_log_mode_at_the_harness_limit_records_the_skip(self):
+        run_hook(
+            "bash-budget",
+            bash_payload(numbered_lines(2500)),
+            {"BASH_BUDGET": "log", "BASH_MAX_OUTPUT_LENGTH": "100"},
+        )
+        events = [e for e in log_events() if e.get("event") == "bash_skip_persisted"]
+        assert events, "log mode should record the skip at the harness limit"
+
     def test_bad_input_fails_open(self):
         assert run_hook("bash-budget", {"tool_name": "Bash", "tool_response": "text"}).strip() == ""
 
@@ -318,7 +338,9 @@ class TestOutputBudget(unittest.TestCase):
     def test_log_mode_records_but_does_not_cut(self):
         raw = run_hook("output-budget", mcp_payload("z" * 50000), {"OUTPUT_BUDGET": "log"})
         assert raw.strip() == ""
-        assert log_events()[-1]["event"] == "mcp_would_trim"
+        events = [e for e in log_events() if e.get("event") == "mcp_would_trim"]
+        assert events[-1]["bytes"] == 50000
+        assert events[-1]["bytes_shown"] == 8000  # the default head 6000 plus tail 2000
 
     def test_off_switch_disables_it(self):
         assert (
