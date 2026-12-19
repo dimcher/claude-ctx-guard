@@ -678,6 +678,84 @@ class TestUpdatePythonChoice(unittest.TestCase):
         assert install == update
 
 
+class TestPythonVersionFloor(unittest.TestCase):
+    """The hooks need Python 3.10+: older candidates are skipped, and on Windows
+    the py launcher is the last resort when nothing on PATH is new enough."""
+
+    ROOT = Path(__file__).parent.parent
+
+    OLD_SHIM = """#!/bin/sh
+case "$*" in
+  *version_info*) exit 1 ;;
+  *) printf '%s\\n' "$FAKE_REAL" ;;
+esac
+"""
+
+    NEW_SHIM = """#!/bin/sh
+case "$*" in
+  *version_info*) exit 0 ;;
+  *) printf '%s\\n' "$FAKE_REAL" ;;
+esac
+"""
+
+    def shim_dir(self, candidates, launcher=None):
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        for name, age in candidates.items():
+            shim = folder / name
+            shim.write_text(self.OLD_SHIM if age == "old" else self.NEW_SHIM)
+            shim.chmod(0o755)
+        if launcher:
+            shim = folder / "py"
+            shim.write_text(self.OLD_SHIM if launcher == "old" else self.NEW_SHIM)
+            shim.chmod(0o755)
+        return folder
+
+    def newest_python(self, script, path):
+        text = (self.ROOT / script).read_text()
+        marker = "resolve_python() {" if script == "install.sh" else "choose_python() {"
+        block = text[text.index("PYTHON_CANDIDATES=(") : text.index(marker)]
+        run = (
+            "set -euo pipefail\n"
+            # Pretend to be Windows so the py-launcher fallback is reachable
+            # on any runner; mixed_path would only rewrite the fake path anyway.
+            + "is_windows() { return 0; }\nmixed_path() { printf '%s\\n' \"$1\"; }\n"
+            + block
+            + "\nnewest_python\n"
+        )
+        env = {**os.environ, "PATH": str(path), "FAKE_REAL": "/bin/true"}
+        return subprocess.run(["bash", "-c", run], capture_output=True, text=True, env=env)
+
+    def test_an_old_python_is_skipped(self):
+        for script in ("install.sh", "update.sh"):
+            with self.subTest(script=script):
+                folder = self.shim_dir({"python3": "old"})
+                result = self.newest_python(script, folder)
+                assert result.stdout.strip() == ""
+                assert result.returncode != 0
+
+    def test_a_new_candidate_wins_over_a_skipped_old_one(self):
+        for script in ("install.sh", "update.sh"):
+            with self.subTest(script=script):
+                folder = self.shim_dir({"python3": "old", "python3.12": "new"})
+                result = self.newest_python(script, folder)
+                assert result.stdout.strip() == "/bin/true"
+
+    def test_the_py_launcher_is_the_last_resort(self):
+        for script in ("install.sh", "update.sh"):
+            with self.subTest(script=script):
+                folder = self.shim_dir({}, launcher="new")
+                result = self.newest_python(script, folder)
+                assert result.stdout.strip() == "/bin/true"
+
+    def test_an_old_launcher_finds_nothing(self):
+        for script in ("install.sh", "update.sh"):
+            with self.subTest(script=script):
+                folder = self.shim_dir({}, launcher="old")
+                result = self.newest_python(script, folder)
+                assert result.stdout.strip() == ""
+
+
 FOREIGN_STATUS = {"type": "command", "command": "/usr/local/bin/ctx-status"}
 
 

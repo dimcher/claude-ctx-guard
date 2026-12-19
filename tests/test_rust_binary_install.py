@@ -493,6 +493,19 @@ class TestPrebuiltBinaries(BinaryInstallHarness):
         self.env = {"FAKE_GH_AUTH": "0", "FAKE_GH_VERIFY": "1"}
         out = self.refresh()
         assert "provenance check" in out
+        assert "Not building from source" in out
+        assert self.installed() == []
+
+    def test_a_rejected_release_builds_from_source_only_when_opted_in(self):
+        self.publish()
+        self.env = {
+            "FAKE_GH_AUTH": "0",
+            "FAKE_GH_VERIFY": "1",
+            "CTX_GUARD_ALLOW_SOURCE_FALLBACK": "1",
+        }
+        out = self.refresh()
+        assert "provenance check" in out
+        assert "building the hooks from source instead" in out
         assert set(self.versions().values()) == {"new"}
 
     def test_a_passed_provenance_check_keeps_the_archive(self):

@@ -113,7 +113,7 @@ If you used `install.sh` above, skip this section. These steps are for users who
 ### Prerequisites
 
 - macOS with iTerm2 (idle-compact types `/compact` via AppleScript)
-- Python 3.8+
+- Python 3.10+
 - Claude Code installed and configured
 
 ### Step 1: Copy Hook Scripts
@@ -136,7 +136,7 @@ cp dashboard/dist/main.js dashboard/dist/main.js.map ~/.claude/scripts/dashboard
 
 Use the path of your real interpreter (`python3 -c 'import sys; print(sys.executable)'`) in the commands below. `/usr/bin/python3` on a Mac without the command line tools is a stub that opens an install dialog.
 
-The newer the Python, the faster each hook starts: on one Mac, context-guard took 105 ms on 3.7 and 63 ms on 3.13. install.sh picks the newest of `python3.14` … `python3.10` on your PATH, then plain `python3`; set `CTX_GUARD_PYTHON` to choose one. It also starts the four hooks that run on every prompt or tool call with `-S`, which skips the site module (they use only the standard library) and saves about 10 ms more.
+The newer the Python, the faster each hook starts: on one Mac, context-guard took 105 ms on 3.7 and 63 ms on 3.13. install.sh picks the newest of `python3.14` … `python3.10` on your PATH, then plain `python3`, skipping anything older than 3.10; on Windows it falls back to the `py` launcher (`py -3`) when nothing on PATH is new enough. Set `CTX_GUARD_PYTHON` to choose one. It also starts the four hooks that run on every prompt or tool call with `-S`, which skips the site module (they use only the standard library) and saves about 10 ms more.
 
 ### Step 2: Wire Hooks in settings.json
 
@@ -224,7 +224,7 @@ The hooks that run on every tool call pay Python start-up each time. Behavior-id
 
 **`install.sh` and `update.sh` install them** into `~/.claude/scripts/bin/`, from the first source that works:
 
-1. The prebuilt binaries on a GitHub release built from the same Rust sources. There is one asset for macOS (both CPUs in one file) and one each for Linux on x86_64 and arm64 (static, so they run on any distribution). The Linux assets leave out idle-compact, which only works with iTerm2. The release asset is named after a hash of `rust/`, `Cargo.toml`, `Cargo.lock`, the list of binaries and the packaging scripts, so a binary is only used for the sources it was built from. The archive is checked against its `SHA256SUMS`. The archive must also pass `gh attestation verify`, which shows it was built by this repo's release workflow from `master`. Without a signed-in `gh` the prebuilt binaries are not installed (the checksums come from the same archive, so they prove nothing on their own): the installer prints one line saying why and goes on to the next source. `CTX_GUARD_ALLOW_UNVERIFIED=1` accepts the prebuilt binaries without that check. It never overrides a failed attestation.
+1. The prebuilt binaries on a GitHub release built from the same Rust sources. There is one asset for macOS (both CPUs in one file) and one each for Linux on x86_64 and arm64 (static, so they run on any distribution). The Linux assets leave out idle-compact, which only works with iTerm2. The release asset is named after a hash of `rust/`, `Cargo.toml`, `Cargo.lock`, the list of binaries and the packaging scripts, so a binary is only used for the sources it was built from. The archive is checked against its `SHA256SUMS`. The archive must also pass `gh attestation verify`, which shows it was built by this repo's release workflow from `master`. Without a signed-in `gh` the prebuilt binaries are not installed (the checksums come from the same archive, so they prove nothing on their own): the installer prints one line saying why and goes on to the next source. `CTX_GUARD_ALLOW_UNVERIFIED=1` accepts the prebuilt binaries without that check. It never overrides a failed attestation. A release that fails a signed-in `gh attestation verify` is treated as suspect (a bad release or a tampered download): the installer stops there with a warning instead of quietly building from source, because a source build would hide the rejection. `CTX_GUARD_ALLOW_SOURCE_FALLBACK=1` lets the build from source happen anyway.
 2. A local `cargo build --release --locked`.
 3. Neither: the Python hooks run. Binaries already installed from the same sources stay.
 
@@ -237,6 +237,7 @@ CTX_GUARD_BUILD=prebuilt ./update.sh   # release binaries only
 CTX_GUARD_BUILD=source ./update.sh     # cargo only, no download
 CTX_GUARD_BUILD=off ./update.sh        # no compiled hooks, Python only
 CTX_GUARD_ALLOW_UNVERIFIED=1 ./update.sh   # accept prebuilt binaries without gh attestation
+CTX_GUARD_ALLOW_SOURCE_FALLBACK=1 ./update.sh   # build from source even when the release failed its attestation
 ```
 
 `install.sh` and `update.sh` clone the latest `vX.Y.Z` release tag, not the tip of `main`. `CTX_GUARD_REF=<tag or branch>` picks another ref, and an unknown ref is an error. Only a repo with no release tag is cloned from the default branch.

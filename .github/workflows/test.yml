@@ -407,6 +407,9 @@ jobs:
       - name: The GitHub CLI offer installs gh with winget and signs in when the user says yes
         run: .\tests\windows\gh-offer.ps1
 
+      - name: irm | iex inside a caller's script does not end that script
+        run: .\tests\windows\iex-exit-in-caller.ps1
+
       - name: irm | iex style run installs into USERPROFILE
         run: |
           $home_dir = Join-Path $env:RUNNER_TEMP 'home'
