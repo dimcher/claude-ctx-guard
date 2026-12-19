@@ -724,7 +724,9 @@ esac
             + "\nnewest_python\n"
         )
         env = {**os.environ, "PATH": str(path), "FAKE_REAL": "/bin/true"}
-        return subprocess.run(["bash", "-c", run], capture_output=True, text=True, env=env)
+        # The child PATH holds only the shims, so resolve bash before the override.
+        bash = shutil.which("bash")
+        return subprocess.run([bash, "-c", run], capture_output=True, text=True, env=env)
 
     def test_an_old_python_is_skipped(self):
         for script in ("install.sh", "update.sh"):
