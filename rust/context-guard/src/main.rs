@@ -275,12 +275,33 @@ fn shrink_image(path: &str) -> Option<String> {
     Path::new(&small).is_file().then_some(small)
 }
 
-fn guard_image(tool_input: &Map<String, Value>, path: &str, size: u64) -> Option<Value> {
+/// CONTEXT_GUARD_READ=off|log|trim; anything else counts as trim. Mirrors hooks/context-guard.
+fn read_mode() -> &'static str {
+    let value = env::var("CONTEXT_GUARD_READ")
+        .map(|value| ctx_guard_common::pyint::py_strip(&value).to_ascii_lowercase())
+        .unwrap_or_else(|_| "trim".to_string());
+    match value.as_str() {
+        "off" => "off",
+        "log" => "log",
+        _ => "trim",
+    }
+}
+
+fn guard_image(
+    tool_input: &Map<String, Value>,
+    path: &str,
+    size: u64,
+    mode: &str,
+) -> Option<Value> {
     let base = Path::new(path)
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     if base.contains("-small") || size <= IMAGE_BUDGET {
+        return None;
+    }
+    if mode == "log" {
+        log_event("image_would_shrink", json!({ "path": path, "bytes": size }));
         return None;
     }
     let Some(small) = shrink_image(path) else {
@@ -307,6 +328,7 @@ fn guard_text_read(
     tool_input: &Map<String, Value>,
     path: &str,
     size: u64,
+    mode: &str,
 ) -> Option<Value> {
     if !is_main_thread(payload) || size <= READ_BUDGET {
         return None;
@@ -316,6 +338,13 @@ fn guard_text_read(
     }
     if path.to_ascii_lowercase().ends_with(".pdf") || path.to_ascii_lowercase().ends_with(".ipynb")
     {
+        return None;
+    }
+    if mode == "log" {
+        log_event(
+            "read_would_trim",
+            json!({ "path": path, "bytes": size, "lines": READ_LINES }),
+        );
         return None;
     }
     log_event("read", json!({ "path": path, "bytes": size }));
@@ -338,11 +367,15 @@ fn guard_read(payload: &Value) -> Option<Value> {
         .and_then(Value::as_str)
         .unwrap_or("");
     let size = file_size(path);
+    let mode = read_mode();
+    if mode == "off" {
+        return None;
+    }
     let lower = path.to_ascii_lowercase();
     if IMAGE_EXTS.iter().any(|e| lower.ends_with(e)) {
-        return guard_image(&tool_input, path, size);
+        return guard_image(&tool_input, path, size, mode);
     }
-    guard_text_read(payload, &tool_input, path, size)
+    guard_text_read(payload, &tool_input, path, size, mode)
 }
 
 const TAIL_BLOCK_BYTES: u64 = 65536;

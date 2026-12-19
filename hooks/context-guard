@@ -8,7 +8,8 @@ bash-budget's after-the-call trim is not known to work on this Claude Code versi
 ctx_guard_trim_check). Wrapping rewrites the command, which auto mode sometimes refuses, so
 subagent Bash calls (payload has agent_id) are never wrapped.
 SessionStart (source compact): names the biggest tool results from before the compact.
-Set CONTEXT_GUARD=off to disable. Fails open on any error.
+Env: CONTEXT_GUARD_READ=off|log|trim (default trim; log records what it would cut without cutting
+it, and off leaves Read alone). Set CONTEXT_GUARD=off to disable. Fails open on any error.
 """
 
 import json
@@ -148,8 +149,17 @@ def shrink_image(path):
     return small if result.returncode == 0 and os.path.isfile(small) else None
 
 
-def guard_image(tool_input, path, size):
+def read_mode():
+    """CONTEXT_GUARD_READ=off|log|trim; anything else counts as trim."""
+    value = os.environ.get("CONTEXT_GUARD_READ", "trim").strip().lower()
+    return value if value in ("off", "log", "trim") else "trim"
+
+
+def guard_image(tool_input, path, size, mode):
     if "-small" in os.path.basename(path) or size <= IMAGE_BUDGET:
+        return None
+    if mode == "log":
+        log_event("image_would_shrink", {"path": path, "bytes": size})
         return None
     small = shrink_image(path)
     if not small:
@@ -160,12 +170,15 @@ def guard_image(tool_input, path, size):
     return pre_tool_output(updated_input={**tool_input, "file_path": small}, note=note)
 
 
-def guard_text_read(payload, tool_input, path, size):
+def guard_text_read(payload, tool_input, path, size, mode):
     if not is_main_thread(payload) or size <= READ_BUDGET:
         return None
     if tool_input.get("limit") or tool_input.get("offset") or tool_input.get("pages"):
         return None
     if path.lower().endswith((".pdf", ".ipynb")):
+        return None
+    if mode == "log":
+        log_event("read_would_trim", {"path": path, "bytes": size, "lines": READ_LINES})
         return None
     log_event("read", {"path": path, "bytes": size})
     note = f"context-guard: {path} is {size} bytes, so only the first {READ_LINES} lines were read. Use offset/limit or Grep for the rest, or hand the whole file to a subagent."
@@ -173,12 +186,15 @@ def guard_text_read(payload, tool_input, path, size):
 
 
 def guard_read(payload):
+    mode = read_mode()
+    if mode == "off":
+        return None
     tool_input = dict(payload.get("tool_input") or {})
     path = tool_input.get("file_path", "")
     size = file_size(path)
     if path.lower().endswith(IMAGE_EXTS):
-        return guard_image(tool_input, path, size)
-    return guard_text_read(payload, tool_input, path, size)
+        return guard_image(tool_input, path, size, mode)
+    return guard_text_read(payload, tool_input, path, size, mode)
 
 
 PRE_TOOL_GUARDS = {"Bash": guard_bash, "Read": guard_read}

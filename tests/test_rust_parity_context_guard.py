@@ -243,6 +243,49 @@ class TestContextGuardParity(ParityCase):
     def test_a_big_read_is_capped(self):
         assert self.check(big_read()).stdout is not None
 
+    def test_read_log_mode_records_without_cutting(self):
+        python, rust = run_pair(
+            "context-guard", "context-guard", big_read(), env={"CONTEXT_GUARD_READ": "log"}
+        )
+        self.assert_parity(python, rust)
+        assert python.stdout is None
+        rows = [
+            row
+            for row in python.state["log.jsonl"]
+            if isinstance(row, dict) and row.get("event") == "read_would_trim"
+        ]
+        assert rows and rows[-1]["lines"] == 500
+
+    def test_read_off_switch_leaves_read_alone(self):
+        python, rust = run_pair(
+            "context-guard", "context-guard", big_read(), env={"CONTEXT_GUARD_READ": "off"}
+        )
+        self.assert_parity(python, rust)
+        assert python.stdout is None
+        assert "log.jsonl" not in python.state
+
+    def test_image_log_mode_records_without_shrinking(self):
+        def build(home):
+            path = home / "big.png"
+            path.write_bytes(b"\x89PNG\r\n\x1a\n" + b"x" * 300000)
+            return {
+                "hook_event_name": "PreToolUse",
+                "tool_name": "Read",
+                "tool_input": {"file_path": str(path)},
+            }
+
+        python, rust = run_pair(
+            "context-guard", "context-guard", build, env={"CONTEXT_GUARD_READ": "log"}
+        )
+        self.assert_parity(python, rust)
+        assert python.stdout is None
+        rows = [
+            row
+            for row in python.state["log.jsonl"]
+            if isinstance(row, dict) and row.get("event") == "image_would_shrink"
+        ]
+        assert rows
+
     def test_paging_fields_use_python_truthiness(self):
         cases = [
             big_read(**{key: value})

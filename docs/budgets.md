@@ -24,11 +24,11 @@ Bash output in subagents *is* trimmed, on purpose: a subagent's own context fill
 
 ## Switches
 
-`BASH_BUDGET=off|log|trim` and `OUTPUT_BUDGET=off|log|trim`. `CONTEXT_GUARD=off` (any case, spaces around it are fine) turns off both of them as well as context-guard. `log` changes nothing and records what would happen (`bash_shape`, `mcp_would_trim`), which is the way to measure before turning a budget on.
+`BASH_BUDGET=off|log|trim`, `OUTPUT_BUDGET=off|log|trim` and `CONTEXT_GUARD_READ=off|log|trim` (the last one covers the context-guard Read cap and image shrinking). `CONTEXT_GUARD=off` (any case, spaces around it are fine) turns off both budgets as well as context-guard, in one switch. `log` changes nothing and records what would happen (`bash_shape`, `bash_would_trim` with the size a trim would keep, `mcp_would_trim` with the size it would show, `read_would_trim`, `image_would_shrink`), which is the way to measure before turning a budget on.
 
 ## Log events
 
-`bash_spill`, `bash_skip_persisted`, `bash_error`, `mcp_trim`, `mcp_skip` (with `reason`), `mcp_would_trim`, `mcp_error`, and from the self-check `trim_honored`, `trim_not_honored`, `trim_check_unresolved`. `health-dashboard` sums them under *Output Budgets* and raises `bash_trim_not_honored`.
+`bash_spill`, `bash_would_trim`, `bash_skip_persisted`, `bash_error`, `mcp_trim`, `mcp_skip` (with `reason`), `mcp_would_trim`, `mcp_error`, `read_would_trim`, `image_would_shrink`, and from the self-check `trim_honored`, `trim_not_honored`, `trim_check_unresolved`. `health-dashboard` sums them under *Output Budgets* and raises `bash_trim_not_honored`.
 
 ## Relation to context-guard, and the self-check
 
