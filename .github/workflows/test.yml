@@ -313,6 +313,16 @@ jobs:
           MSYS2_ARG_CONV_EXCL='*' reg query 'HKCU\Software\Microsoft\Windows\CurrentVersion\Run' /v CtxGuard
           grep -q "CtxGuard.exe" "$SMOKE_HOME/.claude/context-guard/installed-tray.sha256"
 
+      - name: A stand-in Claude Code session wakes the tray app
+        shell: pwsh
+        run: |
+          $stand_in = Start-Process -FilePath ping -ArgumentList '-n', '3600', '127.0.0.1' -WindowStyle Hidden -PassThru
+          $started = [DateTimeOffset]::new($stand_in.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds()
+          $sessions = Join-Path $env:SMOKE_HOME '.claude/sessions'
+          New-Item -ItemType Directory -Force $sessions | Out-Null
+          $session = '{"pid":' + $stand_in.Id + ',"sessionId":"ci-smoke","startedAt":' + $started + ',"kind":"interactive","status":"idle"}'
+          Set-Content -NoNewline -Encoding ascii -Path (Join-Path $sessions "$($stand_in.Id).json") -Value $session
+
       - name: The tray app serves the dashboard
         run: |
           for _ in $(seq 1 60); do
