@@ -7,20 +7,11 @@ use tauri::{AppHandle, Emitter, Manager, Wry};
 
 use crate::server;
 
-/// Start a background loop that polls for open sessions and keeps the
-/// tray icon's tooltip, and its visibility when hiding is opted in, in step.
-pub fn start_visibility_monitor(app: &AppHandle<Wry>) {
-    let handle = app.clone();
-    tauri::async_runtime::spawn(async move {
-        apply_session_state(&handle, false);
-        let mut ticker = tokio::time::interval(tokio::time::Duration::from_secs(30));
-        loop {
-            ticker.tick().await;
-            let has_sessions = server::has_live_sessions().await;
-            apply_session_state(&handle, has_sessions);
-            refresh_menu(&handle);
-        }
-    });
+/// Keep the icon's tooltip, and its visibility when hiding is opted in, in step
+/// with whether the tray is awake (a Claude Code session is open).
+pub fn show_mode(handle: &AppHandle<Wry>, awake: bool) {
+    apply_session_state(handle, awake);
+    refresh_menu(handle);
 }
 
 fn apply_session_state(handle: &AppHandle<Wry>, has_sessions: bool) {
@@ -384,6 +375,7 @@ fn just_hidden_by_blur() -> bool {
 }
 
 fn show_panel(app: &AppHandle<Wry>, window: &tauri::WebviewWindow<Wry>, rect: &tauri::Rect) {
+    crate::wake::spawn_dashboard_on_demand(app);
     place_panel(app, window, rect);
     let _ = window.show();
     let _ = window.set_focus();
@@ -493,7 +485,11 @@ const MENU_QUIT: &str = "quit";
 fn on_menu(app: &AppHandle<Wry>, id: &str) {
     match id {
         MENU_OPEN_DASHBOARD => {
-            let _ = open::that_detached("http://localhost:8765");
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                crate::wake::dashboard_on_demand(&app).await;
+                let _ = open::that_detached("http://localhost:8765");
+            });
         }
         MENU_RESTART_DASHBOARD => {
             let app = app.clone();
