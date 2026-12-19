@@ -67,7 +67,7 @@ The dashboard shows token usage timelines (input / output / cached) with compact
 
 On macOS, `install.sh` also installs `CtxGuard.app`, a menu bar icon that opens the dashboard. It takes the prebuilt app from the release it installs and checks it with `gh attestation verify`, like the prebuilt hooks (without a signed-in `gh`, set `CTX_GUARD_ALLOW_UNVERIFIED=1` to accept it unverified). When the release has no app and `cargo tauri` is installed (`cargo install tauri-cli --locked`), it builds the app instead. The app goes to `/Applications`, or to `~/Applications` when `/Applications` cannot be written, and a LaunchAgent starts it at login. Its log is `~/Library/Logs/ctx-guard-tray.log`.
 
-The installer records the app's checksum in `~/.claude/context-guard/installed-tray.sha256`. An upgrade replaces only that app; a `CtxGuard.app` it did not install is moved to `~/.claude/context-guard/.stale/`, and uninstall leaves it in place. The icon stays in the menu bar and its tooltip says whether a session is active. To hide it while no session is active, create `~/.claude/context-guard/tray-hide-when-idle`. `ctx-guard tray status|start|stop` manages the running app.
+The installer records the app's checksum in `~/.claude/context-guard/installed-tray.sha256`. An upgrade replaces only that app; a `CtxGuard.app` it did not install is moved to `~/.claude/context-guard/.stale/`, and uninstall leaves it in place. The icon stays in the menu bar and its tooltip says whether a Claude Code session is open. A session counts as open while it is active or idle; only a closed one does not. To hide the icon while no session is open, create `~/.claude/context-guard/tray-hide-when-idle`. `ctx-guard tray status|start|stop` manages the running app.
 
 ### On Windows
 

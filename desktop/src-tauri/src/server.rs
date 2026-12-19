@@ -497,40 +497,40 @@ async fn fetch_json(client: &reqwest::Client, url: &str) -> Result<serde_json::V
         .and_then(|body| serde_json::from_str(&body).map_err(|e| e.to_string()))
 }
 
-/// Check whether any Claude Code sessions are currently active.
-/// Returns true if at least one session has status "active" in the dashboard API.
-pub async fn has_active_sessions() -> bool {
-    let client = match reqwest::Client::builder()
+/// Check whether any Claude Code session is open: "active" or "idle". The dashboard calls a
+/// session idle after 30 minutes without activity while Claude Code is still open, so idle
+/// sessions count too; only "closed" ones do not.
+pub async fn has_live_sessions() -> bool {
+    match fetch_timeline().await {
+        Some(json) => any_live_session(&json),
+        None => false,
+    }
+}
+
+async fn fetch_timeline() -> Option<serde_json::Value> {
+    let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(3))
         .build()
-    {
-        Ok(c) => c,
-        Err(_) => return false,
-    };
-
-    let resp = match client
+        .ok()?;
+    let resp = client
         .get("http://localhost:8765/api/timeline")
         .send()
         .await
-    {
-        Ok(r) => r,
-        Err(_) => return false,
-    };
+        .ok()?;
+    let body = resp.text().await.ok()?;
+    serde_json::from_str(&body).ok()
+}
 
-    let body = match resp.text().await {
-        Ok(b) => b,
-        Err(_) => return false,
-    };
+fn is_live_status(status: &serde_json::Value) -> bool {
+    matches!(status.as_str(), Some("active" | "idle"))
+}
 
-    // Parse session_status from the timeline JSON response
-    // (/api/stats does not include session_status; /api/timeline does)
-    if let Ok(json) = serde_json::from_str::<serde_json::Value>(&body) {
-        if let Some(statuses) = json.get("session_status").and_then(|v| v.as_object()) {
-            return statuses.values().any(|v| v.as_str() == Some("active"));
-        }
-    }
-
-    false
+/// `session_status` is only in /api/timeline, not /api/stats.
+fn any_live_session(timeline: &serde_json::Value) -> bool {
+    timeline
+        .get("session_status")
+        .and_then(|v| v.as_object())
+        .is_some_and(|statuses| statuses.values().any(is_live_status))
 }
 
 /// Start a background loop that periodically checks server health and restarts
@@ -683,6 +683,29 @@ mod windows_tests {
 #[cfg(all(test, not(target_os = "windows")))]
 mod tests {
     use super::*;
+
+    fn timeline(statuses: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({ "session_status": statuses })
+    }
+
+    #[test]
+    fn an_idle_session_still_counts_as_live() {
+        assert!(any_live_session(&timeline(
+            serde_json::json!({"a": "idle"})
+        )));
+        assert!(any_live_session(&timeline(
+            serde_json::json!({"a": "closed", "b": "active"})
+        )));
+    }
+
+    #[test]
+    fn only_closed_or_missing_sessions_are_not_live() {
+        assert!(!any_live_session(&timeline(
+            serde_json::json!({"a": "closed"})
+        )));
+        assert!(!any_live_session(&timeline(serde_json::json!({}))));
+        assert!(!any_live_session(&serde_json::json!({})));
+    }
 
     fn dir_with(names: &[&str]) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(

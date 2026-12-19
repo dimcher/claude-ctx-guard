@@ -7,7 +7,7 @@ use tauri::{AppHandle, Emitter, Manager, Wry};
 
 use crate::server;
 
-/// Start a background loop that polls for active sessions and keeps the
+/// Start a background loop that polls for open sessions and keeps the
 /// tray icon's tooltip, and its visibility when hiding is opted in, in step.
 pub fn start_visibility_monitor(app: &AppHandle<Wry>) {
     let handle = app.clone();
@@ -16,7 +16,7 @@ pub fn start_visibility_monitor(app: &AppHandle<Wry>) {
         let mut ticker = tokio::time::interval(tokio::time::Duration::from_secs(30));
         loop {
             ticker.tick().await;
-            let has_sessions = server::has_active_sessions().await;
+            let has_sessions = server::has_live_sessions().await;
             apply_session_state(&handle, has_sessions);
             refresh_menu(&handle);
         }
@@ -37,13 +37,13 @@ fn icon_visible(has_sessions: bool, hide_when_idle: bool) -> bool {
 
 fn tooltip_for(has_sessions: bool) -> &'static str {
     if has_sessions {
-        "CtxGuard — watching active Claude Code sessions"
+        "CtxGuard — watching open Claude Code sessions"
     } else {
-        "CtxGuard — no active Claude Code sessions"
+        "CtxGuard — no open Claude Code sessions"
     }
 }
 
-/// Hiding the icon while no session is active is opt-in: it is turned on by
+/// Hiding the icon while no session is open is opt-in: it is turned on by
 /// creating `~/.claude/context-guard/tray-hide-when-idle`.
 fn hide_when_idle() -> bool {
     crate::proc::home_dir()
@@ -223,9 +223,9 @@ mod tests {
     }
 
     #[test]
-    fn the_tooltip_says_whether_sessions_are_active() {
+    fn the_tooltip_says_whether_sessions_are_open() {
         assert!(tooltip_for(true).contains("watching"));
-        assert!(tooltip_for(false).contains("no active"));
+        assert!(tooltip_for(false).contains("no open"));
     }
 }
 
