@@ -7,20 +7,11 @@ use tauri::{AppHandle, Emitter, Manager, Wry};
 
 use crate::server;
 
-/// Start a background loop that polls for active sessions and keeps the
-/// tray icon's tooltip, and its visibility when hiding is opted in, in step.
-pub fn start_visibility_monitor(app: &AppHandle<Wry>) {
-    let handle = app.clone();
-    tauri::async_runtime::spawn(async move {
-        apply_session_state(&handle, false);
-        let mut ticker = tokio::time::interval(tokio::time::Duration::from_secs(30));
-        loop {
-            ticker.tick().await;
-            let has_sessions = server::has_active_sessions().await;
-            apply_session_state(&handle, has_sessions);
-            refresh_menu(&handle);
-        }
-    });
+/// Keep the icon's tooltip, and its visibility when hiding is opted in, in step
+/// with whether the tray is awake (a Claude Code session is open).
+pub fn show_mode(handle: &AppHandle<Wry>, awake: bool) {
+    apply_session_state(handle, awake);
+    refresh_menu(handle);
 }
 
 fn apply_session_state(handle: &AppHandle<Wry>, has_sessions: bool) {
@@ -37,13 +28,13 @@ fn icon_visible(has_sessions: bool, hide_when_idle: bool) -> bool {
 
 fn tooltip_for(has_sessions: bool) -> &'static str {
     if has_sessions {
-        "CtxGuard — watching active Claude Code sessions"
+        "CtxGuard — watching open Claude Code sessions"
     } else {
-        "CtxGuard — no active Claude Code sessions"
+        "CtxGuard — no open Claude Code sessions"
     }
 }
 
-/// Hiding the icon while no session is active is opt-in: it is turned on by
+/// Hiding the icon while no session is open is opt-in: it is turned on by
 /// creating `~/.claude/context-guard/tray-hide-when-idle`.
 fn hide_when_idle() -> bool {
     crate::proc::home_dir()
@@ -223,9 +214,9 @@ mod tests {
     }
 
     #[test]
-    fn the_tooltip_says_whether_sessions_are_active() {
+    fn the_tooltip_says_whether_sessions_are_open() {
         assert!(tooltip_for(true).contains("watching"));
-        assert!(tooltip_for(false).contains("no active"));
+        assert!(tooltip_for(false).contains("no open"));
     }
 }
 
@@ -384,6 +375,7 @@ fn just_hidden_by_blur() -> bool {
 }
 
 fn show_panel(app: &AppHandle<Wry>, window: &tauri::WebviewWindow<Wry>, rect: &tauri::Rect) {
+    crate::wake::spawn_dashboard_on_demand(app);
     place_panel(app, window, rect);
     let _ = window.show();
     let _ = window.set_focus();
@@ -493,7 +485,11 @@ const MENU_QUIT: &str = "quit";
 fn on_menu(app: &AppHandle<Wry>, id: &str) {
     match id {
         MENU_OPEN_DASHBOARD => {
-            let _ = open::that_detached("http://localhost:8765");
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                crate::wake::dashboard_on_demand(&app).await;
+                let _ = open::that_detached("http://localhost:8765");
+            });
         }
         MENU_RESTART_DASHBOARD => {
             let app = app.clone();

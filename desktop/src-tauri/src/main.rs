@@ -3,7 +3,9 @@
 mod owned;
 mod proc;
 mod server;
+mod sessions;
 mod tray;
+mod wake;
 
 fn main() {
     env_logger::init();
@@ -11,15 +13,6 @@ fn main() {
     app_builder()
         .plugin(tauri_plugin_shell::init())
         .setup(|app| {
-            // Start the Python dashboard server as a managed child process
-            let handle = app.handle().clone();
-            tauri::async_runtime::spawn(async move {
-                if let Err(e) = server::start_dashboard_server(&handle).await {
-                    log::error!("Failed to start dashboard server: {}", e);
-                    tray::show_startup_error(&handle, &e.to_string());
-                }
-            });
-
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
@@ -28,8 +21,7 @@ fn main() {
             // Start background health monitor (restarts server if unresponsive)
             server::start_health_monitor();
 
-            // Start session-aware tray visibility monitor
-            tray::start_visibility_monitor(app.handle());
+            wake::start(app.handle());
 
             Ok(())
         })
