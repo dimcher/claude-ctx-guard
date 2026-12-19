@@ -5,8 +5,8 @@ use std::sync::Arc;
 use tauri::AppHandle;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
-use tokio::sync::Mutex;
-use tokio::time::{interval, sleep, Duration};
+use tokio::sync::{watch, Mutex};
+use tokio::time::{interval, sleep, Duration, MissedTickBehavior};
 
 /// Global handle to the managed dashboard server process.
 static SERVER_PROCESS: once_cell::sync::Lazy<Arc<Mutex<Option<Child>>>> =
@@ -16,7 +16,7 @@ static SERVER_PROCESS: once_cell::sync::Lazy<Arc<Mutex<Option<Child>>>> =
 /// the tray runs `server.py` with Python, until Python itself cannot be started.
 static COMPILED_FAILED: AtomicBool = AtomicBool::new(false);
 
-/// Interval for periodic health checks and session liveness polling (seconds).
+/// Interval for periodic health checks while the tray is awake (seconds).
 const POLL_INTERVAL_SECS: u64 = 30;
 /// Number of consecutive failed health checks before restarting the server.
 const MAX_CONSECUTIVE_FAILURES: u32 = 3;
@@ -363,7 +363,12 @@ pub async fn start_dashboard_server(
     launch_server().await
 }
 
+/// Held by every path that starts, restarts or puts the server to sleep, so two of them
+/// never run at once and a spawned child is never overwritten or left behind.
+static START_LOCK: Mutex<()> = Mutex::const_new(());
+
 async fn launch_server() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let _starting = START_LOCK.lock().await;
     if let Ok(true) = check_server_health().await {
         log::info!("Dashboard server already running on port 8765, reusing existing instance");
         return Ok(());
@@ -497,85 +502,79 @@ async fn fetch_json(client: &reqwest::Client, url: &str) -> Result<serde_json::V
         .and_then(|body| serde_json::from_str(&body).map_err(|e| e.to_string()))
 }
 
-/// Check whether any Claude Code sessions are currently active.
-/// Returns true if at least one session has status "active" in the dashboard API.
-pub async fn has_active_sessions() -> bool {
-    let client = match reqwest::Client::builder()
-        .timeout(Duration::from_secs(3))
-        .build()
-    {
-        Ok(c) => c,
-        Err(_) => return false,
-    };
+/// On while the tray is awake; the health monitor waits while it is off.
+static HEALTH_CHECKS: once_cell::sync::Lazy<watch::Sender<bool>> =
+    once_cell::sync::Lazy::new(|| watch::channel(false).0);
 
-    let resp = match client
-        .get("http://localhost:8765/api/timeline")
-        .send()
-        .await
-    {
-        Ok(r) => r,
-        Err(_) => return false,
-    };
-
-    let body = match resp.text().await {
-        Ok(b) => b,
-        Err(_) => return false,
-    };
-
-    // Parse session_status from the timeline JSON response
-    // (/api/stats does not include session_status; /api/timeline does)
-    if let Ok(json) = serde_json::from_str::<serde_json::Value>(&body) {
-        if let Some(statuses) = json.get("session_status").and_then(|v| v.as_object()) {
-            return statuses.values().any(|v| v.as_str() == Some("active"));
-        }
-    }
-
-    false
+/// Turn the health checks on when the tray wakes and off when it sleeps.
+pub fn set_health_checks(on: bool) {
+    HEALTH_CHECKS.send_replace(on);
 }
 
-/// Start a background loop that periodically checks server health and restarts
-/// the child process if it becomes unresponsive. Also exposes session liveness
-/// for tray visibility toggling.
+fn health_checks_on() -> bool {
+    *HEALTH_CHECKS.borrow()
+}
+
+async fn wait_for_health_checks() {
+    let mut on = HEALTH_CHECKS.subscribe();
+    let _ = on.wait_for(|on| *on).await;
+}
+
+/// Start a background loop that checks server health while the tray is awake and restarts
+/// the child process if it becomes unresponsive.
 pub fn start_health_monitor() {
     tauri::async_runtime::spawn(async move {
         let mut ticker = interval(Duration::from_secs(POLL_INTERVAL_SECS));
+        ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut consecutive_failures: u32 = 0;
-
         loop {
+            wait_for_health_checks().await;
             ticker.tick().await;
-
-            if stopped_on_purpose() {
-                consecutive_failures = 0;
-                continue;
-            }
-
-            match check_server_health().await {
-                Ok(true) => {
-                    consecutive_failures = 0;
-                }
-                _ => {
-                    consecutive_failures += 1;
-                    log::warn!(
-                        "Health check failed ({}/{})",
-                        consecutive_failures,
-                        MAX_CONSECUTIVE_FAILURES
-                    );
-
-                    if consecutive_failures >= MAX_CONSECUTIVE_FAILURES {
-                        log::error!(
-                            "Server unresponsive after {} checks, restarting",
-                            MAX_CONSECUTIVE_FAILURES
-                        );
-                        stop_dashboard_server().await;
-                        restart_server(&mut consecutive_failures).await;
-                    }
-                }
-            }
+            consecutive_failures = health_round(consecutive_failures).await;
         }
     });
 }
 
+async fn health_round(mut consecutive_failures: u32) -> u32 {
+    if stopped_on_purpose() || !health_checks_on() {
+        return 0;
+    }
+    if let Ok(true) = check_server_health().await {
+        return 0;
+    }
+    consecutive_failures += 1;
+    log::warn!(
+        "Health check failed ({}/{})",
+        consecutive_failures,
+        MAX_CONSECUTIVE_FAILURES
+    );
+    if consecutive_failures >= MAX_CONSECUTIVE_FAILURES && health_checks_on() {
+        log::error!(
+            "Server unresponsive after {} checks, restarting",
+            MAX_CONSECUTIVE_FAILURES
+        );
+        restart_server(&mut consecutive_failures).await;
+    }
+    consecutive_failures
+}
+
+/// The tray goes to sleep: `enter_sleep` runs under the start lock, then only the server the
+/// tray spawned itself stops. A server started outside the tray (`ctx-guard dashboard start`,
+/// the installer) keeps running, and the stop marker is not written. A start that comes later
+/// (a click while asleep) waits for this to finish, so sleep never stops it.
+pub async fn stop_for_sleep(enter_sleep: impl FnOnce()) {
+    let _starting = START_LOCK.lock().await;
+    enter_sleep();
+    stop_dashboard_server().await;
+}
+
 async fn restart_server(consecutive_failures: &mut u32) {
+    let _starting = START_LOCK.lock().await;
+    if !may_restart(health_checks_on(), stopped_on_purpose()) {
+        *consecutive_failures = 0;
+        return;
+    }
+    stop_dashboard_server().await;
     let Some(script) = find_server_script() else {
         return;
     };
@@ -599,6 +598,11 @@ async fn restart_server(consecutive_failures: &mut u32) {
         }
         Err(e) => log::error!("Failed to restart dashboard server {}: {}", program, e),
     }
+}
+
+/// Checked under the start lock, right before the health monitor spawns a new server.
+fn may_restart(health_checks_on: bool, stopped_on_purpose: bool) -> bool {
+    health_checks_on && !stopped_on_purpose
 }
 
 /// A compiled server that stopped answering is not started again: Python takes over.
@@ -708,6 +712,13 @@ mod tests {
         let home = std::env::temp_dir().join(format!("ctx-guard-{}-{}", name, std::process::id()));
         std::fs::create_dir_all(&home).unwrap();
         home
+    }
+
+    #[test]
+    fn the_health_monitor_restarts_only_while_awake_and_not_stopped() {
+        assert!(may_restart(true, false));
+        assert!(!may_restart(false, false));
+        assert!(!may_restart(true, true));
     }
 
     #[test]
