@@ -69,13 +69,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install cargo-audit
-        run: cargo install cargo-audit --locked
-
-      - name: Run cargo audit
+      # cargo-audit fetches the RustSec advisory database over git, which some runners get a 403
+      # from (issue #95); audit-check reads the same database through the API instead.
+      - name: Check Rust dependencies for known advisories
         id: audit
-        shell: bash
-        run: cargo audit --deny warnings 2>&1 | tee audit.log
+        uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998 # v2.0.0
 
       - name: Open or update an issue with the advisories
         if: failure() && steps.audit.outcome == 'failure'
@@ -84,5 +82,5 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         shell: bash
         run: |
-          { printf 'Run: %s\n\n```\n' "$RUN_URL"; tail -60 audit.log; printf '```\n'; } \
+          { printf 'Run: %s\n\nThe advisory list is in the run log of the check step above.\n' "$RUN_URL"; } \
             | scripts/open-or-comment-issue.sh "Nightly cargo audit found advisories"

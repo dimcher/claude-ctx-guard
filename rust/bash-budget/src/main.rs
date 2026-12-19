@@ -89,6 +89,17 @@ fn decide(value: &Value, limit: i128, log_only: bool) -> Result<Option<String>, 
             "bash_shape",
             json!({ "bytes": size, "shape": response_shape(response) }),
         );
+        if size > BUDGET {
+            if (size as i128) >= limit {
+                log_event(HOOK, "bash_skip_persisted", json!({ "bytes": size }));
+            } else {
+                log_event(
+                    HOOK,
+                    "bash_would_trim",
+                    json!({ "bytes": size, "bytes_kept": would_keep(response) }),
+                );
+            }
+        }
         return Ok(None);
     }
     if size <= BUDGET {
@@ -140,6 +151,26 @@ fn other_stream(name: &str) -> &'static str {
     } else {
         STREAMS[0]
     }
+}
+
+/// A spill name of the same shape as a real one, so the note a real trim would add has a
+/// comparable length without writing a spill file in log mode. Mirrors hooks/bash-budget.
+const WATCH_SPILL: &str = "bash-0000000000000-00000.txt";
+
+/// Characters the two streams would keep after a trim, measured with the placeholder spill name.
+fn would_keep(response: &Value) -> usize {
+    let mut total = 0;
+    for name in STREAMS {
+        let text = stream_text(response, name);
+        if !text.is_empty() {
+            let other = char_count(stream_text(response, other_stream(name)));
+            let allowance = view::view_allowance(char_count(text), other);
+            total += view::capped_view(text, name, WATCH_SPILL, allowance)
+                .chars()
+                .count();
+        }
+    }
+    total
 }
 
 /// The first stream wins a tie, like Python's `max` over ("stdout", "stderr").
