@@ -435,7 +435,8 @@ class TestDesktopStartFailureIsSurfaced(unittest.TestCase):
         assert "may not be ready" not in body
 
     def test_failure_is_shown_in_the_main_window(self):
-        assert "tray::show_startup_error" in self.main_rs
+        wake_rs = (TAURI_DIR / "src" / "wake.rs").read_text()
+        assert "tray::show_startup_error" in wake_rs
         assert "pub fn show_startup_error" in self.tray_rs
 
     def test_restart_uses_the_same_spawn_path(self):
@@ -582,7 +583,7 @@ class TestTrayMenuAndStopMarker(unittest.TestCase):
         assert "stopped_on_purpose()" in start and "return Ok(())" in start
 
     def test_the_health_monitor_does_not_restart_the_server_while_the_marker_exists(self):
-        monitor = self.function_body(self.server_rs, "start_health_monitor")
+        monitor = self.function_body(self.server_rs, "health_round")
         assert monitor.index("stopped_on_purpose()") < monitor.index("check_server_health")
         assert monitor.index("stopped_on_purpose()") < monitor.index("restart_server")
 
