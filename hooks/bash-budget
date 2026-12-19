@@ -11,7 +11,8 @@ mode refuse some calls ("a hook changed this call's input"); trimming after the 
 the command does. Each trim is recorded with ctx_guard_trim_check, so a Claude Code version that
 ignores the trimmed output is noticed and context-guard turns its wrapper back on.
 
-Env: BASH_BUDGET=off|log|trim (default trim; log only records the response shape).
+Env: BASH_BUDGET=off|log|trim (default trim; log records the response shape and, over the budget,
+what would be kept, without spilling or trimming anything).
 CONTEXT_GUARD=off turns this hook off too. Fails open on any error.
 """
 import json
@@ -158,6 +159,22 @@ def trimmed_response(response, path):
     return updated
 
 
+# A spill name of the same shape as a real one, so the note a real trim would add has a
+# comparable length without writing a spill file in log mode.
+WATCH_SPILL = "bash-0000000000000-00000.txt"
+
+
+def would_keep(response):
+    """Characters the two streams would keep after a trim, measured with the placeholder spill name."""
+    total = 0
+    for name in STREAMS:
+        text = stream_text(response, name)
+        if text:
+            allowance = view_allowance(len(text), len(stream_text(response, other_stream(name))))
+            total += len(capped_view(text, name, WATCH_SPILL, allowance))
+    return total
+
+
 def post_tool_output(updated):
     return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedToolOutput": updated}}
 
@@ -183,6 +200,11 @@ def decide(payload, log_only):
     size = total_size(response)
     if log_only:
         log_event("bash_shape", {"bytes": size, "shape": response_shape(response)})
+        if size > BUDGET:
+            if size >= HARNESS_LIMIT:
+                log_event("bash_skip_persisted", {"bytes": size})
+            else:
+                log_event("bash_would_trim", {"bytes": size, "bytes_kept": would_keep(response)})
         return None
     if size <= BUDGET:
         return None

@@ -69,7 +69,8 @@ Existing `config.json` is never overwritten on upgrade. Non-interactive installs
 | `IDLE_COMPACT_AUTO_CALIBRATE` | — | *(unset)* | `off` stops idle-compact from starting `calibrate-thresholds` by itself; you can still run it by hand. Every value it changes is logged as a `calibrated` event |
 | `CONTEXT_GUARD` | — | *(unset)* | Set to `off` (any case, spaces around it are fine) to disable context-guard, bash-budget and output-budget |
 | `CONTEXT_GUARD_BASH_WRAP` | — | `auto` | `auto` wraps Bash only where the after-call trim is not known to work; `on` always in the main thread (old behaviour; subagents are never wrapped); `off` never. With `off` in settings.json, install.sh wires context-guard for `Read` only, so no process starts on Bash calls; run install.sh again after changing it |
-| `BASH_BUDGET` | — | `trim` | `off` disables bash-budget; `log` only records the response shape |
+| `BASH_BUDGET` | — | `trim` | `off` disables bash-budget; `log` records the response shape and, over the budget, what a trim would keep (`bash_would_trim`), without trimming or spilling |
+| `CONTEXT_GUARD_READ` | — | `trim` | The context-guard Read cap: `off` leaves Read alone; `log` records what a cap or an image shrink would do (`read_would_trim`, `image_would_shrink`) without doing it; `trim` is the default |
 | `BASH_MAX_OUTPUT_LENGTH` | — | 30000 | Claude Code's own limit. bash-budget leaves output at or over it to Claude Code, which saves it to a file |
 | `OUTPUT_BUDGET` | — | `trim` | `off` disables output-budget; `log` records what it would cut |
 | `OUTPUT_BUDGET_BYTES` | — | 20000 | MCP results above this many bytes are cut (main thread only) |
@@ -110,4 +111,15 @@ export IDLE_COMPACT=off
 
 # Disable output capping but keep auto-compact
 export CONTEXT_GUARD=off
+
+# Watch-only: record what each budget would cut, cut nothing
+export BASH_BUDGET=log
+export OUTPUT_BUDGET=log
+export CONTEXT_GUARD_READ=log
 ```
+
+The `log` modes are the way to measure on your own sessions before changing anything: the hooks
+keep passing full output through and write what they would have cut to
+`~/.claude/context-guard/log.jsonl` (`bash_would_trim`, `mcp_would_trim`, `read_would_trim`,
+`image_would_shrink`). `CONTEXT_GUARD=off` is the single switch that turns every hook off at
+once, with no uninstall.
