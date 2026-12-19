@@ -138,6 +138,33 @@ class TestContextGuardProcess(HookProcessCase):
         updated = self.json_output(result)["hookSpecificOutput"]["updatedInput"]
         assert updated["limit"] == 500
 
+    def test_big_read_in_log_mode_passes_through(self):
+        big = self.home / "big.txt"
+        big.write_text("line of text\n" * 10000)
+        result = self.run_hook(
+            "context-guard",
+            self.payload(
+                hook_event_name="PreToolUse", tool_name="Read", tool_input={"file_path": str(big)}
+            ),
+            env={"CONTEXT_GUARD_READ": "log"},
+        )
+        assert self.json_output(result) is None
+        events = [row for row in self.log_lines() if row.get("event") == "read_would_trim"]
+        assert events and events[-1]["lines"] == 500
+
+    def test_read_guard_off_leaves_read_alone(self):
+        big = self.home / "big.txt"
+        big.write_text("line of text\n" * 10000)
+        result = self.run_hook(
+            "context-guard",
+            self.payload(
+                hook_event_name="PreToolUse", tool_name="Read", tool_input={"file_path": str(big)}
+            ),
+            env={"CONTEXT_GUARD_READ": "off"},
+        )
+        assert self.json_output(result) is None
+        assert [row for row in self.log_lines() if row.get("hook") == "context-guard"] == []
+
     def test_bash_with_wrapper_off_passes_through(self):
         result = self.run_hook(
             "context-guard",

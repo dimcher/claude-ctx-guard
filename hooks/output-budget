@@ -175,7 +175,8 @@ def decide(payload, current_mode):
         log_event("mcp_skip", {"tool": tool_name, "bytes": size, "reason": reason})
         return None
     if current_mode == "log":
-        log_event("mcp_would_trim", {"tool": tool_name, "bytes": size})
+        head_bytes, tail_bytes = shown_bytes(budget)
+        log_event("mcp_would_trim", {"tool": tool_name, "bytes": size, "bytes_shown": head_bytes + tail_bytes})
         return None
     head_bytes, tail_bytes = shown_bytes(budget)
     path = write_spill(tool_name, text)

@@ -1,0 +1,11 @@
+{"ts": 1797683394.672993, "hook": "bash-budget", "event": "bash_spill", "bytes": 16000}
+{"ts": 1797683394.8589432, "hook": "output-budget", "event": "mcp_trim", "tool": "mcp__fake__read", "bytes": 30000, "bytes_shown": 8000}
+{"ts": 1797683395.0301626, "hook": "context-guard", "event": "compact", "top": ["- 20KB: Bash {\"command\": \"cat big.log\"}"]}
+{"ts": 1797683395.2606323, "hook": "context-guard", "event": "read_would_trim", "path": "C:\\Users\\DIMCHER\\AppData\\Local\\Temp\\tmpphc644wi\\big.txt", "bytes": 140000, "lines": 500}
+{"ts": 1797683395.3717089, "hook": "context-guard", "event": "read", "path": "C:\\Users\\DIMCHER\\AppData\\Local\\Temp\\tmp75wy3pr4\\big.txt", "bytes": 140000}
+{"ts": 1797683486.7871017, "hook": "bash-budget", "event": "bash_spill", "bytes": 16000}
+{"ts": 1797683486.9528923, "hook": "output-budget", "event": "mcp_trim", "tool": "mcp__fake__read", "bytes": 30000, "bytes_shown": 8000}
+{"ts": 1797683487.137814, "hook": "context-guard", "event": "compact", "top": ["- 20KB: Bash {\"command\": \"cat big.log\"}"]}
+{"ts": 1797683487.3562508, "hook": "context-guard", "event": "read_would_trim", "path": "C:\\Users\\DIMCHER\\AppData\\Local\\Temp\\tmpn71l3rws\\big.txt", "bytes": 140000, "lines": 500}
+{"ts": 1797683487.4781904, "hook": "context-guard", "event": "read", "path": "C:\\Users\\DIMCHER\\AppData\\Local\\Temp\\tmpdhcym8i8\\big.txt", "bytes": 140000}
+{"ts": 1797683694.6078012, "hook": "context-guard", "event": "read_would_trim", "path": "C:\\Users\\DIMCHER\\AppData\\Local\\Temp\\tmpy4wtc_z6\\big.txt", "bytes": 140000, "lines": 500}
