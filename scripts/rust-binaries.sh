@@ -305,7 +305,7 @@ rust_allow_unverified() {
 rust_attestation_verified() {
     gh attestation verify "$1" --repo "$RUST_REPO" --signer-workflow "$RUST_SIGNER_WORKFLOW" \
         --source-ref refs/heads/master --deny-self-hosted-runners >/dev/null 2>&1 \
-        || { warn "The prebuilt hooks failed the build provenance check"; return 1; }
+        || { warn "The downloaded release binary $1 failed the build provenance check"; return 1; }
 }
 
 rust_provenance_ok() {
@@ -337,7 +337,20 @@ rust_fetch_prebuilt() {
     [ -n "$key" ] || return 1
     url=$(rust_asset_url "$key" "$work/releases.json") || return 1
     rust_download "$url" "$work/hooks.tar.gz" 120 || { warn "Could not download $url"; return 1; }
-    rust_provenance_ok "$work/hooks.tar.gz" || return 1
+    if ! rust_provenance_ok "$work/hooks.tar.gz"; then
+        # gh signed in and the check itself failed: the release is suspect (a bad
+        # release or a tampered download), not merely uncheckable. Building from
+        # source would hide that, so it takes an explicit opt-in.
+        if rust_gh_signed_in && [ -z "${CTX_GUARD_ALLOW_SOURCE_FALLBACK:-}" ]; then
+            warn "The release was rejected, not skipped — do not install its binaries from elsewhere"
+            warn "Not building from source; set CTX_GUARD_ALLOW_SOURCE_FALLBACK=1 to do so anyway"
+            RUST_PROVENANCE_REJECTED=1
+            export RUST_PROVENANCE_REJECTED
+        elif rust_gh_signed_in; then
+            info "CTX_GUARD_ALLOW_SOURCE_FALLBACK=1 is set: building the hooks from source instead"
+        fi
+        return 1
+    fi
     rust_unpack_prebuilt "$work/hooks.tar.gz" "$work/bin"
 }
 
@@ -348,7 +361,11 @@ rust_wants_prebuilt() {
 rust_install_one() {
     local binary="$1" mode="$2" prebuilt_dir="$3"
     case "$mode" in
-        auto) rust_place_prebuilt "$binary" "$prebuilt_dir" || rust_build_and_place "$binary" ;;
+        auto)
+            rust_place_prebuilt "$binary" "$prebuilt_dir" && return 0
+            [ -n "${RUST_PROVENANCE_REJECTED:-}" ] && return 1
+            rust_build_and_place "$binary"
+            ;;
         prebuilt) rust_place_prebuilt "$binary" "$prebuilt_dir" ;;
         source) rust_build_and_place "$binary" ;;
         *) return 1 ;;

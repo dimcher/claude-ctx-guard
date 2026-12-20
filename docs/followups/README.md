@@ -6,11 +6,7 @@ Known gaps to fix later, one file each. Delete a file in the PR that fixes it.
 
 - [Stop and restart the dashboard on Windows](windows-dashboard-stop.md)
 - [Restart a hand-started dashboard on upgrade (Windows)](windows-dashboard-restart-on-upgrade.md)
-- [Find Python through the `py` launcher](windows-py-launcher.md)
-- [Check the Python version](python-version-check.md)
-- [`irm | iex` inside another script ends that script](install-ps1-exit-in-caller.md)
 - [Non-ASCII user folders in PowerShell 5.1 calls](powershell-non-ascii-paths.md)
-- [A failed attestation should not quietly build from source](attestation-fallback.md)
 
 ## Windows tray (after `feat/windows-tray`)
 

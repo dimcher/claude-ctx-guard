@@ -254,6 +254,24 @@ PYTHON_CANDIDATES=(python3.14 python3.13 python3.12 python3.11 python3.10 python
 
 is_windows && PYTHON_CANDIDATES+=(python)
 
+# The hooks need Python 3.10 or newer (Path.write_text takes newline= from 3.10 on).
+# An older candidate is skipped here instead of failing later at run time.
+python_new_enough() {
+    "$1" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' 2>/dev/null
+}
+
+# Machines that installed Python without "Add python.exe to PATH" have only the
+# py launcher; py -3 picks the newest Python 3 the launcher knows about.
+windows_py_launcher() {
+    is_windows || return 1
+    command -v py >/dev/null 2>&1 || return 1
+    py -3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' 2>/dev/null || return 1
+    local path
+    path=$(py -3 -c 'import sys; print(getattr(sys, "_base_executable", "") or sys.executable)' 2>/dev/null) || return 1
+    [ -n "$path" ] || return 1
+    mixed_path "$path"
+}
+
 windows_path() {
     if is_windows && command -v cygpath >/dev/null 2>&1; then
         cygpath -w "$1"
@@ -273,10 +291,11 @@ newest_python() {
     local candidate path
     for candidate in "${PYTHON_CANDIDATES[@]}"; do
         command -v "$candidate" >/dev/null 2>&1 || continue
+        python_new_enough "$candidate" || continue
         path=$(real_interpreter "$candidate") || continue
         [ -x "$path" ] && { echo "$path"; return 0; }
     done
-    return 1
+    windows_py_launcher
 }
 
 python_install_hint() {
@@ -296,6 +315,8 @@ use_compiled_only() {
 
 resolve_python() {
     if [ -n "${CTX_GUARD_PYTHON:-}" ]; then
+        python_new_enough "$CTX_GUARD_PYTHON" \
+            || fail "CTX_GUARD_PYTHON ($CTX_GUARD_PYTHON) is not a usable Python 3.10 or newer$(python_install_hint)"
         PYTHON_BIN=$(real_interpreter "$CTX_GUARD_PYTHON") || PYTHON_BIN=""
     else
         PYTHON_BIN=$(newest_python) || PYTHON_BIN=""
