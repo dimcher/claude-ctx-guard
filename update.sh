@@ -415,12 +415,15 @@ sync_dashboard_file() {
 }
 
 tray_is_running() {
+  if command -v dashboard_on_windows >/dev/null 2>&1 && dashboard_on_windows; then
+    MSYS_NO_PATHCONV=1 tasklist /NH /FO CSV 2>/dev/null | grep -qi '"CtxGuard.exe"'
+    return $?
+  fi
   pgrep -x ctx-guard-desktop >/dev/null 2>&1
 }
 
 restart_dashboard_server() {
   $DASHBOARD_SERVER_UPDATED || return 0
-  is_windows && return 0
   load_dashboard_restart || return 0
   dashboard_stop_for_upgrade
   if tray_is_running; then

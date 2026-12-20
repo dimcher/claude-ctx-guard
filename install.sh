@@ -1578,7 +1578,6 @@ load_dashboard_restart() {
 }
 
 stop_old_dashboard_server() {
-    is_windows && return 0
     $DASHBOARD_STOP_DONE && return 0
     load_dashboard_restart || return 0
     DASHBOARD_STOP_DONE=true
@@ -1586,7 +1585,6 @@ stop_old_dashboard_server() {
 }
 
 restart_dashboard_after_install() {
-    is_windows && return 0
     stop_old_dashboard_server
     declare -f dashboard_finish_restart >/dev/null || return 0
     dashboard_finish_restart "$TRAY_STARTED"

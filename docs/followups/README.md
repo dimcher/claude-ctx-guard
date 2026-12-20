@@ -4,8 +4,6 @@ Known gaps to fix later, one file each. Delete a file in the PR that fixes it.
 
 ## Windows install and CLI
 
-- [Stop and restart the dashboard on Windows](windows-dashboard-stop.md)
-- [Restart a hand-started dashboard on upgrade (Windows)](windows-dashboard-restart-on-upgrade.md)
 - [Non-ASCII user folders in PowerShell 5.1 calls](powershell-non-ascii-paths.md)
 
 ## Windows tray (after `feat/windows-tray`)

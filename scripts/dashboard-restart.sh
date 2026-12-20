@@ -11,25 +11,61 @@ dashboard_stopped_on_purpose() {
     [ -e "$(dashboard_stop_marker)" ]
 }
 
+dashboard_on_windows() {
+    [ "$(uname -s 2>/dev/null)" = "Windows_NT" ] || [ -n "${MSYSTEM:-}" ]
+}
+
+# The pid on the first netstat -ano row that listens on the port; a listening row
+# has no remote peer (:0), which holds in every Windows language.
+dashboard_netstat_pid() {
+    netstat -ano -p TCP 2>/dev/null |
+        awk -v s=":$1" 'toupper($1) ~ /^TCP/ && $2 ~ s"$" && $3 ~ /:0$/ { print $NF; exit }'
+}
+
 dashboard_listener_pid() {
+    if dashboard_on_windows; then
+        dashboard_netstat_pid "$1"
+        return 0
+    fi
     command -v lsof >/dev/null 2>&1 || return 1
     lsof -nP "-iTCP:$1" -sTCP:LISTEN -t 2>/dev/null | head -n 1
 }
 
+dashboard_process_command() {
+    if dashboard_on_windows; then
+        powershell -NoProfile -NonInteractive -Command \
+            "(Get-CimInstance Win32_Process -Filter 'ProcessId=$1').CommandLine" 2>/dev/null
+        return 0
+    fi
+    ps -p "$1" -o command= 2>/dev/null
+}
+
 dashboard_process_cwd() {
+    # Windows has no cheap cwd read, so a bare server.py is never treated as ours.
+    dashboard_on_windows && return 0
     command -v lsof >/dev/null 2>&1 || return 0
     lsof -a -p "$1" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1
 }
 
+# A command word as a lower-case path with / separators and no .exe suffix, so
+# Windows backslash paths read like the POSIX ones.
+dashboard_path_word() {
+    local w=${1//\\//}
+    w=${w,,}
+    printf '%s' "${w%.exe}"
+}
+
 dashboard_word_is_compiled() {
-    case "$1" in
+    local w; w=$(dashboard_path_word "$1")
+    case "$w" in
         ctx-guard-dashboard | */ctx-guard-dashboard) return 0 ;;
         *) return 1 ;;
     esac
 }
 
 dashboard_word_is_python() {
-    case "$1" in
+    local w; w=$(dashboard_path_word "$1")
+    case "$w" in
         dashboard/server.py | */dashboard/server.py) return 0 ;;
         *) return 1 ;;
     esac
@@ -81,15 +117,25 @@ dashboard_our_pid() {
     local pid command
     pid=$(dashboard_listener_pid "$1") || return 1
     [ -n "$pid" ] || return 1
-    command=$(ps -p "$pid" -o command= 2>/dev/null) || return 1
+    command=$(dashboard_process_command "$pid") || return 1
     dashboard_pid_is_ours "$pid" "$command" || return 1
     echo "$pid"
+}
+
+dashboard_pid_alive() {
+    if dashboard_on_windows; then
+        # MSYS_NO_PATHCONV keeps Git Bash from turning /NH into a path.
+        MSYS_NO_PATHCONV=1 tasklist /NH /FO CSV /FI "PID eq $1" 2>/dev/null |
+            grep -q "\"$1\"" && return 0
+        return 1
+    fi
+    kill -0 "$1" 2>/dev/null
 }
 
 dashboard_wait_gone() {
     local waited=0
     while [ "$waited" -lt 50 ]; do
-        kill -0 "$1" 2>/dev/null || return 0
+        dashboard_pid_alive "$1" || return 0
         sleep 0.1
         waited=$((waited + 1))
     done
@@ -105,7 +151,12 @@ dashboard_stop_for_upgrade() {
     fi
     local pid
     pid=$(dashboard_our_pid "$DASHBOARD_PORT") || return 0
-    kill -TERM "$pid" 2>/dev/null || true
+    if dashboard_on_windows; then
+        # A windowless console program ignores a polite taskkill, so there is no gentle form.
+        MSYS_NO_PATHCONV=1 taskkill /PID "$pid" /T /F >/dev/null 2>&1 || true
+    else
+        kill -TERM "$pid" 2>/dev/null || true
+    fi
     if dashboard_wait_gone "$pid"; then
         DASHBOARD_WAS_RUNNING=true
     else
