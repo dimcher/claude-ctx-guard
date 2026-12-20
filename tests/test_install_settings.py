@@ -683,6 +683,7 @@ class TestPythonVersionFloor(unittest.TestCase):
     the py launcher is the last resort when nothing on PATH is new enough."""
 
     ROOT = Path(__file__).parent.parent
+    FAKE_REAL = shutil.which("true")
 
     OLD_SHIM = """#!/bin/sh
 case "$*" in
@@ -723,7 +724,7 @@ esac
             + block
             + "\nnewest_python\n"
         )
-        env = {**os.environ, "PATH": str(path), "FAKE_REAL": "/bin/true"}
+        env = {**os.environ, "PATH": str(path), "FAKE_REAL": self.FAKE_REAL}
         # The child PATH holds only the shims, so resolve bash before the override.
         bash = shutil.which("bash")
         return subprocess.run([bash, "-c", run], capture_output=True, text=True, env=env)
@@ -741,14 +742,14 @@ esac
             with self.subTest(script=script):
                 folder = self.shim_dir({"python3": "old", "python3.12": "new"})
                 result = self.newest_python(script, folder)
-                assert result.stdout.strip() == "/bin/true"
+                assert result.stdout.strip() == self.FAKE_REAL
 
     def test_the_py_launcher_is_the_last_resort(self):
         for script in ("install.sh", "update.sh"):
             with self.subTest(script=script):
                 folder = self.shim_dir({}, launcher="new")
                 result = self.newest_python(script, folder)
-                assert result.stdout.strip() == "/bin/true"
+                assert result.stdout.strip() == self.FAKE_REAL
 
     def test_an_old_launcher_finds_nothing(self):
         for script in ("install.sh", "update.sh"):

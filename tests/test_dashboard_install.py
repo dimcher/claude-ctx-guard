@@ -445,7 +445,9 @@ class TestAddBinDirToPath(unittest.TestCase):
         self.run_path("remove_path_lines")
         assert self.rc_lines(".profile") == ["export A=1"]
 
-    @unittest.skipIf(os.geteuid() == 0, "root can write a read-only file")
+    @unittest.skipIf(
+        hasattr(os, "geteuid") and os.geteuid() == 0, "root can write a read-only file"
+    )
     def test_a_read_only_rc_file_warns_and_does_not_stop_the_install(self):
         rc = self.home / ".zshrc"
         rc.write_text("alias ll='ls -l'\n")
