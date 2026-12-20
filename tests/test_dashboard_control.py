@@ -126,18 +126,35 @@ class TestWindowsProcessLookups(unittest.TestCase):
 
     def test_listener_pid_uses_netstat_on_windows(self):
         done = subprocess.CompletedProcess(args=[], returncode=0, stdout=NETSTAT_TEXT, stderr="")
-        with patch.object(_cli.os, "name", "nt"), patch.object(_cli.subprocess, "run", return_value=done) as run:
+        with (
+            patch.object(_cli.os, "name", "nt"),
+            patch.object(_cli.subprocess, "run", return_value=done) as run,
+        ):
             self.assertEqual(_cli.listener_pid(8765), 4242)
-        run.assert_called_once_with(["netstat", "-ano", "-p", "TCP"], capture_output=True, text=True, timeout=10)
+        run.assert_called_once_with(
+            ["netstat", "-ano", "-p", "TCP"], capture_output=True, text=True, timeout=10
+        )
 
     def test_process_command_uses_wmi_on_windows(self):
-        done = subprocess.CompletedProcess(args=[], returncode=0, stdout="python server.py\r\n", stderr="")
-        with patch.object(_cli.os, "name", "nt"), patch.object(_cli.subprocess, "run", return_value=done) as run:
+        done = subprocess.CompletedProcess(
+            args=[], returncode=0, stdout="python server.py\r\n", stderr=""
+        )
+        with (
+            patch.object(_cli.os, "name", "nt"),
+            patch.object(_cli.subprocess, "run", return_value=done) as run,
+        ):
             self.assertEqual(_cli.process_command(7), "python server.py")
         run.assert_called_once_with(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command",
-             "(Get-CimInstance Win32_Process -Filter 'ProcessId=7').CommandLine"],
-            capture_output=True, text=True, timeout=10,
+            [
+                "powershell",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "(Get-CimInstance Win32_Process -Filter 'ProcessId=7').CommandLine",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
         )
 
     def test_process_cwd_is_never_read_on_windows(self):

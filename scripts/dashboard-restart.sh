@@ -51,7 +51,7 @@ dashboard_process_cwd() {
 # Windows backslash paths read like the POSIX ones.
 dashboard_path_word() {
     local w=${1//\\//}
-    w=${w,,}
+    w=$(printf '%s' "$w" | tr '[:upper:]' '[:lower:]')
     printf '%s' "${w%.exe}"
 }
 

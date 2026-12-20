@@ -257,7 +257,7 @@ is_windows && PYTHON_CANDIDATES+=(python)
 # The hooks need Python 3.10 or newer (Path.write_text takes newline= from 3.10 on).
 # An older candidate is skipped here instead of failing later at run time.
 python_new_enough() {
-    "$1" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' 2>/dev/null
+    "$1" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' >/dev/null 2>&1
 }
 
 # Machines that installed Python without "Add python.exe to PATH" have only the
@@ -265,7 +265,7 @@ python_new_enough() {
 windows_py_launcher() {
     is_windows || return 1
     command -v py >/dev/null 2>&1 || return 1
-    py -3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' 2>/dev/null || return 1
+    py -3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' >/dev/null 2>&1 || return 1
     local path
     path=$(py -3 -c 'import sys; print(getattr(sys, "_base_executable", "") or sys.executable)' 2>/dev/null) || return 1
     [ -n "$path" ] || return 1

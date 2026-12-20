@@ -316,8 +316,9 @@ class TestInstallerWiring(unittest.TestCase):
         self.assertIn("TRAY_STARTED=true", function_body(INSTALL, "tray_start"))
         self.assertIn('dashboard_finish_restart "$TRAY_STARTED"', INSTALL)
 
-    def test_windows_is_skipped(self):
-        self.assertIn("is_windows && return 0", function_body(INSTALL, "stop_old_dashboard_server"))
+    def test_windows_is_no_longer_skipped(self):
+        for name in ("stop_old_dashboard_server", "restart_dashboard_after_install"):
+            self.assertNotIn("is_windows && return 0", function_body(INSTALL, name))
 
 
 class TestUpdateHonoursTheMarker(RestartHome):
