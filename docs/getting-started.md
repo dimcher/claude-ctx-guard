@@ -37,7 +37,7 @@ Two extras sit on top. **recall** (off by default) brings back up to 2 short exc
 
 ## Install
 
-You need Claude Code. Python 3.8+ is optional: without it the compiled hooks are used. Auto-compact needs macOS with iTerm2. On Windows, Claude Code needs Git Bash.
+You need Claude Code. Python 3.10+ is optional: without it the compiled hooks are used. Auto-compact needs macOS with iTerm2. On Windows, Claude Code needs Git Bash.
 
 macOS and Linux:
 

@@ -214,5 +214,9 @@ function Assert-InstallSucceeded($code) {
 
 Invoke-CtxGuardInstall $args
 $global:LASTEXITCODE = $CtxGuardExitCode
-if ($PSCommandPath) { exit $CtxGuardExitCode }
+# Exit only when this file is the script being run (powershell -File, or & .\install.ps1).
+# Through irm ... | iex, $PSCommandPath is the caller's path, and exiting would end
+# the caller's script too; the throw below is what the iex path uses instead.
+$CtxGuardRunPath = $MyInvocation.MyCommand.Path
+if ($CtxGuardRunPath -and ($CtxGuardRunPath -eq $PSCommandPath)) { exit $CtxGuardExitCode }
 Assert-InstallSucceeded $CtxGuardExitCode

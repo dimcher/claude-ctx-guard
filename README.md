@@ -47,7 +47,7 @@ For options, manual setup, Without Python and Windows details, see [docs/install
 
 ## Requirements
 
-Claude Code, installed and configured. Python 3.8+ is optional (see above). Auto-compaction types `/compact` into an iTerm2 tab, so it needs macOS with iTerm2.
+Claude Code, installed and configured. Python 3.10+ is optional (see above). Auto-compaction types `/compact` into an iTerm2 tab, so it needs macOS with iTerm2.
 
 ## What you get
 
