@@ -241,10 +241,31 @@ def remove_stop_marker():
         pass
 
 
+def netstat_listener(text, port):
+    """The pid on the first netstat -ano line that listens on port; None when no line does.
+
+    A listening line has no remote peer (:0), which holds in every Windows language,
+    unlike the state word.
+    """
+    suffix = f":{port}"
+    for line in text.splitlines():
+        columns = line.split()
+        if len(columns) < 4 or not columns[0].upper().startswith("TCP"):
+            continue
+        if columns[1].endswith(suffix) and columns[2].endswith(":0"):
+            return int(columns[-1]) if columns[-1].isdigit() else None
+    return None
+
+
 def listener_pid(port):
-    """The pid listening on the port, from lsof; None when nothing listens or lsof is missing."""
+    """The pid listening on the port, from lsof (or netstat on Windows); None when nothing listens."""
     if os.name == "nt":
-        return None
+        try:
+            done = subprocess.run(["netstat", "-ano", "-p", "TCP"],
+                                 capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        return netstat_listener(done.stdout, port)
     try:
         done = subprocess.run(["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-t"],
                               capture_output=True, text=True, timeout=5)
@@ -255,6 +276,14 @@ def listener_pid(port):
 
 
 def process_command(pid):
+    if os.name == "nt":
+        query = f"(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine"
+        try:
+            done = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", query],
+                                  capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+        return done.stdout.strip()
     try:
         done = subprocess.run(["ps", "-p", str(pid), "-o", "command="],
                               capture_output=True, text=True, timeout=5)
@@ -267,12 +296,21 @@ def command_tokens(command):
     return command.split()
 
 
+def path_word(token):
+    """A command word as a lower-case path with / separators, so Windows backslash
+    paths and .exe suffixes read like the POSIX ones."""
+    word = token.replace("\\", "/").lower()
+    return word[:-4] if word.endswith(".exe") else word
+
+
 def is_compiled_token(token):
-    return token == "ctx-guard-dashboard" or token.endswith("/ctx-guard-dashboard")
+    word = path_word(token)
+    return word == "ctx-guard-dashboard" or word.endswith("/ctx-guard-dashboard")
 
 
 def is_python_token(token):
-    return token == "dashboard/server.py" or token.endswith("/dashboard/server.py")
+    word = path_word(token)
+    return word == "dashboard/server.py" or word.endswith("/dashboard/server.py")
 
 
 def is_relative_script_token(token):
@@ -284,7 +322,13 @@ def has_relative_script(command):
 
 
 def process_cwd(pid):
-    """The working directory of a process from lsof; "" when it cannot be read."""
+    """The working directory of a process from lsof; "" when it cannot be read.
+
+    Windows has no cheap cwd read, so a bare server.py there is never treated as ours:
+    stop refuses instead of risking a foreign process.
+    """
+    if os.name == "nt":
+        return ""
     try:
         done = subprocess.run(["lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"],
                               capture_output=True, text=True, timeout=5)
@@ -352,6 +396,14 @@ def wait_until_answers(port, child):
 
 
 def process_is_gone(pid):
+    if os.name == "nt":
+        try:
+            done = subprocess.run(["tasklist", "/NH", "/FO", "CSV", "/FI", f"PID eq {pid}"],
+                                  capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        return not any(line.split(",")[1].strip('"') == str(pid)
+                       for line in done.stdout.splitlines() if "," in line)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -362,7 +414,17 @@ def process_is_gone(pid):
 
 
 def send_term(pid):
-    """SIGTERM the pid; False only when the system refuses (not allowed). A pid already gone counts as sent."""
+    """SIGTERM the pid (taskkill on Windows); False only when the system refuses.
+
+    A pid already gone counts as sent.
+    """
+    if os.name == "nt":
+        try:
+            done = subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"],
+                                  capture_output=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        return done.returncode == 0 or process_is_gone(pid)
     try:
         os.kill(pid, signal.SIGTERM)
     except ProcessLookupError:
@@ -416,17 +478,14 @@ def start_dashboard(port):
 
 
 def stop_dashboard(port):
-    """Stop our server with SIGTERM and write the stop marker; 0 when it is down, 1 otherwise."""
-    if os.name == "nt":
-        print("Stopping the dashboard is not supported on Windows. End the process in Task Manager.",
-              file=sys.stderr)
-        return 1
+    """Stop our server (SIGTERM, or taskkill on Windows) and write the stop marker."""
     state, pid, kind = dashboard_state(port)
     if state == "foreign":
         print_port_in_use(port, pid)
         return 1
     if state == "ours" and pid is None:
-        print("Error: cannot find the dashboard process. Install lsof, or stop it by hand.", file=sys.stderr)
+        hint = "End it in Task Manager, or stop it by hand." if os.name == "nt" else "Install lsof, or stop it by hand."
+        print(f"Error: cannot find the dashboard process. {hint}", file=sys.stderr)
         return 1
     write_stop_marker()
     if state == "free":
@@ -438,7 +497,8 @@ def stop_dashboard(port):
     if wait_until_gone(pid):
         print(f"🛑 Dashboard stopped (pid {pid})")
         return 0
-    print(f"Error: the dashboard (pid {pid}) is still running {STOP_WAIT_SECONDS} seconds after SIGTERM.",
+    how = "taskkill" if os.name == "nt" else "SIGTERM"
+    print(f"Error: the dashboard (pid {pid}) is still running {STOP_WAIT_SECONDS} seconds after {how}.",
           file=sys.stderr)
     return 1
 

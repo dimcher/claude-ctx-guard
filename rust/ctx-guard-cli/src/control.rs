@@ -54,31 +54,82 @@ fn tool_output(words: &[&str]) -> Option<String> {
         .map(|done| done.stdout)
 }
 
-/// The pid listening on the port, from lsof; `None` when nothing listens or lsof is missing.
+/// The pid on the first `netstat -ano` row that listens on `port`. A listening row has
+/// no remote peer (`:0`), which holds in every Windows language, unlike the state word.
+#[cfg(any(windows, test))]
+fn netstat_listener(text: &str, port: i64) -> Option<i32> {
+    let suffix = format!(":{port}");
+    text.lines().find_map(|line| {
+        let columns: Vec<&str> = line.split_whitespace().collect();
+        let [_, local, remote, .., pid] = columns[..] else {
+            return None;
+        };
+        if !local.ends_with(&suffix) || !remote.ends_with(":0") {
+            return None;
+        }
+        pid.parse().ok()
+    })
+}
+
+/// The pid listening on the port, from lsof (or netstat on Windows); `None` when nothing listens.
 fn listener_pid(port: i64) -> Option<i32> {
-    if cfg!(windows) {
-        return None;
+    #[cfg(windows)]
+    {
+        let out = tool_output(&["netstat", "-ano", "-p", "TCP"])?;
+        netstat_listener(&out, port)
     }
-    let spec = format!("-iTCP:{port}");
-    let out = tool_output(&["lsof", "-nP", &spec, "-sTCP:LISTEN", "-t"])?;
-    let word = out.split_whitespace().next()?;
-    word.chars()
-        .all(|c| c.is_ascii_digit())
-        .then(|| word.parse().ok())
-        .flatten()
+    #[cfg(not(windows))]
+    {
+        let spec = format!("-iTCP:{port}");
+        let out = tool_output(&["lsof", "-nP", &spec, "-sTCP:LISTEN", "-t"])?;
+        let word = out.split_whitespace().next()?;
+        word.chars()
+            .all(|c| c.is_ascii_digit())
+            .then(|| word.parse().ok())
+            .flatten()
+    }
 }
 
 fn process_command(pid: i32) -> String {
-    tool_output(&["ps", "-p", &pid.to_string(), "-o", "command="])
+    #[cfg(windows)]
+    {
+        let query =
+            format!("(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine");
+        tool_output(&[
+            "powershell",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &query,
+        ])
         .map(|text| text.trim().to_string())
         .unwrap_or_default()
+    }
+    #[cfg(not(windows))]
+    {
+        tool_output(&["ps", "-p", &pid.to_string(), "-o", "command="])
+            .map(|text| text.trim().to_string())
+            .unwrap_or_default()
+    }
+}
+
+/// A command word as a lower-case path with `/` separators, without an `.exe`
+/// suffix, so Windows backslash paths read like the POSIX ones.
+fn path_word(word: &str) -> String {
+    let plain = word.replace('\\', "/").to_lowercase();
+    plain
+        .strip_suffix(".exe")
+        .map(str::to_string)
+        .unwrap_or(plain)
 }
 
 fn is_compiled_word(word: &str) -> bool {
+    let word = path_word(word);
     word == "ctx-guard-dashboard" || word.ends_with("/ctx-guard-dashboard")
 }
 
 fn is_python_word(word: &str) -> bool {
+    let word = path_word(word);
     word == "dashboard/server.py" || word.ends_with("/dashboard/server.py")
 }
 
@@ -95,13 +146,22 @@ fn last_dir_name(path: &str) -> &str {
 }
 
 /// The working directory of a process from lsof; empty when it cannot be read.
+/// Windows has no cheap cwd read, so a bare `server.py` there is never treated as ours.
 fn process_cwd(pid: i32) -> String {
-    tool_output(&["lsof", "-a", "-p", &pid.to_string(), "-d", "cwd", "-Fn"])
-        .and_then(|text| {
-            text.lines()
-                .find_map(|line| line.strip_prefix('n').map(str::to_string))
-        })
-        .unwrap_or_default()
+    #[cfg(windows)]
+    {
+        let _ = pid;
+        String::new()
+    }
+    #[cfg(not(windows))]
+    {
+        tool_output(&["lsof", "-a", "-p", &pid.to_string(), "-d", "cwd", "-Fn"])
+            .and_then(|text| {
+                text.lines()
+                    .find_map(|line| line.strip_prefix('n').map(str::to_string))
+            })
+            .unwrap_or_default()
+    }
 }
 
 /// Our server when a whole path word matches; a bare `server.py` counts only when cwd is a dashboard directory.
@@ -224,7 +284,16 @@ fn terminate(pid: i32) -> bool {
     sent || std::io::Error::last_os_error().raw_os_error() != Some(libc::EPERM)
 }
 
+/// Ends a windowless console program such as the dashboard server with taskkill;
+/// a pid already gone counts as sent.
+#[cfg(windows)]
+fn terminate(pid: i32) -> bool {
+    let sent = tool_output(&["taskkill", "/PID", &pid.to_string(), "/T", "/F"]).is_some();
+    sent || process_is_gone(pid)
+}
+
 #[cfg(not(unix))]
+#[cfg(not(windows))]
 fn terminate(_pid: i32) -> bool {
     true
 }
@@ -236,7 +305,27 @@ fn process_is_gone(pid: i32) -> bool {
     !alive
 }
 
+#[cfg(windows)]
+fn process_is_gone(pid: i32) -> bool {
+    match tool_output(&[
+        "tasklist",
+        "/NH",
+        "/FO",
+        "CSV",
+        "/FI",
+        &format!("PID eq {pid}"),
+    ]) {
+        None => false,
+        Some(text) => !text.lines().any(|line| {
+            line.split(',')
+                .nth(1)
+                .is_some_and(|field| field.trim_matches('"') == pid.to_string())
+        }),
+    }
+}
+
 #[cfg(not(unix))]
+#[cfg(not(windows))]
 fn process_is_gone(_pid: i32) -> bool {
     true
 }
@@ -253,18 +342,15 @@ fn wait_until_gone(pid: i32) -> bool {
 }
 
 fn stop(port: i64) -> i64 {
-    if cfg!(windows) {
-        warn(
-            "Stopping the dashboard is not supported on Windows. End the process in Task Manager.",
-        );
-        return 1;
-    }
     let pid = match dashboard_state(port) {
         State::Foreign(pid) => {
             report_port_in_use(port, pid);
             return 1;
         }
         State::Ours(None, _) => {
+            #[cfg(windows)]
+            warn("Error: cannot find the dashboard process. End it in Task Manager, or stop it by hand.");
+            #[cfg(not(windows))]
             warn("Error: cannot find the dashboard process. Install lsof, or stop it by hand.");
             return 1;
         }
@@ -286,8 +372,12 @@ fn stop(port: i64) -> i64 {
         say(&format!("🛑 Dashboard stopped (pid {pid})"));
         return 0;
     }
+    #[cfg(windows)]
+    let how = "taskkill";
+    #[cfg(not(windows))]
+    let how = "SIGTERM";
     warn(&format!(
-        "Error: the dashboard (pid {pid}) is still running {} seconds after SIGTERM.",
+        "Error: the dashboard (pid {pid}) is still running {} seconds after {how}.",
         STOP_WAIT.as_secs()
     ));
     1
@@ -357,7 +447,23 @@ pub fn run_action(action: &str, port: &str, cli_file: &str) -> ! {
 
 #[cfg(test)]
 mod tests {
-    use super::{describe_running, server_kind, server_label, Kind};
+    use super::{describe_running, netstat_listener, server_kind, server_label, Kind};
+
+    const NETSTAT: &str = r#"
+Active Connections
+
+  Proto  Local Address          Foreign Address        State           PID
+  TCP    0.0.0.0:135            0.0.0.0:0              LISTENING       1020
+  TCP    127.0.0.1:18765        0.0.0.0:0              LISTENING       7
+  TCP    127.0.0.1:8765         0.0.0.0:0              LISTENING       4242
+  TCP    127.0.0.1:50000        127.0.0.1:8765         ESTABLISHED     99
+"#;
+
+    #[test]
+    fn netstat_gives_the_pid_that_listens_on_the_port() {
+        assert_eq!(netstat_listener(NETSTAT, 8765), Some(4242));
+        assert_eq!(netstat_listener(NETSTAT, 9999), None);
+    }
 
     #[test]
     fn only_our_two_servers_are_recognised() {

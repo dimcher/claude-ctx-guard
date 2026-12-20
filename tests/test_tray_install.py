@@ -187,14 +187,14 @@ class TestInstallDir(TrayHome):
         code, out = self.run_tray("tray_pick_install_dir")
         self.assertEqual((code, out.strip()), (0, str(self.system_apps)))
 
-    @unittest.skipIf(os.geteuid() == 0, "root can write anywhere")
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root can write anywhere")
     def test_a_read_only_system_folder_falls_back_to_the_user_folder(self):
         self.system_apps.chmod(0o555)
         self.addCleanup(self.system_apps.chmod, 0o755)
         code, out = self.run_tray("tray_pick_install_dir")
         self.assertEqual((code, out.strip()), (0, str(self.user_apps)))
 
-    @unittest.skipIf(os.geteuid() == 0, "root can write anywhere")
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root can write anywhere")
     def test_a_recorded_folder_that_is_no_longer_writable_is_not_reused(self):
         self.install_ours()
         self.system_apps.chmod(0o555)

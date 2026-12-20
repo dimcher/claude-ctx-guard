@@ -86,10 +86,12 @@ class TestServerKindMatchesWholeWords(unittest.TestCase):
 
 
 class TestSendTerm(HomeCase):
+    @unittest.skipIf(os.name == "nt", "Windows stops with taskkill, covered below")
     def test_a_pid_that_is_already_gone_counts_as_sent(self):
         with patch.object(_cli.os, "kill", side_effect=ProcessLookupError):
             self.assertTrue(_cli.send_term(1))
 
+    @unittest.skipIf(os.name == "nt", "Windows stops with taskkill, covered below")
     def test_a_refusal_is_reported_not_raised(self):
         with patch.object(_cli.os, "kill", side_effect=PermissionError):
             self.assertFalse(_cli.send_term(1))
@@ -101,6 +103,68 @@ class TestSendTerm(HomeCase):
 def run_quiet_stop(state):
     with patch.object(_cli, "dashboard_state", return_value=state):
         return run_quiet(_cli.stop_dashboard, 8765)
+
+
+NETSTAT_TEXT = """
+Active Connections
+
+  Proto  Local Address          Foreign Address        State           PID
+  TCP    0.0.0.0:135            0.0.0.0:0              LISTENING       1020
+  TCP    127.0.0.1:18765        0.0.0.0:0              LISTENING       7
+  TCP    127.0.0.1:8765         0.0.0.0:0              LISTENING       4242
+  TCP    127.0.0.1:50000        127.0.0.1:8765         ESTABLISHED     99
+"""
+
+
+class TestWindowsProcessLookups(unittest.TestCase):
+    """On Windows the pid comes from netstat, the command line from WMI, and the stop
+    from taskkill; the working directory is never read, so a bare server.py is refused."""
+
+    def test_netstat_gives_the_pid_that_listens_on_the_port(self):
+        self.assertEqual(_cli.netstat_listener(NETSTAT_TEXT, 8765), 4242)
+        self.assertIsNone(_cli.netstat_listener(NETSTAT_TEXT, 9999))
+
+    def test_listener_pid_uses_netstat_on_windows(self):
+        done = subprocess.CompletedProcess(args=[], returncode=0, stdout=NETSTAT_TEXT, stderr="")
+        with (
+            patch.object(_cli.os, "name", "nt"),
+            patch.object(_cli.subprocess, "run", return_value=done) as run,
+        ):
+            self.assertEqual(_cli.listener_pid(8765), 4242)
+        run.assert_called_once_with(
+            ["netstat", "-ano", "-p", "TCP"], capture_output=True, text=True, timeout=10
+        )
+
+    def test_process_command_uses_wmi_on_windows(self):
+        done = subprocess.CompletedProcess(
+            args=[], returncode=0, stdout="python server.py\r\n", stderr=""
+        )
+        with (
+            patch.object(_cli.os, "name", "nt"),
+            patch.object(_cli.subprocess, "run", return_value=done) as run,
+        ):
+            self.assertEqual(_cli.process_command(7), "python server.py")
+        run.assert_called_once_with(
+            [
+                "powershell",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "(Get-CimInstance Win32_Process -Filter 'ProcessId=7').CommandLine",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+
+    def test_process_cwd_is_never_read_on_windows(self):
+        with patch.object(_cli.os, "name", "nt"), patch.object(_cli.subprocess, "run") as run:
+            self.assertEqual(_cli.process_cwd(7), "")
+        run.assert_not_called()
+
+    def test_a_bare_server_py_is_refused_on_windows(self):
+        # No cwd on Windows, so the relative-script rule can never confirm ownership.
+        self.assertIsNone(_cli.server_kind("python3 server.py --port 8765", ""))
 
 
 class TestDashboardState(unittest.TestCase):
@@ -136,6 +200,7 @@ class TestStop(HomeCase):
             result = run_quiet(_cli.stop_dashboard, 8765)
         return result, kill
 
+    @unittest.skipIf(os.name == "nt", "Windows stops with taskkill, covered below")
     def test_sends_sigterm_to_our_server_and_writes_the_marker(self):
         (code, out, _), kill = self.stop_with(("ours", 4242, "python"))
         self.assertEqual(code, 0)
@@ -174,11 +239,21 @@ class TestStop(HomeCase):
         kill.assert_not_called()
         self.assertIn("cannot find the dashboard process", err)
 
-    def test_is_not_supported_on_windows(self):
-        with patch.object(_cli.os, "name", "nt"):
-            code, _, err = run_quiet(_cli.stop_dashboard, 8765)
-        self.assertEqual(code, 1)
-        self.assertIn("not supported on Windows", err)
+    def test_stops_with_taskkill_on_windows(self):
+        done = subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
+        with (
+            patch.object(_cli, "dashboard_state", return_value=("ours", 4242, "python")),
+            patch.object(_cli.os, "name", "nt"),
+            patch.object(_cli.subprocess, "run", return_value=done) as run,
+            patch.object(_cli, "wait_until_gone", return_value=True),
+        ):
+            code, out, _ = run_quiet(_cli.stop_dashboard, 8765)
+        self.assertEqual(code, 0)
+        self.assertIn("stopped (pid 4242)", out)
+        run.assert_called_once_with(
+            ["taskkill", "/PID", "4242", "/T", "/F"], capture_output=True, timeout=10
+        )
+        self.assertTrue(self.marker.exists())
 
 
 class TestStartAndStatus(HomeCase):
@@ -271,7 +346,8 @@ class TestRealServerLifecycle(unittest.TestCase):
 
     def stop_what_we_started(self):
         for pid in self.started:
-            with contextlib.suppress(ProcessLookupError):
+            # On Windows an invalid pid raises WinError 87, not ProcessLookupError.
+            with contextlib.suppress(OSError):
                 os.kill(pid, signal.SIGTERM)
 
     def ctx(self, action):
@@ -289,7 +365,6 @@ class TestRealServerLifecycle(unittest.TestCase):
     def marker(self):
         return Path(self.isolated.home) / ".claude" / "context-guard" / "dashboard-stopped"
 
-    @unittest.skipIf(os.name == "nt", "stop is not supported on Windows")
     def test_start_status_restart_stop(self):
         self.assertEqual(self.ctx("status").returncode, 1)
         started = self.ctx("start")
