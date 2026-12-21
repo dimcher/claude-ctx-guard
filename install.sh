@@ -2222,7 +2222,7 @@ print_summary() {
     summary_line calibrate-thresholds "cross-session calibration"
     summary_line health-dashboard "system health reporting"
     summary_line context-base "what fills the context at start and after a compact"
-    $COMPILED_ONLY || summary_line session-snapshot "Stop token snapshots for the dashboard"
+    summary_line session-snapshot "Stop token snapshots for the dashboard"
     summary_line recall "UserPromptSubmit excerpts from before a compact, off by default"
     echo ""
     echo "State directory:  $STATE_DIR"

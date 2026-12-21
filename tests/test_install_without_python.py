@@ -23,7 +23,7 @@ from test_rust_binary_install import FAKE_CURL, FAKE_GH, sums_for
 
 ROOT = Path(__file__).parent.parent
 LISTED = tuple((ROOT / "scripts/rust-binaries.list").read_text().split())
-PYTHON_WIRED = LISTED + ("session-snapshot", "recall")
+PYTHON_WIRED = LISTED + ("recall",)
 PYTHON_HOOK_COMMANDS = 9
 TOOLS = (
     "bash",
@@ -237,7 +237,7 @@ class NoPythonHarness(unittest.TestCase):
 
     def assert_compiled_only(self):
         commands = self.commands()
-        assert len(commands) == 8, commands
+        assert len(commands) == PYTHON_HOOK_COMMANDS, commands
         for command in commands:
             match = COMPILED_ONLY.match(command)
             assert match, command

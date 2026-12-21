@@ -64,6 +64,7 @@ hooks/
 ├── recall                # UserPromptSubmit excerpts from before a compact (compiled twin: bin/recall)
 ├── bash-budget           # PostToolUse Bash output capping
 ├── output-budget         # PostToolUse MCP result capping
+├── session-snapshot      # Stop: per-session token snapshot (compiled twin: bin/session-snapshot)
 └── context-base          # Report: what fills the context at start and after a compact
 bin/
 ├── shrink                # Image shrink/crop (sips), used by context-guard

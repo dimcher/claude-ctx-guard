@@ -578,26 +578,30 @@ class TestCompiledOnlyCommand(unittest.TestCase):
         hook = {"type": "command", "command": self.command()}
         assert self.settings.is_ours(hook, "/no/hooks")
 
-    def test_a_python_only_hook_is_not_wired_without_python(self):
+    def test_the_stop_snapshot_is_wired_compiled_only_without_python(self):
         merged = self.settings.merge_hooks({}, "/no/hooks", "")
-        commands = [h["command"] for e in merged["hooks"].get("Stop", []) for h in e["hooks"]]
-        assert not [c for c in commands if "session-snapshot" in c]
+        commands = [h["command"] for e in merged["hooks"]["Stop"] for h in e["hooks"]]
+        assert len(commands) == 1
+        assert "scripts/bin/session-snapshot" in commands[0]
+        assert "python" not in commands[0]
 
     def test_the_stop_snapshot_is_wired_with_python(self):
         merged = self.settings.merge_hooks({}, "/no/hooks", "/usr/bin/python3")
         commands = [h["command"] for e in merged["hooks"]["Stop"] for h in e["hooks"]]
         assert [c for c in commands if c.endswith("/no/hooks/session-snapshot")]
 
-    def test_moving_to_compiled_only_drops_our_stop_entry(self):
+    def test_moving_to_compiled_only_swaps_our_stop_entry_for_the_binary(self):
         with_python = self.settings.merge_hooks({}, "/no/hooks", "/usr/bin/python3")
         merged = self.settings.merge_hooks(with_python, "/no/hooks", "")
-        assert "Stop" not in merged["hooks"]
+        commands = [h["command"] for e in merged["hooks"]["Stop"] for h in e["hooks"]]
+        assert len(commands) == 1 and "python" not in commands[0]
 
     def test_moving_to_compiled_only_keeps_the_users_stop_hook(self):
         users = {"hooks": [{"type": "command", "command": "/bin/stop"}]}
         with_python = self.settings.merge_hooks({"hooks": {"Stop": [users]}}, "/no/hooks", "/p")
         merged = self.settings.merge_hooks(with_python, "/no/hooks", "")
-        assert merged["hooks"]["Stop"] == [users]
+        stop = merged["hooks"]["Stop"]
+        assert users in stop and len(stop) == 2
 
     def test_a_kept_hook_is_neither_wired_nor_removed(self):
         users = {"hooks": [{"type": "command", "command": "/no/hooks/session-snapshot"}]}
