@@ -367,6 +367,13 @@ mod tests {
     }
 
     #[test]
+    fn an_unsure_check_while_awake_shows_no_number_beside_the_icon() {
+        let (title, tooltip) = count_display(true, None, true, ON_MACOS);
+        assert_eq!(title, None);
+        assert_eq!(tooltip, "CtxGuard — watching open Claude Code sessions");
+    }
+
+    #[test]
     fn the_title_is_the_count_and_empty_for_zero_or_unknown() {
         assert_eq!(title_for(Some(3)), Some("3".to_string()));
         assert_eq!(title_for(Some(12)), Some("12".to_string()));
