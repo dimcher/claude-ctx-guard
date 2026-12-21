@@ -1467,8 +1467,32 @@ tray_unload() {
     launchctl bootout "$(tray_domain)/$TRAY_LABEL" >/dev/null 2>&1 || true
 }
 
+tray_is_unrecorded_ours() {
+    local app="$1"
+    [ -f "$app/$TRAY_BINARY" ] && [ ! -L "$app" ] || return 1
+    [ -z "$(tray_recorded_path || true)" ] || return 1
+    tray_path_is_under_home "$app" || return 1
+    [ "$(tray_bundle_id "$app")" = "$TRAY_BUNDLE_ID" ]
+}
+tray_path_is_under_home() {
+    case "$1" in
+        "$HOME"/*) return 0 ;;
+    esac
+    return 1
+}
+tray_dest_is_ours() {
+    tray_is_ours "$1" || tray_is_unrecorded_ours "$1"
+}
+tray_app_is_in_this_home() {
+    tray_path_is_under_home "$1" || tray_dest_is_ours "$1"
+}
+
+escape_ere() {
+    printf '%s' "$1" | sed 's/[][\\.^$*+?(){}|]/\\&/g'
+}
 tray_stop_app() {
-    pkill -f "^$1/$TRAY_BINARY" 2>/dev/null || true
+    tray_app_is_in_this_home "$1" || return 0
+    pkill -f "^$(escape_ere "$1/$TRAY_BINARY")" 2>/dev/null || true
 }
 
 tray_delete_app() {
@@ -1478,22 +1502,15 @@ tray_delete_app() {
     esac
 }
 
-tray_move_aside() {
-    local stale="$STATE_DIR/.stale"
-    mkdir -p "$stale" || return 1
-    mv "$1" "$stale/$TRAY_APP_NAME.$(date +%Y%m%d%H%M%S)" || return 1
-    warn "$1 was not installed by this installer; moved it to $stale"
-}
-
 tray_clear_dest() {
     local dest="$1"
     [ -e "$dest" ] || [ -L "$dest" ] || return 0
-    tray_stop_app "$dest"
-    if tray_is_ours "$dest"; then
-        tray_delete_app "$dest"
-    else
-        tray_move_aside "$dest"
+    if ! tray_dest_is_ours "$dest"; then
+        warn "$dest was not installed by this installer, so it was left as is and the tray app was not installed. Remove that app by hand and run the installer again"
+        return 1
     fi
+    tray_stop_app "$dest"
+    tray_delete_app "$dest"
 }
 
 tray_clear_quarantine() {
@@ -1590,12 +1607,16 @@ restart_dashboard_after_install() {
     dashboard_finish_restart "$TRAY_STARTED"
 }
 
+tray_resume() {
+    [ -f "$TRAY_PLIST_DEST" ] && tray_bootstrap
+    return 0
+}
 tray_install_from() {
     local dir
     dir=$(tray_pick_install_dir)
     tray_unload
     stop_old_dashboard_server
-    tray_place "$1" "$dir" || { warn "Could not install $TRAY_APP_NAME into $dir"; return 0; }
+    tray_place "$1" "$dir" || { warn "Could not install $TRAY_APP_NAME into $dir"; tray_resume; return 0; }
     ok "Installed $TRAY_APP_NAME to $dir"
     if tray_render_plist "$dir/$TRAY_APP_NAME"; then
         tray_start "$dir/$TRAY_APP_NAME"

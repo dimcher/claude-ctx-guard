@@ -760,6 +760,28 @@ def traceback_cut(text):
 
 
 @skip_without(BINARY)
+class TestRecallVectorsInRust(unittest.TestCase):
+    """Only Python can fetch the vector model; the Rust binary says so and exits 1."""
+
+    def test_fetch_says_it_needs_the_python_version(self):
+        root = Path(tempfile.mkdtemp(prefix="config-vectors-"))
+        try:
+            result = subprocess.run(
+                [str(binary_path(BINARY)), "recall", "vectors", "fetch"],
+                env=clean_env(root, None),
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(result.stderr.count("\n"), 1)
+        self.assertIn("need the Python version", result.stderr)
+
+
+@skip_without(BINARY)
 class TestOutputOrder(unittest.TestCase):
     """With stderr joined to stdout, Python's held-back stdout lands after stderr lines."""
 

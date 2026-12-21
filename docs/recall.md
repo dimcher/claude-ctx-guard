@@ -89,7 +89,7 @@ claude-ctx-guard-config recall vectors fetch
 claude-ctx-guard-config set recall_vectors 1
 ```
 
-`recall vectors fetch` downloads the model (`minishlab/potion-base-8M`, about 29 MB, 256 numbers per chunk) into the Hugging Face cache and prints its size. It is Python only, and it is the only thing that goes to the network. The hook never downloads: when the package or the model is missing, the hook logs `recall_vectors_unavailable` once and stays keyword-only until it works again. A load error does the same quietly. Without the setting the hook never imports model2vec or numpy.
+`recall vectors fetch` downloads the model (`minishlab/potion-base-8M`, about 29 MB, 256 numbers per chunk) into the Hugging Face cache and prints its size. It is Python only (the compiled `claude-ctx-guard-config` prints that it needs the Python version and exits 1), and it is the only thing that goes to the network. The hook never downloads: when the package or the model is missing, the hook logs `recall_vectors_unavailable` once and stays keyword-only until it works again. A load error does the same quietly. Without the setting the hook never imports model2vec or numpy.
 
 How it works:
 

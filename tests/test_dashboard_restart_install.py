@@ -46,6 +46,10 @@ SLOW_TO_EXIT_LISTENER = (
 )
 
 
+INSTALLED_DASHBOARD = "home/.claude/scripts/dashboard"
+OTHER_HOME_DASHBOARD = "other-home/.claude/scripts/dashboard"
+
+
 def free_port():
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -83,7 +87,7 @@ class RestartHome(unittest.TestCase):
 
     def start_listener(self, folder_name, script_name):
         folder = self.tmp / folder_name
-        folder.mkdir(parents=True)
+        folder.mkdir(parents=True, exist_ok=True)
         script = folder / script_name
         script.write_text(LISTENER)
         launch = f'"{sys.executable}" "{script}" --port {self.port} >/dev/null 2>&1 & echo $!'
@@ -101,6 +105,9 @@ class RestartHome(unittest.TestCase):
                     return
             time.sleep(0.05)
         self.fail("the test listener did not start")
+
+    def installed(self):
+        return self.home / ".claude" / "scripts"
 
     def install_stub_cli(self, body=None):
         cli = self.home / ".claude" / "scripts" / "bin" / "ctx-guard"
@@ -135,7 +142,7 @@ class RestartHome(unittest.TestCase):
 
     def start_relative_listener(self, folder_name):
         folder = self.tmp / folder_name
-        folder.mkdir(parents=True)
+        folder.mkdir(parents=True, exist_ok=True)
         (folder / "server.py").write_text(LISTENER)
         return self.spawn_orphan(f'"{sys.executable}" server.py --port {self.port}', folder)
 
@@ -177,7 +184,7 @@ class RestartHome(unittest.TestCase):
 
 class TestStopForUpgrade(RestartHome):
     def test_our_server_on_the_port_is_stopped_and_the_tray_gets_the_job(self):
-        ours = self.start_listener("scripts/dashboard", "server.py")
+        ours = self.start_listener(INSTALLED_DASHBOARD, "server.py")
         done = self.run_shell("dashboard_stop_for_upgrade", "dashboard_finish_restart true")
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertTrue(self.gone(ours))
@@ -186,8 +193,8 @@ class TestStopForUpgrade(RestartHome):
 
     def test_without_a_tray_it_starts_the_new_server_itself_without_the_installed_cli(self):
         self.install_stub_cli()
+        ours = self.start_listener(INSTALLED_DASHBOARD, "server.py")
         self.install_new_server()
-        ours = self.start_listener("scripts/dashboard", "server.py")
         done = self.run_shell("dashboard_stop_for_upgrade", "dashboard_finish_restart false")
         self.assertTrue(self.gone(ours))
         self.assertTrue(self.alive(self.started_pid()))
@@ -196,8 +203,8 @@ class TestStopForUpgrade(RestartHome):
 
     def test_an_old_cli_that_runs_forever_on_dashboard_start_cannot_hang_the_step(self):
         self.install_stub_cli("sleep 300")
+        self.start_listener(INSTALLED_DASHBOARD, "server.py")
         self.install_new_server()
-        self.start_listener("scripts/dashboard", "server.py")
         began = time.monotonic()
         done = self.run_shell("dashboard_stop_for_upgrade", "dashboard_finish_restart false")
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -206,20 +213,21 @@ class TestStopForUpgrade(RestartHome):
         self.assertIn("restarted with the new files", done.stdout)
 
     def test_the_new_server_starts_only_after_the_old_one_has_exited(self):
-        self.install_new_server()
-        folder = self.tmp / "slow" / "dashboard"
-        folder.mkdir(parents=True)
+        folder = self.home / ".claude" / "scripts" / "dashboard"
+        folder.mkdir(parents=True, exist_ok=True)
         (folder / "server.py").write_text(SLOW_TO_EXIT_LISTENER)
         old = self.spawn_orphan(
             f'"{sys.executable}" "{folder / "server.py"}" --port {self.port}', folder
         )
+        self.install_new_server()
         done = self.run_shell("dashboard_stop_for_upgrade", "dashboard_finish_restart false")
         self.assertTrue(self.gone(old))
         self.assertIn("restarted with the new files", done.stdout)
         self.assertTrue(self.alive(self.started_pid()))
 
     def test_without_a_tray_and_without_any_server_files_it_warns(self):
-        ours = self.start_listener("scripts/dashboard", "server.py")
+        ours = self.start_listener(INSTALLED_DASHBOARD, "server.py")
+        (self.home / ".claude" / "scripts" / "dashboard" / "server.py").unlink()
         done = self.run_shell("dashboard_stop_for_upgrade", "dashboard_finish_restart false")
         self.assertTrue(self.gone(ours))
         self.assertIn("WARN dashboard server: stopped the old copy", done.stdout)
@@ -234,7 +242,7 @@ class TestStopForUpgrade(RestartHome):
         self.assertFalse(self.cli_calls.exists())
 
     def test_a_running_server_is_left_alone_while_the_marker_exists(self):
-        ours = self.start_listener("scripts/dashboard", "server.py")
+        ours = self.start_listener(INSTALLED_DASHBOARD, "server.py")
         self.write_marker()
         self.run_shell("dashboard_stop_for_upgrade", "dashboard_finish_restart true")
         self.assertTrue(self.alive(ours))
@@ -255,7 +263,7 @@ class TestStopForUpgrade(RestartHome):
 
     def test_the_compiled_server_name_is_recognised_too(self):
         done = self.run_shell(
-            "dashboard_command_is_ours '/h/.claude/scripts/bin/ctx-guard-dashboard --dir /d'",
+            f"dashboard_command_is_ours '{self.installed()}/bin/ctx-guard-dashboard --dir /d'",
             "! dashboard_command_is_ours 'nginx: master process'",
             "! dashboard_command_is_ours ''",
         )
@@ -265,22 +273,54 @@ class TestStopForUpgrade(RestartHome):
         done = self.run_shell(
             "! dashboard_command_is_ours 'vim /x/notdashboard/server.py'",
             "! dashboard_command_is_ours '/bin/x-ctx-guard-dashboard-old --port 1'",
-            "dashboard_command_is_ours 'python3 /x/dashboard/server.py --port 1'",
+            f"dashboard_command_is_ours 'python3 {self.home}/.claude/scripts/dashboard/server.py'",
+            "! dashboard_command_is_ours 'python3 /x/dashboard/server.py --port 1'",
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_a_symlinked_path_to_our_server_counts(self):
+        server_dir = Path(self.installed()) / "dashboard"
+        server_dir.mkdir(parents=True, exist_ok=True)
+        (server_dir / "server.py").write_text("")
+        link = self.tmp / "elsewhere" / "dashboard"
+        link.parent.mkdir()
+        link.symlink_to(server_dir)
+        done = self.run_shell(
+            f"dashboard_command_is_ours 'python3 {link}/server.py --port 1'",
+            f"! dashboard_command_is_ours 'python3 {self.tmp}/nolink/dashboard/server.py'",
         )
         self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_a_relative_server_py_counts_only_from_a_dashboard_folder(self):
         done = self.run_shell(
-            "dashboard_command_is_ours 'python3 server.py --port 1' /a/dashboard",
+            f"dashboard_command_is_ours 'python3 server.py --port 1' {self.installed()}/dashboard",
+            "! dashboard_command_is_ours 'python3 server.py --port 1' /a/dashboard",
             "! dashboard_command_is_ours 'python3 server.py --port 1' /a/other",
             "! dashboard_command_is_ours 'python3 server.py --port 1'",
         )
         self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_a_listener_started_as_relative_server_py_in_a_dashboard_folder_is_stopped(self):
-        ours = self.start_relative_listener("rel/dashboard")
+        ours = self.start_relative_listener(INSTALLED_DASHBOARD)
         self.run_shell("dashboard_stop_for_upgrade")
         self.assertTrue(self.gone(ours))
+
+    def test_a_server_of_another_home_is_left_alone(self):
+        other = self.start_listener(OTHER_HOME_DASHBOARD, "server.py")
+        self.run_shell("dashboard_stop_for_upgrade")
+        self.assertTrue(self.alive(other))
+
+    def test_a_relative_server_py_in_another_homes_dashboard_folder_is_left_alone(self):
+        other = self.start_relative_listener(OTHER_HOME_DASHBOARD)
+        self.run_shell("dashboard_stop_for_upgrade")
+        self.assertTrue(self.alive(other))
+
+    def test_another_homes_compiled_server_name_is_not_ours(self):
+        done = self.run_shell(
+            "! dashboard_command_is_ours '/other/.claude/scripts/bin/ctx-guard-dashboard --dir /d'",
+            "! dashboard_command_is_ours 'ctx-guard-dashboard --dir /d'",
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_a_listener_started_as_relative_server_py_elsewhere_is_left_alone(self):
         other = self.start_relative_listener("rel/other")
@@ -321,6 +361,47 @@ class TestInstallerWiring(unittest.TestCase):
             self.assertNotIn("is_windows && return 0", function_body(INSTALL, name))
 
 
+class TestUpdateTrayPattern(RestartHome):
+    def pattern_matches(self, executable):
+        functions = shell_functions(
+            "update.sh", "escape_ere", "tray_recorded_app", "tray_running_pattern"
+        )
+        script = "\n".join(
+            [
+                f'STATE_DIR="{self.state}"',
+                functions,
+                f'printf "%s" "{executable}" | grep -Eq "$(tray_running_pattern)"',
+            ]
+        )
+        env = {**os.environ, "HOME": str(self.home)}
+        done = subprocess.run(["bash", "-c", script], capture_output=True, env=env)
+        return done.returncode == 0
+
+    def test_the_system_app_counts(self):
+        self.assertTrue(
+            self.pattern_matches("/Applications/CtxGuard.app/Contents/MacOS/ctx-guard-desktop")
+        )
+
+    def test_the_user_app_counts(self):
+        user_app = f"{self.home}/Applications/CtxGuard.app"
+        self.assertTrue(self.pattern_matches(f"{user_app}/Contents/MacOS/ctx-guard-desktop"))
+
+    def test_the_recorded_app_counts_even_with_regex_characters(self):
+        app = "/opt/odd +(x) [y]/CtxGuard.app"
+        (self.state / "installed-tray.sha256").write_text(f"abc  {app}\n")
+        self.assertTrue(self.pattern_matches(f"{app}/Contents/MacOS/ctx-guard-desktop"))
+        self.assertFalse(
+            self.pattern_matches("/opt/odd  xx y/CtxGuard.app/Contents/MacOS/ctx-guard-desktop")
+        )
+
+    def test_another_homes_app_does_not_count(self):
+        self.assertFalse(
+            self.pattern_matches(
+                "/Users/other/Applications/CtxGuard.app/Contents/MacOS/ctx-guard-desktop"
+            )
+        )
+
+
 class TestUpdateHonoursTheMarker(RestartHome):
     def run_update(self, tray, updated="true"):
         functions = shell_functions(
@@ -347,7 +428,7 @@ class TestUpdateHonoursTheMarker(RestartHome):
         )
 
     def test_update_leaves_the_server_alone_while_the_marker_exists(self):
-        ours = self.start_listener("scripts/dashboard", "server.py")
+        ours = self.start_listener(INSTALLED_DASHBOARD, "server.py")
         self.write_marker()
         done = self.run_update("false")
         self.assertTrue(self.alive(ours))
@@ -355,8 +436,8 @@ class TestUpdateHonoursTheMarker(RestartHome):
         self.assertTrue((self.state / "dashboard-stopped").exists())
 
     def test_update_without_a_tray_starts_the_server_again(self):
+        ours = self.start_listener(INSTALLED_DASHBOARD, "server.py")
         self.install_new_server()
-        ours = self.start_listener("scripts/dashboard", "server.py")
         done = self.run_update("false")
         self.assertTrue(self.gone(ours))
         self.assertTrue(self.alive(self.started_pid()))
@@ -364,8 +445,8 @@ class TestUpdateHonoursTheMarker(RestartHome):
 
     def test_update_returns_promptly_when_the_installed_cli_is_an_old_one_that_runs_forever(self):
         self.install_stub_cli("sleep 300")
+        ours = self.start_listener(INSTALLED_DASHBOARD, "server.py")
         self.install_new_server()
-        ours = self.start_listener("scripts/dashboard", "server.py")
         began = time.monotonic()
         done = self.run_update("false")
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -375,7 +456,7 @@ class TestUpdateHonoursTheMarker(RestartHome):
         self.assertIn("restarted with the new files", done.stdout)
 
     def test_update_with_a_tray_hands_the_start_to_the_tray(self):
-        ours = self.start_listener("scripts/dashboard", "server.py")
+        ours = self.start_listener(INSTALLED_DASHBOARD, "server.py")
         done = self.run_update("true")
         self.assertTrue(self.gone(ours))
         self.assertIn("the tray app starts the new one", done.stdout)
@@ -387,7 +468,7 @@ class TestUpdateHonoursTheMarker(RestartHome):
         self.assertEqual(done.stdout, "")
 
     def test_update_does_nothing_when_the_server_files_did_not_change(self):
-        ours = self.start_listener("scripts/dashboard", "server.py")
+        ours = self.start_listener(INSTALLED_DASHBOARD, "server.py")
         done = self.run_update("false", updated="false")
         self.assertTrue(self.alive(ours))
         self.assertEqual(done.stdout, "")

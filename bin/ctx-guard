@@ -14,6 +14,7 @@ Usage:
                                         Run it in the background and control it
     ctx-guard help                      Show this help message
 """
+import json
 import os
 import signal
 import subprocess
@@ -347,14 +348,36 @@ def path_word(token):
     return word[:-4] if word.endswith(".exe") else word
 
 
-def is_compiled_token(token):
-    word = path_word(token)
-    return word == "ctx-guard-dashboard" or word.endswith("/ctx-guard-dashboard")
+def install_roots():
+    """Folders whose servers are ours: this CLI's own install and the current HOME's install."""
+    own = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+    roots = []
+    for base in (own, os.path.expanduser("~/.claude/scripts")):
+        for form in (base, os.path.realpath(base)):
+            root = path_word(form).rstrip("/")
+            if root not in roots:
+                roots.append(root)
+    return roots
 
 
-def is_python_token(token):
-    word = path_word(token)
-    return word == "dashboard/server.py" or word.endswith("/dashboard/server.py")
+def word_forms(token):
+    """The path word, and its resolved form when it is an absolute path with symlinks."""
+    forms = [path_word(token)]
+    if "/" in forms[0] and os.path.isabs(token):
+        forms.append(path_word(os.path.realpath(token)))
+    return forms
+
+
+def is_under_roots(token, roots):
+    return any(form.startswith(root + "/") for form in word_forms(token) for root in roots)
+
+
+def is_compiled_token(token, roots):
+    return path_word(token).endswith("/ctx-guard-dashboard") and is_under_roots(token, roots)
+
+
+def is_python_token(token, roots):
+    return path_word(token).endswith("/dashboard/server.py") and is_under_roots(token, roots)
 
 
 def is_relative_script_token(token):
@@ -363,6 +386,11 @@ def is_relative_script_token(token):
 
 def has_relative_script(command):
     return any(is_relative_script_token(token) for token in command_tokens(command))
+
+
+def is_install_dashboard_dir(cwd, roots):
+    folder = path_word(cwd).rstrip("/")
+    return any(folder == root + "/dashboard" for root in roots)
 
 
 def process_cwd(pid):
@@ -382,17 +410,19 @@ def process_cwd(pid):
     return names[0] if names else ""
 
 
-def server_kind(command, cwd=""):
-    """"compiled" or "python" when the command line is our dashboard server, else None.
+def server_kind(command, cwd="", roots=None):
+    """"compiled" or "python" when the command line is the server of this install, else None.
 
-    Matches whole path words, never substrings. A bare server.py counts only when cwd is a dashboard directory.
+    Matches whole path words under the install folders, never substrings or another HOME's
+    server. A bare server.py counts only when cwd is the install's dashboard folder.
     """
+    roots = install_roots() if roots is None else roots
     tokens = command_tokens(command)
-    if any(is_compiled_token(token) for token in tokens):
+    if any(is_compiled_token(token, roots) for token in tokens):
         return "compiled"
-    if any(is_python_token(token) for token in tokens):
+    if any(is_python_token(token, roots) for token in tokens):
         return "python"
-    if has_relative_script(command) and os.path.basename(cwd.rstrip("/")) == "dashboard":
+    if has_relative_script(command) and is_install_dashboard_dir(cwd, roots):
         return "python"
     return None
 
@@ -756,6 +786,60 @@ def _tray_windows(action):
         sys.exit(1)
 
 
+TRAY_BINARY_IN_APP = "Contents/MacOS/ctx-guard-desktop"
+ERE_SPECIALS = set("\\.^$*+?()[]{}|")
+
+
+def escape_ere(text):
+    return "".join("\\" + char if char in ERE_SPECIALS else char for char in text)
+
+
+def recorded_tray_app():
+    """The app path install.sh recorded for this HOME, or None."""
+    manifest = os.path.expanduser(WINDOWS_TRAY_MANIFEST)
+    try:
+        with open(manifest, encoding="utf-8") as f:
+            line = f.readline().rstrip("\n")
+    except (OSError, UnicodeDecodeError):
+        return None
+    _, separator, path = line.partition("  ")
+    return path if separator and path else None
+
+
+def our_tray_apps():
+    """The tray apps this HOME can run: the recorded one, ~/Applications, then /Applications."""
+    apps = []
+    for app in (
+        recorded_tray_app(),
+        os.path.expanduser("~/Applications/CtxGuard.app"),
+        TRAY_APP_PATH,
+    ):
+        if app and app not in apps:
+            apps.append(app)
+    return apps
+
+
+def our_tray_pattern():
+    """The pkill/pgrep -f pattern for the executable of any of our tray apps."""
+    apps = "|".join(escape_ere(app) for app in our_tray_apps())
+    return f"^({apps})/{escape_ere(TRAY_BINARY_IN_APP)}"
+
+
+def our_tray_pids():
+    """Run pgrep for our tray apps; returns the completed process."""
+    return subprocess.run(
+        ["pgrep", "-f", our_tray_pattern()], capture_output=True, text=True, timeout=5
+    )
+
+
+def stop_our_tray():
+    """pkill our tray apps by their full executable path; True when one was running."""
+    done = subprocess.run(
+        ["pkill", "-f", our_tray_pattern()], capture_output=True, text=True, timeout=5
+    )
+    return done.returncode == 0
+
+
 def cmd_tray(args):
     """Manage the CtxGuard tray app: start, stop, or check status."""
     action = args[0] if args else "status"
@@ -769,10 +853,7 @@ def cmd_tray(args):
     if action == "status":
         # Check if production app is running
         try:
-            result = subprocess.run(
-                ["pgrep", "-x", "ctx-guard-desktop"],
-                capture_output=True, text=True, timeout=5,
-            )
+            result = our_tray_pids()
             if result.returncode == 0 and result.stdout.strip():
                 print(f"✅ CtxGuard tray app is running (PID: {result.stdout.strip()})")
             else:
@@ -813,8 +894,7 @@ def cmd_tray(args):
 
         # Check if already running (use exact match to avoid self-matching)
         try:
-            result = subprocess.run(["pgrep", "-x", "ctx-guard-desktop"],
-                                    capture_output=True, text=True, timeout=5)
+            result = our_tray_pids()
             if result.returncode == 0 and result.stdout.strip():
                 print("✅ CtxGuard tray app is already running")
                 return
@@ -836,9 +916,7 @@ def cmd_tray(args):
 
     if action == "stop":
         try:
-            result = subprocess.run(["pkill", "-x", "ctx-guard-desktop"],
-                                    capture_output=True, text=True, timeout=5)
-            if result.returncode == 0:
+            if stop_our_tray():
                 print("🛑 CtxGuard tray app stopped")
             else:
                 print("ℹ️  CtxGuard tray app was not running")
@@ -904,9 +982,8 @@ def cmd_tray(args):
             print("✅ LaunchAgent uninstalled")
         else:
             print("ℹ️  LaunchAgent was not installed")
-        # Also stop the app if running (use exact match to avoid killing unrelated processes)
         try:
-            subprocess.run(["pkill", "-x", "ctx-guard-desktop"], capture_output=True, timeout=5)
+            stop_our_tray()
         except Exception:
             pass
         return
@@ -1021,6 +1098,49 @@ def hook_command(hook_path, remaining):
     return [hook_path] + remaining
 
 
+def status_request(remaining):
+    """The /ctx-status prompt event the hook reads on stdin."""
+    flag = " --verbose" if "--verbose" in remaining else ""
+    return json.dumps({"prompt": "/ctx-status" + flag})
+
+
+def system_message(output):
+    """The hook's systemMessage text when its output is that JSON object, else None."""
+    try:
+        message = json.loads(output).get("systemMessage")
+    except (ValueError, AttributeError):
+        return None
+    return message if isinstance(message, str) else None
+
+
+def print_status(output):
+    message = system_message(output)
+    if message is None:
+        sys.stdout.write(output)
+    else:
+        print(message)
+
+
+def shell_status(returncode):
+    """A child killed by signal N gives 128 + N, the shell's way, instead of a negative code."""
+    return 128 - returncode if returncode < 0 else returncode
+
+
+def run_status(hook_path, remaining):
+    """Feed the hook a /ctx-status request, never the caller's stdin, and print its message."""
+    cmd = hook_command(hook_path, [])
+    try:
+        request = status_request(remaining)
+        result = subprocess.run(cmd, input=request, stdout=subprocess.PIPE, text=True)
+    except FileNotFoundError:
+        print(f"Error: could not execute {hook_path}", file=sys.stderr)
+        sys.exit(1)
+    except KeyboardInterrupt:
+        sys.exit(130)
+    print_status(result.stdout)
+    sys.exit(shell_status(result.returncode))
+
+
 def main():
     use_utf8_output()
     hand_over_to_compiled()
@@ -1061,6 +1181,9 @@ def main():
         print("Searched: PATH, $(brew --prefix)/opt/claude-ctx-guard/libexec/hooks/, ~/.claude/scripts/hooks/", file=sys.stderr)
         print("Install via: brew install dimcher/tap/claude-ctx-guard", file=sys.stderr)
         sys.exit(1)
+
+    if subcommand == "status":
+        run_status(hook_path, remaining)
 
     cmd = hook_command(hook_path, remaining)
 

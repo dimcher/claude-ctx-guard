@@ -12,7 +12,6 @@ use std::fs::{self, File, FileTimes};
 use std::time::Duration;
 
 const APP_PATH: &str = "/Applications/CtxGuard.app";
-const PROCESS: &str = "ctx-guard-desktop";
 const LABEL: &str = "com.ctxguard.tray";
 const PLIST: &str = "com.ctxguard.tray.plist";
 const WINDOWS_PROCESS: &str = "CtxGuard";
@@ -49,7 +48,7 @@ fn capture(argv: &[String], seconds: u64) -> Result<Captured, String> {
 }
 
 fn running_pids() -> Result<Option<String>, String> {
-    let done = capture(&argv(&["pgrep", "-x", PROCESS]), SHORT)?;
+    let done = capture(&argv(&["pgrep", "-f", &our_tray_pattern()]), SHORT)?;
     let pids = py_strip(&done.stdout).to_string();
     Ok((done.status == 0 && !pids.is_empty()).then_some(pids))
 }
@@ -268,10 +267,60 @@ fn start() {
     say("   The tray icon stays in the menu bar. To hide it while no session is active: touch ~/.claude/context-guard/tray-hide-when-idle");
 }
 
+const BINARY_IN_APP: &str = "Contents/MacOS/ctx-guard-desktop";
+const ERE_SPECIALS: &str = "\\.^$*+?()[]{}|";
+
+fn escape_ere(text: &str) -> String {
+    text.chars()
+        .flat_map(|c| {
+            ERE_SPECIALS
+                .contains(c)
+                .then_some('\\')
+                .into_iter()
+                .chain([c])
+        })
+        .collect()
+}
+
+/// The app path after the checksum on the first manifest line.
+fn recorded_app(manifest: &str) -> Option<String> {
+    let (_, path) = manifest.lines().next()?.split_once("  ")?;
+    (!path.is_empty()).then(|| path.to_string())
+}
+
+/// The tray apps this HOME can run: the recorded one, `~/Applications`, then `/Applications`.
+fn our_tray_apps() -> Vec<String> {
+    let recorded = fs::read_to_string(expand_home(TRAY_MANIFEST))
+        .ok()
+        .and_then(|text| recorded_app(&text));
+    let mut apps: Vec<String> = Vec::new();
+    for app in recorded.into_iter().chain([
+        expand_home("Applications/CtxGuard.app"),
+        APP_PATH.to_string(),
+    ]) {
+        if !apps.contains(&app) {
+            apps.push(app);
+        }
+    }
+    apps
+}
+
+/// The `pkill`/`pgrep -f` pattern for the executable of any of our tray apps.
+fn our_tray_pattern() -> String {
+    let apps: Vec<String> = our_tray_apps().iter().map(|app| escape_ere(app)).collect();
+    format!("^({})/{}", apps.join("|"), escape_ere(BINARY_IN_APP))
+}
+
+/// `pkill -f` on our tray apps by their full executable path; true when one was running.
+fn stop_our_tray() -> Result<bool, String> {
+    let done = capture(&argv(&["pkill", "-f", &our_tray_pattern()]), SHORT)?;
+    Ok(done.status == 0)
+}
+
 fn stop() {
-    match capture(&argv(&["pkill", "-x", PROCESS]), SHORT) {
-        Ok(done) if done.status == 0 => say("🛑 CtxGuard tray app stopped"),
-        Ok(_) => say("ℹ️  CtxGuard tray app was not running"),
+    match stop_our_tray() {
+        Ok(true) => say("🛑 CtxGuard tray app stopped"),
+        Ok(false) => say("ℹ️  CtxGuard tray app was not running"),
         Err(error) => {
             warn(&format!("Error stopping tray app: {error}"));
             exit(1)
@@ -373,7 +422,7 @@ fn uninstall() {
     } else {
         say("ℹ️  LaunchAgent was not installed");
     }
-    let _ = capture(&argv(&["pkill", "-x", PROCESS]), SHORT);
+    let _ = stop_our_tray();
 }
 
 /// `cmd_tray`: start, stop, status, install or uninstall the macOS tray app,
@@ -404,12 +453,27 @@ pub fn tray(args: &[String], cli_file: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_pids, pids_script, recorded_path};
+    use super::{escape_ere, parse_pids, pids_script, recorded_app, recorded_path};
 
     #[test]
     fn only_numbers_are_taken_as_pids() {
         assert_eq!(parse_pids("4242\r\n77\n\nWARNING: x\n"), ["4242", "77"]);
         assert!(parse_pids("").is_empty());
+    }
+
+    #[test]
+    fn the_recorded_app_is_the_path_after_the_checksum() {
+        assert_eq!(
+            recorded_app("abc  /Applications/CtxGuard.app\n"),
+            Some("/Applications/CtxGuard.app".to_string())
+        );
+        assert_eq!(recorded_app("abc"), None);
+        assert_eq!(recorded_app(""), None);
+    }
+
+    #[test]
+    fn regex_characters_in_a_path_are_escaped() {
+        assert_eq!(escape_ere("/a.b/(c)"), "/a\\.b/\\(c\\)");
     }
 
     #[test]
