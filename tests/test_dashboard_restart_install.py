@@ -62,9 +62,11 @@ def function_body(source, name):
 
 
 class RestartHome(unittest.TestCase):
+    home_name = "home"
+
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="ctx-guard-restart-install-"))
-        self.home = self.tmp / "home"
+        self.home = self.tmp / self.home_name
         self.state = self.home / ".claude" / "context-guard"
         self.state.mkdir(parents=True)
         self.port = free_port()
@@ -359,6 +361,63 @@ class TestInstallerWiring(unittest.TestCase):
     def test_windows_is_no_longer_skipped(self):
         for name in ("stop_old_dashboard_server", "restart_dashboard_after_install"):
             self.assertNotIn("is_windows && return 0", function_body(INSTALL, name))
+
+
+class TestHomeWithASpaceAndUnicode(RestartHome):
+    home_name = "John Smith \u00fc"
+
+    def our_dashboard(self):
+        return f"{self.home_name}/.claude/scripts/dashboard"
+
+    def test_our_server_in_such_a_home_is_stopped(self):
+        ours = self.start_listener(self.our_dashboard(), "server.py")
+        self.run_shell("dashboard_stop_for_upgrade")
+        self.assertTrue(self.gone(ours))
+
+    def test_a_server_of_another_home_is_still_left_alone(self):
+        other = self.start_listener(OTHER_HOME_DASHBOARD, "server.py")
+        self.run_shell("dashboard_stop_for_upgrade")
+        self.assertTrue(self.alive(other))
+
+    def test_a_command_line_with_the_spaced_path_is_ours_only_when_that_file_exists(self):
+        server = self.home / ".claude" / "scripts" / "dashboard" / "server.py"
+        server.parent.mkdir(parents=True, exist_ok=True)
+        server.write_text("")
+        done = self.run_shell(
+            f"dashboard_command_is_ours 'python3 {server} --port 1'",
+            f"! dashboard_command_is_ours 'python3 {server}.missing --port 1'",
+            f"! dashboard_command_is_ours 'vim {self.tmp}/x {server.parent}/nothing/server.py'",
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+
+class TestSpacedPathCandidates(RestartHome):
+    home_name = "John Smith"
+
+    def test_a_non_default_ifs_does_not_change_how_words_are_joined(self):
+        server = self.home / ".claude" / "scripts" / "dashboard" / "server.py"
+        server.parent.mkdir(parents=True, exist_ok=True)
+        server.write_text("")
+        done = self.run_shell(
+            "IFS=','",
+            f"dashboard_command_is_ours 'python3 {server} --port 1'",
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_a_long_command_line_is_cheap_and_never_ours(self):
+        words = " ".join(f"/word{number}" for number in range(300))
+        done = self.run_shell(f"! dashboard_command_is_ours '{words}'")
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_runs_are_capped_at_eight_words(self):
+        eight = self.tmp / " ".join(f"w{n}" for n in range(1, 9))
+        nine = self.tmp / " ".join(f"v{n}" for n in range(1, 10))
+        eight.write_text("")
+        nine.write_text("")
+        done = self.run_shell(
+            f"dashboard_path_candidates '{eight} {nine}' | grep -Fx -e '{eight}' -e '{nine}'"
+        )
+        self.assertEqual(done.stdout.splitlines(), [str(eight)])
 
 
 class TestUpdateTrayPattern(RestartHome):

@@ -55,9 +55,11 @@ def free_port():
 class Side:
     """One implementation run against its own scratch HOME and port."""
 
-    def __init__(self, kind):
+    def __init__(self, kind, home_name=""):
         self.kind = kind
-        self.home = Path(tempfile.mkdtemp(prefix=f"dashctl-{kind}-"))
+        self.root = Path(tempfile.mkdtemp(prefix=f"dashctl-{kind}-"))
+        self.home = self.root / home_name if home_name else self.root
+        self.home.mkdir(exist_ok=True)
         self.port = free_port()
         self.pids = set()
         self.children = []
@@ -114,6 +116,16 @@ class Side:
         self.children.append(child)
         self.wait_until_listening()
 
+    def start_absolute_listener(self):
+        folder = self.home / ".claude" / "scripts" / "dashboard"
+        folder.mkdir(parents=True)
+        (folder / "server.py").write_text(LISTENER)
+        script = folder / "server.py"
+        launch = f'"{sys.executable}" "{script}" --port {self.port} >/dev/null 2>&1 & echo $!'
+        out = subprocess.run(["sh", "-c", launch], capture_output=True, text=True, timeout=10)
+        self.pids.add(int(out.stdout.strip()))
+        self.wait_until_listening()
+
     def wait_until_listening(self):
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
@@ -134,7 +146,7 @@ class Side:
         for pid in self.pids:
             with contextlib.suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGTERM)
-        shutil.rmtree(self.home, ignore_errors=True)
+        shutil.rmtree(self.root, ignore_errors=True)
 
 
 @skip_on_windows("stop needs lsof and signals")
@@ -179,6 +191,21 @@ class TestDashboardControlParity(unittest.TestCase):
                     )
                 self.assertEqual(seen[1], seen[0])
                 self.assertEqual(seen[0][1], stops)
+
+    def test_a_home_with_a_space_and_unicode_stops_its_own_server_the_same_way(self):
+        for name in ("John Smith", "J\u00fcrgen M\u00fcller \u00fc"):
+            with self.subTest(name=name):
+                seen = []
+                for kind in ("python", "rust"):
+                    side = Side(kind, name)
+                    self.addCleanup(side.clean_up)
+                    side.start_absolute_listener()
+                    seen.append(
+                        (side.transcript(("status", "stop", "status")), side.marker_exists())
+                    )
+                self.assertEqual(seen[1], seen[0])
+                self.assertTrue(seen[0][1])
+                self.assertEqual(seen[0][0][1][1], 0)
 
     def test_help_lists_the_actions_the_same(self):
         python, rust = self.sides()
