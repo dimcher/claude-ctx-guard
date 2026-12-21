@@ -48,11 +48,17 @@ fn unknown_command(command: &str) -> Outcome {
     Ok(1)
 }
 
+fn needs_python() -> Outcome {
+    warn("Meaning search and 'recall vectors fetch' need the Python version of claude-ctx-guard-config.");
+    Ok(1)
+}
+
 fn recall_command(program: &str, args: &[String]) -> Outcome {
     match args.first().map(String::as_str) {
         Some("search") if args.len() > 1 => recall::recall_search(&args[1..]),
         Some("report") => recall::recall_report(&args[1..]),
         Some("purge") if args.len() == 1 => commands::recall_purge(),
+        Some("vectors") if args.get(1).map(String::as_str) == Some("fetch") => needs_python(),
         _ => usage_error(program, "recall purge"),
     }
 }

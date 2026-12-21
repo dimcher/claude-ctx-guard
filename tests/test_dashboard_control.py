@@ -4,10 +4,13 @@ import contextlib
 import io
 import os
 import re
+import shutil
 import signal
 import socket
 import subprocess
 import sys
+import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -20,6 +23,9 @@ CLI = REPO_DIR / "bin" / "ctx-guard"
 OURS_PYTHON = "/usr/bin/python3 /home/u/.claude/scripts/dashboard/server.py --port 8765"
 OURS_COMPILED = "/home/u/.claude/scripts/bin/ctx-guard-dashboard --dir /x --port 8765"
 OTHER = "nginx: master process"
+INSTALL_ROOT = "/home/u/.claude/scripts"
+OTHER_HOME_PYTHON = "/usr/bin/python3 /Users/real/.claude/scripts/dashboard/server.py --port 8765"
+OTHER_HOME_COMPILED = "/Users/real/.claude/scripts/bin/ctx-guard-dashboard --dir /x --port 8765"
 PID_TEXT = re.compile(r"pid (\d+)")
 
 _cli = _load_ctx_guard_cli()
@@ -31,11 +37,37 @@ def free_port():
         return probe.getsockname()[1]
 
 
+HOLDER = (
+    "import socket, sys, time\n"
+    "server = socket.socket()\n"
+    "server.bind(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])))\n"
+    "server.listen()\n"
+    "time.sleep(60)\n"
+)
+
+
+def wait_until_listening(port):
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        with socket.socket() as probe:
+            if probe.connect_ex(("127.0.0.1", port)) == 0:
+                return
+        time.sleep(0.05)
+    raise AssertionError("the test listener did not start")
+
+
 def run_quiet(function, *args):
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         code = function(*args)
     return code, out.getvalue(), err.getvalue()
+
+
+class RootsCase(unittest.TestCase):
+    def setUp(self):
+        patcher = patch.object(_cli, "install_roots", return_value=[INSTALL_ROOT])
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
 
 class HomeCase(unittest.TestCase):
@@ -50,10 +82,17 @@ class HomeCase(unittest.TestCase):
         self.marker.touch()
 
 
-class TestServerKind(unittest.TestCase):
+class TestServerKind(RootsCase):
     def test_recognises_our_compiled_and_python_servers(self):
         self.assertEqual(_cli.server_kind(OURS_COMPILED), "compiled")
         self.assertEqual(_cli.server_kind(OURS_PYTHON), "python")
+
+    def test_a_server_of_another_home_is_not_ours(self):
+        for command in (OTHER_HOME_PYTHON, OTHER_HOME_COMPILED, "ctx-guard-dashboard --port 1"):
+            with self.subTest(command=command):
+                self.assertIsNone(_cli.server_kind(command))
+        other_dashboard = "/Users/real/.claude/scripts/dashboard"
+        self.assertIsNone(_cli.server_kind("python3 server.py", other_dashboard))
 
     def test_anything_else_is_not_ours(self):
         for command in (OTHER, "python3 -m http.server 8765", ""):
@@ -61,7 +100,7 @@ class TestServerKind(unittest.TestCase):
                 self.assertIsNone(_cli.server_kind(command))
 
 
-class TestServerKindMatchesWholeWords(unittest.TestCase):
+class TestServerKindMatchesWholeWords(RootsCase):
     def test_a_substring_of_a_longer_name_is_not_ours(self):
         for command in (
             "vim /x/notdashboard/server.py",
@@ -71,15 +110,17 @@ class TestServerKindMatchesWholeWords(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertIsNone(_cli.server_kind(command))
 
-    def test_a_relative_server_py_is_ours_only_from_a_dashboard_folder(self):
+    def test_a_relative_server_py_is_ours_only_from_the_install_dashboard_folder(self):
         command = "python3 server.py --port 8765"
-        self.assertEqual(_cli.server_kind(command, "/a/b/dashboard"), "python")
-        self.assertEqual(_cli.server_kind("python3 ./server.py", "/a/dashboard/"), "python")
+        self.assertEqual(_cli.server_kind(command, INSTALL_ROOT + "/dashboard"), "python")
+        relative = "python3 ./server.py"
+        self.assertEqual(_cli.server_kind(relative, INSTALL_ROOT + "/dashboard/"), "python")
+        self.assertIsNone(_cli.server_kind(command, "/a/b/dashboard"))
         self.assertIsNone(_cli.server_kind(command, "/a/b/other"))
         self.assertIsNone(_cli.server_kind(command))
 
     def test_the_working_directory_is_only_read_for_a_relative_script(self):
-        with patch.object(_cli, "process_cwd", return_value="/a/dashboard") as cwd:
+        with patch.object(_cli, "process_cwd", return_value=INSTALL_ROOT + "/dashboard") as cwd:
             self.assertEqual(_cli.command_kind(5, "python3 server.py"), "python")
             self.assertIsNone(_cli.command_kind(5, "nginx: master process"))
         cwd.assert_called_once_with(5)
@@ -167,7 +208,7 @@ class TestWindowsProcessLookups(unittest.TestCase):
         self.assertIsNone(_cli.server_kind("python3 server.py --port 8765", ""))
 
 
-class TestDashboardState(unittest.TestCase):
+class TestDashboardState(RootsCase):
     def state_with(self, pid, command, answers=False):
         with (
             patch.object(_cli, "listener_pid", return_value=pid),
@@ -390,6 +431,24 @@ class TestRealServerLifecycle(unittest.TestCase):
             self.assertEqual(done.returncode, 1)
             self.assertIn("held by another program", done.stderr)
             self.assertFalse(self.marker().exists())
+
+    @unittest.skipIf(os.name == "nt", "lsof is not on Windows")
+    def test_stop_leaves_a_server_of_another_home_alone(self):
+        other_home = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, other_home, True)
+        folder = other_home / ".claude" / "scripts" / "dashboard"
+        folder.mkdir(parents=True)
+        server = folder / "server.py"
+        server.write_text(HOLDER)
+        child = subprocess.Popen([sys.executable, str(server), "--port", str(self.port)])
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        wait_until_listening(self.port)
+        done = self.ctx("stop")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("held by another program", done.stderr)
+        self.assertIsNone(child.poll())
+        self.assertFalse(self.marker().exists())
 
 
 if __name__ == "__main__":

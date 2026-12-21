@@ -151,6 +151,21 @@ pub fn run_inherit_with(argv: &[String], env: &[(&str, &str)]) -> io::Result<End
     wait_or_interrupt(&mut child)
 }
 
+/// `subprocess.run(argv, input=text, stdout=PIPE, text=True)` with stderr shared; Ctrl+C ends it
+/// as `KeyboardInterrupt` would.
+pub fn run_fed(argv: &[String], env: &[(&str, &str)], input: &str) -> io::Result<(Ended, String)> {
+    let _guard = interrupt::catch();
+    let mut child = command(argv)?
+        .envs(env.iter().copied())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    feed_script(&mut child, Input::Script(input.to_string()));
+    let out = child.stdout.take().map(reader);
+    let ended = wait_or_interrupt(&mut child)?;
+    Ok((ended, joined(out)))
+}
+
 /// What a captured run gave back, decoded the way `text=True` decodes it.
 pub struct Captured {
     pub status: i64,

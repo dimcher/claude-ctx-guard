@@ -103,6 +103,7 @@ fn dispatch(subcommand: &str, remaining: &[String], file: &str) -> ! {
         }
         ("dashboard", _) => dashboard::dashboard(remaining, file),
         ("tray", _) => tray::tray(remaining, file),
+        ("status", Some(hook)) => hooks::run_status(hook, remaining),
         (_, Some(hook)) => hooks::run_hook(hook, remaining),
         (_, None) => {}
     }

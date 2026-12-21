@@ -144,8 +144,9 @@ class TestWindowsTray(unittest.TestCase):
 class TestTrayStatus(unittest.TestCase):
     """Tests for 'ctx-guard tray status'."""
 
+    @patch.object(_cli, "recorded_tray_app", return_value=None)
     @patch("subprocess.run")
-    def test_status_all_healthy(self, mock_run):
+    def test_status_all_healthy(self, mock_run, _recorded):
         """All three checks pass: process running, LaunchAgent registered, dashboard up."""
         pgrep_result = MagicMock(returncode=0, stdout="12345\n")
         launchctl_result = MagicMock(returncode=0)
@@ -159,7 +160,7 @@ class TestTrayStatus(unittest.TestCase):
             cmd_tray(["status"])
 
         self.assertEqual(mock_run.call_count, 2)
-        self.assertEqual(mock_run.call_args_list[0][0][0], ["pgrep", "-x", "ctx-guard-desktop"])
+        self.assertEqual(mock_run.call_args_list[0][0][0], ["pgrep", "-f", own_tray_pattern()])
         self.assertIn("launchctl", mock_run.call_args_list[1][0][0])
 
     @patch("subprocess.run")
@@ -241,25 +242,32 @@ class TestTrayStart(unittest.TestCase):
 
 
 @patch.object(_cli.sys, "platform", "darwin")
+def own_tray_pattern():
+    apps = [os.path.expanduser("~/Applications/CtxGuard.app"), "/Applications/CtxGuard.app"]
+    joined = "|".join(_cli.escape_ere(app) for app in apps)
+    return f"^({joined})/" + _cli.escape_ere("Contents/MacOS/ctx-guard-desktop")
+
+
+@patch.object(_cli, "recorded_tray_app", return_value=None)
 class TestTrayStop(unittest.TestCase):
     """Tests for 'ctx-guard tray stop'."""
 
     @patch("subprocess.run")
-    def test_stop_kills_running_process(self, mock_run):
+    def test_stop_kills_running_process(self, mock_run, _recorded):
         """Process is running — pkill succeeds."""
         mock_run.return_value = MagicMock(returncode=0)
 
         cmd_tray(["stop"])
 
         mock_run.assert_called_once_with(
-            ["pkill", "-x", "ctx-guard-desktop"],
+            ["pkill", "-f", own_tray_pattern()],
             capture_output=True,
             text=True,
             timeout=5,
         )
 
     @patch("subprocess.run")
-    def test_stop_reports_not_running(self, mock_run):
+    def test_stop_reports_not_running(self, mock_run, _recorded):
         """Process is not running — pkill returns nonzero."""
         mock_run.return_value = MagicMock(returncode=1)
 
@@ -327,13 +335,16 @@ class TestTrayInstall(unittest.TestCase):
 
 
 @patch.object(_cli.sys, "platform", "darwin")
+@patch.object(_cli, "recorded_tray_app", return_value=None)
 class TestTrayUninstall(unittest.TestCase):
     """Tests for 'ctx-guard tray uninstall'."""
 
     @patch("subprocess.run")
     @patch("os.path.isfile", return_value=True)
     @patch("os.remove")
-    def test_uninstall_removes_plist_and_stops_app(self, mock_remove, mock_isfile, mock_run):
+    def test_uninstall_removes_plist_and_stops_app(
+        self, mock_remove, mock_isfile, mock_run, _recorded
+    ):
         """Should bootout, remove plist, and kill the app with exact match."""
         mock_run.return_value = MagicMock(returncode=0)
 
@@ -341,12 +352,12 @@ class TestTrayUninstall(unittest.TestCase):
 
         self.assertEqual(mock_run.call_count, 2)
         pkill_call = mock_run.call_args_list[1]
-        self.assertEqual(pkill_call[0][0], ["pkill", "-x", "ctx-guard-desktop"])
+        self.assertEqual(pkill_call[0][0], ["pkill", "-f", own_tray_pattern()])
         mock_remove.assert_called_once()
 
     @patch("subprocess.run")
     @patch("os.path.isfile", return_value=False)
-    def test_uninstall_no_plist_present(self, mock_isfile, mock_run):
+    def test_uninstall_no_plist_present(self, mock_isfile, mock_run, _recorded):
         """Plist not installed — should report and still try to stop app."""
         mock_run.return_value = MagicMock(returncode=1)
 

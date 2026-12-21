@@ -55,10 +55,71 @@ dashboard_path_word() {
     printf '%s' "${w%.exe}"
 }
 
+dashboard_install_root() {
+    local root="$HOME/.claude/scripts"
+    if dashboard_on_windows && command -v cygpath >/dev/null 2>&1; then
+        cygpath -m "$root"
+        return 0
+    fi
+    echo "$root"
+}
+
+# This install's folder as lower-case path words, once as written and once with symlinks
+# resolved, one per line. Only servers under it belong to this HOME.
+dashboard_install_roots() {
+    local root real
+    root=$(dashboard_install_root)
+    dashboard_path_word "${root%/}"
+    echo
+    real=$(cd "$root" 2>/dev/null && pwd -P) || return 0
+    [ "$real" = "$root" ] || { dashboard_path_word "${real%/}"; echo; }
+}
+
+dashboard_resolved_path() {
+    case "$1" in
+        /*) ;;
+        *) return 1 ;;
+    esac
+    if command -v realpath >/dev/null 2>&1; then
+        realpath "$1" 2>/dev/null
+    else
+        readlink -f "$1" 2>/dev/null
+    fi
+}
+
+# The command word as a path word, then its symlink-resolved form when it has one.
+dashboard_word_forms() {
+    local resolved
+    dashboard_path_word "$1"
+    echo
+    resolved=$(dashboard_resolved_path "$1") || return 0
+    [ -n "$resolved" ] || return 0
+    dashboard_path_word "$resolved"
+    echo
+}
+
+dashboard_form_under_roots() {
+    local form=$1 root
+    while IFS= read -r root; do
+        [ -n "$root" ] || continue
+        case "$form" in "$root"/*) return 0 ;; esac
+    done < <(dashboard_install_roots)
+    return 1
+}
+
+dashboard_word_under_install() {
+    local form
+    while IFS= read -r form; do
+        [ -n "$form" ] || continue
+        dashboard_form_under_roots "$form" && return 0
+    done < <(dashboard_word_forms "$1")
+    return 1
+}
+
 dashboard_word_is_compiled() {
     local w; w=$(dashboard_path_word "$1")
     case "$w" in
-        ctx-guard-dashboard | */ctx-guard-dashboard) return 0 ;;
+        */ctx-guard-dashboard) dashboard_word_under_install "$1" ;;
         *) return 1 ;;
     esac
 }
@@ -66,7 +127,7 @@ dashboard_word_is_compiled() {
 dashboard_word_is_python() {
     local w; w=$(dashboard_path_word "$1")
     case "$w" in
-        dashboard/server.py | */dashboard/server.py) return 0 ;;
+        */dashboard/server.py) dashboard_word_under_install "$1" ;;
         *) return 1 ;;
     esac
 }
@@ -91,6 +152,16 @@ dashboard_command_has_relative_script() {
     return 1
 }
 
+dashboard_cwd_is_install_dashboard() {
+    local cwd root
+    cwd=$(dashboard_path_word "${1%/}")
+    while IFS= read -r root; do
+        [ -n "$root" ] || continue
+        [ "$cwd" = "$root/dashboard" ] && return 0
+    done < <(dashboard_install_roots)
+    return 1
+}
+
 dashboard_command_is_ours() {
     local word cwd=${2:-}
     set -f
@@ -102,7 +173,7 @@ dashboard_command_is_ours() {
     done
     set +f
     dashboard_command_has_relative_script "$1" || return 1
-    [ "$(basename "${cwd%/}")" = dashboard ]
+    dashboard_cwd_is_install_dashboard "$cwd"
 }
 
 dashboard_pid_is_ours() {
