@@ -173,9 +173,7 @@ dashboard_path_candidates() {
     local IFS=' '
     local -a words
     local start end last candidate
-    set -f
-    words=($1)
-    set +f
+    read -r -a words <<<"$1"
     [ "${#words[@]}" -gt 0 ] || return 0
     printf '%s\n' "${words[@]}"
     for ((start = 0; start < ${#words[@]}; start++)); do
