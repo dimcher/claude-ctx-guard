@@ -1,4 +1,4 @@
-use crate::hooks::installed_hook;
+use crate::hooks::{compiled_tool, installed_hook};
 use crate::python::preferred_python;
 use crate::run::{run_captured, spawn_crash_line, spawn_error_text, CaptureError, Input};
 use ctx_guard_common::pyint::py_strip;
@@ -29,6 +29,8 @@ pub fn compact() {
     }
 }
 
+const SESSION_FLAG: &str = "--compact-session";
+
 fn session_python() -> String {
     preferred_python().unwrap_or_else(|| {
         warn("Error: compact-session needs Python 3 to run the idle-compact hook, and python3 was not found.");
@@ -36,14 +38,33 @@ fn session_python() -> String {
     })
 }
 
-/// `cmd_compact_session`: asks the idle-compact hook to compact one session, then prints its reply.
-pub fn compact_session(session_id: &str, cli_file: &str) -> ! {
+fn python_argv(session_id: &str, cli_file: &str) -> Vec<String> {
     let Some(hook) = installed_hook("idle-compact", cli_file) else {
         warn("Error: hook 'idle-compact' not found.");
         exit(1)
     };
-    let python = session_python();
-    let argv = [python, hook, "--compact-session".into(), session_id.into()];
+    vec![
+        session_python(),
+        hook,
+        SESSION_FLAG.into(),
+        session_id.into(),
+    ]
+}
+
+fn session_argv(session_id: &str, cli_file: &str) -> Vec<String> {
+    if cfg!(windows) {
+        warn("Error: compact-session is macOS only (it types into iTerm2).");
+        exit(1)
+    }
+    match compiled_tool("idle-compact") {
+        Some(binary) => vec![binary, SESSION_FLAG.into(), session_id.into()],
+        None => python_argv(session_id, cli_file),
+    }
+}
+
+/// `cmd_compact_session`: asks idle-compact to compact one session, then prints its reply.
+pub fn compact_session(session_id: &str, cli_file: &str) -> ! {
+    let argv = session_argv(session_id, cli_file);
     let done = match run_captured(&argv, Input::Null, Duration::from_secs(30)) {
         Ok(done) => done,
         Err(CaptureError::Timeout) => {

@@ -38,7 +38,11 @@ The worker reads the iTerm2 screen, judges it, and sends `/compact` only if the 
 
 ## Automatic calibration
 
-At most once a day idle-compact starts `calibrate-thresholds` in the background when 5 or more outcomes are new since the last calibration. The day is counted from a `calibrate-attempt` stamp file next to `calibrated_thresholds.json`, written when the run starts, so a calibration that finds too little data and writes nothing does not make every later idle event start another one.
+At most once a day idle-compact starts `calibrate-thresholds` in the background when 5 or more outcomes are new since the last calibration. The day is counted from a `calibrate-attempt` stamp file next to `calibrated_thresholds.json`, written when the run starts, so a calibration that finds too little data and writes nothing does not make every later idle event start another one. It starts the compiled `calibrate-thresholds` from `~/.claude/scripts/bin` when that is installed (unless `CTX_GUARD_COMPILED=off`), and the Python script otherwise.
+
+## Compacting one session on request
+
+`idle-compact --compact-session <session_id>` is what `ctx-guard compact-session` and the tray's per-session Compact button run. It finds the session's terminal, runs the same screen checks as above with no wait, types `/compact` if they pass, logs a `panel-compact` row and prints one plain sentence. It exits 0 only when it sent. `IDLE_COMPACT=off` does not stop it. It needs iTerm2, so it is macOS only; `ctx-guard` runs the compiled `idle-compact` when installed and the Python hook otherwise.
 
 ## Outcome records (learning loop)
 

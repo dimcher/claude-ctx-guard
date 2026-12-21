@@ -1462,10 +1462,24 @@ def count_records_since(cutoff):
         return sum(1 for line in f if is_new_outcome(line, cutoff))
 
 
-def spawn_calibrate():
+def compiled_calibrate():
+    if os.environ.get("CTX_GUARD_COMPILED") == "off":
+        return None
+    path = os.path.expanduser("~/.claude/scripts/bin/calibrate-thresholds")
+    return path if os.path.isfile(path) and os.access(path, os.X_OK) else None
+
+
+def calibrate_argv():
+    compiled = compiled_calibrate()
+    if compiled:
+        return [compiled]
     script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "calibrate-thresholds")
+    return [sys.executable, script]
+
+
+def spawn_calibrate():
     subprocess.Popen(
-        [sys.executable, script],
+        calibrate_argv(),
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL, start_new_session=True)
 
