@@ -62,7 +62,8 @@ pub fn check_sessions() -> Sessions {
     }
 }
 
-fn judge_files(raw: &[RawFile], start_times: &dyn Fn(&[u32]) -> StartTimes) -> Sessions {
+fn judge_files(all: &[RawFile], start_times: &dyn Fn(&[u32]) -> StartTimes) -> Sessions {
+    let raw: Vec<&RawFile> = all.iter().filter(|file| !is_headless_run(file)).collect();
     let files: Vec<Option<SessionFile>> = raw
         .iter()
         .map(|file| file.text.as_deref().and_then(parse_session))
@@ -80,6 +81,16 @@ fn judge_files(raw: &[RawFile], start_times: &dyn Fn(&[u32]) -> StartTimes) -> S
         Some(file) => judge_file(file, starts.get(&file.pid).copied()),
         None => bad_file_verdict(raw.age),
     }))
+}
+
+/// `claude -p` and other SDK runs write a session file too, marked with an `sdk-` entrypoint.
+/// They are scripted runs, not sessions someone has open.
+fn is_headless_run(file: &RawFile) -> bool {
+    file.text
+        .as_deref()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+        .and_then(|value| value.get("entrypoint")?.as_str().map(str::to_string))
+        .is_some_and(|entrypoint| entrypoint.starts_with("sdk"))
 }
 
 fn bad_file_verdict(age: Option<Duration>) -> Verdict {
@@ -285,6 +296,41 @@ mod tests {
             judge(&[raw(Some(&bare), 3600)], &[(27297, STARTED_SECS)]),
             Sessions::Open(1)
         );
+    }
+
+    fn with_entrypoint(pid: u32, entrypoint: &str) -> RawFile {
+        let text = file_text(pid).replace(
+            r#""kind""#,
+            &format!(r#""entrypoint":"{entrypoint}","kind""#),
+        );
+        raw(Some(&text), 3600)
+    }
+
+    #[test]
+    fn a_running_claude_p_run_is_not_counted() {
+        assert_eq!(
+            judge(
+                &[with_entrypoint(27297, "sdk-cli")],
+                &[(27297, STARTED_SECS)]
+            ),
+            Sessions::NoneOpen
+        );
+    }
+
+    #[test]
+    fn a_claude_p_run_beside_an_open_session_leaves_the_count_at_one() {
+        let files = [
+            with_entrypoint(27297, "sdk-ts"),
+            with_entrypoint(27298, "cli"),
+        ];
+        let starts = [(27297, STARTED_SECS), (27298, STARTED_SECS)];
+        assert_eq!(judge(&files, &starts), Sessions::Open(1));
+    }
+
+    #[test]
+    fn a_session_with_another_entrypoint_is_counted() {
+        let files = [with_entrypoint(27297, "claude-vscode")];
+        assert_eq!(judge(&files, &[(27297, STARTED_SECS)]), Sessions::Open(1));
     }
 
     #[test]
