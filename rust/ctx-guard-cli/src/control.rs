@@ -165,6 +165,35 @@ fn is_python_word(word: &str, roots: &[String]) -> bool {
     path_word(word).ends_with("/dashboard/server.py") && is_under_roots(word, roots)
 }
 
+const MAX_PATH_WORDS: usize = 8;
+
+/// A word that can begin an absolute path: a leading `/` or a Windows drive letter.
+fn starts_a_path(word: &str) -> bool {
+    let mut chars = word.chars();
+    word.starts_with('/')
+        || matches!((chars.next(), chars.next()), (Some(a), Some(':')) if a.is_alphabetic())
+}
+
+/// Every word, and every run of up to `MAX_PATH_WORDS` words that starts like an absolute path
+/// and names an existing file, so a HOME with a space still reads as one path.
+fn path_candidates(command: &str) -> Vec<String> {
+    let words: Vec<&str> = command.split_whitespace().collect();
+    let mut found: Vec<String> = words.iter().map(|word| word.to_string()).collect();
+    for (start, first) in words.iter().enumerate() {
+        if !starts_a_path(first) {
+            continue;
+        }
+        let last = words.len().min(start + MAX_PATH_WORDS);
+        for end in start + 1..last {
+            let candidate = words[start..=end].join(" ");
+            if Path::new(&candidate).is_file() {
+                found.push(candidate);
+            }
+        }
+    }
+    found
+}
+
 fn is_relative_script_word(word: &str) -> bool {
     word == "server.py" || word == "./server.py"
 }
@@ -203,10 +232,10 @@ fn process_cwd(pid: i32) -> String {
 /// The server of this install when a whole path word under the install folders matches; a bare
 /// `server.py` counts only when cwd is the install's dashboard folder.
 fn server_kind(command: &str, cwd: &str, roots: &[String]) -> Option<Kind> {
-    let mut words = command.split_whitespace();
-    if words.clone().any(|word| is_compiled_word(word, roots)) {
+    let paths = path_candidates(command);
+    if paths.iter().any(|word| is_compiled_word(word, roots)) {
         Some(Kind::Compiled)
-    } else if words.any(|word| is_python_word(word, roots))
+    } else if paths.iter().any(|word| is_python_word(word, roots))
         || (has_relative_script(command) && is_install_dashboard_dir(cwd, roots))
     {
         Some(Kind::Python)
@@ -534,6 +563,28 @@ Active Connections
             server_kind("python3 server.py --port 1", "/a/other", &roots),
             None
         );
+    }
+
+    fn spaced_home() -> std::path::PathBuf {
+        let home = std::env::temp_dir().join(format!("ctxg-spaced-{}", std::process::id()));
+        let dashboard = home.join("John Smith \u{fc}/.claude/scripts/dashboard");
+        std::fs::create_dir_all(&dashboard).unwrap();
+        std::fs::write(dashboard.join("server.py"), "").unwrap();
+        home
+    }
+
+    #[test]
+    fn a_home_with_a_space_and_unicode_is_still_ours() {
+        let home = spaced_home();
+        let real_root = format!("{}/John Smith \u{fc}/.claude/scripts", home.display());
+        let roots = vec![super::path_word(&real_root)];
+        let python = format!("/usr/bin/python3 {real_root}/dashboard/server.py --port 8765");
+        assert_eq!(server_kind(&python, "", &roots), Some(Kind::Python));
+        let gone = format!("python3 {real_root}/dashboard/gone/dashboard/server.py");
+        assert_eq!(server_kind(&gone, "", &roots), None);
+        let other = format!("vim {}/notes.txt /x/dashboard/server.py", home.display());
+        assert_eq!(server_kind(&other, "", &roots), None);
+        std::fs::remove_dir_all(&home).ok();
     }
 
     #[test]

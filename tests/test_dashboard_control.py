@@ -374,6 +374,48 @@ class TestHelp(unittest.TestCase):
         self.assertIn("start|stop|restart|status", out.getvalue())
 
 
+class TestServerKindInAHomeWithASpace(unittest.TestCase):
+    def setUp(self):
+        base = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, base, True)
+        self.home = base / "John Smith \u00fc"
+        self.dashboard = self.home / ".claude" / "scripts" / "dashboard"
+        self.dashboard.mkdir(parents=True)
+        (self.dashboard / "server.py").write_text("")
+        (self.home / ".claude" / "scripts" / "bin").mkdir()
+        (self.home / ".claude" / "scripts" / "bin" / "ctx-guard-dashboard").write_text("")
+        self.roots = [_cli.path_word(str(self.home / ".claude" / "scripts"))]
+
+    def test_the_python_server_is_ours(self):
+        command = f"/usr/bin/python3 {self.dashboard}/server.py --port 8765"
+        self.assertEqual(_cli.server_kind(command, "", self.roots), "python")
+
+    def test_the_compiled_server_is_ours(self):
+        binary = self.home / ".claude" / "scripts" / "bin" / "ctx-guard-dashboard"
+        command = f"{binary} --dir {self.dashboard} --port 8765"
+        self.assertEqual(_cli.server_kind(command, "", self.roots), "compiled")
+
+    def test_a_path_that_does_not_exist_is_not_ours(self):
+        command = f"python3 {self.dashboard}/gone/dashboard/server.py --port 1"
+        self.assertIsNone(_cli.server_kind(command, "", self.roots))
+
+    def test_a_long_command_line_checks_a_bounded_number_of_files(self):
+        command = " ".join(f"/word{number}" for number in range(300))
+        with patch.object(_cli.os.path, "isfile", return_value=False) as isfile:
+            self.assertIsNone(_cli.server_kind(command, "", self.roots))
+        self.assertLessEqual(isfile.call_count, 300 * 7)
+
+    def test_a_word_that_does_not_start_like_a_path_begins_no_run(self):
+        command = f"python3 x{self.dashboard}/server.py --port 1"
+        with patch.object(_cli.os.path, "isfile", return_value=True) as isfile:
+            self.assertIsNone(_cli.server_kind(command, "", self.roots))
+        self.assertEqual(isfile.call_count, 0)
+
+    def test_another_argument_does_not_make_a_foreign_server_ours(self):
+        command = f"vim {self.home}/notes.txt /x/dashboard/server.py"
+        self.assertIsNone(_cli.server_kind(command, "", self.roots))
+
+
 class TestRealServerLifecycle(unittest.TestCase):
     """Starts a real server on a free port in a scratch HOME and stops only what it started."""
 
@@ -431,6 +473,30 @@ class TestRealServerLifecycle(unittest.TestCase):
             self.assertEqual(done.returncode, 1)
             self.assertIn("held by another program", done.stderr)
             self.assertFalse(self.marker().exists())
+
+    @unittest.skipIf(os.name == "nt", "lsof is not on Windows")
+    def test_stop_works_when_home_has_a_space_and_unicode(self):
+        base = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, base, True)
+        home = base / "John Smith \u00fc"
+        folder = home / ".claude" / "scripts" / "dashboard"
+        folder.mkdir(parents=True)
+        (folder / "server.py").write_text(HOLDER)
+        launch = f'"{sys.executable}" "{folder / "server.py"}" --port {self.port} >/dev/null 2>&1 & echo $!'
+        out = subprocess.run(["sh", "-c", launch], capture_output=True, text=True, timeout=10)
+        pid = int(out.stdout.strip())
+        self.started.add(pid)
+        wait_until_listening(self.port)
+        env = {**os.environ, "HOME": str(home), "CTX_GUARD_COMPILED": "off"}
+        done = subprocess.run(
+            [sys.executable, str(CLI), "dashboard", "stop", "--port", str(self.port)],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("pid", done.stdout)
 
     @unittest.skipIf(os.name == "nt", "lsof is not on Windows")
     def test_stop_leaves_a_server_of_another_home_alone(self):
