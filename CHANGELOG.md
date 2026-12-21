@@ -71,6 +71,7 @@ All notable changes to claude-ctx-guard are documented here.
 
 ### Fixes
 - dashboard: with no Python 3.10+ on the machine, `ctx-guard dashboard` and the tray now start the compiled dashboard server. The dashboard folder is found by its `index.html` (not `server.py`), and the tray no longer falls back to Python when the installer recorded none: a failed compiled start reports its own error.
+- Tray app (macOS): the menu bar heart is now a template image, so macOS draws it white on a dark menu bar and black on a light one, like the other icons. It was always black. It is also drawn at 44 px, so it stays sharp on Retina screens.
 - Tray app: with `tray-hide-when-idle` on, the icon no longer disappears during a break while Claude Code is still open. The dashboard calls a session idle after 30 minutes without activity, and the tray only counted active ones; idle sessions now count as open too. The tooltip says "open" instead of "active".
 - `install.ps1` no longer ends the caller's script when it is run through `irm … | iex` from inside another `.ps1`: the `exit` now only fires when install.ps1 itself is the script being run, and the `irm | iex` path reports a failed install with a thrown error instead.
 - A prebuilt release that fails `gh attestation verify` with a signed-in `gh` is now treated as suspect: the installer stops with a warning naming the check instead of quietly falling back to `cargo build`, which hid a bad release or a tampered download. `CTX_GUARD_ALLOW_SOURCE_FALLBACK=1` opts back into the source build.
