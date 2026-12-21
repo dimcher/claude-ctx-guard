@@ -514,14 +514,31 @@ fn on_menu(app: &AppHandle<Wry>, id: &str) {
     }
 }
 
+/// A template image lets macOS draw the icon white on a dark menu bar and black on a light one.
+#[cfg(target_os = "macos")]
+fn with_tray_icon(builder: TrayIconBuilder<Wry>, app: &AppHandle<Wry>) -> TrayIconBuilder<Wry> {
+    match tauri::image::Image::from_bytes(include_bytes!("../icons/tray-template.png")) {
+        Ok(icon) => builder.icon_templated(icon),
+        Err(_) => with_window_icon(builder, app),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn with_tray_icon(builder: TrayIconBuilder<Wry>, app: &AppHandle<Wry>) -> TrayIconBuilder<Wry> {
+    with_window_icon(builder, app)
+}
+
+fn with_window_icon(builder: TrayIconBuilder<Wry>, app: &AppHandle<Wry>) -> TrayIconBuilder<Wry> {
+    match app.default_window_icon().cloned() {
+        Some(icon) => builder.icon(icon),
+        None => builder,
+    }
+}
+
 /// Left click opens the panel; right click shows a short menu.
 pub fn setup_tray(app: &AppHandle<Wry>) -> Result<(), Box<dyn std::error::Error>> {
-    let mut builder =
-        TrayIconBuilder::with_id(TRAY_ID).tooltip("CtxGuard — Context Window Monitor");
-    if let Some(icon) = app.default_window_icon().cloned() {
-        builder = builder.icon(icon);
-    }
-    builder
+    let builder = TrayIconBuilder::with_id(TRAY_ID).tooltip("CtxGuard — Context Window Monitor");
+    with_tray_icon(builder, app)
         .menu(&build_menu(app)?)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| on_menu(app, event.id().as_ref()))
