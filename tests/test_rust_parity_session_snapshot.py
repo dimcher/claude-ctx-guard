@@ -44,7 +44,12 @@ def make_transcript(rows):
 
 
 def stop_payload(home, **extra):
-    return {"transcript_path": str(home / "t.jsonl"), "session_id": SESSION, "cwd": "/work", **extra}
+    return {
+        "transcript_path": str(home / "t.jsonl"),
+        "session_id": SESSION,
+        "cwd": "/work",
+        **extra,
+    }
 
 
 def outcomes_file(home):
@@ -111,7 +116,7 @@ class TestSessionSnapshotParity(ParityCase):
             path = outcomes_file(home)
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(
-                b'\n  \nnot json session-snapshot\n\xff session-snapshot\n'
+                b"\n  \nnot json session-snapshot\n\xff session-snapshot\n"
                 + json.dumps(record_of(SESSION, 1)).encode()
                 + b"\n"
             )
@@ -202,9 +207,7 @@ class TestSessionSnapshotParity(ParityCase):
     def test_cwd_defaults_and_odd_values(self):
         for cwd in ("/a/b é", 5, None, [1, {"k": "v"}], 1.5e300, "\u00e9\ud83d\ude00", "\ud800"):
             with self.subTest(cwd=cwd):
-                self.check(
-                    lambda home, c=cwd: stop_payload(home, cwd=c), make_transcript([CALL])
-                )
+                self.check(lambda home, c=cwd: stop_payload(home, cwd=c), make_transcript([CALL]))
         self.check(
             lambda home: {"transcript_path": str(home / "t.jsonl"), "session_id": "no-cwd"},
             make_transcript([CALL]),
