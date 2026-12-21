@@ -9,6 +9,7 @@ members = [
     "rust/ctxwarn",
     "rust/idle-compact",
     "rust/ctx-status",
+    "rust/session-snapshot",
     "rust/ctx-guard-settings",
     "rust/ctx-guard-dashboard",
     "rust/health-dashboard",

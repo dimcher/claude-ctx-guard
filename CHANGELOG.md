@@ -5,6 +5,7 @@ All notable changes to claude-ctx-guard are documented here.
 ## [Unreleased]
 
 ### Features
+- session-snapshot: a compiled twin of the Stop hook (`session-snapshot`, Rust) writes the same log rows and `session-outcomes.jsonl` records, so installs without Python and Windows installs get per-session token snapshots for the dashboard too.
 - tray: the app sleeps while no Claude Code session is open. It stops its health checks and the dashboard server it started itself, and wakes the moment a session starts. Opening the dashboard or the panel from the icon still works while it sleeps.
 - tray: a new icon, an outline heart with a pulse line, in the macOS menu bar, the Windows tray and the app bundle. It is drawn with thicker lines at small sizes so it stays readable.
 - `install.sh` and `update.sh` need Python 3.10 or newer for the hooks and skip older candidates instead of failing later at run time (`CTX_GUARD_PYTHON` pointing at an older Python is now an error naming the fix). On Windows the last resort is the `py` launcher (`py -3`), so machines that installed Python without "Add python.exe to PATH" no longer report Python as missing.

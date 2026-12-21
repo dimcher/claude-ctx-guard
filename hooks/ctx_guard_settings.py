@@ -85,6 +85,7 @@ COMPILED = {
     "ctxwarn": "ctxwarn",
     "idle-compact": "idle-compact",
     "ctx-status": "ctx-status",
+    "session-snapshot": "session-snapshot",
     "recall": "recall",
 }
 """Hook script name -> compiled binary under ~/.claude/scripts/bin, run instead of the script when present."""

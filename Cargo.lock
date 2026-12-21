@@ -629,6 +629,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "session-snapshot"
+version = "0.1.0"
+dependencies = [
+ "ctx-guard-common",
+ "serde_json",
+]
+
+[[package]]
 name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

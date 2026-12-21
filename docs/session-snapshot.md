@@ -58,7 +58,7 @@ The hook **fails open** — any error is silently ignored so session teardown is
 
 `install.sh` and `update.sh` copy the script and wire it under the `Stop` event with a 10 second timeout, and uninstall takes the entry out again. It is in `HOOK_SPECS` in `hooks/ctx_guard_settings.py` like the other hooks.
 
-It has no compiled build, so an install without Python 3 leaves it out; the other hooks still run.
+It also has a compiled twin (`session-snapshot`, written in Rust), so installs without Python 3, including Windows installs, record snapshots too. The twin writes the same log rows and the same `session-outcomes.jsonl` records.
 
 If you added the hook to `settings.json` by hand before it was wired, remove that entry. It looked like this:
 

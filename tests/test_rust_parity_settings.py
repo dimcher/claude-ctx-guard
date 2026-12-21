@@ -42,6 +42,7 @@ OUR_SCRIPTS = (
     "bash-budget",
     "output-budget",
     "ctx-status",
+    "session-snapshot",
 )
 EVENTS = ("PreToolUse", "PostToolUse", "SessionStart", "UserPromptSubmit", "Notification", "Stop")
 MERGE = ("{S}", "{H}", "{P}")
@@ -338,10 +339,10 @@ class SettingsParityTest(unittest.TestCase):
         self.assert_same(compiled_only_merged, python="/usr/bin/python3")
         self.assert_same(already_merged, python="")
 
-    def test_a_move_to_compiled_only_drops_our_stop_entry(self):
+    def test_a_move_to_compiled_only_swaps_our_stop_entry_for_the_binary(self):
         side = self.assert_same(already_merged, python="")
         settings = next(row for row in side["files"] if row[0] == "home/.claude/settings.json")
-        self.assertNotIn(b'"Stop"', settings[2])
+        self.assertIn(b"scripts/bin/session-snapshot", settings[2])
 
     def test_kept_hooks_are_neither_wired_nor_removed(self):
         for argv in (MERGE, REMOVE, REMOVE_BARE):
