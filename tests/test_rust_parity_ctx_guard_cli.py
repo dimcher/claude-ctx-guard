@@ -380,6 +380,51 @@ class TestHookSubcommands(ParityCase):
         result = self.same(Run(["config", "show"], setup, stdin="line one\nline two\n"))
         self.assertTrue(result["stdout"].startswith("line one\nline two\ndone"), result)
 
+    def test_status_sends_the_request_and_prints_the_message(self):
+        body = (
+            'case "$(/bin/cat)" in *--verbose*) echo \'{"systemMessage": "verbose view"}\';; '
+            '*) echo \'{"systemMessage": "plain view"}\';; esac'
+        )
+
+        def setup(layout):
+            default_setup(layout)
+            layout.hook(layout.home_hooks(), "ctx-status", body)
+
+        cases = ((["status"], "plain view\n"), (["status", "--verbose"], "verbose view\n"))
+        for args, expected in cases:
+            with self.subTest(args=args):
+                result = self.same(Run(args, setup, stdin="typed by the user\n"))
+                self.assertEqual((result["rc"], result["stdout"]), (0, expected))
+
+    def test_status_prints_other_output_as_it_is(self):
+        for printed in ('{"other": 1}', "[1]", "not json", '{"systemMessage": 5}'):
+            with self.subTest(printed=printed):
+
+                def setup(layout, printed=printed):
+                    default_setup(layout)
+                    body = f"/bin/cat > /dev/null; echo '{printed}'"
+                    layout.hook(layout.home_hooks(), "ctx-status", body)
+
+                result = self.same(Run(["status"], setup))
+                self.assertEqual(result["stdout"], printed + "\n")
+
+    def test_status_killed_by_a_signal_exits_128_plus_the_signal(self):
+        def setup(layout):
+            default_setup(layout)
+            body = "/bin/cat > /dev/null; echo partial; kill -9 $$"
+            layout.hook(layout.home_hooks(), "ctx-status", body)
+
+        result = self.same(Run(["status"], setup))
+        self.assertEqual((result["rc"], result["stdout"]), (137, "partial\n"))
+
+    def test_status_with_no_output_prints_nothing(self):
+        def setup(layout):
+            default_setup(layout)
+            layout.hook(layout.home_hooks(), "ctx-status", "/bin/cat > /dev/null")
+
+        result = self.same(Run(["status"], setup))
+        self.assertEqual((result["rc"], result["stdout"]), (0, ""))
+
     def test_hook_without_a_shebang_cannot_be_executed(self):
         for body in (b"echo hi\n", b""):
             with self.subTest(body=body):
@@ -680,6 +725,22 @@ class TestTray(ParityCase):
 
                 self.same(Run(["tray", "stop"], setup))
 
+    def test_stop_kills_only_the_apps_of_this_home(self):
+        def setup(layout):
+            default_setup(layout)
+            state = layout.home / ".claude" / "context-guard"
+            state.mkdir(parents=True)
+            (state / "installed-tray.sha256").write_text("abc123  /opt/My.Apps/CtxGuard.app\n")
+
+        result = self.same(Run(["tray", "stop"], setup))
+        self.assertIn("pkill [-f] [^(/opt/My\\.Apps/CtxGuard\\.app|", result["log"])
+        self.assertIn("|/Applications/CtxGuard\\.app)/Contents/MacOS/", result["log"])
+        self.assertNotIn("[-x]", result["log"])
+
+    def test_uninstall_kills_only_the_apps_of_this_home(self):
+        result = self.same(Run(["tray", "uninstall"]))
+        self.assertIn("pkill [-f] [^(<ROOT>/home/Applications/CtxGuard\\.app|", result["log"])
+
     def test_stop_without_pkill(self):
         self.same(Run(["tray", "stop"], lambda layout: layout.stub("pgrep")))
 
@@ -894,9 +955,9 @@ class TestCompiledToolsFirst(unittest.TestCase):
         return self.layout.hook(self.layout.home_bin(), "ctx-status", body)
 
     def test_compiled_tool_runs_first(self):
-        self.compiled("echo compiled $*; exit 3")
+        self.compiled("/bin/cat > /dev/null; echo compiled; exit 3")
         result = self.rust("status", "--verbose")
-        self.assertEqual((result.returncode, result.stdout), (3, "compiled --verbose\n"))
+        self.assertEqual((result.returncode, result.stdout), (3, "compiled\n"))
 
     def test_a_compiled_tool_that_cannot_start_falls_back(self):
         for body in ("exit 126", "exit 127"):
@@ -914,7 +975,7 @@ class TestCompiledToolsFirst(unittest.TestCase):
         self.compiled("echo compiled; exit 127")
         self.layout.hook(self.layout.home_hooks(), "ctx-status", 'echo "off=$CTX_GUARD_COMPILED"')
         result = self.rust("status")
-        self.assertEqual(result.stdout, "compiled\noff=off\n")
+        self.assertEqual(result.stdout, "off=off\n")
 
     def test_a_hook_without_a_compiled_twin_keeps_the_callers_switch(self):
         self.layout.hook(
@@ -933,7 +994,7 @@ class TestCompiledToolsFirst(unittest.TestCase):
         result = self.rust(
             "status", extra={"PATH": f"{self.layout.home_bin()}:{self.layout.stubs}"}
         )
-        self.assertEqual((result.returncode, result.stdout), (2, "compiled\npython-hook\n"))
+        self.assertEqual((result.returncode, result.stdout), (2, "python-hook\n"))
 
     def compiled_idle_compact(self, body):
         return self.layout.hook(self.layout.home_bin(), "idle-compact", body)

@@ -3,9 +3,10 @@ use crate::paths::{
     realpath, runnable_file, same_path, which,
 };
 use crate::python::own_python;
-use crate::run::{check_output, run_inherit, run_inherit_with, spawn_crash_line, Ended};
+use crate::run::{check_output, run_fed, run_inherit_with, spawn_crash_line, Ended};
 use ctx_guard_common::pyint::py_strip;
-use ctx_guard_common::pyout::{crash, exit, warn};
+use ctx_guard_common::pyjson::{self, Value};
+use ctx_guard_common::pyout::{crash, exit, put, say, warn};
 use std::io::{ErrorKind, Read};
 
 /// Exit codes a shell gives for a program that could not start; the Python script is tried then.
@@ -134,20 +135,69 @@ fn hook_command(hook: &str, path: &str, remaining: &[String]) -> Vec<String> {
     argv
 }
 
-fn finish(ended: Ended) -> ! {
+/// What a hook run gave back: how it ended and the output it still has to print.
+type Finished = (Ended, String);
+
+fn finish(finished: Finished, show: Show) -> ! {
+    let (ended, output) = finished;
     match ended {
-        Ended::Exited(status) => exit(status),
+        Ended::Exited(status) => {
+            show(&output);
+            exit(status)
+        }
         Ended::Interrupted => exit(130),
     }
 }
 
+/// The text of the hook's `systemMessage`, when its output is that JSON object.
+fn system_message(output: &str) -> Option<String> {
+    match pyjson::parse(output).ok()?.get("systemMessage")? {
+        Value::Str(message) => Some(message.clone()),
+        _ => None,
+    }
+}
+
+/// The `/ctx-status` request the hook reads on stdin, as the prompt hook gets it.
+fn status_request(remaining: &[String]) -> String {
+    let verbose = remaining.iter().any(|arg| arg == "--verbose");
+    let flag = if verbose { " --verbose" } else { "" };
+    format!("{{\"prompt\": \"/ctx-status{flag}\"}}")
+}
+
+fn print_status(output: &str) {
+    match system_message(output) {
+        Some(message) => say(&message),
+        None => put(output),
+    }
+}
+
+/// A child killed by signal N gives 128 + N, the shell's way, instead of a negative code.
+fn shell_status(ended: Ended) -> Ended {
+    match ended {
+        Ended::Exited(status) if status < 0 => Ended::Exited(128 - status),
+        other => other,
+    }
+}
+
+fn run_with_input(argv: &[String], env: &[(&str, &str)], input: &str) -> std::io::Result<Finished> {
+    let (ended, output) = run_fed(argv, env, input)?;
+    Ok((shell_status(ended), output))
+}
+
+/// How a hook program is run: with the terminal shared, or fed a request and its output held back.
+type Runner<'a> = &'a dyn Fn(&[String], &[(&str, &str)]) -> std::io::Result<Finished>;
+
+/// What prints a finished run's held-back output, once the run is known to be the final one.
+type Show<'a> = &'a dyn Fn(&str);
+
 /// Runs the compiled tool; returns only when it could not start, so Python can take over.
-fn try_compiled(binary: &str, remaining: &[String]) {
+/// Nothing is printed for a run that did not start.
+fn try_compiled(binary: &str, remaining: &[String], run: Runner, show: Show) {
     let mut argv = vec![binary.to_string()];
     argv.extend_from_slice(remaining);
-    match run_inherit(&argv) {
-        Ok(Ended::Exited(status)) if NOT_STARTED.contains(&status) => {}
-        Ok(ended) => finish(ended),
+    match run(&argv, &[]) {
+        Ok((Ended::Exited(status), _)) if NOT_STARTED.contains(&status) => {}
+        Ok(finished) => finish(finished, show),
         Err(_) => {}
     }
 }
@@ -162,22 +212,43 @@ fn fallback_env(after_compiled: bool) -> &'static [(&'static str, &'static str)]
     }
 }
 
-/// A hook subcommand: the compiled tool when installed, else the hook script, as `main()` runs it.
-pub fn run_hook(hook: &str, remaining: &[String]) -> ! {
+fn run_hook_with(hook: &str, remaining: &[String], run: Runner, show: Show) -> ! {
     let compiled = compiled_tool(hook);
     if let Some(binary) = &compiled {
-        try_compiled(binary, remaining);
+        try_compiled(binary, remaining, run, show);
     }
     let path = resolve_hook(hook, compiled.as_deref()).unwrap_or_else(|| not_found(hook));
     let argv = hook_command(hook, &path, remaining);
-    match run_inherit_with(&argv, fallback_env(compiled.is_some())) {
-        Ok(ended) => finish(ended),
+    match run(&argv, fallback_env(compiled.is_some())) {
+        Ok(finished) => finish(finished, show),
         Err(error) if error.kind() == ErrorKind::NotFound => {
             warn(&format!("Error: could not execute {path}"));
             exit(1)
         }
         Err(error) => crash(&spawn_crash_line(&error, &argv[0])),
     }
+}
+
+/// A hook subcommand: the compiled tool when installed, else the hook script, as `main()` runs it.
+pub fn run_hook(hook: &str, remaining: &[String]) -> ! {
+    run_hook_with(
+        hook,
+        remaining,
+        &|argv, env| run_inherit_with(argv, env).map(|ended| (ended, String::new())),
+        &|_| {},
+    )
+}
+
+/// `ctx-guard status`: the `/ctx-status` request goes to the hook, and its message is printed
+/// as plain text. The caller's stdin is never read.
+pub fn run_status(hook: &str, remaining: &[String]) -> ! {
+    let request = status_request(remaining);
+    run_hook_with(
+        hook,
+        &[],
+        &|argv, env| run_with_input(argv, env, &request),
+        &print_status,
+    )
 }
 
 #[cfg(test)]

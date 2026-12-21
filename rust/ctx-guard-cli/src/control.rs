@@ -1,8 +1,9 @@
 use crate::dashboard::{compiled_server, find_server, ours_is_running, python_server};
-use crate::paths::{dirname, expand_home};
+use crate::paths::{dirname, expand_home, realpath};
 use crate::run::{run_captured, spawn_logged, Input};
 use ctx_guard_common::pyout::{exit, say, warn};
 use std::fs::{self, File, OpenOptions};
+use std::path::Path;
 use std::process::Child;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -123,14 +124,45 @@ fn path_word(word: &str) -> String {
         .unwrap_or(plain)
 }
 
-fn is_compiled_word(word: &str) -> bool {
-    let word = path_word(word);
-    word == "ctx-guard-dashboard" || word.ends_with("/ctx-guard-dashboard")
+/// Folders whose servers are ours: this CLI's own install and the current HOME's install.
+fn install_roots(cli_file: &str) -> Vec<String> {
+    let own = dirname(&dirname(&realpath(cli_file)));
+    let mut roots: Vec<String> = Vec::new();
+    for base in [own, expand_home(".claude/scripts")] {
+        for form in [base.clone(), realpath(&base)] {
+            let root = path_word(&form).trim_end_matches('/').to_string();
+            if !roots.contains(&root) {
+                roots.push(root);
+            }
+        }
+    }
+    roots
 }
 
-fn is_python_word(word: &str) -> bool {
-    let word = path_word(word);
-    word == "dashboard/server.py" || word.ends_with("/dashboard/server.py")
+/// The path word, and its resolved form when it is an absolute path.
+fn word_forms(word: &str) -> Vec<String> {
+    let mut forms = vec![path_word(word)];
+    if forms[0].contains('/') && Path::new(word).is_absolute() {
+        forms.push(path_word(&realpath(word)));
+    }
+    forms
+}
+
+fn is_under_roots(word: &str, roots: &[String]) -> bool {
+    word_forms(word).iter().any(|form| {
+        roots.iter().any(|root| {
+            form.strip_prefix(root.as_str())
+                .is_some_and(|rest| rest.starts_with('/'))
+        })
+    })
+}
+
+fn is_compiled_word(word: &str, roots: &[String]) -> bool {
+    path_word(word).ends_with("/ctx-guard-dashboard") && is_under_roots(word, roots)
+}
+
+fn is_python_word(word: &str, roots: &[String]) -> bool {
+    path_word(word).ends_with("/dashboard/server.py") && is_under_roots(word, roots)
 }
 
 fn is_relative_script_word(word: &str) -> bool {
@@ -141,8 +173,12 @@ fn has_relative_script(command: &str) -> bool {
     command.split_whitespace().any(is_relative_script_word)
 }
 
-fn last_dir_name(path: &str) -> &str {
-    path.trim_end_matches('/').rsplit('/').next().unwrap_or("")
+fn is_install_dashboard_dir(cwd: &str, roots: &[String]) -> bool {
+    let folder = path_word(cwd);
+    let folder = folder.trim_end_matches('/');
+    roots
+        .iter()
+        .any(|root| folder.strip_prefix(root.as_str()) == Some("/dashboard"))
 }
 
 /// The working directory of a process from lsof; empty when it cannot be read.
@@ -164,13 +200,14 @@ fn process_cwd(pid: i32) -> String {
     }
 }
 
-/// Our server when a whole path word matches; a bare `server.py` counts only when cwd is a dashboard directory.
-fn server_kind(command: &str, cwd: &str) -> Option<Kind> {
+/// The server of this install when a whole path word under the install folders matches; a bare
+/// `server.py` counts only when cwd is the install's dashboard folder.
+fn server_kind(command: &str, cwd: &str, roots: &[String]) -> Option<Kind> {
     let mut words = command.split_whitespace();
-    if words.clone().any(is_compiled_word) {
+    if words.clone().any(|word| is_compiled_word(word, roots)) {
         Some(Kind::Compiled)
-    } else if words.any(is_python_word)
-        || (has_relative_script(command) && last_dir_name(cwd) == "dashboard")
+    } else if words.any(|word| is_python_word(word, roots))
+        || (has_relative_script(command) && is_install_dashboard_dir(cwd, roots))
     {
         Some(Kind::Python)
     } else {
@@ -178,16 +215,16 @@ fn server_kind(command: &str, cwd: &str) -> Option<Kind> {
     }
 }
 
-fn command_kind(pid: i32, command: &str) -> Option<Kind> {
+fn command_kind(pid: i32, command: &str, roots: &[String]) -> Option<Kind> {
     let cwd = if has_relative_script(command) {
         process_cwd(pid)
     } else {
         String::new()
     };
-    server_kind(command, &cwd)
+    server_kind(command, &cwd, roots)
 }
 
-fn dashboard_state(port: i64) -> State {
+fn dashboard_state(port: i64, cli_file: &str) -> State {
     let Some(pid) = listener_pid(port) else {
         return if ours_is_running(&port.to_string()) {
             State::Ours(None, None)
@@ -195,7 +232,7 @@ fn dashboard_state(port: i64) -> State {
             State::Free
         };
     };
-    match command_kind(pid, &process_command(pid)) {
+    match command_kind(pid, &process_command(pid), &install_roots(cli_file)) {
         Some(kind) => State::Ours(Some(pid), Some(kind)),
         None => State::Foreign(pid),
     }
@@ -237,7 +274,7 @@ fn wait_until_answers(port: &str, child: &mut Child) -> bool {
 fn start(port: i64, cli_file: &str) -> i64 {
     let port_text = port.to_string();
     let url = format!("http://localhost:{port}");
-    match dashboard_state(port) {
+    match dashboard_state(port, cli_file) {
         State::Foreign(pid) => {
             report_port_in_use(port, pid);
             return 1;
@@ -341,8 +378,8 @@ fn wait_until_gone(pid: i32) -> bool {
     process_is_gone(pid)
 }
 
-fn stop(port: i64) -> i64 {
-    let pid = match dashboard_state(port) {
+fn stop(port: i64, cli_file: &str) -> i64 {
+    let pid = match dashboard_state(port, cli_file) {
         State::Foreign(pid) => {
             report_port_in_use(port, pid);
             return 1;
@@ -384,7 +421,7 @@ fn stop(port: i64) -> i64 {
 }
 
 fn restart(port: i64, cli_file: &str) -> i64 {
-    match stop(port) {
+    match stop(port, cli_file) {
         0 => start(port, cli_file),
         failed => failed,
     }
@@ -407,8 +444,8 @@ fn describe_running(url: &str, pid: Option<i32>, kind: Option<Kind>) -> String {
     }
 }
 
-fn status(port: i64) -> i64 {
-    let state = dashboard_state(port);
+fn status(port: i64, cli_file: &str) -> i64 {
+    let state = dashboard_state(port, cli_file);
     let running = match state {
         State::Foreign(pid) => {
             report_port_in_use(port, pid);
@@ -438,9 +475,9 @@ pub fn run_action(action: &str, port: &str, cli_file: &str) -> ! {
     let port: i64 = port.parse().unwrap_or(0);
     let code = match action {
         "start" => start(port, cli_file),
-        "stop" => stop(port),
+        "stop" => stop(port, cli_file),
         "restart" => restart(port, cli_file),
-        _ => status(port),
+        _ => status(port, cli_file),
     };
     exit(code)
 }
@@ -465,23 +502,53 @@ Active Connections
         assert_eq!(netstat_listener(NETSTAT, 9999), None);
     }
 
+    fn roots() -> Vec<String> {
+        vec!["/home/u/.claude/scripts".to_string()]
+    }
+
     #[test]
     fn only_our_two_servers_are_recognised() {
+        let roots = roots();
         let compiled = "/home/u/.claude/scripts/bin/ctx-guard-dashboard --dir /x --port 8765";
-        assert_eq!(server_kind(compiled, ""), Some(Kind::Compiled));
+        assert_eq!(server_kind(compiled, "", &roots), Some(Kind::Compiled));
         let python = "/usr/bin/python3 /home/u/.claude/scripts/dashboard/server.py --port 8765";
-        assert_eq!(server_kind(python, ""), Some(Kind::Python));
-        assert_eq!(server_kind("nginx: master process", ""), None);
-        assert_eq!(server_kind("python3 -m http.server 8765", ""), None);
-        assert_eq!(server_kind("", ""), None);
-        assert_eq!(server_kind("vim /x/notdashboard/server.py", ""), None);
-        assert_eq!(server_kind("/bin/x-ctx-guard-dashboard-old", ""), None);
-        assert_eq!(server_kind("python3 server.py --port 1", ""), None);
+        assert_eq!(server_kind(python, "", &roots), Some(Kind::Python));
+        assert_eq!(server_kind("nginx: master process", "", &roots), None);
+        assert_eq!(server_kind("python3 -m http.server 8765", "", &roots), None);
+        assert_eq!(server_kind("", "", &roots), None);
         assert_eq!(
-            server_kind("python3 server.py --port 1", "/a/dashboard"),
+            server_kind("vim /x/notdashboard/server.py", "", &roots),
+            None
+        );
+        assert_eq!(
+            server_kind("/bin/x-ctx-guard-dashboard-old", "", &roots),
+            None
+        );
+        assert_eq!(server_kind("python3 server.py --port 1", "", &roots), None);
+        let install_dashboard = "/home/u/.claude/scripts/dashboard";
+        assert_eq!(
+            server_kind("python3 server.py --port 1", install_dashboard, &roots),
             Some(Kind::Python)
         );
-        assert_eq!(server_kind("python3 server.py --port 1", "/a/other"), None);
+        assert_eq!(
+            server_kind("python3 server.py --port 1", "/a/other", &roots),
+            None
+        );
+    }
+
+    #[test]
+    fn a_server_from_another_home_is_not_ours() {
+        let roots = roots();
+        let other_compiled = "/Users/real/.claude/scripts/bin/ctx-guard-dashboard --port 8765";
+        assert_eq!(server_kind(other_compiled, "", &roots), None);
+        let other_python = "python3 /Users/real/.claude/scripts/dashboard/server.py --port 8765";
+        assert_eq!(server_kind(other_python, "", &roots), None);
+        let other_dir = "/Users/real/.claude/scripts/dashboard";
+        assert_eq!(server_kind("python3 server.py", other_dir, &roots), None);
+        assert_eq!(
+            server_kind("ctx-guard-dashboard --port 8765", "", &roots),
+            None
+        );
     }
 
     #[test]

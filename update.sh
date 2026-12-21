@@ -414,12 +414,31 @@ sync_dashboard_file() {
   fi
 }
 
+escape_ere() {
+  printf '%s' "$1" | sed 's/[][\\.^$*+?(){}|]/\\&/g'
+}
+
+tray_recorded_app() {
+  local manifest="$STATE_DIR/installed-tray.sha256"
+  [ -f "$manifest" ] && head -n 1 "$manifest" | sed 's/^[^ ]*  //'
+}
+
+tray_running_pattern() {
+  local app apps="" recorded
+  recorded=$(tray_recorded_app || true)
+  for app in "$recorded" "$HOME/Applications/CtxGuard.app" "/Applications/CtxGuard.app"; do
+    [ -n "$app" ] || continue
+    apps="${apps:+$apps|}$(escape_ere "$app")"
+  done
+  printf '^(%s)/Contents/MacOS/ctx-guard-desktop' "$apps"
+}
+
 tray_is_running() {
   if command -v dashboard_on_windows >/dev/null 2>&1 && dashboard_on_windows; then
     MSYS_NO_PATHCONV=1 tasklist /NH /FO CSV 2>/dev/null | grep -qi '"CtxGuard.exe"'
     return $?
   fi
-  pgrep -x ctx-guard-desktop >/dev/null 2>&1
+  pgrep -f "$(tray_running_pattern)" >/dev/null 2>&1
 }
 
 restart_dashboard_server() {

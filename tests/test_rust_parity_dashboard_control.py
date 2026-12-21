@@ -162,8 +162,13 @@ class TestDashboardControlParity(unittest.TestCase):
         self.assertEqual(seen[1], seen[0])
         self.assertFalse(seen[0][1])
 
-    def test_a_relative_server_py_is_ours_only_from_a_dashboard_folder(self):
-        for folder, stops in (("dashboard", True), ("notdashboard", False)):
+    def test_a_relative_server_py_is_ours_only_from_the_install_dashboard_folder(self):
+        install = ".claude/scripts/dashboard"
+        for folder, stops in (
+            (install, True),
+            ("notdashboard", False),
+            ("elsewhere/dashboard", False),
+        ):
             with self.subTest(folder=folder):
                 python, rust = self.sides()
                 seen = []
