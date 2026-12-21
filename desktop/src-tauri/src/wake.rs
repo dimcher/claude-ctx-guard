@@ -36,12 +36,13 @@ fn next_mode(current: Option<Mode>, sessions: Sessions) -> Mode {
     }
 }
 
-/// Unknown keeps the count shown now; before any check nothing is shown.
-fn next_count(current: Option<usize>, sessions: Sessions) -> Option<usize> {
+/// Only a check that found open sessions gives a number: an unsure check shows none
+/// rather than a count left over from an earlier check.
+fn shown_count(sessions: Sessions) -> Option<usize> {
     match sessions {
         Sessions::Open(count) => Some(count),
         Sessions::NoneOpen => Some(0),
-        Sessions::Unknown => current,
+        Sessions::Unknown => None,
     }
 }
 
@@ -64,13 +65,11 @@ async fn run(app: AppHandle<Wry>) {
     let (changed, mut changes) = mpsc::channel(1);
     let mut watch = FolderWatch::new(changed);
     let mut mode = None;
-    let mut count = None;
     loop {
         watch.follow_sessions_folder();
         let sessions = check_sessions().await;
         let next = next_mode(mode, sessions);
-        count = next_count(count, sessions);
-        switch(&app, mode, next, count).await;
+        switch(&app, mode, next, shown_count(sessions)).await;
         mode = Some(next);
         let backstop = poll_interval(next, watch.is_running());
         wait_for_change(&mut changes, backstop).await;
@@ -296,16 +295,19 @@ mod tests {
     }
 
     #[test]
-    fn the_count_follows_each_known_check() {
-        assert_eq!(next_count(None, Sessions::Open(3)), Some(3));
-        assert_eq!(next_count(Some(3), Sessions::NoneOpen), Some(0));
-        assert_eq!(next_count(None, Sessions::NoneOpen), Some(0));
+    fn the_count_is_the_number_of_open_sessions() {
+        assert_eq!(shown_count(Sessions::Open(3)), Some(3));
+        assert_eq!(shown_count(Sessions::Open(1)), Some(1));
     }
 
     #[test]
-    fn unknown_keeps_the_last_count() {
-        assert_eq!(next_count(Some(3), Sessions::Unknown), Some(3));
-        assert_eq!(next_count(None, Sessions::Unknown), None);
+    fn no_open_session_gives_a_count_of_zero() {
+        assert_eq!(shown_count(Sessions::NoneOpen), Some(0));
+    }
+
+    #[test]
+    fn an_unsure_check_gives_no_count_instead_of_the_last_one() {
+        assert_eq!(shown_count(Sessions::Unknown), None);
     }
 
     #[test]
