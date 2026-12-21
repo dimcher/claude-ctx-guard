@@ -380,6 +380,29 @@ def is_python_token(token, roots):
     return path_word(token).endswith("/dashboard/server.py") and is_under_roots(token, roots)
 
 
+MAX_PATH_WORDS = 8
+
+
+def starts_a_path(word):
+    """A word that can begin an absolute path: a leading / or a Windows drive letter."""
+    return word.startswith("/") or (len(word) >= 2 and word[0].isalpha() and word[1] == ":")
+
+
+def path_candidates(command):
+    """Every word, and every run of up to MAX_PATH_WORDS words that starts like an absolute path
+    and names an existing file, so a HOME with a space still reads as one path."""
+    words = command_tokens(command)
+    found = list(words)
+    for start, first in enumerate(words):
+        if not starts_a_path(first):
+            continue
+        for end in range(start + 1, min(len(words), start + MAX_PATH_WORDS)):
+            candidate = " ".join(words[start:end + 1])
+            if os.path.isfile(candidate):
+                found.append(candidate)
+    return found
+
+
 def is_relative_script_token(token):
     return token in ("server.py", "./server.py")
 
@@ -417,7 +440,7 @@ def server_kind(command, cwd="", roots=None):
     server. A bare server.py counts only when cwd is the install's dashboard folder.
     """
     roots = install_roots() if roots is None else roots
-    tokens = command_tokens(command)
+    tokens = path_candidates(command)
     if any(is_compiled_token(token, roots) for token in tokens):
         return "compiled"
     if any(is_python_token(token, roots) for token in tokens):

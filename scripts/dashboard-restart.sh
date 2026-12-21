@@ -162,16 +162,39 @@ dashboard_cwd_is_install_dashboard() {
     return 1
 }
 
+dashboard_word_starts_a_path() {
+    case "$1" in
+        /* | [A-Za-z]:*) return 0 ;;
+    esac
+    return 1
+}
+
+dashboard_path_candidates() {
+    local IFS=' '
+    local -a words
+    local start end last candidate
+    read -r -a words <<<"$1"
+    [ "${#words[@]}" -gt 0 ] || return 0
+    printf '%s\n' "${words[@]}"
+    for ((start = 0; start < ${#words[@]}; start++)); do
+        dashboard_word_starts_a_path "${words[start]}" || continue
+        last=$((start + 8))
+        [ "$last" -le "${#words[@]}" ] || last=${#words[@]}
+        for ((end = start + 1; end < last; end++)); do
+            candidate="${words[*]:start:end-start+1}"
+            [ -f "$candidate" ] && printf '%s\n' "$candidate"
+        done
+    done
+    return 0
+}
+
 dashboard_command_is_ours() {
     local word cwd=${2:-}
-    set -f
-    for word in $1; do
+    while IFS= read -r word; do
         if dashboard_word_is_compiled "$word" || dashboard_word_is_python "$word"; then
-            set +f
             return 0
         fi
-    done
-    set +f
+    done < <(dashboard_path_candidates "$1")
     dashboard_command_has_relative_script "$1" || return 1
     dashboard_cwd_is_install_dashboard "$cwd"
 }
