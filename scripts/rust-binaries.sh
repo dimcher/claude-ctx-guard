@@ -59,6 +59,7 @@ RUST_REPO="dimcher/claude-ctx-guard"
 RUST_RELEASES_API="https://api.github.com/repos/$RUST_REPO/releases?per_page=20"
 RUST_SIGNER_WORKFLOW="$RUST_REPO/.github/workflows/auto-release.yml"
 RUST_PYTHON="${RUST_PYTHON-python3}"
+! declare -F is_macos_python_stub >/dev/null || ! is_macos_python_stub "$RUST_PYTHON" || RUST_PYTHON=""
 source "$RUST_HELPERS_DIR/prebuilt.sh"
 
 rust_sha_tool() {

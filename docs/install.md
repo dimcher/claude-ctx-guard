@@ -134,7 +134,7 @@ cp dashboard/server.py dashboard/index.html ~/.claude/scripts/dashboard/
 cp dashboard/dist/main.js dashboard/dist/main.js.map ~/.claude/scripts/dashboard/dist/
 ```
 
-Use the path of your real interpreter (`python3 -c 'import sys; print(sys.executable)'`) in the commands below. `/usr/bin/python3` on a Mac without the command line tools is a stub that opens an install dialog.
+Use the path of your real interpreter (`python3 -c 'import sys; print(sys.executable)'`) in the commands below. `/usr/bin/python3` on a Mac without the command line tools is a stub that opens an install dialog. install.sh and update.sh skip it (they check `xcode-select -p` first and never run it when that fails), so a Mac without the tools installs the compiled hooks only.
 
 The newer the Python, the faster each hook starts: on one Mac, context-guard took 105 ms on 3.7 and 63 ms on 3.13. install.sh picks the newest of `python3.14` … `python3.10` on your PATH, then plain `python3`, skipping anything older than 3.10; on Windows it falls back to the `py` launcher (`py -3`) when nothing on PATH is new enough. Set `CTX_GUARD_PYTHON` to choose one. It also starts the four hooks that run on every prompt or tool call with `-S`, which skips the site module (they use only the standard library) and saves about 10 ms more.
 
