@@ -12,8 +12,8 @@ use tokio::time::{interval, sleep, Duration, MissedTickBehavior};
 static SERVER_PROCESS: once_cell::sync::Lazy<Arc<Mutex<Option<Child>>>> =
     once_cell::sync::Lazy::new(|| Arc::new(Mutex::new(None)));
 
-/// Set once the compiled server failed to start or stopped answering: from then on
-/// the tray runs `server.py` with Python, until Python itself cannot be started.
+/// Set once the compiled server failed to start or stopped answering and a recorded
+/// Python exists: from then on the tray runs `server.py` with it, until it cannot be started.
 static COMPILED_FAILED: AtomicBool = AtomicBool::new(false);
 
 /// Interval for periodic health checks while the tray is awake (seconds).
@@ -88,19 +88,65 @@ pub fn server_script_candidates() -> Vec<String> {
     all
 }
 
+/// `server.py` inside the same dashboard folder the compiled server would use.
 fn find_server_script() -> Option<String> {
-    server_script_candidates()
-        .into_iter()
-        .find(|path| Path::new(path).is_file())
+    let script = find_dashboard_dir()?.join("server.py");
+    script
+        .is_file()
+        .then(|| script.to_string_lossy().to_string())
 }
+
+/// The first dashboard folder, in the order of `scripts`, that holds `index.html`.
+fn first_dashboard_dir(scripts: &[String]) -> Option<PathBuf> {
+    scripts
+        .iter()
+        .filter_map(|script| Path::new(script).parent())
+        .find(|dir| dir.join("index.html").is_file())
+        .map(Path::to_path_buf)
+}
+
+fn find_dashboard_dir() -> Option<PathBuf> {
+    first_dashboard_dir(&server_script_candidates())
+}
+
+/// The `server.py` path the program is started with: the compiled server only needs the
+/// dashboard folder, so it does not need `server.py` to exist.
+fn server_entry(program: &str) -> Result<String, String> {
+    if is_compiled(program) {
+        return find_dashboard_dir()
+            .map(|dir| dir.join("server.py").to_string_lossy().to_string())
+            .ok_or_else(|| MISSING_DASHBOARD.to_string());
+    }
+    find_server_script().ok_or_else(|| MISSING_SCRIPT.to_string())
+}
+
+const MISSING_DASHBOARD: &str = "Could not locate the dashboard folder (index.html). Searched app bundle, Homebrew, and ~/.claude/scripts/";
+const MISSING_SCRIPT: &str =
+    "Could not locate dashboard/server.py. Searched app bundle, Homebrew, and ~/.claude/scripts/";
 
 /// Find a usable Python 3 interpreter across platforms.
 #[cfg(target_os = "windows")]
 pub fn find_python() -> String {
+    real_python().unwrap_or_else(|| "python".to_string())
+}
+
+/// A Python that exists as a file: the recorded one, a known install folder, or one on PATH.
+#[cfg(target_os = "windows")]
+pub fn real_python() -> Option<String> {
     recorded_python()
-        .or_else(|| known_windows_python().find(|p| Path::new(p).is_file()))
+        .or_else(|| first_file(known_windows_python()))
         .or_else(|| on_path(["py.exe", "python.exe", "python3.exe"]))
-        .unwrap_or_else(|| "python".to_string())
+}
+
+/// A Python that exists as a file: the one the installer recorded.
+#[cfg(not(target_os = "windows"))]
+pub fn real_python() -> Option<String> {
+    recorded_python()
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn first_file(candidates: impl IntoIterator<Item = String>) -> Option<String> {
+    candidates.into_iter().find(|p| Path::new(p).is_file())
 }
 
 #[cfg(target_os = "windows")]
@@ -133,11 +179,13 @@ fn find_python() -> String {
 }
 
 /// The interpreter the installer recorded in `~/.claude/context-guard/python`.
-fn recorded_python() -> Option<String> {
-    let file = crate::proc::home_dir()?
-        .join(".claude")
-        .join("context-guard")
-        .join("python");
+/// An empty file, or a path that is not a file, means there is none.
+pub fn recorded_python() -> Option<String> {
+    recorded_python_in(&crate::proc::home_dir()?)
+}
+
+fn recorded_python_in(home: &Path) -> Option<String> {
+    let file = home.join(".claude").join("context-guard").join("python");
     let recorded = std::fs::read_to_string(file).ok()?;
     let recorded = recorded.trim();
     Path::new(recorded).is_file().then(|| recorded.to_string())
@@ -374,20 +422,32 @@ async fn launch_server() -> Result<(), Box<dyn std::error::Error + Send + Sync>>
         return Ok(());
     }
 
-    let script = find_server_script()
-        .ok_or("Could not locate dashboard/server.py. Searched app bundle, Homebrew, and ~/.claude/scripts/")?;
     let program = server_program();
-    match start_with(&program, &script).await {
-        Err(error) if is_compiled(&program) => {
-            log::warn!("{}; trying server.py with Python", error);
-            stop_dashboard_server().await;
-            COMPILED_FAILED.store(true, Ordering::Relaxed);
-            start_with(&find_python(), &script)
-                .await
-                .map_err(Into::into)
-        }
+    let entry = server_entry(&program)?;
+    match start_with(&program, &entry).await {
+        Err(error) if is_compiled(&program) => fall_back_to_python(error).await.map_err(Into::into),
         result => result.map_err(Into::into),
     }
+}
+
+/// The recorded Python and `server.py` to fall back to after the compiled server failed with
+/// `error`. Without a recorded Python the compiled server's own error is what is reported.
+fn python_fallback(
+    error: String,
+    recorded: Option<String>,
+    script: Option<String>,
+) -> Result<(String, String), String> {
+    let python = recorded.ok_or_else(|| error.clone())?;
+    let script = script.ok_or_else(|| format!("{error}\n{MISSING_SCRIPT}"))?;
+    Ok((python, script))
+}
+
+async fn fall_back_to_python(error: String) -> Result<(), String> {
+    let (python, script) = python_fallback(error, real_python(), find_server_script())?;
+    log::warn!("Compiled dashboard server failed; trying server.py with Python");
+    stop_dashboard_server().await;
+    COMPILED_FAILED.store(true, Ordering::Relaxed);
+    start_with(&python, &script).await
 }
 
 /// The user stops the server: the marker keeps the health monitor from bringing it back.
@@ -575,20 +635,17 @@ async fn restart_server(consecutive_failures: &mut u32) {
         return;
     }
     stop_dashboard_server().await;
-    let Some(script) = find_server_script() else {
-        return;
-    };
     give_up_on_compiled_server();
     let mut program = server_program();
-    log::info!("Restarting dashboard server: {} {}", program, script);
-    let mut spawned = spawn_server(&program, &script);
+    log::info!("Restarting dashboard server: {}", program);
+    let mut spawned = spawn_entry(&program);
     if spawned.is_err() && COMPILED_FAILED.swap(false, Ordering::Relaxed) {
         log::warn!(
             "Could not start {}; going back to the compiled server",
             program
         );
         program = server_program();
-        spawned = spawn_server(&program, &script);
+        spawned = spawn_entry(&program);
     }
     match spawned {
         Ok((child, _tail)) => {
@@ -600,14 +657,23 @@ async fn restart_server(consecutive_failures: &mut u32) {
     }
 }
 
+fn spawn_entry(program: &str) -> Result<(Child, StderrTail), String> {
+    let entry = server_entry(program)?;
+    spawn_server(program, &entry).map_err(|error| error.to_string())
+}
+
 /// Checked under the start lock, right before the health monitor spawns a new server.
 fn may_restart(health_checks_on: bool, stopped_on_purpose: bool) -> bool {
     health_checks_on && !stopped_on_purpose
 }
 
-/// A compiled server that stopped answering is not started again: Python takes over.
+/// Python takes over from a compiled server that stopped answering only when one is recorded.
+fn compiled_gives_way(is_compiled: bool, recorded: Option<&str>) -> bool {
+    is_compiled && recorded.is_some()
+}
+
 fn give_up_on_compiled_server() {
-    if is_compiled(&server_program()) {
+    if compiled_gives_way(is_compiled(&server_program()), real_python().as_deref()) {
         log::warn!("Compiled dashboard server stopped answering; switching to server.py");
         COMPILED_FAILED.store(true, Ordering::Relaxed);
     }
@@ -777,6 +843,90 @@ mod tests {
         assert_eq!(args, ["--dir", "/x/dashboard", "--port", "8765"]);
         let args = server_args("/usr/bin/python3", "/x/dashboard/server.py");
         assert_eq!(args, ["/x/dashboard/server.py", "--port", "8765"]);
+    }
+
+    #[test]
+    fn the_dashboard_folder_is_found_by_index_html_in_search_order() {
+        let first = dir_with(&["server.py"]);
+        let second = dir_with(&["index.html", "server.py"]);
+        let third = dir_with(&["index.html"]);
+        let scripts = [first, second.clone(), third]
+            .map(|dir| dir.join("server.py").to_string_lossy().to_string());
+        assert_eq!(first_dashboard_dir(&scripts), Some(second));
+    }
+
+    #[test]
+    fn a_folder_without_server_py_is_still_a_dashboard_folder() {
+        let dir = dir_with(&["index.html"]);
+        let scripts = [dir.join("server.py").to_string_lossy().to_string()];
+        assert_eq!(first_dashboard_dir(&scripts), Some(dir));
+    }
+
+    #[test]
+    fn no_index_html_anywhere_means_no_dashboard_folder() {
+        let dir = dir_with(&["server.py"]);
+        let scripts = [dir.join("server.py").to_string_lossy().to_string()];
+        assert_eq!(first_dashboard_dir(&scripts), None);
+    }
+
+    #[test]
+    fn a_failed_compiled_start_reports_its_own_error_without_a_recorded_python() {
+        let result = python_fallback("compiled failed".into(), None, Some("/x/server.py".into()));
+        assert_eq!(result, Err("compiled failed".to_string()));
+    }
+
+    #[test]
+    fn a_recorded_python_with_a_script_is_the_fallback() {
+        let result = python_fallback(
+            "e".into(),
+            Some("/p/python".into()),
+            Some("/x/server.py".into()),
+        );
+        assert_eq!(
+            result,
+            Ok(("/p/python".to_string(), "/x/server.py".to_string()))
+        );
+        let no_script = python_fallback("e".into(), Some("/p/python".into()), None);
+        assert_eq!(no_script, Err(format!("e\n{MISSING_SCRIPT}")));
+    }
+
+    #[test]
+    fn only_existing_files_count_as_a_real_python() {
+        let dir = dir_with(&["python.exe"]);
+        let missing = dir.join("nope.exe").to_string_lossy().to_string();
+        let present = dir.join("python.exe").to_string_lossy().to_string();
+        assert_eq!(first_file([missing.clone()]), None);
+        assert_eq!(first_file([missing, present.clone()]), Some(present));
+    }
+
+    #[test]
+    fn the_python_server_script_is_taken_from_the_compiled_servers_folder() {
+        let dir = dir_with(&["index.html"]);
+        let scripts = [dir.join("server.py").to_string_lossy().to_string()];
+        let found = first_dashboard_dir(&scripts).unwrap();
+        assert!(!found.join("server.py").is_file());
+    }
+
+    #[test]
+    fn a_silent_compiled_server_gives_way_only_to_a_recorded_python() {
+        assert!(compiled_gives_way(true, Some("/p/python")));
+        assert!(!compiled_gives_way(true, None));
+        assert!(!compiled_gives_way(false, Some("/p/python")));
+    }
+
+    #[test]
+    fn an_empty_recorded_python_file_means_none() {
+        let home = scratch_home("empty-python");
+        let folder = home.join(".claude").join("context-guard");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("python"), "\n").unwrap();
+        assert_eq!(recorded_python_in(&home), None);
+        let real = dir_with(&["python3"]).join("python3");
+        std::fs::write(folder.join("python"), format!("{}\n", real.display())).unwrap();
+        assert_eq!(
+            recorded_python_in(&home),
+            Some(real.to_string_lossy().to_string())
+        );
     }
 
     #[test]

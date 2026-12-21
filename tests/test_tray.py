@@ -394,7 +394,7 @@ class TestDesktopPythonChoice(unittest.TestCase):
         return self.source[start : self.source.index("\n}\n", start)]
 
     def test_reads_the_interpreter_recorded_by_the_installer(self):
-        body = self.function_body("recorded_python")
+        body = self.function_body("recorded_python_in")
         assert '".claude"' in body and '"context-guard"' in body and '"python"' in body
 
     def test_recorded_interpreter_is_tried_before_anything_else(self):

@@ -142,6 +142,17 @@ EXE_SUFFIX = ".exe" if os.name == "nt" else ""
 COMPILED_DASHBOARD = os.path.expanduser(f"~/.claude/scripts/bin/ctx-guard-dashboard{EXE_SUFFIX}")
 
 
+def require_server_script(server_script):
+    if not os.path.isfile(server_script):
+        print("Error: dashboard/server.py not found.", file=sys.stderr)
+        sys.exit(1)
+
+
+def require_server_script_for(command, server_script):
+    if command[0] != COMPILED_DASHBOARD:
+        require_server_script(server_script)
+
+
 def dashboard_command(server_script, port):
     """The compiled server when it is installed and CTX_GUARD_COMPILED is not off, else Python."""
     compiled = os.environ.get("CTX_GUARD_COMPILED", "") != "off"
@@ -156,6 +167,9 @@ def run_dashboard(command, server_script, port):
     if command[0] != COMPILED_DASHBOARD or returncode <= 0:
         return returncode
     print(f"   The compiled server exited with {returncode}; starting {server_script} instead", file=sys.stderr)
+    if not os.path.isfile(server_script):
+        print("Error: dashboard/server.py not found.", file=sys.stderr)
+        return returncode
     return subprocess.run([dashboard_python(), server_script, "--port", str(port)]).returncode
 
 
@@ -193,10 +207,14 @@ def server_script_candidates():
 
 
 def find_server_script():
+    """The server.py path inside the first dashboard folder that holds index.html.
+
+    The compiled server needs only the folder, so server.py itself may be missing.
+    """
     for candidate in server_script_candidates():
-        if os.path.isfile(candidate):
+        if os.path.isfile(os.path.join(os.path.dirname(candidate), "index.html")):
             return os.path.abspath(candidate)
-    print("Error: dashboard/server.py not found.", file=sys.stderr)
+    print("Error: dashboard/index.html not found.", file=sys.stderr)
     print("Searched: repo dashboard/, Homebrew libexec/dashboard/, ~/.claude/scripts/dashboard/", file=sys.stderr)
     sys.exit(1)
 
@@ -466,6 +484,7 @@ def start_dashboard(port):
         return 0
     server_script = find_server_script()
     command = dashboard_command(server_script, port)
+    require_server_script_for(command, server_script)
     print(f"📊 Starting ctx-guard dashboard at {url}")
     print(f"   Server: {command[0] if command[0] == COMPILED_DASHBOARD else server_script}")
     print(f"   Log: {dashboard_log_path()}")
@@ -544,6 +563,7 @@ def cmd_dashboard(args):
         sys.exit(0)
     print(f"📊 Starting ctx-guard dashboard at {url}")
     command = dashboard_command(server_script, port)
+    require_server_script_for(command, server_script)
     print(f"   Server: {command[0] if command[0] == COMPILED_DASHBOARD else server_script}")
     print("   Press Ctrl+C to stop\n")
 
