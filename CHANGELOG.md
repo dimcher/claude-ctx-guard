@@ -5,6 +5,7 @@ All notable changes to claude-ctx-guard are documented here.
 ## [Unreleased]
 
 ### Features
+- Homebrew: the formula no longer needs Python. It builds the compiled hooks and tools with cargo (every binary in `scripts/rust-binaries.list`), links them into `~/.claude/scripts/bin`, and writes `settings.json` with the compiled `ctx-guard-settings`, so the hooks run without Python and `ctx-guard` is the no-Python command. `brew upgrade` replaces the old Python hook entries in place, with no duplicates.
 - `ctx-guard compact-session` and the tray's per-session Compact button now run the compiled `idle-compact` when it is installed (it learned `--compact-session` and answers the same text, log row and exit code as the Python hook), and fall back to the Python hook when it is missing or `CTX_GUARD_COMPILED=off`. On Windows it says compact-session is macOS only. idle-compact's daily auto-calibrate also starts the compiled `calibrate-thresholds` when it is installed, in the Python and Rust hooks alike.
 - tray: the app sleeps while no Claude Code session is open. It stops its health checks and the dashboard server it started itself, and wakes the moment a session starts. Opening the dashboard or the panel from the icon still works while it sleeps.
 - tray: a new icon, an outline heart with a pulse line, in the macOS menu bar, the Windows tray and the app bundle. It is drawn with thicker lines at small sizes so it stays readable.

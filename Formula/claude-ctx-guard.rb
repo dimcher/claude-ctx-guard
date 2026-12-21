@@ -8,7 +8,7 @@ class ClaudeCtxGuard < Formula
   sha256 "SHA256_OF_THE_TAG_TARBALL"
   head "https://github.com/dimcher/claude-ctx-guard.git", branch: "master"
 
-  depends_on "python@3"
+  depends_on "rust" => :build
 
   HOOK_MODULES = %w[ctx_guard_config.py ctx_guard_settings.py ctx_guard_trim_check.py
                     ctx_guard_compact_points.py ctx_guard_log.py ctx_guard_hook.py
@@ -32,11 +32,13 @@ class ClaudeCtxGuard < Formula
     end
 
     HOOK_TOOLS.each do |tool|
-      bin.install "hooks/#{tool}" => tool
-      chmod 0755, bin/tool
+      (libexec/"hooks"/tool).write(File.read("hooks/#{tool}"))
+      chmod 0755, libexec/"hooks"/tool
     end
-    bin.install "bin/ctx-guard" => "ctx-guard"
-    chmod 0755, bin/"ctx-guard"
+
+    install_compiled
+    bin.install_symlink libexec/"compiled/ctx-guard-cli" => "ctx-guard"
+    HOOK_TOOLS.each { |tool| bin.install_symlink libexec/"compiled"/tool }
 
     (libexec/"VERSION").write("v#{version}\n")
     (libexec/"bin").install "bin/shrink", "bin/claude-roomy"
@@ -71,10 +73,39 @@ class ClaudeCtxGuard < Formula
     Dir["tests/fixtures/*.json"].each { |f| (libexec/"tests/fixtures"/File.basename(f)).write(File.read(f)) }
   end
 
-  def python3_path
-    # Discover actual python3 path (Homebrew vs system)
-    homebrew_python = "#{HOMEBREW_PREFIX}/bin/python3"
-    File.exist?(homebrew_python) ? homebrew_python : "/usr/bin/python3"
+  def compiled_names
+    File.readlines("scripts/rust-binaries.list", chomp: true).map(&:strip).reject(&:empty?)
+  end
+
+  def install_compiled
+    system "cargo", "build", "--release", "--locked"
+    compiled_names.each { |name| (libexec/"compiled").install "target/release/#{name}" }
+  end
+
+  def installed_compiled
+    Pathname.glob(libexec/"compiled"/"*")
+  end
+
+  def settings_tool
+    libexec/"compiled/ctx-guard-settings"
+  end
+
+  def kept_hook_names(hooks_dir, manifest_file)
+    manifest = hook_manifest(manifest_file)
+    HOOK_SCRIPTS.select do |name|
+      target = hooks_dir/name
+      (target.exist? || target.symlink?) && !hook_replaceable?(target, libexec/"hooks"/name, manifest)
+    end
+  end
+
+  def write_settings(settings_file, hooks_dir, manifest_file)
+    ENV["CTX_GUARD_KEEP_HOOKS"] = kept_hook_names(hooks_dir, manifest_file).join(" ")
+    system settings_tool.to_s, settings_file.to_s, hooks_dir.to_s, ""
+  end
+
+  def link_compiled(scripts_bin, manifest_file)
+    manifest = hook_manifest(manifest_file)
+    installed_compiled.each { |binary| link_hook(binary, scripts_bin, manifest) }
   end
 
   def remove_old_mlx(hooks_dir, signals_dir)
@@ -173,7 +204,6 @@ class ClaudeCtxGuard < Formula
     state_dir = Pathname.new(ENV["HOME"])/".claude/context-guard"
     signals_dir = state_dir/"signals"
     settings_file = Pathname.new(ENV["HOME"])/".claude/settings.json"
-    py = python3_path
 
     # Create directories
     [hooks_dir, state_dir/"spill", signals_dir, hooks_dir/".ctxwarn-state"].each(&:mkpath)
@@ -193,10 +223,12 @@ class ClaudeCtxGuard < Formula
       opoo "#{shrink_target} exists and is not ours; left as is"
     end
 
+    link_compiled(scripts_bin, state_dir/"rust-binaries.sha256")
+    link_hook(libexec/"dashboard", scripts_bin.dirname, {})
+
     link_version_file(Pathname.new(ENV["HOME"])/".claude/scripts/VERSION")
 
-    # Merge hook entries into settings.json (self-contained, no follow-up needed)
-    unless system py, (hooks_dir/"ctx_guard_settings.py").to_s, settings_file.to_s, hooks_dir.to_s, py
+    unless write_settings(settings_file, hooks_dir, state_dir/"installed-hooks.sha256")
       opoo "settings.json was not changed: it does not parse as JSON. Fix it, then run 'brew postinstall claude-ctx-guard'"
       return
     end
@@ -217,7 +249,7 @@ class ClaudeCtxGuard < Formula
   def caveats
     <<~EOS
       Before `brew uninstall claude-ctx-guard`, take the hooks out of settings.json:
-        python3 #{opt_libexec}/hooks/ctx_guard_settings.py --remove ~/.claude/settings.json
+        #{opt_libexec}/compiled/ctx-guard-settings --remove ~/.claude/settings.json
       Hooks set up by this version skip quietly when their script is gone. Hooks set up by
       older versions block every prompt and Read once the files are deleted.
 
@@ -227,6 +259,12 @@ class ClaudeCtxGuard < Formula
     EOS
   end
 
+  def merged_settings
+    settings = testpath/"settings.json"
+    system settings_tool, settings, testpath/"hooks", ""
+    settings.read
+  end
+
   test do
     assert_predicate libexec/"hooks/idle-compact", :exist?
     assert_predicate libexec/"hooks/context-guard", :exist?
@@ -234,8 +272,8 @@ class ClaudeCtxGuard < Formula
     assert_predicate libexec/"hooks/bash-budget", :exist?
     assert_predicate libexec/"hooks/output-budget", :exist?
     assert_predicate libexec/"desktop/com.ctxguard.tray.plist", :exist?
-    compile_only = "import sys; [compile(open(p).read(), p, 'exec') for p in sys.argv[1:]]"
-    system "python3", "-c", compile_only, libexec/"hooks/idle-compact", libexec/"hooks/context-guard",
-           libexec/"hooks/ctxwarn", libexec/"hooks/session-snapshot"
+    assert_predicate installed_compiled.size, :positive?
+    installed_compiled.each { |binary| assert_predicate binary, :executable? }
+    assert_match "ctxwarn", merged_settings
   end
 end
