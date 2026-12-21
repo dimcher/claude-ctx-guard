@@ -5,6 +5,7 @@ All notable changes to claude-ctx-guard are documented here.
 ## [Unreleased]
 
 ### Features
+- Tray app: the number of open Claude Code sessions shows next to the menu bar icon (in the tooltip on Windows). It uses the same session check as sleep mode, and "Show session count" in the icon's menu turns it off (`~/.claude/context-guard/tray-hide-session-count`).
 - tray: the app sleeps while no Claude Code session is open. It stops its health checks and the dashboard server it started itself, and wakes the moment a session starts. Opening the dashboard or the panel from the icon still works while it sleeps.
 - tray: a new icon, an outline heart with a pulse line, in the macOS menu bar, the Windows tray and the app bundle. It is drawn with thicker lines at small sizes so it stays readable.
 - `install.sh` and `update.sh` need Python 3.10 or newer for the hooks and skip older candidates instead of failing later at run time (`CTX_GUARD_PYTHON` pointing at an older Python is now an error naming the fix). On Windows the last resort is the `py` launcher (`py -3`), so machines that installed Python without "Add python.exe to PATH" no longer report Python as missing.

@@ -191,14 +191,14 @@ pub fn stopped_on_purpose() -> bool {
     stop_marker_path().is_some_and(|path| path.exists())
 }
 
-fn write_marker(path: &std::path::Path) -> std::io::Result<()> {
+pub fn write_marker(path: &std::path::Path) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
     std::fs::File::create(path).map(|_| ())
 }
 
-fn remove_marker(path: &std::path::Path) -> std::io::Result<()> {
+pub fn remove_marker(path: &std::path::Path) -> std::io::Result<()> {
     match std::fs::remove_file(path) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),

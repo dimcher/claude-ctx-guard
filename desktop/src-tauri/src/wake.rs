@@ -30,9 +30,18 @@ fn is_awake() -> bool {
 /// The very first check falls back to awake, which is how the tray always started.
 fn next_mode(current: Option<Mode>, sessions: Sessions) -> Mode {
     match sessions {
-        Sessions::Open => Mode::Awake,
+        Sessions::Open(_) => Mode::Awake,
         Sessions::NoneOpen => Mode::Asleep,
         Sessions::Unknown => current.unwrap_or(Mode::Awake),
+    }
+}
+
+/// Unknown keeps the count shown now; before any check nothing is shown.
+fn next_count(current: Option<usize>, sessions: Sessions) -> Option<usize> {
+    match sessions {
+        Sessions::Open(count) => Some(count),
+        Sessions::NoneOpen => Some(0),
+        Sessions::Unknown => current,
     }
 }
 
@@ -55,10 +64,13 @@ async fn run(app: AppHandle<Wry>) {
     let (changed, mut changes) = mpsc::channel(1);
     let mut watch = FolderWatch::new(changed);
     let mut mode = None;
+    let mut count = None;
     loop {
         watch.follow_sessions_folder();
-        let next = next_mode(mode, check_sessions().await);
-        switch(&app, mode, next).await;
+        let sessions = check_sessions().await;
+        let next = next_mode(mode, sessions);
+        count = next_count(count, sessions);
+        switch(&app, mode, next, count).await;
         mode = Some(next);
         let backstop = poll_interval(next, watch.is_running());
         wait_for_change(&mut changes, backstop).await;
@@ -71,8 +83,8 @@ async fn check_sessions() -> Sessions {
         .unwrap_or(Sessions::Unknown)
 }
 
-async fn switch(app: &AppHandle<Wry>, current: Option<Mode>, next: Mode) {
-    crate::tray::show_mode(app, next == Mode::Awake);
+async fn switch(app: &AppHandle<Wry>, current: Option<Mode>, next: Mode, count: Option<usize>) {
+    crate::tray::show_mode(app, next == Mode::Awake, count);
     if current == Some(next) {
         return;
     }
@@ -262,13 +274,16 @@ mod tests {
 
     #[test]
     fn an_open_session_wakes_and_none_open_sleeps() {
-        assert_eq!(next_mode(Some(Mode::Asleep), Sessions::Open), Mode::Awake);
+        assert_eq!(
+            next_mode(Some(Mode::Asleep), Sessions::Open(1)),
+            Mode::Awake
+        );
         assert_eq!(
             next_mode(Some(Mode::Awake), Sessions::NoneOpen),
             Mode::Asleep
         );
         assert_eq!(next_mode(None, Sessions::NoneOpen), Mode::Asleep);
-        assert_eq!(next_mode(None, Sessions::Open), Mode::Awake);
+        assert_eq!(next_mode(None, Sessions::Open(1)), Mode::Awake);
     }
 
     #[test]
@@ -278,6 +293,19 @@ mod tests {
             Mode::Asleep
         );
         assert_eq!(next_mode(Some(Mode::Awake), Sessions::Unknown), Mode::Awake);
+    }
+
+    #[test]
+    fn the_count_follows_each_known_check() {
+        assert_eq!(next_count(None, Sessions::Open(3)), Some(3));
+        assert_eq!(next_count(Some(3), Sessions::NoneOpen), Some(0));
+        assert_eq!(next_count(None, Sessions::NoneOpen), Some(0));
+    }
+
+    #[test]
+    fn unknown_keeps_the_last_count() {
+        assert_eq!(next_count(Some(3), Sessions::Unknown), Some(3));
+        assert_eq!(next_count(None, Sessions::Unknown), None);
     }
 
     #[test]

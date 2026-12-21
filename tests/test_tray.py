@@ -439,6 +439,11 @@ class TestDesktopStartFailureIsSurfaced(unittest.TestCase):
         assert "tray::show_startup_error" in wake_rs
         assert "pub fn show_startup_error" in self.tray_rs
 
+    def test_menu_has_a_session_count_toggle_backed_by_a_marker_file(self):
+        assert "Show session count" in self.tray_rs
+        assert "tray-hide-session-count" in self.tray_rs
+        assert "MENU_SHOW_COUNT =>" in self.tray_rs
+
     def test_restart_uses_the_same_spawn_path(self):
         assert self.server_rs.count("Command::new(&python)") == 0
         assert self.server_rs.count("spawn_server(") >= 3
