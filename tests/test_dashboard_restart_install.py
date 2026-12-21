@@ -333,6 +333,124 @@ class TestStopForUpgrade(RestartHome):
         self.assertTrue(self.alive(other))
 
 
+class TestStopForUninstall(RestartHome):
+    def start_home_listener(self):
+        folder = self.home / ".claude" / "scripts" / "dashboard"
+        folder.mkdir(parents=True)
+        script = folder / "server.py"
+        script.write_text(LISTENER)
+        launch = f'"{sys.executable}" "{script}" --port {self.port} >/dev/null 2>&1 & echo $!'
+        out = subprocess.run(["sh", "-c", launch], capture_output=True, text=True, timeout=10)
+        pid = int(out.stdout.strip())
+        self.pids.append(pid)
+        self.wait_until_listening()
+        return pid
+
+    def start_worker(self, root):
+        hook = root / "scripts" / "hooks" / "idle-compact"
+        hook.parent.mkdir(parents=True, exist_ok=True)
+        hook.write_text("#!/bin/sh\nsleep 60\nexit 0\n")
+        hook.chmod(0o755)
+        launch = f'"{hook}" --worker s1 /t 1 tty >/dev/null 2>&1 & echo $!'
+        out = subprocess.run(["sh", "-c", launch], capture_output=True, text=True, timeout=10)
+        pid = int(out.stdout.strip())
+        self.pids.append(pid)
+        time.sleep(0.3)
+        return pid
+
+    def test_the_dashboard_server_of_this_home_is_stopped(self):
+        pid = self.start_home_listener()
+        self.run_shell("dashboard_stop_for_uninstall")
+        self.assertTrue(self.gone(pid))
+
+    def test_a_server_of_another_folder_is_left_alone(self):
+        pid = self.start_listener("elsewhere/dashboard", "server.py")
+        self.run_shell("dashboard_stop_for_uninstall")
+        self.assertTrue(self.alive(pid))
+
+    def test_the_idle_compact_worker_of_this_home_is_stopped(self):
+        pid = self.start_worker(self.home / ".claude")
+        self.run_shell("idle_compact_stop_workers")
+        self.assertTrue(self.gone(pid))
+
+    def test_an_idle_compact_worker_of_another_home_is_left_alone(self):
+        pid = self.start_worker(self.tmp / "other-home" / ".claude")
+        self.run_shell("idle_compact_stop_workers")
+        self.assertTrue(self.alive(pid))
+
+    def test_a_worker_of_a_longer_path_that_ends_in_this_home_is_left_alone(self):
+        pid = self.start_worker(self.tmp / "x" / "home" / ".claude")
+        shell = f'HOME="{self.tmp}/x/home"; HOME="{self.home}"; idle_compact_stop_workers'
+        self.run_shell(shell)
+        self.assertTrue(self.alive(pid))
+
+    def test_a_search_that_only_mentions_the_worker_is_left_alone(self):
+        folder = self.home / ".claude" / "scripts"
+        folder.mkdir(parents=True)
+        launch = f'sh -c "sleep 30" "idle-compact --worker " "{folder}/" >/dev/null 2>&1 & echo $!'
+        out = subprocess.run(["sh", "-c", launch], capture_output=True, text=True, timeout=10)
+        pid = int(out.stdout.strip())
+        self.pids.append(pid)
+        self.run_shell("idle_compact_stop_workers")
+        self.assertTrue(self.alive(pid))
+
+    def test_the_uninstall_runs_the_stop_before_removing_files(self):
+        body = function_body(INSTALL, "do_uninstall")
+        self.assertLess(body.index("stop_running_helpers"), body.index("remove_hook_scripts"))
+
+
+class TestRealPython(RestartHome):
+    def real_python(self, python):
+        return self.run_shell(f"PYTHON='{python}' dashboard_real_python")
+
+    def test_a_python_that_exists_is_used(self):
+        result = self.real_python(sys.executable)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout.strip(), sys.executable)
+
+    def stub_environment(self, xcode_exit):
+        tools = self.tmp / "tools"
+        tools.mkdir()
+        fake = tools / "xcode-select"
+        fake.write_text(f"#!/bin/sh\necho '{tools}'\nexit {xcode_exit}\n")
+        fake.chmod(0o755)
+        stub = tools / "python3"
+        stub.write_text("#!/bin/sh\n")
+        stub.chmod(0o755)
+        return tools, stub
+
+    def run_with_stub(self, xcode_exit):
+        tools, stub = self.stub_environment(xcode_exit)
+        script = f'export PATH="{tools}:$PATH" CTX_GUARD_MACOS_PYTHON_STUB="{stub}"\ndashboard_real_python'
+        return self.run_shell(script)
+
+    def test_the_stub_python_is_skipped_while_xcode_select_fails(self):
+        result = self.run_with_stub(1)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout.strip(), "")
+
+    def test_the_stub_python_is_used_once_the_developer_tools_exist(self):
+        result = self.run_with_stub(0)
+        self.assertEqual(result.returncode, 0)
+        self.assertTrue(result.stdout.strip().endswith("python3"))
+
+    def test_the_system_python_is_used_where_there_is_no_xcode_select(self):
+        tools = self.tmp / "bare"
+        tools.mkdir()
+        python = tools / "python3"
+        python.write_text("#!/bin/sh\n")
+        python.chmod(0o755)
+        script = f'PATH="{tools}" CTX_GUARD_MACOS_PYTHON_STUB="{python}"\ndashboard_real_python'
+        result = self.run_shell(script)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout.strip(), str(python))
+
+    def test_no_python_means_no_fallback_server(self):
+        result = self.real_python("no-such-python-anywhere")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout.strip(), "")
+
+
 class TestInstallerWiring(unittest.TestCase):
     def test_the_old_server_is_stopped_after_the_new_files_and_before_the_tray_starts(self):
         main = INSTALL[INSTALL.index("    clone_repo\n    require_hook_lists\n    detect_legacy") :]

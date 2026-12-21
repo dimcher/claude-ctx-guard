@@ -160,11 +160,19 @@ fn open_browser_later(url: String) {
     });
 }
 
+fn reject_unknown_action(args: &[String]) {
+    if args.first().is_some_and(|first| !first.starts_with('-')) {
+        warn("Usage: ctx-guard dashboard [start|stop|restart|status] [--port N]");
+        exit(2)
+    }
+}
+
 /// `cmd_dashboard`: start the web dashboard and open it, or open the one already running.
 pub fn dashboard(args: &[String], cli_file: &str) -> ! {
     if let Some(action) = args.first().filter(|a| ACTIONS.contains(&a.as_str())) {
         run_action(action, &parse_port(&args[1..]).to_string(), cli_file)
     }
+    reject_unknown_action(args);
     let port = parse_port(args).to_string();
     let server = find_server(cli_file);
     let url = format!("http://localhost:{port}");

@@ -571,6 +571,12 @@ class TestDashboard(ParityCase):
     def comparable(self, side):
         return {**side, "log": without_delayed_browser(side["log"])}
 
+    def test_an_unknown_word_prints_usage_and_exits_2(self):
+        for word in ("bogus", "STOP", "start-now"):
+            with self.subTest(word=word):
+                args = ["dashboard", word, "--port", str(free_port())]
+                self.same(Run(args, compose(default_setup, with_app_server)))
+
     def test_bad_port(self):
         for port in ("abc", "1.5", "", "0x10", "1__2"):
             with self.subTest(port=port):

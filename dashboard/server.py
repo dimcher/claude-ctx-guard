@@ -106,6 +106,15 @@ def _validate_path(path: Path, root: Path | None = None) -> Path | None:
     return resolved if resolved.exists() else None
 
 
+def _append_object_row(records: list[dict], line) -> None:
+    try:
+        row = json.loads(line)
+    except (json.JSONDecodeError, ValueError):
+        return
+    if isinstance(row, dict):
+        records.append(row)
+
+
 def read_jsonl(path: Path) -> list[dict]:
     """Read a JSONL file safely, skipping malformed lines.
 
@@ -122,10 +131,7 @@ def read_jsonl(path: Path) -> list[dict]:
                 line = line.strip()
                 if not line:
                     continue
-                try:
-                    records.append(json.loads(line))
-                except (json.JSONDecodeError, ValueError):
-                    continue
+                _append_object_row(records, line)
     except OSError:
         pass
     return records
@@ -137,10 +143,7 @@ def _parse_jsonl_lines(raw: bytes) -> list[dict]:
         line = line.strip()
         if not line:
             continue
-        try:
-            records.append(json.loads(line))
-        except (json.JSONDecodeError, ValueError):
-            continue
+        _append_object_row(records, line)
     return records
 
 

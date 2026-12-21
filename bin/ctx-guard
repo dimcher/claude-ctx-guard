@@ -609,6 +609,9 @@ def cmd_dashboard(args):
     """Run the web dashboard in the foreground, or start|stop|restart|status it in the background."""
     if args and args[0] in DASHBOARD_ACTIONS:
         sys.exit(DASHBOARD_ACTIONS[args[0]](parse_port(args[1:])))
+    if args and not args[0].startswith("-"):
+        print("Usage: ctx-guard dashboard [start|stop|restart|status] [--port N]", file=sys.stderr)
+        sys.exit(2)
     import webbrowser
     port = parse_port(args)
     server_script = find_server_script()

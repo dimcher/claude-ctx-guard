@@ -96,7 +96,9 @@ fn pre_compact_tokens(session_id: &str) -> Option<Value> {
         let Some(record) = parse_lenient(line) else {
             continue;
         };
-        let record = record.as_object()?;
+        let Some(record) = record.as_object() else {
+            continue;
+        };
         if is_sent_for(record, session_id) {
             found = record.get("tokens").cloned();
         }
@@ -241,11 +243,13 @@ fn records_since(cal_at: f64) -> Option<usize> {
         .lines()
         .filter(|line| !crate::pyfmt::strip(line).is_empty())
     {
-        let record = parse_lenient(line)?;
-        let ts = record
-            .as_object()?
-            .get("ts")
-            .map_or(Some(0.0), Value::as_f64)?;
+        let Some(record) = parse_lenient(line) else {
+            continue;
+        };
+        let Some(object) = record.as_object() else {
+            continue;
+        };
+        let ts = object.get("ts").map_or(Some(0.0), Value::as_f64)?;
         if ts > cal_at && !is_snapshot_record(&record)? {
             recent += 1;
         }

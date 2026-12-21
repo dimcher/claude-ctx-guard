@@ -31,7 +31,7 @@ Homebrew:
 brew install dimcher/tap/claude-ctx-guard
 ```
 
-The installer copies the hooks under `~/.claude` and wires them into `~/.claude/settings.json` (it backs the file up first). Python 3 is optional on macOS, Linux and Windows: without it the compiled hooks are installed, and the full tools (health dashboard, calibration) need Python.
+The installer copies the hooks under `~/.claude` and wires them into `~/.claude/settings.json` (it backs the file up first). Python 3 is optional on macOS, Linux and Windows: without it the compiled hooks and tools (including the health dashboard and calibration) are installed. Only the test suite needs Python.
 
 Then run `/ctx-status` in Claude Code to check it works.
 
