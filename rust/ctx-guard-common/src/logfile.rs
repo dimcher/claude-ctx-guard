@@ -38,7 +38,7 @@ pub fn temp_path_for(path: &Path) -> PathBuf {
     path.with_file_name(format!(".{}.{}.tmp", name, std::process::id()))
 }
 
-fn write_replacing(path: &Path, data: &[u8]) {
+pub fn write_replacing(path: &Path, data: &[u8]) {
     let temp = temp_path_for(path);
     let result = fs::write(&temp, data).and_then(|_| crate::replace_file(&temp, path));
     if result.is_err() {
