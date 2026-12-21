@@ -1592,6 +1592,7 @@ class TestAutoCalibrateAttemptStamp(IdleCompactParity):
         )
         assert "auto-calibrate" not in self.results(python)
 
+
 PANEL_ARGS = ("--compact-session", "s1")
 
 
