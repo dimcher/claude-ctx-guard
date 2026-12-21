@@ -248,6 +248,7 @@ def own_tray_pattern():
     return f"^({joined})/" + _cli.escape_ere("Contents/MacOS/ctx-guard-desktop")
 
 
+@patch.object(_cli.sys, "platform", "darwin")
 @patch.object(_cli, "recorded_tray_app", return_value=None)
 class TestTrayStop(unittest.TestCase):
     """Tests for 'ctx-guard tray stop'."""

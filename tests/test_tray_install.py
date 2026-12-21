@@ -41,6 +41,12 @@ PORTABLE_DITTO = """
 ditto() { cp -R "$1" "$2"; }
 """
 
+PORTABLE_BUNDLE_ID = r"""
+[ -x /usr/libexec/PlistBuddy ] || tray_bundle_id() {
+    sed -n 's:.*<key>CFBundleIdentifier</key><string>\([^<]*\)</string>.*:\1:p' "$1/Contents/Info.plist" 2>/dev/null
+}
+"""
+
 
 def make_app(parent, bundle_id=BUNDLE_ID, payload=b"#!/bin/sh\nexit 0\n"):
     app = parent / "CtxGuard.app"
@@ -89,6 +95,7 @@ class TrayHome(unittest.TestCase):
                 STUBS,
                 ditto,
                 tray_section(),
+                PORTABLE_BUNDLE_ID,
                 f'TRAY_SYSTEM_APPS="{self.system_apps}"',
                 f'TRAY_USER_APPS="{self.user_apps}"',
                 *calls,
