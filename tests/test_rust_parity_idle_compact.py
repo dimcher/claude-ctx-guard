@@ -1592,6 +1592,137 @@ class TestAutoCalibrateAttemptStamp(IdleCompactParity):
         )
         assert "auto-calibrate" not in self.results(python)
 
+PANEL_ARGS = ("--compact-session", "s1")
+
+
+def fake_terminals(ttys_by_pid):
+    folder = Path(tempfile.mkdtemp(prefix="idle-compact-panel-procs-"))
+    for pid, tty in ttys_by_pid.items():
+        text = f"{tty} 00:30 /usr/local/bin/claude\n"
+        (folder / str(pid)).write_text(text, encoding="utf-8", newline="\n")
+    return {"FAKE_PS_PROCS": str(folder)}
+
+
+def with_open_sessions(*pids):
+    def setup(home):
+        for pid in pids:
+            session_file(home, pid, "s1")
+
+    return setup
+
+
+class TestCompactSession(IdleCompactParity):
+    def panel(self, setup=None, env=None, args=PANEL_ARGS):
+        return self.check(None, setup, env, args)
+
+    def last_row(self, side):
+        return side.state["log.jsonl"][-1]
+
+    def test_without_a_session_id_there_is_no_terminal(self):
+        python = self.panel(args=("--compact-session",))
+        assert python.returncode == 1
+        assert python.stdout.strip() == "This session is not open in a terminal"
+
+    def test_a_session_open_nowhere_is_logged_and_refused(self):
+        python = self.panel(env=fake_terminals({}))
+        assert python.returncode == 1
+        row = self.last_row(python)
+        assert (row["result"], row["outcome"], row["tty"]) == ("panel-compact", "no-terminal", None)
+
+    def test_two_terminals_type_nothing(self):
+        env = fake_terminals({4001: "ttys005", 4002: "ttys006"})
+        python = self.panel(with_open_sessions(4001, 4002), env)
+        assert python.returncode == 1
+        row = self.last_row(python)
+        assert row["outcome"] == "several-terminals"
+        assert row["terminals"] == ["/dev/ttys005", "/dev/ttys006"]
+
+    def test_two_processes_on_one_terminal_count_once(self):
+        env = fake_terminals({4001: "ttys005", 4002: "ttys005"})
+        python = self.panel(with_open_sessions(4001, 4002), env)
+        assert python.returncode == 0
+        assert python.stdout.strip() == "Sent /compact"
+
+    def test_one_terminal_with_a_safe_screen_is_sent(self):
+        env = fake_terminals({4001: "ttys005"})
+        python = self.panel(with_open_sessions(4001), env)
+        assert python.returncode == 0
+        row = self.last_row(python)
+        assert (row["outcome"], row["tty"]) == ("sent", "/dev/ttys005")
+
+    def test_a_busy_screen_is_refused_with_its_prompt_line(self):
+        env = {**fake_terminals({4001: "ttys005"}), "FAKE_SCREEN": "❯ typed text"}
+        python = self.panel(with_open_sessions(4001), env)
+        assert python.returncode == 1
+        assert self.last_row(python)["outcome"] == "prompt-not-empty"
+        assert "last_prompt_line" in self.last_row(python)
+
+    def test_the_off_switch_does_not_stop_the_panel_button(self):
+        env = {**fake_terminals({4001: "ttys005"}), "IDLE_COMPACT": "off"}
+        python = self.panel(with_open_sessions(4001), env)
+        assert python.returncode == 0
+
+
+class TestCalibrateChoice(IdleCompactParity):
+    MARKER = Path(".claude") / "context-guard" / "calibrate-ran"
+    COMPILED = Path(".claude") / "scripts" / "bin" / "calibrate-thresholds"
+
+    def outcomes(self, count):
+        row = json.dumps({"ts": time.time(), "tokens": 1, "compacted": False})
+        return (row + "\n") * count
+
+    def setup_for(self, install_compiled):
+        def extra(home):
+            state_file(home, "session-outcomes.jsonl", self.outcomes(12))
+            state_file(home, "python", sys.executable)
+            if install_compiled:
+                self.install_compiled(home)
+
+        return with_transcript([usage(30000)], extra)
+
+    def install_compiled(self, home):
+        path = home / self.COMPILED
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('#!/bin/sh\necho ran > "$HOME/%s"\n' % self.MARKER, encoding="utf-8")
+        path.chmod(0o755)
+
+    def ran(self, side, wait=5):
+        deadline = time.time() + wait
+        while time.time() < deadline:
+            if (side.home / self.MARKER).exists():
+                return True
+            time.sleep(0.1)
+        return False
+
+    def run_sides(self, install_compiled, env=None):
+        merged = {**BASE_ENV, "IDLE_COMPACT_AUTO_CALIBRATE": "", **(env or {})}
+        return run_pair(
+            "idle-compact",
+            "idle-compact",
+            idle_payload,
+            setup=self.setup_for(install_compiled),
+            env=merged,
+        )
+
+    def test_an_installed_compiled_calibrator_is_run(self):
+        for side in self.run_sides(True):
+            assert "auto-calibrate" in self.results(side)
+            assert self.ran(side)
+
+    def test_the_compiled_calibrator_is_skipped_when_compiled_is_off(self):
+        for side in self.run_sides(True, {"CTX_GUARD_COMPILED": "off"}):
+            assert "auto-calibrate" in self.results(side)
+            assert not self.ran(side, 1)
+
+    def test_a_calibrator_that_is_not_executable_is_not_run(self):
+        def setup(home):
+            self.setup_for(True)(home)
+            (home / self.COMPILED).chmod(0o644)
+
+        merged = {**BASE_ENV, "IDLE_COMPACT_AUTO_CALIBRATE": ""}
+        for side in run_pair("idle-compact", "idle-compact", idle_payload, setup, merged):
+            assert not self.ran(side, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

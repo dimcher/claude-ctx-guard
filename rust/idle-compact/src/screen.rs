@@ -205,6 +205,10 @@ pub fn run_iterm(tty: &str, action: &str, expected: &str) -> R<String> {
     Ok(strip_osascript_newline(&text))
 }
 
+pub fn is_timeout(error: &str) -> bool {
+    error.starts_with("Command '") && error.contains("' timed out after ")
+}
+
 pub fn screen_tail(screen: &str) -> Vec<String> {
     let mut lines: Vec<String> = split_lines(screen)
         .into_iter()
@@ -340,6 +344,13 @@ mod tests {
             .map(|line| line.as_str().expect("line is text"))
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[test]
+    fn only_the_osascript_timeout_text_is_a_timeout() {
+        let timeout = "Command '[osascript]' timed out after 20 seconds";
+        assert!(is_timeout(timeout));
+        assert!(!is_timeout("osascript: No such file or directory"));
     }
 
     #[test]

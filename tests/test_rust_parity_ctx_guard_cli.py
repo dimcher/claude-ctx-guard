@@ -930,6 +930,27 @@ class TestCompiledToolsFirst(unittest.TestCase):
         )
         self.assertEqual((result.returncode, result.stdout), (2, "compiled\npython-hook\n"))
 
+    def compiled_idle_compact(self, body):
+        return self.layout.hook(self.layout.home_bin(), "idle-compact", body)
+
+    def test_compact_session_runs_the_compiled_idle_compact_first(self):
+        self.layout.script(self.layout.home_hooks() / "idle-compact", IDLE_COMPACT_STUB, 0o644)
+        self.compiled_idle_compact('echo "compiled $*"; exit 0')
+        result = self.rust("compact-session", "s7")
+        self.assertEqual((result.returncode, result.stdout), (0, "compiled --compact-session s7\n"))
+
+    def test_compact_session_keeps_the_script_when_switched_off(self):
+        self.layout.script(self.layout.home_hooks() / "idle-compact", IDLE_COMPACT_STUB, 0o644)
+        self.compiled_idle_compact("echo compiled; exit 0")
+        extra = {"CTX_GUARD_COMPILED": "off", "REPLY": "py"}
+        result = self.rust("compact-session", "s7", extra=extra)
+        self.assertEqual(result.stdout, "args ['--compact-session', 's7']\npy\n")
+
+    def test_compact_session_uses_the_compiled_binary_without_the_script(self):
+        self.compiled_idle_compact("echo Busy; exit 1")
+        result = self.rust("compact-session", "s7")
+        self.assertEqual((result.returncode, result.stdout), (1, "Busy\n"))
+
     def test_a_python_hook_without_python_says_so(self):
         hook = self.layout.home_hooks() / "ctx-status"
         hook.write_text("#!/usr/bin/env python3\nprint('hi')\n")

@@ -17,6 +17,7 @@ use crate::worker::{record_worker_outcome, spawn_worker};
 use ctx_guard_common::config::Source;
 use ctx_guard_common::{home, now_secs, parse_lenient, state_dir};
 use serde_json::{json, Map, Value};
+use std::env;
 use std::fs;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
@@ -266,11 +267,35 @@ fn chosen_python() -> Option<std::path::PathBuf> {
         .filter(|path| path.is_file())
 }
 
-fn spawn_calibrate() -> std::io::Result<()> {
+fn is_executable_file(path: &std::path::Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+}
+
+fn compiled_calibrate() -> Option<std::path::PathBuf> {
+    if env::var("CTX_GUARD_COMPILED").is_ok_and(|value| value == "off") {
+        return None;
+    }
+    Some(home().join(".claude/scripts/bin/calibrate-thresholds")).filter(|p| is_executable_file(p))
+}
+
+fn python_calibrate() -> std::io::Result<Command> {
     let python = chosen_python().ok_or(std::io::ErrorKind::NotFound)?;
     let mut command = Command::new(python);
+    command.arg(calibrate_script());
+    Ok(command)
+}
+
+fn calibrate_command() -> std::io::Result<Command> {
+    match compiled_calibrate() {
+        Some(binary) => Ok(Command::new(binary)),
+        None => python_calibrate(),
+    }
+}
+
+fn spawn_calibrate() -> std::io::Result<()> {
+    let mut command = calibrate_command()?;
     command
-        .arg(calibrate_script())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -474,5 +499,21 @@ mod tests {
     fn whole_numbers_keep_integer_form_in_the_log() {
         assert_eq!(pre_tokens_json(90000.0), json!(90000));
         assert_eq!(pre_tokens_json(1.5), json!(1.5));
+    }
+
+    #[test]
+    fn only_an_executable_regular_file_counts_as_a_compiled_calibrator() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("idle-compact-exec-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("tool");
+        fs::write(&file, "#!/bin/sh\n").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!is_executable_file(&file));
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(is_executable_file(&file));
+        assert!(!is_executable_file(&dir));
+        assert!(!is_executable_file(&dir.join("missing")));
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
