@@ -88,7 +88,7 @@ That's it. The formula automatically installs all hooks, creates state directori
 To remove it, take the hooks out of `settings.json` first, then uninstall:
 
 ```bash
-python3 "$(brew --prefix)/opt/claude-ctx-guard/libexec/hooks/ctx_guard_settings.py" --remove ~/.claude/settings.json
+"$(brew --prefix)/opt/claude-ctx-guard/libexec/compiled/ctx-guard-settings" --remove ~/.claude/settings.json
 brew uninstall claude-ctx-guard
 ```
 
@@ -97,6 +97,8 @@ To update later:
 ```bash
 brew update && brew upgrade claude-ctx-guard
 ```
+
+The formula needs no Python: it builds the compiled hooks with Rust at install time and wires them into `settings.json` the same way `install.sh` does on a machine without Python. Upgrading from an older formula that wired the Python hooks replaces those entries with the compiled ones, once each. The Python hook files are still linked but not used. `ctx-guard` and `claude-ctx-guard-config` in the formula's `bin` are the compiled builds, so they run from the formula itself even before `post_install` has linked anything.
 
 Upgrading refreshes symlinks and reconciles `settings.json` automatically. A file in `~/.claude/scripts/hooks` that is not a link into the formula and does not match `installed-hooks.sha256` is left alone with a warning. The formula also links the `/ctxGuard` skill (set `CONTEXT_GUARD_SKIP_SKILL=1` to skip it), unless a `SKILL.md` that is not ours is already there.
 
