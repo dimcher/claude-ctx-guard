@@ -129,6 +129,7 @@ will_write() {
 }
 
 python3_works() {
+  ! is_macos_python_stub python3 || return 1
   python3 -c '' >/dev/null 2>&1
 }
 
@@ -480,6 +481,40 @@ fi
 PYTHON_CANDIDATES=(python3.14 python3.13 python3.12 python3.11 python3.10 python3)
 is_windows && PYTHON_CANDIDATES+=(python)
 
+MACOS_PYTHON_STUB="${CTX_GUARD_MACOS_PYTHON_STUB:-/usr/bin/python3}"
+
+resolve_link() {
+  local path=$1 target hops=0 dir
+  while [ -L "$path" ] && [ "$hops" -lt 40 ]; do
+    target=$(readlink "$path") || break
+    case "$target" in
+      /*) path=$target ;;
+      *) path="${path%/*}/$target" ;;
+    esac
+    hops=$((hops + 1))
+  done
+  case "$path" in
+    */*) dir=$(cd -P "${path%/*}" 2>/dev/null && pwd -P) || { printf '%s\n' "$path"; return 0; } ;;
+    *) printf '%s\n' "$path"; return 0 ;;
+  esac
+  printf '%s/%s\n' "${dir%/}" "${path##*/}"
+}
+
+developer_tools_missing() {
+  command -v xcode-select >/dev/null 2>&1 || return 1
+  local dir
+  dir=$(xcode-select -p 2>/dev/null) || return 0
+  [ -d "$dir" ] || return 0
+  return 1
+}
+
+is_macos_python_stub() {
+  local resolved
+  resolved=$(command -v "$1" 2>/dev/null) || return 1
+  [ "$(resolve_link "$resolved")" = "$(resolve_link "$MACOS_PYTHON_STUB")" ] || return 1
+  developer_tools_missing
+}
+
 # The hooks need Python 3.10 or newer (Path.write_text takes newline= from 3.10 on).
 # An older candidate is skipped here instead of failing later at run time.
 python_new_enough() {
@@ -508,13 +543,14 @@ real_interpreter() {
 recorded_python() {
   local recorded
   recorded=$(head -n 1 "$HOME/.claude/context-guard/python" 2>/dev/null) || return 1
-  [ -n "$recorded" ] && [ -x "$recorded" ] && echo "$recorded"
+  [ -n "$recorded" ] && [ -x "$recorded" ] && ! is_macos_python_stub "$recorded" && echo "$recorded"
 }
 
 newest_python() {
   local candidate path
   for candidate in "${PYTHON_CANDIDATES[@]}"; do
     command -v "$candidate" >/dev/null 2>&1 || continue
+    ! is_macos_python_stub "$candidate" || continue
     python_new_enough "$candidate" || continue
     path=$(real_interpreter "$candidate") || continue
     [ -x "$path" ] && { echo "$path"; return 0; }
