@@ -5,6 +5,7 @@ All notable changes to claude-ctx-guard are documented here.
 ## [Unreleased]
 
 ### Features
+- `ctx-guard compact-session` and the tray's per-session Compact button now run the compiled `idle-compact` when it is installed (it learned `--compact-session` and answers the same text, log row and exit code as the Python hook), and fall back to the Python hook when it is missing or `CTX_GUARD_COMPILED=off`. On Windows it says compact-session is macOS only. idle-compact's daily auto-calibrate also starts the compiled `calibrate-thresholds` when it is installed, in the Python and Rust hooks alike.
 - tray: the app sleeps while no Claude Code session is open. It stops its health checks and the dashboard server it started itself, and wakes the moment a session starts. Opening the dashboard or the panel from the icon still works while it sleeps.
 - tray: a new icon, an outline heart with a pulse line, in the macOS menu bar, the Windows tray and the app bundle. It is drawn with thicker lines at small sizes so it stays readable.
 - `install.sh` and `update.sh` need Python 3.10 or newer for the hooks and skip older candidates instead of failing later at run time (`CTX_GUARD_PYTHON` pointing at an older Python is now an error naming the fix). On Windows the last resort is the `py` launcher (`py -3`), so machines that installed Python without "Add python.exe to PATH" no longer report Python as missing.

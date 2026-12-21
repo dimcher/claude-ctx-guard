@@ -2,6 +2,7 @@
 use ctx_guard_common::bounded::{run_capture, DEFAULT_TIMEOUT};
 use ctx_guard_common::{endedstore, home_path, now_secs, state_dir};
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 
@@ -99,15 +100,19 @@ fn is_same_claude(facts: &ProcessFacts, started: f64) -> bool {
         && facts.tty != "-"
 }
 
-fn is_live_session(data: &Value) -> bool {
+fn live_tty(data: &Value) -> Option<String> {
     let pid = data
         .get("pid")
         .and_then(Value::as_i64)
-        .filter(|pid| *pid > 1);
-    let (Some(pid), Some(started)) = (pid, started_seconds(data)) else {
-        return false;
-    };
-    process_facts(pid).is_some_and(|facts| is_same_claude(&facts, started))
+        .filter(|pid| *pid > 1)?;
+    let started = started_seconds(data)?;
+    process_facts(pid)
+        .filter(|facts| is_same_claude(facts, started))
+        .map(|facts| facts.tty)
+}
+
+fn is_live_session(data: &Value) -> bool {
+    live_tty(data).is_some()
 }
 
 fn json_paths() -> Vec<PathBuf> {
@@ -122,13 +127,29 @@ fn json_paths() -> Vec<PathBuf> {
     paths
 }
 
-fn live_files_mentioning(session_id: &str) -> Vec<Value> {
+fn mentioning_files(session_id: &str) -> Vec<Value> {
     json_paths()
         .iter()
         .filter_map(read_session_file)
         .filter(|data| mentions(data, session_id))
+        .collect()
+}
+
+fn live_files_mentioning(session_id: &str) -> Vec<Value> {
+    mentioning_files(session_id)
+        .into_iter()
         .filter(is_live_session)
         .collect()
+}
+
+/// The sorted `/dev/<tty>` of every live Claude process whose session file mentions this id.
+pub fn session_terminals(session_id: &str) -> Vec<String> {
+    let found: BTreeSet<String> = mentioning_files(session_id)
+        .iter()
+        .filter_map(live_tty)
+        .map(|tty| format!("/dev/{tty}"))
+        .collect();
+    found.into_iter().collect()
 }
 
 fn remember(session_id: &str) {

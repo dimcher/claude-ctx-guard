@@ -83,15 +83,41 @@ def installed_hook(name):
     return None
 
 
-def cmd_compact_session(session_id):
+COMPILED_IDLE_COMPACT = os.path.expanduser("~/.claude/scripts/bin/idle-compact")
+
+
+def compiled_idle_compact():
+    """The compiled idle-compact when it is installed and CTX_GUARD_COMPILED is not off."""
+    if os.environ.get("CTX_GUARD_COMPILED", "") == "off":
+        return None
+    path = COMPILED_IDLE_COMPACT
+    return path if os.path.isfile(path) and os.access(path, os.X_OK) else None
+
+
+def python_compact_argv(session_id):
     hook = installed_hook("idle-compact")
     if not hook:
         print("Error: hook 'idle-compact' not found.", file=sys.stderr)
         sys.exit(1)
     python = recorded_python() or sys.executable
+    return [python, hook, "--compact-session", session_id]
+
+
+def compact_session_argv(session_id):
+    if os.name == "nt":
+        print("Error: compact-session is macOS only (it types into iTerm2).", file=sys.stderr)
+        sys.exit(1)
+    compiled = compiled_idle_compact()
+    if compiled:
+        return [compiled, "--compact-session", session_id]
+    return python_compact_argv(session_id)
+
+
+def cmd_compact_session(session_id):
+    argv = compact_session_argv(session_id)
     try:
         done = subprocess.run(
-            [python, hook, "--compact-session", session_id],
+            argv,
             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
         )
     except subprocess.TimeoutExpired:
