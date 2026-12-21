@@ -284,8 +284,13 @@ class FakeDashboard:
         self.server.server_close()
 
 
+def dashboard_at(layout, folder, text=PYTHON_SERVER):
+    layout.script(folder / "index.html", "<html></html>\n", mode=0o644)
+    layout.script(folder / "server.py", text, mode=0o644)
+
+
 def with_app_server(layout, text=PYTHON_SERVER):
-    layout.script(layout.app / "dashboard" / "server.py", text, mode=0o644)
+    dashboard_at(layout, layout.app / "dashboard", text)
 
 
 def compose(*steps):
@@ -553,13 +558,13 @@ class TestDashboard(ParityCase):
     def test_server_found_in_other_places(self):
         def brew_server(layout):
             layout.with_brew()
-            layout.script(layout.brew_libexec() / "dashboard" / "server.py", PYTHON_SERVER, 0o644)
+            dashboard_at(layout, layout.brew_libexec() / "dashboard")
 
         def home_server(layout):
-            layout.script(layout.home / ".claude/scripts/dashboard/server.py", PYTHON_SERVER, 0o644)
+            dashboard_at(layout, layout.home / ".claude/scripts/dashboard")
 
         def beside_server(layout):
-            layout.script(layout.app / "bin" / "dashboard" / "server.py", PYTHON_SERVER, 0o644)
+            dashboard_at(layout, layout.app / "bin" / "dashboard")
 
         for place in (brew_server, home_server, beside_server):
             with self.subTest(place=place.__name__):

@@ -192,11 +192,21 @@ mod tests {
     }
 
     #[test]
+    fn windows_never_runs_the_script_without_a_recorded_python() {
+        let dir = std::env::temp_dir().join(format!("ctxguard-nopy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("ctx-guard"), "").unwrap();
+        let none = windows_invocation(&dir, || None);
+        assert_eq!(none, [std::ffi::OsString::from("ctx-guard-cli.exe")]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn windows_runs_the_compiled_cli_before_the_python_script() {
         let dir = std::env::temp_dir().join(format!("ctxguard-cli-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("ctx-guard"), "").unwrap();
-        let with_script = windows_invocation(&dir, || "py.exe".to_string());
+        let with_script = windows_invocation(&dir, || Some("py.exe".to_string()));
         assert_eq!(
             with_script,
             [
@@ -205,7 +215,7 @@ mod tests {
             ]
         );
         std::fs::write(dir.join("ctx-guard-cli.exe"), "").unwrap();
-        let with_exe = windows_invocation(&dir, || "py.exe".to_string());
+        let with_exe = windows_invocation(&dir, || Some("py.exe".to_string()));
         assert_eq!(
             with_exe,
             [std::ffi::OsString::from(dir.join("ctx-guard-cli.exe"))]
@@ -575,7 +585,7 @@ fn ctx_guard_invocation() -> Vec<std::ffi::OsString> {
 #[cfg(windows)]
 fn ctx_guard_invocation() -> Vec<std::ffi::OsString> {
     match installed_bin_dir() {
-        Some(dir) => windows_invocation(&dir, server::find_python),
+        Some(dir) => windows_invocation(&dir, server::real_python),
         None => vec!["ctx-guard-cli.exe".into()],
     }
 }
@@ -583,16 +593,16 @@ fn ctx_guard_invocation() -> Vec<std::ffi::OsString> {
 #[cfg(any(windows, test))]
 fn windows_invocation(
     bin_dir: &std::path::Path,
-    python: impl FnOnce() -> String,
+    recorded_python: impl FnOnce() -> Option<String>,
 ) -> Vec<std::ffi::OsString> {
     let compiled = bin_dir.join("ctx-guard-cli.exe");
     let script = bin_dir.join("ctx-guard");
     if compiled.is_file() {
-        vec![compiled.into()]
-    } else if script.is_file() {
-        vec![python().into(), script.into()]
-    } else {
-        vec!["ctx-guard-cli.exe".into()]
+        return vec![compiled.into()];
+    }
+    match recorded_python().filter(|_| script.is_file()) {
+        Some(python) => vec![python.into(), script.into()],
+        None => vec!["ctx-guard-cli.exe".into()],
     }
 }
 
