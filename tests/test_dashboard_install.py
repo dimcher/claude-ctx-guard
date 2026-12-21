@@ -639,9 +639,7 @@ class TestDashboardPython(InstalledHome):
             return mock.Mock(returncode=compiled_exit if command[0] == binary else 0)
 
         with mock.patch.object(module.subprocess, "run", fake_run), mock.patch("sys.stderr"):
-            code = module.run_dashboard(
-                [binary, "--dir", str(self.dashboard)], str(script), 9001
-            )
+            code = module.run_dashboard([binary, "--dir", str(self.dashboard)], str(script), 9001)
         return code, calls
 
     def test_a_failing_compiled_server_hands_over_to_python(self):
