@@ -198,10 +198,13 @@ fn python3_in(paths: &std::ffi::OsStr) -> Option<PathBuf> {
 }
 
 fn python_command() -> Option<String> {
-    match recorded_python().filter(|path| !is_macos_python_stub(path)) {
-        Some(path) => Some(shell_quote(&shell_path(&path.to_string_lossy()))),
-        None => python3_on_path().map(|_| "python3".to_string()),
+    if let Some(path) = recorded_python().filter(|path| !is_macos_python_stub(path)) {
+        return Some(shell_quote(&shell_path(&path.to_string_lossy())));
     }
+    if cfg!(target_os = "macos") && python3_on_path().is_none() {
+        return None;
+    }
+    Some("python3".to_string())
 }
 
 fn filter_launch(spill: &str, marker: &str) -> Option<String> {
