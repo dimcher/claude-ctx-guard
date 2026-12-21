@@ -563,7 +563,7 @@ class TestCtxGuardDashboardFromInstall(InstalledHome):
             timeout=30,
         )
         assert result.returncode != 0
-        assert "server.py not found" in result.stderr
+        assert "index.html not found" in result.stderr
 
 
 class TestDashboardPython(InstalledHome):
@@ -626,8 +626,12 @@ class TestDashboardPython(InstalledHome):
         command = module.dashboard_command("/x/dashboard/server.py", 9001)
         assert command[1:] == ["/x/dashboard/server.py", "--port", "9001"]
 
-    def run_with_exit(self, compiled_exit):
+    def run_with_exit(self, compiled_exit, with_script=True):
         module, binary = self.compiled_dashboard(0o755)
+        script = self.dashboard / "server.py"
+        if with_script:
+            self.dashboard.mkdir(parents=True, exist_ok=True)
+            script.write_text("")
         calls = []
 
         def fake_run(command):
@@ -636,7 +640,7 @@ class TestDashboardPython(InstalledHome):
 
         with mock.patch.object(module.subprocess, "run", fake_run), mock.patch("sys.stderr"):
             code = module.run_dashboard(
-                [binary, "--dir", "/x/dashboard"], "/x/dashboard/server.py", 9001
+                [binary, "--dir", str(self.dashboard)], str(script), 9001
             )
         return code, calls
 
@@ -644,7 +648,12 @@ class TestDashboardPython(InstalledHome):
         code, calls = self.run_with_exit(1)
         assert code == 0
         assert len(calls) == 2
-        assert calls[1][1:] == ["/x/dashboard/server.py", "--port", "9001"]
+        assert calls[1][1:] == [str(self.dashboard / "server.py"), "--port", "9001"]
+
+    def test_a_failing_compiled_server_with_no_server_py_keeps_its_exit_code(self):
+        code, calls = self.run_with_exit(1, with_script=False)
+        assert code == 1
+        assert len(calls) == 1
 
     def test_a_compiled_server_that_stops_cleanly_is_not_replaced(self):
         code, calls = self.run_with_exit(0)

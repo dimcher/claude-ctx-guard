@@ -53,12 +53,19 @@ fn server_candidates(cli_file: &str) -> Vec<String> {
     candidates
 }
 
+/// The first candidate whose folder holds `index.html`: the compiled server needs only
+/// the folder, so `server.py` itself may be missing.
+fn first_dashboard_server(candidates: Vec<String>) -> Option<String> {
+    candidates
+        .into_iter()
+        .find(|c| is_file(&join(&[&dirname(c), "index.html"])))
+}
+
 pub(crate) fn find_server(cli_file: &str) -> String {
-    let found = server_candidates(cli_file).into_iter().find(|c| is_file(c));
-    match found {
+    match first_dashboard_server(server_candidates(cli_file)) {
         Some(path) => abspath(&path),
         None => {
-            warn("Error: dashboard/server.py not found.");
+            warn("Error: dashboard/index.html not found.");
             warn("Searched: repo dashboard/, Homebrew libexec/dashboard/, ~/.claude/scripts/dashboard/");
             exit(1)
         }
@@ -98,6 +105,10 @@ pub(crate) fn ours_is_running(port: &str) -> bool {
 
 pub(crate) fn python_server(server: &str, port: &str) -> Option<Vec<String>> {
     let python = preferred_python()?;
+    if !is_file(server) {
+        warn("Error: dashboard/server.py not found.");
+        exit(1)
+    }
     Some(vec![python, server.into(), "--port".into(), port.into()])
 }
 
@@ -181,8 +192,50 @@ pub fn dashboard(args: &[String], cli_file: &str) -> ! {
 
 #[cfg(test)]
 mod tests {
-    use super::{contains, json_body};
+    use super::{contains, first_dashboard_server, json_body};
     use ctx_guard_common::pyjson::Value;
+    use std::path::{Path, PathBuf};
+
+    fn dashboard_folder(name: &str, files: &[&str]) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ctxguard-dash-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for file in files {
+            std::fs::write(dir.join(file), "").unwrap();
+        }
+        dir
+    }
+
+    fn server_in(dir: &Path) -> String {
+        dir.join("server.py").to_string_lossy().to_string()
+    }
+
+    #[test]
+    fn the_dashboard_is_found_by_index_html_in_search_order() {
+        let without = dashboard_folder("order-a", &["server.py"]);
+        let with = dashboard_folder("order-b", &["index.html", "server.py"]);
+        let later = dashboard_folder("order-c", &["index.html"]);
+        let found = first_dashboard_server(vec![
+            server_in(&without),
+            server_in(&with),
+            server_in(&later),
+        ]);
+        assert_eq!(found, Some(server_in(&with)));
+    }
+
+    #[test]
+    fn a_folder_with_index_html_and_no_server_py_is_found() {
+        let dir = dashboard_folder("no-py", &["index.html"]);
+        assert_eq!(
+            first_dashboard_server(vec![server_in(&dir)]),
+            Some(server_in(&dir))
+        );
+    }
+
+    #[test]
+    fn a_folder_with_only_server_py_is_not_a_dashboard() {
+        let dir = dashboard_folder("only-py", &["server.py"]);
+        assert_eq!(first_dashboard_server(vec![server_in(&dir)]), None);
+    }
 
     #[test]
     fn checks_membership_like_python_in() {
