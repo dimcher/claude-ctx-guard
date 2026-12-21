@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -10,10 +10,10 @@ const START_MATCH_SECONDS: f64 = 120.0;
 /// treated as left behind, so a stale bad file cannot keep the state stuck.
 const MID_WRITE: Duration = Duration::from_secs(60);
 
-/// Whether any Claude Code session is open right now.
+/// Whether any Claude Code session is open right now, and how many.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sessions {
-    Open,
+    Open(usize),
     NoneOpen,
     Unknown,
 }
@@ -23,7 +23,7 @@ type StartTimes = Option<HashMap<u32, u64>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Verdict {
-    Live,
+    Live(u32),
     Gone,
     Unknown,
 }
@@ -142,7 +142,7 @@ fn parse_session(text: &str) -> Option<SessionFile> {
 
 fn judge_file(file: &SessionFile, process_start: Option<u64>) -> Verdict {
     match process_start {
-        Some(start) if starts_match(start, file.started_secs) => Verdict::Live,
+        Some(start) if starts_match(start, file.started_secs) => Verdict::Live(file.pid),
         _ => Verdict::Gone,
     }
 }
@@ -151,15 +151,28 @@ fn starts_match(process_start: u64, file_start: f64) -> bool {
     (process_start as f64 - file_start).abs() <= START_MATCH_SECONDS
 }
 
+/// A file being written (Unknown) next to a live one may leave the count one short for one check.
 fn combine(verdicts: impl Iterator<Item = Verdict>) -> Sessions {
     let verdicts: Vec<Verdict> = verdicts.collect();
-    if verdicts.contains(&Verdict::Live) {
-        Sessions::Open
+    let live = distinct_live(&verdicts);
+    if live > 0 {
+        Sessions::Open(live)
     } else if verdicts.contains(&Verdict::Unknown) {
         Sessions::Unknown
     } else {
         Sessions::NoneOpen
     }
+}
+
+fn distinct_live(verdicts: &[Verdict]) -> usize {
+    verdicts
+        .iter()
+        .filter_map(|verdict| match verdict {
+            Verdict::Live(pid) => Some(*pid),
+            _ => None,
+        })
+        .collect::<HashSet<u32>>()
+        .len()
 }
 
 /// Start times (seconds since the epoch) of the listed pids that are running.
@@ -240,7 +253,7 @@ mod tests {
     fn a_running_process_that_started_with_the_file_is_open() {
         assert_eq!(
             judge(&[good(27297)], &[(27297, STARTED_SECS + 1)]),
-            Sessions::Open
+            Sessions::Open(1)
         );
     }
 
@@ -258,7 +271,7 @@ mod tests {
         );
         assert_eq!(
             judge(&files, &[(27297, STARTED_SECS + 120)]),
-            Sessions::Open
+            Sessions::Open(1)
         );
     }
 
@@ -266,11 +279,11 @@ mod tests {
     fn the_pid_domain_is_ignored() {
         let text = file_text(27297).replace("darwin", "linux");
         let files = [raw(Some(&text), 3600)];
-        assert_eq!(judge(&files, &[(27297, STARTED_SECS)]), Sessions::Open);
+        assert_eq!(judge(&files, &[(27297, STARTED_SECS)]), Sessions::Open(1));
         let bare = format!(r#"{{"pid":27297,"startedAt":{STARTED_MS}}}"#);
         assert_eq!(
             judge(&[raw(Some(&bare), 3600)], &[(27297, STARTED_SECS)]),
-            Sessions::Open
+            Sessions::Open(1)
         );
     }
 
@@ -303,7 +316,26 @@ mod tests {
     #[test]
     fn a_live_file_wins_over_a_new_corrupt_one() {
         let files = [raw(Some("{oops"), 5), good(27297)];
-        assert_eq!(judge(&files, &[(27297, STARTED_SECS)]), Sessions::Open);
+        assert_eq!(judge(&files, &[(27297, STARTED_SECS)]), Sessions::Open(1));
+    }
+
+    #[test]
+    fn every_live_session_is_counted() {
+        let files = [good(100), good(200), good(300)];
+        let starts = [(100, STARTED_SECS), (200, STARTED_SECS)];
+        assert_eq!(judge(&files, &starts), Sessions::Open(2));
+    }
+
+    #[test]
+    fn two_files_with_the_same_pid_count_once() {
+        let files = [good(100), good(100)];
+        assert_eq!(judge(&files, &[(100, STARTED_SECS)]), Sessions::Open(1));
+    }
+
+    #[test]
+    fn dead_pids_and_new_corrupt_files_do_not_add_to_the_count() {
+        let files = [good(100), good(200), raw(Some("{oops"), 5)];
+        assert_eq!(judge(&files, &[(100, STARTED_SECS)]), Sessions::Open(1));
     }
 
     #[test]

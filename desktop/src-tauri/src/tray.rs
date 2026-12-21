@@ -7,44 +7,128 @@ use tauri::{AppHandle, Emitter, Manager, Wry};
 
 use crate::server;
 
-/// Keep the icon's tooltip, and its visibility when hiding is opted in, in step
+/// What the last session check showed: whether the tray is awake and how many sessions are open
+/// (`None` until a check could tell), kept so the menu toggle can redraw the icon at once.
+static LAST_CHECK: Mutex<(bool, Option<usize>)> = Mutex::new((true, None));
+
+/// Keep the icon's tooltip, count and visibility (when hiding is opted in) in step
 /// with whether the tray is awake (a Claude Code session is open).
-pub fn show_mode(handle: &AppHandle<Wry>, awake: bool) {
-    apply_session_state(handle, awake);
+pub fn show_mode(handle: &AppHandle<Wry>, awake: bool, count: Option<usize>) {
+    store_check((awake, count));
+    let target = handle.clone();
+    let _ = handle.run_on_main_thread(move || apply_latest_state(&target));
     refresh_menu(handle);
 }
 
-fn apply_session_state(handle: &AppHandle<Wry>, has_sessions: bool) {
+fn last_check() -> (bool, Option<usize>) {
+    LAST_CHECK.lock().map(|last| *last).unwrap_or((true, None))
+}
+
+fn store_check(check: (bool, Option<usize>)) {
+    if let Ok(mut last) = LAST_CHECK.lock() {
+        *last = check;
+    }
+}
+
+/// Never call this while holding a lock: the tray setters wait for the main thread.
+fn apply_latest_state(handle: &AppHandle<Wry>) {
+    apply_session_state(handle, last_check());
+}
+
+fn apply_session_state(handle: &AppHandle<Wry>, (has_sessions, count): (bool, Option<usize>)) {
     let Some(tray) = handle.tray_by_id(TRAY_ID) else {
         return;
     };
+    let (title, tooltip) = count_display(
+        has_sessions,
+        count,
+        session_count_shown(),
+        cfg!(target_os = "macos"),
+    );
     let _ = tray.set_visible(icon_visible(has_sessions, hide_when_idle()));
-    let _ = tray.set_tooltip(Some(tooltip_for(has_sessions)));
+    let _ = tray.set_tooltip(Some(tooltip));
+    let _ = tray.set_title(title);
+}
+
+/// The icon title and tooltip: the count is the title on macOS and in the tooltip elsewhere,
+/// and neither shows it when the user turned it off.
+fn count_display(
+    has_sessions: bool,
+    count: Option<usize>,
+    count_on: bool,
+    macos: bool,
+) -> (Option<String>, String) {
+    let shown = count.filter(|_| count_on);
+    let title = shown
+        .filter(|_| macos)
+        .and_then(|count| title_for(Some(count)));
+    let tooltip_count = shown.filter(|_| !macos);
+    (title, tooltip_for(has_sessions, tooltip_count))
 }
 
 fn icon_visible(has_sessions: bool, hide_when_idle: bool) -> bool {
     has_sessions || !hide_when_idle
 }
 
-fn tooltip_for(has_sessions: bool) -> &'static str {
-    if has_sessions {
-        "CtxGuard — watching open Claude Code sessions"
-    } else {
-        "CtxGuard — no open Claude Code sessions"
+/// The number beside the menu bar icon; nothing for zero or when no check could tell yet.
+fn title_for(count: Option<usize>) -> Option<String> {
+    count
+        .filter(|count| *count > 0)
+        .map(|count| count.to_string())
+}
+
+fn tooltip_for(has_sessions: bool, count: Option<usize>) -> String {
+    match count.filter(|count| *count > 0) {
+        Some(1) => "CtxGuard — watching 1 open Claude Code session".to_string(),
+        Some(count) => format!("CtxGuard — watching {} open Claude Code sessions", count),
+        None if has_sessions => "CtxGuard — watching open Claude Code sessions".to_string(),
+        None => "CtxGuard — no open Claude Code sessions".to_string(),
     }
+}
+
+fn context_guard_file(name: &str) -> Option<std::path::PathBuf> {
+    crate::proc::home_dir().map(|home| home.join(".claude").join("context-guard").join(name))
 }
 
 /// Hiding the icon while no session is open is opt-in: it is turned on by
 /// creating `~/.claude/context-guard/tray-hide-when-idle`.
 fn hide_when_idle() -> bool {
-    crate::proc::home_dir()
-        .map(|home| {
-            home.join(".claude")
-                .join("context-guard")
-                .join("tray-hide-when-idle")
-                .is_file()
-        })
-        .unwrap_or(false)
+    context_guard_file("tray-hide-when-idle").is_some_and(|path| path.is_file())
+}
+
+/// File in `~/.claude/context-guard` whose presence turns the session count off.
+const HIDE_COUNT_MARKER: &str = "tray-hide-session-count";
+
+fn session_count_shown() -> bool {
+    context_guard_file(HIDE_COUNT_MARKER).is_none_or(|path| !path.is_file())
+}
+
+fn set_session_count_marker(path: &std::path::Path, shown: bool) -> std::io::Result<()> {
+    if shown {
+        server::remove_marker(path)
+    } else {
+        server::write_marker(path)
+    }
+}
+
+fn toggle_session_count(handle: &AppHandle<Wry>) {
+    let Some(path) = context_guard_file(HIDE_COUNT_MARKER) else {
+        return;
+    };
+    if let Err(error) = set_session_count_marker(&path, !session_count_shown()) {
+        log::warn!("Could not update {}: {}", path.display(), error);
+    }
+    sync_count_tick();
+    apply_latest_state(handle);
+}
+
+static COUNT_ITEM: Mutex<Option<tauri::menu::CheckMenuItem<Wry>>> = Mutex::new(None);
+
+fn sync_count_tick() {
+    let item = COUNT_ITEM.lock().ok().and_then(|item| item.clone());
+    if let Some(item) = item {
+        let _ = item.set_checked(session_count_shown());
+    }
 }
 
 #[cfg(test)]
@@ -185,6 +269,7 @@ mod tests {
             MENU_OPEN_DASHBOARD,
             MENU_RESTART_DASHBOARD,
             MENU_TOGGLE_DASHBOARD,
+            MENU_SHOW_COUNT,
             MENU_QUIT,
         ];
         let unique: std::collections::HashSet<_> = ids.iter().collect();
@@ -225,8 +310,80 @@ mod tests {
 
     #[test]
     fn the_tooltip_says_whether_sessions_are_open() {
-        assert!(tooltip_for(true).contains("watching"));
-        assert!(tooltip_for(false).contains("no open"));
+        assert!(tooltip_for(true, None).contains("watching"));
+        assert!(tooltip_for(false, None).contains("no open"));
+        assert!(tooltip_for(false, Some(0)).contains("no open"));
+    }
+
+    #[test]
+    fn the_tooltip_gives_the_count_when_there_is_one() {
+        assert_eq!(
+            tooltip_for(true, Some(1)),
+            "CtxGuard — watching 1 open Claude Code session"
+        );
+        assert_eq!(
+            tooltip_for(true, Some(3)),
+            "CtxGuard — watching 3 open Claude Code sessions"
+        );
+    }
+
+    const OFF_MACOS: bool = false;
+    const ON_MACOS: bool = true;
+
+    #[test]
+    fn on_macos_the_count_is_the_title_and_the_tooltip_stays_plain() {
+        let (title, tooltip) = count_display(true, Some(3), true, ON_MACOS);
+        assert_eq!(title, Some("3".to_string()));
+        assert_eq!(tooltip, "CtxGuard — watching open Claude Code sessions");
+    }
+
+    #[test]
+    fn off_macos_the_count_is_in_the_tooltip_and_there_is_no_title() {
+        let (title, tooltip) = count_display(true, Some(3), true, OFF_MACOS);
+        assert_eq!(title, None);
+        assert_eq!(tooltip, "CtxGuard — watching 3 open Claude Code sessions");
+        let (_, one) = count_display(true, Some(1), true, OFF_MACOS);
+        assert_eq!(one, "CtxGuard — watching 1 open Claude Code session");
+    }
+
+    #[test]
+    fn turned_off_gives_no_title_and_the_plain_tooltip() {
+        for macos in [ON_MACOS, OFF_MACOS] {
+            let (title, tooltip) = count_display(true, Some(3), false, macos);
+            assert_eq!(title, None);
+            assert_eq!(tooltip, "CtxGuard — watching open Claude Code sessions");
+        }
+    }
+
+    #[test]
+    fn zero_or_unknown_gives_no_title_and_the_idle_tooltip() {
+        for macos in [ON_MACOS, OFF_MACOS] {
+            for count in [Some(0), None] {
+                let (title, tooltip) = count_display(false, count, true, macos);
+                assert_eq!(title, None);
+                assert_eq!(tooltip, "CtxGuard — no open Claude Code sessions");
+            }
+        }
+    }
+
+    #[test]
+    fn the_title_is_the_count_and_empty_for_zero_or_unknown() {
+        assert_eq!(title_for(Some(3)), Some("3".to_string()));
+        assert_eq!(title_for(Some(12)), Some("12".to_string()));
+        assert_eq!(title_for(Some(0)), None);
+        assert_eq!(title_for(None), None);
+    }
+
+    #[test]
+    fn the_count_marker_turns_the_count_off_and_removing_it_turns_it_on() {
+        let dir = std::env::temp_dir().join(format!("ctxguard-count-{}", std::process::id()));
+        let marker = dir.join("tray-hide-session-count");
+        set_session_count_marker(&marker, false).unwrap();
+        assert!(marker.is_file());
+        set_session_count_marker(&marker, true).unwrap();
+        assert!(!marker.exists());
+        set_session_count_marker(&marker, true).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
 
@@ -446,10 +603,19 @@ static MENU_SHOWS_STOPPED: AtomicBool = AtomicBool::new(false);
 fn build_menu(app: &AppHandle<Wry>) -> tauri::Result<tauri::menu::Menu<Wry>> {
     let stopped = server::stopped_on_purpose();
     MENU_SHOWS_STOPPED.store(stopped, Ordering::Relaxed);
+    let show_count =
+        tauri::menu::CheckMenuItemBuilder::with_id(MENU_SHOW_COUNT, "Show session count")
+            .checked(session_count_shown())
+            .build(app)?;
+    if let Ok(mut item) = COUNT_ITEM.lock() {
+        *item = Some(show_count.clone());
+    }
     tauri::menu::MenuBuilder::new(app)
         .text(MENU_OPEN_DASHBOARD, "Open Dashboard")
         .text(MENU_RESTART_DASHBOARD, "Restart Dashboard")
         .text(MENU_TOGGLE_DASHBOARD, toggle_label(stopped))
+        .separator()
+        .item(&show_count)
         .separator()
         .text(MENU_QUIT, "Quit CtxGuard")
         .build()
@@ -490,6 +656,7 @@ const TRAY_ID: &str = "ctx-guard-tray";
 const MENU_OPEN_DASHBOARD: &str = "open-dashboard";
 const MENU_RESTART_DASHBOARD: &str = "restart-dashboard";
 const MENU_TOGGLE_DASHBOARD: &str = "toggle-dashboard";
+const MENU_SHOW_COUNT: &str = "show-session-count";
 const MENU_QUIT: &str = "quit";
 
 fn on_menu(app: &AppHandle<Wry>, id: &str) {
@@ -513,6 +680,7 @@ fn on_menu(app: &AppHandle<Wry>, id: &str) {
             let app = app.clone();
             tauri::async_runtime::spawn(async move { toggle_and_refresh(&app).await });
         }
+        MENU_SHOW_COUNT => toggle_session_count(app),
         MENU_QUIT => {
             let app = app.clone();
             tauri::async_runtime::spawn(async move {
