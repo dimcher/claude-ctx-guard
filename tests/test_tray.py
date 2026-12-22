@@ -645,6 +645,7 @@ class TestCompactSessionCommand(unittest.TestCase):
     def run_cli(self, reply, code=0):
         done = MagicMock(returncode=code, stdout=reply)
         with (
+            patch.object(_cli, "compiled_idle_compact", return_value=None),
             patch.object(_cli, "installed_hook", return_value="/hooks/idle-compact"),
             patch.object(_cli, "recorded_python", return_value="/py"),
             patch.object(_cli.subprocess, "run", return_value=done) as run,
@@ -679,6 +680,7 @@ class TestCompactSessionCommand(unittest.TestCase):
     def test_a_hook_that_times_out_is_not_called_too_old(self):
         timeout = _cli.subprocess.TimeoutExpired("hook", 30)
         with (
+            patch.object(_cli, "compiled_idle_compact", return_value=None),
             patch.object(_cli, "installed_hook", return_value="/hooks/idle-compact"),
             patch.object(_cli.subprocess, "run", side_effect=timeout),
             patch("builtins.print") as printed,

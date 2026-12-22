@@ -313,6 +313,7 @@ class TestInstallWithoutPython(NoPythonHarness):
     def test_ctx_guard_says_it_needs_python_for_a_command_that_runs_a_python_hook(self):
         self.publish()
         self.assert_ok(self.install())
+        (self.bin_dir / "idle-compact").unlink()
         result = self.run_ctx_guard("compact-session", "some-session")
         assert result.returncode == 1
         assert "needs Python 3" in result.stderr
@@ -345,7 +346,7 @@ class TestInstallWithoutPython(NoPythonHarness):
         env = {**self.env(env_path), "CTX_GUARD_PYTHON": "/nowhere/python3"}
         result = subprocess.run(command, capture_output=True, text=True, env=env, timeout=300)
         assert result.returncode != 0
-        assert "Could not resolve a python3 interpreter" in result.stdout + result.stderr
+        assert "is not a usable Python 3.10 or newer" in result.stdout + result.stderr
         assert not self.settings.exists()
 
 

@@ -394,7 +394,11 @@ class TestCooldownScaling(unittest.TestCase):
 
         now = time.time()
         state_with_compacts = {
-            "s1": {"status": "pending", "ts": now, "compacts": [{"ts": now - 200}, {"ts": now - 100}]},
+            "s1": {
+                "status": "pending",
+                "ts": now,
+                "compacts": [{"ts": now - 200}, {"ts": now - 100}],
+            },
         }
         wait_scaled = self.mod.scaled_wait_seconds(state_with_compacts, session_id="s1")
         # 1 + min(MAX_WAIT_MULTIPLIER, 2) = 3x
