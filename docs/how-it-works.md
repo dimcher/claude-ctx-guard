@@ -163,7 +163,7 @@ Cache hit ratio ≥ 85%? ──YES──► Skip (cache makes it cheap)
 Queue compact worker
       │
       ▼
-Wait for continued idle (scaled by recent compacts)
+Wait for continued idle (scaled by this session's recent compacts)
       │
       ▼
 Screen safe? (no dialogs/prompts) ──NO──► Skip
