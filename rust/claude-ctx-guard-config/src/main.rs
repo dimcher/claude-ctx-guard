@@ -58,6 +58,7 @@ fn recall_command(program: &str, args: &[String]) -> Outcome {
         Some("search") if args.len() > 1 => recall::recall_search(&args[1..]),
         Some("report") => recall::recall_report(&args[1..]),
         Some("purge") if args.len() == 1 => commands::recall_purge(),
+        Some("search") => usage_error(program, "recall search <query> [--all] [--limit N]"),
         Some("vectors") if args.get(1).map(String::as_str) == Some("fetch") => needs_python(),
         _ => usage_error(program, "recall purge"),
     }

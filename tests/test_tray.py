@@ -415,7 +415,7 @@ class TestDesktopPythonChoice(unittest.TestCase):
 
     def test_system_python_is_only_the_last_resort(self):
         body = self.function_body("pick_python")
-        assert body.index("PYTHON_NAMES") < body.index("SYSTEM_PYTHON")
+        assert body.index("PYTHON_NAMES") < body.index("system_python()")
         assert "retain" in self.function_body("python_search_dirs")
 
     def test_versioned_interpreters_are_listed_newest_first(self):

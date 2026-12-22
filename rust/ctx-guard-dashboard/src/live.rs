@@ -189,9 +189,6 @@ fn filter_recent(records: Arc<Vec<Value>>, days: u64) -> Result<Arc<Vec<Value>>,
     let cutoff = Num::Float(ctx_guard_common::now_secs() - (days * 86400) as f64);
     let mut kept = Vec::new();
     for record in records.iter() {
-        let Value::Dict(_) = record else {
-            return Err(Crash);
-        };
         let recent = record
             .get("ts")
             .and_then(Num::of)

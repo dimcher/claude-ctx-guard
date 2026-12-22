@@ -143,7 +143,7 @@ fn parse_records(raw: &[u8]) -> Result<Vec<Value>, Crash> {
         if line.is_empty() {
             continue;
         }
-        if let Some(record) = parse_line(line, LOG_LINE_DEPTH)? {
+        if let Some(record @ Value::Dict(_)) = parse_line(line, LOG_LINE_DEPTH)? {
             records.push(record);
         }
     }

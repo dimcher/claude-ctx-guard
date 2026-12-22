@@ -404,6 +404,9 @@ CRASHING_LOG_LINES = (
 )
 
 
+NON_OBJECT_LINES = ("null", '"s"', "[1, 2]", "5", "true")
+
+
 def get(path, extra=b""):
     return b"GET " + path + b" HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n" + extra + b"\r\n"
 
@@ -710,6 +713,21 @@ class DashboardParity(unittest.TestCase):
                 self.assert_same(get(b"/api/stats"))
                 self.assert_same(get(b"/api/live"), read_event=True)
         replace_bytes(log, kept)
+
+    def test_rows_that_are_not_objects_are_skipped_by_both(self):
+        for name in ("log.jsonl", "session-outcomes.jsonl"):
+            path = self.layout.state / name
+            kept = path.read_bytes()
+            for line in NON_OBJECT_LINES:
+                with self.subTest(file=name, line=line):
+                    replace_bytes(path, kept + line.encode() + b"\n")
+                    for request in (
+                        get(b"/api/stats"),
+                        get(b"/api/stats?days=1"),
+                        get(b"/api/timeline?days=7"),
+                    ):
+                        self.assertIn(b" 200 ", self.assert_same(request).split(b"\r\n")[0])
+            replace_bytes(path, kept)
 
     def test_stats_reads_the_transcript(self):
         answer = self.assert_same(get(b"/api/timeline"))

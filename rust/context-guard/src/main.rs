@@ -169,32 +169,63 @@ fn recorded_python() -> Option<PathBuf> {
     is_executable_file(&path).then_some(path)
 }
 
-fn python_command() -> String {
-    recorded_python().map_or_else(
-        || "python3".to_string(),
-        |path| shell_quote(&shell_path(&path.to_string_lossy())),
-    )
+fn macos_stub_path() -> PathBuf {
+    env::var_os("CTX_GUARD_MACOS_PYTHON_STUB")
+        .filter(|path| !path.is_empty())
+        .map_or_else(|| PathBuf::from("/usr/bin/python3"), PathBuf::from)
 }
 
-fn filter_launch(spill: &str, marker: &str) -> String {
+fn is_macos_python_stub(path: &Path) -> bool {
+    cfg!(target_os = "macos") && is_stub_given(path, &macos_stub_path(), "/usr/bin/xcode-select")
+}
+
+fn is_stub_given(path: &Path, stub: &Path, xcode_select: &str) -> bool {
+    path == stub
+        && !Command::new(xcode_select)
+            .arg("-p")
+            .output()
+            .is_ok_and(|out| out.status.success())
+}
+
+fn python3_on_path() -> Option<PathBuf> {
+    python3_in(&env::var_os("PATH")?)
+}
+
+fn python3_in(paths: &std::ffi::OsStr) -> Option<PathBuf> {
+    env::split_paths(paths)
+        .map(|dir| dir.join("python3"))
+        .find(|path| is_executable_file(path) && !is_macos_python_stub(path))
+}
+
+fn python_command() -> Option<String> {
+    if let Some(path) = recorded_python().filter(|path| !is_macos_python_stub(path)) {
+        return Some(shell_quote(&shell_path(&path.to_string_lossy())));
+    }
+    if cfg!(target_os = "macos") && python3_on_path().is_none() {
+        return None;
+    }
+    Some("python3".to_string())
+}
+
+fn filter_launch(spill: &str, marker: &str) -> Option<String> {
     if is_executable_file(&filter_bin()) {
-        return format!(
+        return Some(format!(
             "{} {} {}",
             shell_quote(&shell_path(&filter_bin().to_string_lossy())),
             spill,
             marker
-        );
+        ));
     }
-    format!(
+    Some(format!(
         "{} -I {} {} {}",
-        python_command(),
+        python_command()?,
         shell_quote(&shell_path(&filter_hook().to_string_lossy())),
         spill,
         marker
-    )
+    ))
 }
 
-fn bash_wrapper(command: &str, path: &Path) -> String {
+fn bash_wrapper(command: &str, path: &Path) -> Option<String> {
     let path = shell_path(&path.to_string_lossy());
     let spill = shell_quote(&path);
     let marker = shell_quote(&format!("{}.done", path));
@@ -210,11 +241,11 @@ fn bash_wrapper(command: &str, path: &Path) -> String {
     );
     let stream = format!(
         "{} || {{ cat; : > {marker}; }}",
-        filter_launch(&spill, &marker)
+        filter_launch(&spill, &marker)?
     );
-    format!(
+    Some(format!(
         "__cg_f={spill}\nexec 8>&1 9>&2\nexec 7> >({stream})\n{wait}\ntrap __cg_wait EXIT\ntrap '__cg_wait; exit 143' TERM HUP INT\n{{\n{command}\n}} >&7 2>&1\n__cg_wait"
-    )
+    ))
 }
 
 fn bash_wrap_mode() -> String {
@@ -256,7 +287,7 @@ fn guard_bash(payload: &Value, re: &Regex) -> Option<Value> {
     let command = tool_input.get("command")?.as_str()?;
     let path = spill_path();
     let mut updated = tool_input.clone();
-    updated.insert("command".into(), json!(bash_wrapper(command, &path)));
+    updated.insert("command".into(), json!(bash_wrapper(command, &path)?));
     Some(pre_tool_output(Some(&Value::Object(updated)), None))
 }
 
@@ -668,9 +699,36 @@ mod tests {
         env::set_var("HOME", &home);
         let bin = write_file(&bin_dir, "context-guard-filter", b"#!/bin/sh\ncat\n");
         fs::set_permissions(&bin, fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(filter_launch("S", "M").starts_with("python3 -I "));
+        assert!(filter_launch("S", "M").unwrap().starts_with("python3 -I "));
         fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(filter_launch("S", "M").starts_with(&bin.to_string_lossy().into_owned()));
+        assert!(filter_launch("S", "M")
+            .unwrap()
+            .starts_with(&bin.to_string_lossy().into_owned()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_stub_rule_needs_the_stub_path_and_a_failing_xcode_select() {
+        let stub = Path::new("/usr/bin/python3");
+        assert!(is_stub_given(stub, stub, "/usr/bin/false"));
+        assert!(!is_stub_given(stub, stub, "/usr/bin/true"));
+        assert!(!is_stub_given(
+            Path::new("/opt/py/python3"),
+            stub,
+            "/usr/bin/false"
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn python3_is_found_only_where_an_executable_one_exists() {
+        use std::os::unix::fs::PermissionsExt;
+        let empty = scratch("empty-path");
+        assert!(python3_in(empty.as_os_str()).is_none());
+        let with_python = scratch("python-path");
+        let python = write_file(&with_python, "python3", b"#!/bin/sh\n");
+        fs::set_permissions(&python, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(python3_in(with_python.as_os_str()), Some(python));
     }
 
     #[cfg(windows)]
@@ -680,9 +738,9 @@ mod tests {
         let bin_dir = home.join(".claude/scripts/bin");
         fs::create_dir_all(&bin_dir).unwrap();
         env::set_var("USERPROFILE", &home);
-        assert!(filter_launch("S", "M").starts_with("python3 -I "));
+        assert!(filter_launch("S", "M").unwrap().starts_with("python3 -I "));
         write_file(&bin_dir, "context-guard-filter.exe", b"");
-        let launch = filter_launch("S", "M");
+        let launch = filter_launch("S", "M").unwrap();
         assert!(launch.contains("/.claude/scripts/bin/context-guard-filter.exe"));
         assert!(!launch.contains('\\'));
     }

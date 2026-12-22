@@ -66,7 +66,7 @@ fn is_stub(path: &str, stub: &str, tools_missing: impl FnOnce() -> bool) -> bool
     path == stub && tools_missing()
 }
 
-fn macos_stub(path: &str) -> bool {
+pub fn macos_stub(path: &str) -> bool {
     is_stub(
         &resolved(path),
         &resolved(&stub_path()),

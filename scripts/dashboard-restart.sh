@@ -258,6 +258,45 @@ dashboard_stop_for_upgrade() {
     fi
 }
 
+idle_compact_command_is_worker() {
+    case "$1" in
+        "$HOME/.claude/scripts/"*/idle-compact" --worker "* | *" $HOME/.claude/scripts/"*/idle-compact" --worker "*) return 0 ;;
+        "$HOME/.claude/scripts/"*/idle-compact.exe" --worker "* | *" $HOME/.claude/scripts/"*/idle-compact.exe" --worker "*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+dashboard_stop_pid() {
+    if dashboard_on_windows; then
+        MSYS_NO_PATHCONV=1 taskkill /PID "$1" /T /F >/dev/null 2>&1 || true
+    else
+        kill -TERM "$1" 2>/dev/null || true
+    fi
+    dashboard_wait_gone "$1"
+}
+
+dashboard_stop_for_uninstall() {
+    local pid
+    pid=$(dashboard_our_pid "$DASHBOARD_PORT") || return 0
+    dashboard_stop_pid "$pid" || warn "dashboard server (pid $pid) did not stop"
+}
+
+idle_compact_worker_pids() {
+    ps -axo pid=,command= 2>/dev/null | while read -r pid command; do
+        if idle_compact_command_is_worker "$command"; then
+            echo "$pid"
+        fi
+    done
+}
+
+idle_compact_stop_workers() {
+    local pid
+    dashboard_on_windows && return 0
+    for pid in $(idle_compact_worker_pids); do
+        dashboard_stop_pid "$pid" || warn "idle-compact worker (pid $pid) did not stop"
+    done
+}
+
 dashboard_log_file() {
     echo "$HOME/.claude/context-guard/dashboard.log"
 }
@@ -279,12 +318,30 @@ dashboard_wait_answers() {
     return 1
 }
 
+dashboard_developer_tools_missing() {
+    command -v xcode-select >/dev/null 2>&1 || return 1
+    local dir
+    dir=$(xcode-select -p 2>/dev/null) || return 0
+    [ -d "$dir" ] || return 0
+    return 1
+}
+
+dashboard_real_python() {
+    local py
+    py=$(command -v "${PYTHON:-python3}") || return 1
+    if [ "$py" = "${CTX_GUARD_MACOS_PYTHON_STUB:-/usr/bin/python3}" ] && dashboard_developer_tools_missing; then
+        return 1
+    fi
+    echo "$py"
+}
+
 dashboard_try_start() {
-    local dir="$HOME/.claude/scripts/dashboard"
+    local dir="$HOME/.claude/scripts/dashboard" py
     if [ "$1" = compiled ]; then
         dashboard_spawn_detached "$HOME/.claude/scripts/bin/ctx-guard-dashboard" --dir "$dir" --port "$DASHBOARD_PORT"
     else
-        dashboard_spawn_detached "${PYTHON:-python3}" "$dir/server.py" --port "$DASHBOARD_PORT"
+        py=$(dashboard_real_python) || return 1
+        dashboard_spawn_detached "$py" "$dir/server.py" --port "$DASHBOARD_PORT"
     fi
     dashboard_wait_answers
 }
