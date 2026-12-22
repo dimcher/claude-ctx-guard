@@ -812,7 +812,7 @@ class TestIdleCompactTriggerAndCache(unittest.TestCase):
     def test_cache_timed_wait_is_not_backed_off(self):
         self.write(usage_line(150000, long_cache=4000))
         with (
-            patch.object(self.mod, "recent_compact_count", lambda _state: 5),
+            patch.object(self.mod, "recent_compact_count", lambda _state, _session: 5),
             patch.dict(os.environ, {"IDLE_COMPACT_CACHE_WAIT": "on"}),
         ):
             assert self.mod.scaled_wait_seconds({}, self.transcript) == 3000

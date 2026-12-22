@@ -13,7 +13,7 @@ tokens ≥ absolute ceiling?     ──► compact regardless of cache
    lowers it, so with a high ceiling Claude Code can compact first)
 cache hit ratio ≥ 85%?         ──► skip (cache makes the next turn cheap — compacting would PAY to rebuild it)
 otherwise                      ──► queue a background compact worker
-  └─ wait for continued idle (scaled by recent compacts — backoff)
+  └─ wait for continued idle (scaled by this session's recent compacts — backoff)
      (IDLE_COMPACT_CACHE_WAIT=on, no IDLE_COMPACT_WAIT and a 1-hour
       prompt cache: 3000s, not scaled; the default, log, only records it)
   └─ screen safe? (empty prompt, no dialog, no background work of

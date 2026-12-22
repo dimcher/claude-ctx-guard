@@ -204,6 +204,7 @@ STATE_PATH = os.path.join(STATE_DIR, "idle-compact.json")
 LOG_PATH = os.path.join(STATE_DIR, "log.jsonl")
 LOCK_PATH = os.path.join(STATE_DIR, "idle-compact.lock")
 STATE_KEEP_SECONDS = 24 * 3600
+RECENT_COMPACT_SECONDS = 3600
 CONFIRM_SECONDS = 300
 SHADOW_STATUS = "shadow"
 STALE_MISS_SECONDS = 24 * 3600
@@ -544,9 +545,27 @@ def claim_wait_seconds(path):
     return seconds if follows_cache else seconds * (1 + MAX_WAIT_MULTIPLIER)
 
 
-def record_idle(session_id, status, mtime, wait=None):
+def is_recent_compact(compact, cutoff):
+    ts = compact.get("ts") if isinstance(compact, dict) else None
+    return isinstance(ts, (int, float)) and not isinstance(ts, bool) and ts >= cutoff
+
+
+def recent_compacts(entry):
+    """The compacts sent to this session in the last hour, as a list of {"ts": time}."""
+    compacts = entry.get("compacts") if isinstance(entry, dict) else None
+    if not isinstance(compacts, list):
+        return []
+    cutoff = time.time() - RECENT_COMPACT_SECONDS
+    return [compact for compact in compacts if is_recent_compact(compact, cutoff)]
+
+
+def record_idle(session_id, status, mtime, wait=None, compacted=False):
     state = fresh_entries(load_state())
-    state[session_id] = idle_entry(status, mtime, wait)
+    entry = idle_entry(status, mtime, wait)
+    compacts = recent_compacts(state.get(session_id)) + ([{"ts": entry["ts"]}] if compacted else [])
+    if compacts:
+        entry["compacts"] = compacts
+    state[session_id] = entry
     save_state(state)
 
 
@@ -559,21 +578,17 @@ def claim_idle(session_id, mtime, path=None):
         return True
 
 
-def recent_compact_count(state):
-    """Count compacts in the last hour to scale cooldown."""
-    cutoff = time.time() - 3600
-    return sum(
-        1 for entry in state.values()
-        if isinstance(entry, dict) and entry.get("status") == "done" and entry.get("ts", 0) >= cutoff
-    )
+def recent_compact_count(state, session_id):
+    """How many compacts this session got in the last hour. Other sessions and skipped attempts do not count."""
+    return len(recent_compacts(state.get(session_id)))
 
 
-def scaled_wait_seconds(state, path=None):
-    """Backs off after recent compacts. A wait chosen to land before the cache expires is not scaled."""
+def scaled_wait_seconds(state, path=None, session_id=None):
+    """Backs off after recent compacts of the same session. A wait chosen to land before the cache expires is not scaled."""
     seconds, follows_cache = session_wait_seconds(path)
     if follows_cache:
         return seconds
-    multiplier = 1 + min(MAX_WAIT_MULTIPLIER, recent_compact_count(state))
+    multiplier = 1 + min(MAX_WAIT_MULTIPLIER, recent_compact_count(state, session_id))
     return seconds * multiplier
 
 
@@ -648,9 +663,9 @@ def reset_misses():
         save_state(state)
 
 
-def finish_idle(session_id, mtime, status="done"):
+def finish_idle(session_id, mtime, status="done", compacted=False):
     with locked():
-        record_idle(session_id, status, mtime)
+        record_idle(session_id, status, mtime, compacted=compacted)
 
 
 def process_info(pid):
@@ -1065,9 +1080,9 @@ def start_offset(path, offset):
     return os.path.getsize(path) if offset is None else offset
 
 
-def wait_for_idle(watch, mtime):
+def wait_for_idle(watch, mtime, session_id):
     with locked():
-        wait = scaled_wait_seconds(load_state(), watch.path)
+        wait = scaled_wait_seconds(load_state(), watch.path, session_id)
     log_cache_wait_candidate(watch.path, wait)
     deadline = mtime + wait
     while time.time() < deadline:
@@ -1106,14 +1121,15 @@ def attempt_if_still_there(tty, owner):
 
 def compact_when_idle(session_id, path, mtime, tty, outcome_kwargs=None, offset=None, owner=None):
     watch = IdleWatch(path, start_offset(path, offset), mtime)
-    if not wait_for_idle(watch, mtime):
+    if not wait_for_idle(watch, mtime, session_id):
         log({"result": "activity-during-wait", "tty": tty, **safe_watch_details(watch)})
         _record_worker_outcome(path, outcome_kwargs, compacted=False,
                                decision="activity-during-wait")
         return
     result, details = attempt_if_still_there(tty, owner)
     WORKER_COMPACT_SENT["done"] = result == "sent"
-    finish_idle(session_id, mtime, SHADOW_STATUS if result == "would-send" else "done")
+    finish_idle(session_id, mtime, SHADOW_STATUS if result == "would-send" else "done",
+                compacted=result == "sent")
     log({"result": result, "tty": tty, "session_id": session_id, **details, **safe_watch_details(watch)})
     if result == "sent":
         confirm_sent(session_id, path, tty, outcome_kwargs, watch, owner)

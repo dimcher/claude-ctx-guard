@@ -43,10 +43,10 @@ fn pause(seconds: f64) {
     thread::sleep(Duration::from_secs_f64(seconds.clamp(0.0, POLL_SECONDS)));
 }
 
-fn wait_for_idle(watch: &mut IdleWatch, mtime: f64) -> R<bool> {
-    let wait = locked(|| scaled_wait_seconds(&load_state(), Some(watch.path())))?;
+fn wait_for_idle(watch: &mut IdleWatch, job: &Job) -> R<bool> {
+    let wait = locked(|| scaled_wait_seconds(&load_state(), Some(watch.path()), job.session_id))?;
     log_cache_wait_candidate(Some(watch.path()), wait)?;
-    let deadline = mtime + wait as f64;
+    let deadline = job.mtime + wait as f64;
     while now_secs() < deadline {
         pause(deadline - now_secs());
         if !watch.check()? {
@@ -227,7 +227,12 @@ fn status_for(result: &str) -> &'static str {
 fn finish_attempt(job: &Job, watch: &mut IdleWatch) -> R<()> {
     let (result, details) = attempt_if_still_there(job)?;
     COMPACT_SENT.store(result == "sent", Ordering::SeqCst);
-    finish_idle(job.session_id, job.mtime, status_for(&result))?;
+    finish_idle(
+        job.session_id,
+        job.mtime,
+        status_for(&result),
+        result == "sent",
+    )?;
     log(merged(
         result_fields(&result, job.tty, job.session_id, details),
         watch_details(watch),
@@ -241,7 +246,7 @@ fn finish_attempt(job: &Job, watch: &mut IdleWatch) -> R<()> {
 
 fn compact_when_idle(job: &Job) -> R<()> {
     let mut watch = IdleWatch::new(job.path, start_offset(job.path, job.offset)?, job.mtime)?;
-    if !wait_for_idle(&mut watch, job.mtime)? {
+    if !wait_for_idle(&mut watch, job)? {
         abandon_wait(job, &watch);
         return Ok(());
     }

@@ -394,17 +394,29 @@ class TestCooldownScaling(unittest.TestCase):
 
         now = time.time()
         state_with_compacts = {
-            "session1": {"status": "done", "ts": now - 100},
-            "session2": {"status": "done", "ts": now - 200},
+            "s1": {
+                "status": "pending",
+                "ts": now,
+                "compacts": [{"ts": now - 200}, {"ts": now - 100}],
+            },
         }
-        wait_scaled = self.mod.scaled_wait_seconds(state_with_compacts)
+        wait_scaled = self.mod.scaled_wait_seconds(state_with_compacts, session_id="s1")
         # 1 + min(MAX_WAIT_MULTIPLIER, 2) = 3x
         assert wait_scaled == self.mod.WAIT_SECONDS * 3
 
     def test_recent_compact_count_expires(self):
-        old_time = time.time() - 7200  # 2 hours ago
-        state = {"old_session": {"status": "done", "ts": old_time}}
-        assert self.mod.recent_compact_count(state) == 0
+        now = time.time()
+        state = {"s1": {"status": "done", "ts": now, "compacts": [{"ts": now - 7200}]}}
+        assert self.mod.recent_compact_count(state, "s1") == 0
+
+    def test_compacts_of_another_session_do_not_lengthen_the_wait(self):
+        now = time.time()
+        state = {"other": {"status": "done", "ts": now, "compacts": [{"ts": now}]}}
+        assert self.mod.scaled_wait_seconds(state, session_id="s1") == self.mod.WAIT_SECONDS
+
+    def test_malformed_compacts_are_ignored(self):
+        for compacts in ("x", None, [5, {"ts": "x"}, {}]):
+            assert self.mod.recent_compact_count({"s1": {"compacts": compacts}}, "s1") == 0
 
 
 if __name__ == "__main__":
@@ -1119,8 +1131,24 @@ class TestIdleCompactShadow(IdleCompactWorkerCase):
             self.mod.compact_when_idle("s1", self.path, 1.0, "/dev/ttys9", self.kwargs, 0, None)
         entry = self.state()["s1"]
         assert entry["status"] == "shadow"
-        assert self.mod.recent_compact_count(self.state()) == 0
+        assert self.mod.recent_compact_count(self.state(), "s1") == 0
         assert self.mod.already_handled(entry, 1.0)
+
+    def finish_with(self, result):
+        with patch.object(self.mod, "attempt_if_still_there", return_value=(result, {})):
+            self.mod.compact_when_idle("s1", self.path, 1.0, "/dev/ttys9", self.kwargs, 0, None)
+
+    def test_a_skipped_attempt_does_not_count_as_a_recent_compact(self):
+        self.finish_with("screen-not-safe")
+        assert self.state()["s1"]["status"] == "done"
+        assert self.mod.recent_compact_count(self.state(), "s1") == 0
+
+    def test_a_sent_compact_still_counts_after_the_next_idle_claim(self):
+        with patch.object(self.mod, "confirm_sent"):
+            self.finish_with("sent")
+        assert self.mod.claim_idle("s1", 2.0, self.path)
+        assert self.state()["s1"]["status"] == "pending"
+        assert self.mod.recent_compact_count(self.state(), "s1") == 1
 
     def test_shadow_log_line_has_the_fields_of_a_sent_line(self):
         with (
