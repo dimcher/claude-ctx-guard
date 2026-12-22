@@ -565,6 +565,17 @@ class TestRegret(IdleCompactParity):
         assert "regret" in self.results(python)
         assert "regret_turns" in python.state["idle-compact.json"]["s1"]
 
+    def test_regret_skips_rows_that_are_not_objects(self):
+        setup = self.regret_setup()
+
+        def with_junk(home):
+            setup(home)
+            path = home / ".claude" / "context-guard" / "session-outcomes.jsonl"
+            path.write_text("null\n[1, 2]\n5\n{bad\n" + path.read_text())
+
+        python = self.check(idle_payload, with_junk)
+        assert "regret" in self.results(python)
+
     def test_regret_waits_for_enough_turns(self):
         python = self.check(idle_payload, self.regret_setup(turns=4))
         assert "regret" not in self.results(python)
@@ -607,6 +618,19 @@ class TestAutoCalibrate(IdleCompactParity):
         assert "auto-calibrate" in self.results(unset)
         off = self.check(idle_payload, setup, env={"IDLE_COMPACT_AUTO_CALIBRATE": " OFF "})
         assert "auto-calibrate" not in self.results(off)
+
+    def test_rows_that_are_not_objects_do_not_stop_a_run(self):
+        def extra(home):
+            junk = 'null\n"s"\n[1, 2]\n5\n{bad\n'
+            state_file(home, "session-outcomes.jsonl", junk + self.outcomes(12))
+            state_file(home, "python", sys.executable)
+
+        python = self.check(
+            idle_payload,
+            with_transcript([usage(30000)], extra),
+            env={"IDLE_COMPACT_AUTO_CALIBRATE": ""},
+        )
+        assert "auto-calibrate" in self.results(python)
 
     def test_recent_calibration_blocks_a_new_run(self):
         def extra(home):

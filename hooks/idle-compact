@@ -1389,9 +1389,8 @@ def measure_regret(path, session_id):
         try:
             with open(SESSION_OUTCOMES_PATH) as f:
                 for line in f:
-                    try:
-                        r = json.loads(line)
-                    except ValueError:
+                    r = parse_entry(line)
+                    if r is None:
                         continue
                     if (r.get("decision") == "sent"
                             and isinstance(r.get("tokens"), (int, float))
@@ -1453,7 +1452,9 @@ def stamp_calibrate_attempt():
 def is_new_outcome(line, cutoff):
     if not line.strip():
         return False
-    record = json.loads(line)
+    record = parse_entry(line)
+    if record is None:
+        return False
     return record.get("ts", 0) > cutoff and record.get("source") not in SNAPSHOT_SOURCES
 
 

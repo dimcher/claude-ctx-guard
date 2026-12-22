@@ -35,6 +35,15 @@ const PYTHON_NAMES: [&str; 6] = [
 #[cfg(not(target_os = "windows"))]
 const SYSTEM_PYTHON: &str = "/usr/bin/python3";
 
+/// `CTX_GUARD_MACOS_PYTHON_STUB` moves the shim's path, as in the installer.
+#[cfg(not(target_os = "windows"))]
+fn system_python() -> String {
+    std::env::var("CTX_GUARD_MACOS_PYTHON_STUB")
+        .ok()
+        .filter(|path| !path.is_empty())
+        .unwrap_or_else(|| SYSTEM_PYTHON.to_string())
+}
+
 type StderrTail = Arc<std::sync::Mutex<Vec<String>>>;
 
 fn bundle_script_candidates() -> Vec<String> {
@@ -217,10 +226,39 @@ fn pick_python(recorded: Option<String>, dirs: &[PathBuf]) -> String {
             return found.to_string_lossy().to_string();
         }
     }
-    if Path::new(SYSTEM_PYTHON).is_file() {
-        return SYSTEM_PYTHON.to_string();
+    let system = system_python();
+    if !Path::new(&system).is_file() {
+        return "python3".to_string();
     }
-    "python3".to_string()
+    if is_system_python_stub() {
+        return NO_PYTHON.to_string();
+    }
+    system
+}
+
+/// Named in the error when the only Python is the macOS shim, so nothing opens its install dialog.
+#[cfg(not(target_os = "windows"))]
+const NO_PYTHON: &str = "python3-not-installed";
+
+/// The macOS `/usr/bin/python3` shim opens an install dialog until the developer tools exist.
+#[cfg(not(target_os = "windows"))]
+fn is_system_python_stub() -> bool {
+    cfg!(target_os = "macos") && developer_tools_missing()
+}
+
+/// Same rule as the installer: no `xcode-select` means no shim, and a path it names must exist.
+#[cfg(not(target_os = "windows"))]
+fn developer_tools_missing() -> bool {
+    match std::process::Command::new("xcode-select")
+        .arg("-p")
+        .output()
+    {
+        Err(_) => false,
+        Ok(out) if out.status.success() => {
+            !Path::new(String::from_utf8_lossy(&out.stdout).trim()).is_dir()
+        }
+        Ok(_) => true,
+    }
 }
 
 /// File in `~/.claude/context-guard` that tells the tray not to start the dashboard server.

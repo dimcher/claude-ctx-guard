@@ -295,8 +295,9 @@ class TestIdleCompactSmoke(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.root, ignore_errors=True)
 
-    def passes(self, body, env=None):
-        candidate = self.root / "idle-compact"
+    def passes(self, body, env=None, folder="."):
+        (self.root / folder).mkdir(exist_ok=True)
+        candidate = self.root / folder / "idle-compact"
         candidate.write_text(body)
         candidate.chmod(0o755)
         script = f'source "{HELPERS}"\nrust_smoke_test idle-compact "{candidate}"\n'
@@ -312,6 +313,9 @@ class TestIdleCompactSmoke(unittest.TestCase):
 
     def test_a_binary_that_logs_a_skip_passes(self):
         assert self.passes(SKIPPING_IDLE_COMPACT)
+
+    def test_a_binary_in_a_folder_with_a_space_passes(self):
+        assert self.passes(SKIPPING_IDLE_COMPACT, folder="John Smith")
 
     def test_a_binary_that_exits_0_without_logging_fails(self):
         assert not self.passes(fake_binary("bash-budget", "new"))

@@ -166,7 +166,7 @@ rust_idle_compact_skipped() {
 rust_time_limit_prefix() {
     local perl_bin timeout_bin
     if perl_bin=$(command -v perl); then
-        printf '%s\n' "$perl_bin" -e 'alarm 10; exec @ARGV or exit 127'
+        printf '%s\n' "$perl_bin" -e 'alarm 10; exec {$ARGV[0]} @ARGV or exit 127'
     elif timeout_bin=$(command -v timeout); then
         printf '%s\n' "$timeout_bin" 10
     fi

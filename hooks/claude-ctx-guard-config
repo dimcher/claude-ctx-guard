@@ -469,6 +469,9 @@ def run_recall(args):
         cmd_recall_purge()
     elif args == ["vectors", "fetch"]:
         cmd_recall_vectors_fetch()
+    elif args[:1] == ["search"]:
+        print(f"Usage: {sys.argv[0]} recall search <query> [--all] [--limit N]", file=sys.stderr)
+        sys.exit(1)
     else:
         print(f"Usage: {sys.argv[0]} recall purge", file=sys.stderr)
         sys.exit(1)

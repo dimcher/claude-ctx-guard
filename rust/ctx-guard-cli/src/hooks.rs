@@ -93,9 +93,9 @@ fn python_script_without_python(path: &str) -> bool {
         return false;
     };
     let found = if program.contains('/') {
-        executable(&program)
+        executable(&program) && !crate::python::macos_stub(&program)
     } else {
-        which(&program).is_some()
+        which(&program).is_some_and(|path| !crate::python::macos_stub(&path))
     };
     !found
 }

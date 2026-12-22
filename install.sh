@@ -972,10 +972,20 @@ remove_created_dirs() {
     done < <(created_dirs_deepest_first)
 }
 
+stop_running_helpers() {
+    if ! load_dashboard_restart; then
+        warn "Could not check for a running dashboard server or idle-compact worker, so none was stopped. Stop them by hand: ctx-guard dashboard stop, and end any process running idle-compact --worker."
+        return 0
+    fi
+    dashboard_stop_for_uninstall
+    idle_compact_stop_workers
+}
+
 do_uninstall() {
     info "Uninstalling claude-ctx-guard..."
     detect_legacy_install
     fetch_uninstall_clone
+    stop_running_helpers
     load_hook_lists || true
     remove_hook_scripts
     remove_bin_scripts
