@@ -44,12 +44,13 @@ Before any text is written to `recall.db`, likely secrets are replaced with `[re
 
 - AWS access key ids (`AKIA...`, `ASIA...`)
 - GitHub tokens (`ghp_`, `gho_`, `ghs_`, `ghu_`, `ghr_`, `github_pat_`)
-- Slack tokens (`xoxa-`, `xoxb-`, `xoxp-`, `xoxr-`, `xoxs-`)
+- Slack tokens (`xoxa-`, `xoxb-`, `xoxe-`, `xoxp-`, `xoxr-`, `xoxs-`, `xapp-`) and Slack webhook addresses
+- npm (`npm_`), Stripe (`sk_live_`, `sk_test_`, `rk_...`), Google (`AIza...`), GitLab (`glpat-`) and SendGrid (`SG.`) keys
 - OpenAI and Anthropic keys (`sk-...`)
 - JSON web tokens (`eyJ...eyJ...sig`)
-- `-----BEGIN ... PRIVATE KEY-----` blocks, to the matching END line; with no END line within 20000 characters, to the end of the text
-- `Authorization: Bearer <token>` and `Authorization: Basic <base64>`: the credential goes, the header name stays
-- `scheme://user:password@host`: the password goes, the scheme, user and host stay
+- `-----BEGIN ... PRIVATE KEY-----` blocks, to the matching END line; with no END line within 20000 characters, to the end of the text. A header quoted inside a line, such as a grep pattern, with no key text after it hides only itself
+- `Authorization: Bearer <token>`, `Authorization: Token <token>` and `Authorization: Basic <base64>`: the credential goes, the header name stays
+- `scheme://user:password@host`: the password goes, the scheme, user and host stay. `scheme://token@host` with 20 or more characters before the `@` loses the token
 - `--password`, `--passwd`, `--token`, `--secret` and `--api-key` on a command line, with a space or `=` before the value (a quoted value goes whole). `-p` is not matched
 - `key=value`, `key: value` and `"key": "value"` where the key is a secret key and the value is 8 or more characters: the key stays, the value goes. The key name is split into words on `_`, `-`, `.` and camelCase, and it is a secret key when a word is `password`, `passwd`, `pwd`, `secret`, `token`, `tokens`, `credential`, `credentials`, `apikey` (or ends in `password`, `passwd`, `secret`, `apikey`), or the words are `api`, `access` or `private` followed by `key`. So `SECRET_KEY`, `secretKey`, `token_value`, `password_hash`, `tokens` and `DB_PASSWORD` are replaced. It is not a secret key when its last word is one of `field`, `count`, `list`, `len`, `length`, `type`, `name`, `id`, `ids`, `path`, `file`, `dir`, `url`, `uri`, `label`, `input`, `prompt`, `placeholder`, `required`, `min`, `max`, `regex`, `pattern`, `limit`, `ttl`, `expiry`, `expires`, `header`, `env` or `var`: `password_field`, `token_count`, `tokens_list`, `DB_PASSWORD_FILE` and `token_type` stay. A quoted value goes whole, spaces included, up to its closing quote or the end of the line; `password=""abcdefghij` (an empty quoted value with more characters stuck to it) counts as a bare value. A bare value is left alone only when all of it is code: a call or index on a plain name (`get_token()`, `tokens[0]`; a name with a digit does not count), an attribute of a known object (`os`, `process`, `self`, `this`, `config`, `settings`, `env`, `request`, `form`, `args`, `kwargs`, `params`), `$VAR`, `${...}`, `%VAR%`, or `None`/`null`/`nil`/`true`/`false`/`undefined`. Brackets inside a value that is otherwise literal (`abc[1]def`) do not make it code
 

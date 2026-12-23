@@ -1,4 +1,3 @@
-use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 use tokio::time::sleep;
@@ -109,36 +108,38 @@ fn is_trusted_script(word: &str, trusted: &[String]) -> bool {
     trusted.iter().any(|known| path_word(known) == word)
 }
 
-/// A `dashboard/server.py` word. An absolute path must be one of the places the app
-/// launches the server from; a relative one is left to the working directory rule.
+/// An absolute `server.py` path, which must be one of the places the app launches the server from.
 fn is_python_word(word: &str, trusted: &[String]) -> bool {
-    is_path_word(word, "dashboard/server.py")
-        && (!is_absolute_word(&path_word(word)) || is_trusted_script(word, trusted))
+    is_absolute_word(&path_word(word)) && is_trusted_script(word, trusted)
 }
 
 fn is_relative_script_word(word: &str) -> bool {
-    word == "server.py" || word == "./server.py"
+    !is_absolute_word(&path_word(word)) && is_path_word(word, "server.py")
 }
 
 fn has_relative_script(command: &str) -> bool {
     command.split_whitespace().any(is_relative_script_word)
 }
 
-fn in_dashboard_dir(cwd: &str) -> bool {
-    Path::new(cwd.trim_end_matches('/')).file_name() == Some("dashboard".as_ref())
+/// Whether a relative script, seen from the working directory, is one of the trusted places.
+fn is_trusted_from(cwd: &str, word: &str, trusted: &[String]) -> bool {
+    let script = word.trim_start_matches("./");
+    !cwd.is_empty()
+        && is_trusted_script(&format!("{}/{script}", cwd.trim_end_matches('/')), trusted)
 }
 
 /// Whether the command line is our dashboard server: a whole path word matches, never a substring.
-/// A bare `server.py` counts only when the working directory is a dashboard directory.
+/// A relative `server.py` counts only when it is one of the places the app launches the server from.
 pub fn is_our_server(command: &str, cwd: &str) -> bool {
     is_our_server_among(command, cwd, &crate::server::server_script_candidates())
 }
 
 fn is_our_server_among(command: &str, cwd: &str, trusted: &[String]) -> bool {
-    command
-        .split_whitespace()
-        .any(|word| is_compiled_word(word) || is_python_word(word, trusted))
-        || (has_relative_script(command) && in_dashboard_dir(cwd))
+    command.split_whitespace().any(|word| {
+        is_compiled_word(word)
+            || is_python_word(word, trusted)
+            || (is_relative_script_word(word) && is_trusted_from(cwd, word, trusted))
+    })
 }
 
 fn classify(pid: i32) -> Listener {
@@ -307,18 +308,22 @@ mod tests {
     }
 
     #[test]
-    fn a_relative_dashboard_server_py_is_still_accepted() {
-        assert!(is_our_server("python3 dashboard/server.py", ""));
-    }
-
-    #[test]
-    fn a_bare_server_py_needs_a_dashboard_working_directory() {
-        assert!(is_our_server(
+    fn a_relative_server_py_is_ours_only_from_a_place_the_app_launches_from() {
+        let trusted = ["/h/.claude/scripts/dashboard/server.py".to_string()];
+        let ours = |command: &str, cwd: &str| is_our_server_among(command, cwd, &trusted);
+        assert!(ours(
             "python3 server.py --port 8765",
-            "/a/dashboard"
+            "/h/.claude/scripts/dashboard"
         ));
-        assert!(!is_our_server("python3 server.py --port 8765", "/a/other"));
-        assert!(!is_our_server("python3 server.py --port 8765", ""));
+        assert!(ours("python3 ./server.py", "/h/.claude/scripts/dashboard/"));
+        assert!(ours("python3 dashboard/server.py", "/h/.claude/scripts"));
+        assert!(!ours(
+            "python3 server.py --port 8765",
+            "/work/shop/dashboard"
+        ));
+        assert!(!ours("python3 dashboard/server.py", "/work/shop"));
+        assert!(!ours("python3 dashboard/server.py", ""));
+        assert!(!ours("python3 server.py --port 8765", ""));
     }
 
     #[test]

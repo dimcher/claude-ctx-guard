@@ -39,6 +39,7 @@ FILTER = os.path.expanduser("~/.claude/scripts/hooks/context-guard-filter")
 EXE_SUFFIX = ".exe" if os.name == "nt" else ""
 FILTER_BIN = os.path.expanduser(f"~/.claude/scripts/bin/context-guard-filter{EXE_SUFFIX}")
 WAIT_TICKS = 100
+FILTER_BUDGET, FILTER_HEAD, FILTER_TAIL = 8000, 3000, 2000
 
 
 def log_event(kind, detail):
@@ -89,17 +90,39 @@ def filter_launch(spill, marker):
     return f"{shlex.quote(shell_path(sys.executable))} -I {shlex.quote(shell_path(FILTER))} {spill} {marker}"
 
 
+def char_start_function(spill):
+    """Shell function that moves a byte position in the spill file back to the start of its UTF-8 character."""
+    return (
+        "__cg_start() { __cg_s=$1; for __cg_k in 1 2 3; do "
+        f"__cg_b=$(($(tail -c +$__cg_s {spill} | head -c 1 | od -An -tu1))) || break; "
+        "if [ $__cg_b -ge 128 ] && [ $__cg_b -lt 192 ]; then __cg_s=$((__cg_s - 1)); else break; fi; done; }"
+    )
+
+
+def late_output(spill, marker):
+    """Shell function for a background process that keeps the stream open: the filter cannot finish, so the
+    shell prints what the filter still holds back, from the spill file. The marker holds the size shown."""
+    return (
+        f"__cg_late() {{ [ -f {spill} ] || return 0; __cg_n=$(($(wc -c < {spill}))); "
+        f"{{ printf %s \"$__cg_n\" > {marker}; }} 2>/dev/null || :; "
+        f"if [ $__cg_n -gt {FILTER_BUDGET} ]; then "
+        f"printf '\\n\\n[context-guard: %s bytes of output so far, and a background process still holds the stream. Showing the first {FILTER_HEAD} and last {FILTER_TAIL}. Full output: %s. Grep it or read only the part you need.]\\n\\n' \"$__cg_n\" {spill}; "
+        f"__cg_start $((__cg_n - {FILTER_TAIL} + 1)); tail -c +$__cg_s {spill}; "
+        f"elif [ $__cg_n -gt {FILTER_HEAD} ]; then __cg_start {FILTER_HEAD + 1}; tail -c +$__cg_s {spill}; fi; }}"
+    )
+
+
 def bash_wrapper(command, path):
     path = shell_path(path)
     spill, marker = shlex.quote(path), shlex.quote(path + ".done")
     wait = (
-        "__cg_wait() { __cg_ec=$?; [ -n \"$__cg_done\" ] && return $__cg_ec; __cg_done=1; "
+        "__cg_wait() { __cg_ec=$?; [ -n \"${__cg_done-}\" ] && return $__cg_ec; __cg_done=1; "
         "exec 1>&8 2>&9 7>&-; __cg_i=0; "
         f"while [ ! -e {marker} ] && [ $__cg_i -lt {WAIT_TICKS} ]; do sleep 0.05; __cg_i=$((__cg_i + 1)); done; "
-        f"rm -f {marker}; return $__cg_ec; }}"
+        f"if [ -e {marker} ]; then rm -f {marker}; else __cg_late; fi; return $__cg_ec; }}"
     )
     stream = f"{filter_launch(spill, marker)} || {{ cat; : > {marker}; }}"
-    return f"__cg_f={spill}\nexec 8>&1 9>&2\nexec 7> >({stream})\n{wait}\ntrap __cg_wait EXIT\ntrap '__cg_wait; exit 143' TERM HUP INT\n{{\n{command}\n}} >&7 2>&1\n__cg_wait"
+    return f"__cg_f={spill}\nexec 8>&1 9>&2\nexec 7> >({stream})\n{char_start_function(spill)}\n{late_output(spill, marker)}\n{wait}\ntrap __cg_wait EXIT\ntrap '__cg_wait; exit 143' TERM HUP INT\n{{\n{command}\n}} >&7 2>&1\n__cg_wait"
 
 
 def bash_wrap_mode():

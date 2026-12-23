@@ -195,8 +195,10 @@ def idle_compact_stats():
                 continue
             if entry.get('hook') != 'idle-compact' and 'decision' not in entry:
                 continue
-            stats['total'] += 1
             decision = entry.get('decision', '')
+            if decision == 'regret':
+                continue
+            stats['total'] += 1
             if entry.get('compacted'):
                 stats['compacted'] += 1
             elif decision == 'worker-lost':

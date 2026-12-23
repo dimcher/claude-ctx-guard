@@ -106,12 +106,29 @@ def _validate_path(path: Path, root: Path | None = None) -> Path | None:
     return resolved if resolved.exists() else None
 
 
+YEAR_3000 = 32503680000
+NAME_FIELDS = ("hook", "result", "session_id")
+
+
+def _has_real_time(row: dict) -> bool:
+    """False for a number no clock wrote: NaN, negative, or milliseconds, which no date can show."""
+    ts = row.get("ts")
+    return not isinstance(ts, (int, float)) or 0 <= ts < YEAR_3000
+
+
+def _is_usable_row(row) -> bool:
+    """One damaged log line must not take the whole dashboard down, so it is left out like a line that is not JSON."""
+    if not isinstance(row, dict) or not _has_real_time(row):
+        return False
+    return not any(isinstance(row.get(name), (list, dict)) for name in NAME_FIELDS)
+
+
 def _append_object_row(records: list[dict], line) -> None:
     try:
         row = json.loads(line)
     except (json.JSONDecodeError, ValueError):
         return
-    if isinstance(row, dict):
+    if _is_usable_row(row):
         records.append(row)
 
 

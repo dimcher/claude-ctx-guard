@@ -328,6 +328,20 @@ class TestCtxwarnParity(ParityCase):
         ws.write(summary_line() + continued_line() + continued_line())
         assert "compacted 3 times" in self.message_of(self.check(ws.payload()))
 
+    def test_a_message_that_only_quotes_the_compaction_text_does_not_count(self):
+        quote = "This session is being continued from a previous conversation"
+        contents = [
+            f"why do I see '{quote}'?",
+            [{"type": "tool_result", "content": quote}],
+            [{"type": "tool_result", "content": [{"type": "text", "text": quote}]}],
+        ]
+        lines = [json.dumps({"type": "user", "message": {"content": c}}) + "\n" for c in contents]
+        ws = Workspace(self)
+        ws.write(usage_line(90000) + "".join(lines))
+        message = self.message_of(self.check(ws.payload()))
+        assert "Context is 90K tokens" in message
+        assert "compacted" not in message
+
     def test_compaction_resets_size_to_zero(self):
         ws = Workspace(self)
         ws.write(usage_line(90000) + compact_boundary_line())

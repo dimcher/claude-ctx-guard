@@ -36,6 +36,8 @@ Before it compacts below the ceiling, idle-compact checks that the session grew 
 
 The worker reads the iTerm2 screen, judges it, and sends `/compact` only if the live screen is still identical to the one it judged. The tty goes to `osascript` as an argument; the screen text goes through a temporary file (mode 0600, removed right after the call) whose path is the argument, so a long scrollback cannot overflow the argument limit. The terminal is never written to except for the single `/compact`; the before and after token counts appear in the confirm-time macOS notification and in `log.jsonl`.
 
+Right before typing, the worker checks again that the terminal still runs this session. After `/clear` or `/resume` another session is in its place, so nothing is typed and `session-gone` is logged. A draft of several lines counts as text in the prompt, even when its first line is empty or one of its lines looks like an empty prompt.
+
 ## Automatic calibration
 
 At most once a day idle-compact starts `calibrate-thresholds` in the background when 5 or more outcomes are new since the last calibration. The day is counted from a `calibrate-attempt` stamp file next to `calibrated_thresholds.json`, written when the run starts, so a calibration that finds too little data and writes nothing does not make every later idle event start another one. It starts the compiled `calibrate-thresholds` from `~/.claude/scripts/bin` when that is installed (unless `CTX_GUARD_COMPILED=off`), and the Python script otherwise.

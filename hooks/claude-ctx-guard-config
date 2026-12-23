@@ -31,7 +31,9 @@ from ctx_guard_config import (
     PRESETS,
     TUNING_KEYS,
     CONFIG_PATH,
+    UnreadableConfig,
     load_config,
+    load_config_to_change,
     save_config,
     resolve,
     resolve_all,
@@ -160,13 +162,22 @@ def compiled_recall_notes(key, value):
     return notes
 
 
+def settings_to_change():
+    """The saved settings, or exit 1 when config.json is broken and saving would wipe it."""
+    try:
+        return load_config_to_change()
+    except UnreadableConfig as err:
+        print(f"{RED}Error: {err}{NC}", file=sys.stderr)
+        sys.exit(1)
+
+
 def cmd_set(key, raw_value):
     val, err = validate(key, raw_value)
     if err:
         print(f"{RED}Error: {err}{NC}", file=sys.stderr)
         sys.exit(1)
 
-    cfg = load_config()
+    cfg = settings_to_change()
     cfg[key] = val
 
     warnings = cross_validate({key: val}, cfg) + compiled_recall_notes(key, val)
@@ -179,7 +190,7 @@ def cmd_set(key, raw_value):
 
 
 def cmd_reset(key=None):
-    cfg = load_config()
+    cfg = settings_to_change()
     if key is None:
         if not cfg:
             print(f"{DIM}No overrides in config.json.{NC}")
@@ -209,7 +220,7 @@ def cmd_preset(name):
         sys.exit(1)
 
     preset = PRESETS[name]
-    cfg = load_config()
+    cfg = settings_to_change()
     cfg.update(preset)
     save_config(cfg)
 

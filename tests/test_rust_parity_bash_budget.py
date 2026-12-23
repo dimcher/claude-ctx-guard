@@ -69,7 +69,7 @@ def with_transcript(body, version="2.1.339", name="transcript.jsonl"):
             encoding="utf-8",
             newline="\n",
         )
-        return {**body, "transcript_path": str(path)}
+        return {"tool_use_id": "toolu_1", **body, "transcript_path": str(path)}
 
     return build
 

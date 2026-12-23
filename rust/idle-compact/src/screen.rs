@@ -28,6 +28,7 @@ const BUSY_PATTERN: &str =
     r"(?m)esc to interrupt|\d+ (agents?|shells?|tasks?|monitors?)\b|↓ to manage|^\s*◯ \S";
 const AGENT_VIEW_PILL: &str = r"←\s*\d+ agents?\b";
 const PROMPT_CHAR: &str = "❯";
+const BOX_EDGE_CHAR: char = '─';
 const PROMPT_HINT: &str = r#"^❯[ \x{a0}](?:Try "[^"]*"|Message @[^\s…]+…)$"#;
 
 const ITERM_SCRIPT: &str = r#"
@@ -235,9 +236,29 @@ fn prompt_lines(lines: &[String]) -> Vec<&str> {
 }
 
 fn prompt_is_empty(lines: &[String]) -> bool {
-    prompt_lines(lines)
-        .last()
-        .is_some_and(|last| shows_no_typed_text(last))
+    lines
+        .iter()
+        .rposition(|line| strip(line).starts_with(PROMPT_CHAR))
+        .is_some_and(|row| shows_no_typed_text(strip(&lines[row])) && fills_its_box(lines, row))
+}
+
+/// Typed text is indented, so only the input box itself draws a line from the first column.
+fn is_box_edge(line: &str) -> bool {
+    line.starts_with(BOX_EDGE_CHAR)
+}
+
+/// True when the prompt on this row is all the input box holds. A draft of several lines can end in a line that
+/// looks like an empty prompt. A screen with no edge below the prompt has no box to check.
+fn fills_its_box(lines: &[String], row: usize) -> bool {
+    let below = &lines[row + 1..];
+    match below.iter().position(|line| is_box_edge(line)) {
+        None => true,
+        Some(edge) => {
+            row > 0
+                && is_box_edge(&lines[row - 1])
+                && below[..edge].iter().all(|line| strip(line).is_empty())
+        }
+    }
 }
 
 /// An empty prompt shows a grey hint, `Try "how does <filepath> work?"` or, with an agent selected,

@@ -1595,6 +1595,61 @@ class TestRedaction(unittest.TestCase):
             with self.subTest(text=text):
                 assert ctx_guard_redact.redact(text) == (text, 0)
 
+    def test_a_secret_inside_escaped_json_is_redacted(self):
+        secret = "FakeSecretValue0123456789"
+        once = json.dumps({"content": f'DB_PASSWORD = "{secret}"'})
+        twice = json.dumps(json.dumps({"password": secret, "b": 1}))
+        for text in (once, twice):
+            with self.subTest(text):
+                cleaned, _ = ctx_guard_redact.redact(text)
+                assert secret not in cleaned
+                json.loads(cleaned)
+
+    def test_more_token_shapes_are_redacted(self):
+        secret = "FakeSecretValue0123456789"
+        for text in (
+            f"Authorization: token {secret}",
+            f"redis://:{secret}@host",
+            f"https://{secret}@github.com/x",
+            f"npm_{secret}{secret}",
+            f"glpat-{secret}",
+            f"https://hooks.slack.com/services/T000/B000/{secret}",
+        ):
+            with self.subTest(text):
+                assert secret not in ctx_guard_redact.redact(text)[0]
+
+    def test_plain_addresses_and_folders_are_kept(self):
+        for text in (
+            "http://api.internal.example.com?email=john@acme.com",
+            "see https://www.averylongdomainname.io#section@v2 ok",
+            "PWD=/Users/someone/project",
+            "PWD=~/some/project",
+        ):
+            with self.subTest(text):
+                assert ctx_guard_redact.redact(text) == (text, 0)
+
+    def test_a_password_that_starts_like_a_folder_is_redacted(self):
+        for value in ("/Abcdef12345", "~Abcdef12345"):
+            with self.subTest(value):
+                assert ctx_guard_redact.redact(f"pwd={value}") == ("pwd=[redacted]", 1)
+
+    def test_text_that_only_names_a_key_header_is_kept(self):
+        text = 'grep for "-----BEGIN RSA PRIVATE KEY-----"\n\nfailed with QZX-4411'
+        assert "QZX-4411" in ctx_guard_redact.redact(text)[0]
+
+    def test_text_after_a_key_header_that_ends_its_line_is_hidden(self):
+        for line_break in ("\n", "\r\n", "  \n", "\\n", "\\\\n"):
+            with self.subTest(line_break=line_break):
+                text = f"-----BEGIN PRIVATE KEY-----{line_break}short lines of a key"
+                assert ctx_guard_redact.redact(text) == ("[redacted]", 1)
+
+    def test_a_long_line_of_flags_or_key_headers_is_quick(self):
+        for piece in ("--a-b", "-----BEGIN RSA PRIVATE KEY-----\n", "password="):
+            with self.subTest(piece):
+                started = time.perf_counter()
+                ctx_guard_redact.redact(piece * (80_000 // len(piece)))
+                assert time.perf_counter() - started < 5
+
     def test_redacting_twice_changes_nothing_more(self):
         once, _ = ctx_guard_redact.redact("password=hunter2hunter2 and " + SECRET_SAMPLES["jwt"])
         assert ctx_guard_redact.redact(once) == (once, 0)

@@ -69,6 +69,7 @@ def numbered_lines(count, tail=""):
 def bash_payload(stdout):
     return {
         "tool_name": "Bash",
+        "tool_use_id": "toolu_1",
         "tool_response": {"stdout": stdout, "stderr": "", "interrupted": False, "isImage": False},
     }
 

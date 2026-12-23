@@ -22,6 +22,8 @@ Full output goes to `~/.claude/context-guard/spill/` (mode 600, pruned after 3 d
 
 Bash output in subagents *is* trimmed, on purpose: a subagent's own context fills up the same way, and it can grep the spill file for the part it needs.
 
+A Bash command that fails is not trimmed when the `context-guard` wrapper is off: Claude Code runs these hooks only after a call that succeeded.
+
 ## Switches
 
 `BASH_BUDGET=off|log|trim`, `OUTPUT_BUDGET=off|log|trim` and `CONTEXT_GUARD_READ=off|log|trim` (the last one covers the context-guard Read cap and image shrinking). `CONTEXT_GUARD=off` (any case, spaces around it are fine) turns off both budgets as well as context-guard, in one switch. `log` changes nothing and records what would happen (`bash_shape`, `bash_would_trim` with the size a trim would keep, `mcp_would_trim` with the size it would show, `read_would_trim`, `image_would_shrink`), which is the way to measure before turning a budget on.

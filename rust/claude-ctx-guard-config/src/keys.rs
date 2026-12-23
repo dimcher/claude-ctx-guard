@@ -111,6 +111,10 @@ fn above(value: &Num, limit: f64) -> bool {
     }
 }
 
+fn is_nan(value: &Num) -> bool {
+    matches!(value, Num::Float(x) if x.is_nan())
+}
+
 fn at_least(value: &Num, limit: f64) -> bool {
     match value {
         Num::Int(n) => n.cmp_i64(limit as i64) != Ordering::Less,
@@ -238,6 +242,9 @@ pub fn validate(key: &str, raw: &str) -> Result<Num, String> {
     let kind = value_type(key).ok_or_else(|| unknown_key_message(key))?;
     let value = cast_text(kind, raw)
         .ok_or_else(|| format!("'{key}' must be {}, got '{raw}'", type_name(kind)))?;
+    if is_nan(&value) {
+        return Err(format!("'{key}' must be a number, got '{raw}'"));
+    }
     match range_error(key, kind, &value) {
         Some(message) => Err(message),
         None => Ok(value),
@@ -290,7 +297,10 @@ mod tests {
             validate("idle_compact_cache_ratio", "2"),
             Err("'idle_compact_cache_ratio' must be <= 1.0, got 2.0".into())
         );
-        assert!(validate("idle_compact_cache_ratio", "nan").is_ok());
+        assert_eq!(
+            validate("idle_compact_cache_ratio", "nan"),
+            Err("'idle_compact_cache_ratio' must be a number, got 'nan'".into())
+        );
         assert_eq!(
             validate("nope", "1"),
             Err("Unknown key 'nope'. Valid keys: idle_compact_cache_ratio, idle_compact_ceiling, idle_compact_tokens, idle_compact_wait, recall_enabled, recall_max_chars, recall_max_snippets, recall_prompts, recall_scope, recall_tokenizer, recall_vector_model, recall_vectors".into())

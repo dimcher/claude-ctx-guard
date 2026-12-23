@@ -298,6 +298,13 @@ class TestLogAndOutcomes(ParityBase):
         message = self.assert_printed(VERBOSE)
         self.assertIn("**Per-hook (last 200 invocations):**", message)
 
+    def test_a_regret_record_is_not_counted_as_a_decision(self):
+        sent = {"hook": "idle-compact", "compacted": True, "decision": "sent", "ts": self.ago(60)}
+        self.layout.lines("session-outcomes.jsonl", [sent])
+        before = self.assert_printed()
+        self.layout.lines("session-outcomes.jsonl", [sent, {**sent, "decision": "regret"}])
+        self.assertEqual(self.assert_printed(), before)
+
     def test_short_report_shows_idle_problems(self):
         self.layout.lines("session-outcomes.jsonl", self.outcomes())
         self.assertIn("Idle-compact:", self.assert_printed())

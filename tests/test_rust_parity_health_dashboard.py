@@ -196,6 +196,25 @@ class ParityBase(unittest.TestCase):
             self.assertEqual((code, stdout), (1, b""))
 
 
+class TestUnusableRows(ParityBase):
+    def test_rows_with_a_bad_time_or_name_are_skipped(self):
+        good = self.home.entry(hook="context-guard", result="wrapped")
+        rows = (
+            {**good, "ts": float("nan")},
+            {**good, "ts": -5},
+            {**good, "ts": self.home.now * 1000},
+            {**good, "hook": ["x"]},
+            {**good, "result": {"a": 1}},
+            {**good, "session_id": ["a"]},
+        )
+        for row in rows:
+            with self.subTest(row=str(row)):
+                self.home.log(good, row)
+                self.home.outcomes(row)
+                self.assert_finished()
+
+
+@skip_without(BINARY)
 class TestEmptyAndArgs(ParityBase):
     def test_nothing_recorded(self):
         text, as_json = self.assert_same()
@@ -284,9 +303,9 @@ class TestLog(ParityBase):
         home.log(*rows)
         self.assert_finished()
 
-    def test_unhashable_hook_crashes(self):
+    def test_unhashable_hook_is_skipped(self):
         self.home.log(self.home.entry(hook=["a"], result="ok"))
-        self.assert_crash()
+        self.assert_finished()
 
     def test_text_elapsed_crashes(self):
         self.home.log(self.home.entry(hook="ctxwarn", result="ok", elapsed_ms="5"))
@@ -654,7 +673,7 @@ class TestIdleCompactSends(ParityBase):
         self.home.log(self.idle(result="paused", session_id=["a"]))
         self.assert_finished()
 
-    def test_huge_int_seconds_crash_only_the_text_format(self):
+    def test_huge_int_seconds_are_skipped(self):
         big = 10**400
         self.home.log(
             {"ts": big, "hook": "idle-compact", "result": "sent", "session_id": "a"},
@@ -665,7 +684,7 @@ class TestIdleCompactSends(ParityBase):
                 "session_id": "a",
             },
         )
-        self.assert_crash_in_text_only()
+        self.assert_finished()
 
 
 class TestFuzz(ParityBase):

@@ -1,8 +1,9 @@
 //! Checks that Claude Code really uses the Bash output bash-budget hands back.
 //!
 //! Each trim is recorded as pending with the spill file name (only in the trimmed text) and a probe
-//! slice of the hidden middle (only in the full text). A later call reads the transcript tail and
-//! stores a verdict per Claude Code version in `trim-check.json`.
+//! slice of the hidden middle (only in the full text). A later call finds the result of that same
+//! call (by tool_use_id) in the transcript tail and stores a verdict per Claude Code version in
+//! `trim-check.json`. Other results may hold the same text for their own reasons, so they are ignored.
 use crate::filelock::locked;
 use crate::fsutil::{read_json_object, write_json_atomic};
 use crate::{log_event, now_secs, read_tail, state_dir};
@@ -61,7 +62,20 @@ fn load_state() -> State {
     let mut state = read_json_object(&state_path()).unwrap_or_default();
     ensure_array(&mut state, "pending");
     ensure_object(&mut state, "verdicts");
+    drop_untrusted_verdicts(&mut state);
     state
+}
+
+/// An "ignored" verdict from before results were matched by call id: it may be a false alarm.
+fn is_untrusted(verdict: &Value) -> bool {
+    verdict.get("honored") == Some(&Value::Bool(false))
+        && verdict.get("by_call_id") != Some(&Value::Bool(true))
+}
+
+fn drop_untrusted_verdicts(state: &mut State) {
+    if let Some(Value::Object(verdicts)) = state.get_mut("verdicts") {
+        verdicts.retain(|_, verdict| !is_untrusted(verdict));
+    }
 }
 
 fn save_state(state: &State) {
@@ -116,6 +130,7 @@ fn basename(path: &str) -> &str {
 
 fn new_entry(
     transcript: &str,
+    call_id: &str,
     spill_path: &str,
     hidden: &str,
     shown: &str,
@@ -123,6 +138,7 @@ fn new_entry(
 ) -> Value {
     json!({
         "transcript": transcript,
+        "tool_use_id": call_id,
         "spill": basename(spill_path),
         "probe": probe_from(hidden, shown),
         "version": version,
@@ -137,14 +153,14 @@ fn push_pending(pending: &mut Vec<Value>, entry: Value) {
 }
 
 /// Remember one trim so a later call can see what reached the transcript.
-pub fn record_trim(transcript: &str, spill_path: &str, hidden: &str, shown: &str) {
+pub fn record_trim(transcript: &str, call_id: &str, spill_path: &str, hidden: &str, shown: &str) {
     let Some(version) = transcript_version(transcript) else {
         return;
     };
-    if transcript.is_empty() {
+    if transcript.is_empty() || call_id.is_empty() {
         return;
     }
-    let entry = new_entry(transcript, spill_path, hidden, shown, &version);
+    let entry = new_entry(transcript, call_id, spill_path, hidden, shown, &version);
     locked(&state_path(), || add_pending(entry));
 }
 
@@ -176,29 +192,31 @@ fn message_content(entry: &Value) -> Option<Vec<Value>> {
     }
 }
 
-fn block_text(block: &Value) -> Option<String> {
-    let map = block.as_object()?;
-    if map.get("type").and_then(Value::as_str) != Some("tool_result") {
-        return None;
-    }
+fn is_result_of(block: &Map<String, Value>, call_id: &str) -> bool {
+    block.get("type").and_then(Value::as_str) == Some("tool_result")
+        && block.get("tool_use_id").and_then(Value::as_str) == Some(call_id)
+}
+
+fn block_text(block: &Value, call_id: &str) -> Option<String> {
+    let map = block.as_object().filter(|map| is_result_of(map, call_id))?;
     Some(map.get("content").unwrap_or(&Value::Null).to_string())
 }
 
-fn line_texts(line: &str) -> Vec<String> {
+fn line_texts(line: &str, call_id: &str) -> Vec<String> {
     let Some(entry) = crate::fsutil::parse_lenient(line) else {
         return Vec::new();
     };
     message_content(&entry)
         .unwrap_or_default()
         .iter()
-        .filter_map(block_text)
+        .filter_map(|block| block_text(block, call_id))
         .collect()
 }
 
-fn result_texts(transcript: &str) -> impl Iterator<Item = String> {
+fn result_texts<'a>(transcript: &str, call_id: &'a str) -> impl Iterator<Item = String> + 'a {
     tool_result_lines(transcript)
         .into_iter()
-        .flat_map(|line| line_texts(&line))
+        .flat_map(move |line| line_texts(&line, call_id))
 }
 
 fn encoded_probe(probe: &str) -> String {
@@ -206,7 +224,15 @@ fn encoded_probe(probe: &str) -> String {
     quoted[1..quoted.len() - 1].to_string()
 }
 
-fn verdict_for(entry: &Value) -> Option<bool> {
+/// The id of the trimmed call. Entries written before ids were kept have none and cannot be judged.
+fn call_id(entry: &Value) -> Option<&str> {
+    entry
+        .get("tool_use_id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+}
+
+fn verdict_for(entry: &Value, call_id: &str) -> Option<bool> {
     let spill = entry.get("spill")?.as_str()?;
     let transcript = entry
         .get("transcript")
@@ -217,7 +243,7 @@ fn verdict_for(entry: &Value) -> Option<bool> {
         .and_then(Value::as_str)
         .filter(|p| !p.is_empty())
         .map(encoded_probe);
-    for text in result_texts(transcript) {
+    for text in result_texts(transcript, call_id) {
         if text.contains(spill) {
             return Some(true);
         }
@@ -245,7 +271,7 @@ fn store_verdict(verdicts: &mut Map<String, Value>, version: &str, honored: bool
     let previous = previous_verdict(verdicts, version);
     verdicts.insert(
         version.into(),
-        json!({ "honored": honored, "ts": now_secs() }),
+        json!({ "honored": honored, "by_call_id": true, "ts": now_secs() }),
     );
     if previous != Some(honored) {
         log_version(
@@ -263,7 +289,10 @@ fn settle(entry: &Value, verdicts: &mut Map<String, Value>) -> bool {
     let Some(version) = entry.get("version").and_then(Value::as_str) else {
         return true;
     };
-    match verdict_for(entry) {
+    let Some(call_id) = call_id(entry) else {
+        return true;
+    };
+    match verdict_for(entry, call_id) {
         Some(honored) => {
             store_verdict(verdicts, version, honored);
             true
@@ -346,7 +375,8 @@ mod tests {
     fn write_transcript(dir: &Path, version: &str, result_content: Option<&str>) -> String {
         let mut text = format!("{{\"version\":\"{}\"}}\n", version);
         if let Some(content) = result_content {
-            let block = json!({"type": "tool_result", "content": content});
+            let block =
+                json!({"type": "tool_result", "tool_use_id": "toolu_1", "content": content});
             text += &json!({"message": {"content": [block]}}).to_string();
             text.push('\n');
         }
@@ -359,6 +389,7 @@ mod tests {
         let hidden = hidden_text();
         record_trim(
             transcript,
+            "toolu_1",
             "/tmp/spill-123.txt",
             &hidden,
             "short shown text",
@@ -405,6 +436,31 @@ mod tests {
                 write_transcript(dir, "2.1.400", Some(&format!("full output {} end", probe)));
             assert!(wrapper_needed(&seen));
             assert!(wrapper_needed(&first));
+        });
+    }
+
+    #[test]
+    fn the_same_text_in_another_result_is_not_a_verdict() {
+        with_home(|dir| {
+            let first = write_transcript(dir, "2.1.400", None);
+            let probe = record_for(&first);
+            let other = json!({"type": "tool_result", "tool_use_id": "toolu_0", "content": probe});
+            let mut text = fs::read_to_string(&first).unwrap();
+            text += &json!({"message": {"content": [other]}}).to_string();
+            fs::write(&first, text + "\n").unwrap();
+            assert!(!wrapper_needed(&first));
+            assert_eq!(load_state()["pending"].as_array().map(Vec::len), Some(1));
+        });
+    }
+
+    #[test]
+    fn an_ignored_verdict_from_before_call_ids_is_dropped() {
+        with_home(|dir| {
+            crate::test_support::write_state_file(
+                "trim-check.json",
+                r#"{"pending": [], "verdicts": {"2.1.400": {"honored": false, "ts": 1}}}"#,
+            );
+            assert!(!wrapper_needed(&write_transcript(dir, "2.1.400", None)));
         });
     }
 

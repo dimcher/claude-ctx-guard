@@ -156,6 +156,34 @@ fn load_object(path: &Path) -> Result<Vec<(String, Value)>, String> {
     }
 }
 
+fn unreadable(path: &Path) -> String {
+    format!(
+        "{} is not valid JSON, so nothing was saved. Fix or delete that file and try again.",
+        path.display()
+    )
+}
+
+/// The settings to edit and save again: `{}` for a missing or blank file, `Err` for a broken one, which
+/// saving would wipe.
+fn load_object_to_change(path: &Path) -> Result<Vec<(String, Value)>, String> {
+    let raw = match fs::read(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        other => other.map_err(|_| unreadable(path))?,
+    };
+    let text = String::from_utf8(raw).map_err(|_| unreadable(path))?;
+    if text.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    match parse_with(&text, options(LOG_LINE_DEPTH, false)) {
+        Ok(parsed) => match parsed.value {
+            Value::Dict(pairs) => Ok(pairs),
+            _ => Err(unreadable(path)),
+        },
+        Err(ParseError::Syntax(_)) => Err(unreadable(path)),
+        Err(ParseError::Depth(message)) => Err(message),
+    }
+}
+
 fn lookup<'a>(pairs: &'a [(String, Value)], key: &str) -> Option<&'a Value> {
     pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v)
 }
@@ -363,7 +391,7 @@ fn merge(existing: &mut Vec<(String, Value)>, updates: Vec<(String, Value)>) {
 
 /// `update_config`: merge the updates into config.json; `Err` holds `str(exception)`.
 pub fn update_config(paths: &Paths, updates: Vec<(String, Value)>) -> Result<(), String> {
-    let mut existing = load_object(&paths.config)?;
+    let mut existing = load_object_to_change(&paths.config)?;
     merge(&mut existing, updates);
     save_config(paths, &Value::Dict(existing))
 }
