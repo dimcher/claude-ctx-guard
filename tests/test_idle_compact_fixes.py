@@ -543,6 +543,37 @@ class TestEndedSessions(unittest.TestCase):
         ):
             return self.mod.session_has_ended(session_id)
 
+    def attempt(self, session_id):
+        """The worker's last check before it types, with a terminal that still runs Claude."""
+        with (
+            patch.object(self.mod, "session_left_terminal", return_value=False),
+            patch.object(self.mod, "active_pause", return_value=None),
+            patch.object(self.mod, "attempt_compact", return_value=("sent", {})) as typed,
+            patch.object(self.mod, "CLAUDE_SESSIONS_DIR", self.folder),
+            patch.object(
+                self.mod,
+                "process_facts",
+                return_value={"tty": "ttys001", "started": self.STARTED, "command": "claude"},
+            ),
+        ):
+            result, _ = self.mod.attempt_if_still_there(session_id, "ttys001", 4001)
+        return result, typed.called
+
+    def test_nothing_is_typed_after_clear_replaced_the_session(self):
+        self.write(4001, "new", ["old"])
+        assert self.attempt("old") == ("session-gone", False)
+
+    def test_the_session_still_in_the_terminal_is_compacted(self):
+        self.write(4001, "new", ["old"])
+        assert self.attempt("new") == ("sent", True)
+
+    def test_a_state_entry_with_a_bad_time_counts_as_very_old(self):
+        for bad in ("yesterday", None, [], True):
+            with self.subTest(bad=bad):
+                assert self.mod.entry_time({"ts": bad}) == 0
+        assert self.mod.entry_time("not an entry") == 0
+        assert self.mod.entry_time({"ts": 5}) == 5
+
     def test_a_former_id_of_a_live_process_has_ended(self):
         self.write(4001, "new", ["old"])
         assert self.ended("old")

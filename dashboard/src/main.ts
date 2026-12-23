@@ -1,5 +1,5 @@
 import { renderTokenChart, resetTokenChart } from './tokenChart';
-import { matchingPreset, type FieldState } from './presets';
+import { changedSettings, matchingPreset, type FieldState } from './presets';
 import { liveStatusText } from './liveStatus';
 import { pollingDelayMs } from './streamFallback';
 import { requireElement } from './dom';
@@ -36,9 +36,10 @@ function reloadForDateFilter(): void {
 
 function renderData(stats: StatsData, timeline: TimelineData): void {
   updateStats(stats, timeline);
-  updateCharts(timeline, stats);
   updateHookTable(stats.hooks);
+  updateCompactionTable(stats.compaction.events ?? []);
   if (isTechTabActive()) renderTechTab(stats);
+  updateCharts(timeline, stats);
 }
 
 /* ── Theme ──────────────────────────────────────────────────── */
@@ -313,8 +314,45 @@ function updateStats(s: StatsData, timeline: TimelineData): void {
   if (headerSavings) headerSavings.textContent = 'Total Savings: ' + formatNumber(s.compaction.total_savings);
 }
 
+/* ── Compaction events table: implicit compactions from token drops ── */
+function updateCompactionTable(compactEvents: CompactEvent[]): void {
+  const ceBody = requireElement('compaction-events-body');
+  const ceEmpty = requireElement('compaction-events-empty');
+  const ceTable = requireElement('compaction-events-table');
+  if (compactEvents.length > 0) {
+    ceTable.style.display = '';
+    ceEmpty.style.display = 'none';
+    ceBody.innerHTML = compactEvents
+      .slice()
+      .reverse()
+      .map((e: CompactEvent) => {
+        const time = new Date(e.ts * 1000).toLocaleTimeString();
+        const savedK = (e.saved / 1000).toFixed(1) + 'k';
+        const beforeK = (e.before / 1000).toFixed(1) + 'k';
+        const afterK = (e.after / 1000).toFixed(1) + 'k';
+        return `<tr>
+        <td>${escapeHtml(time)}</td>
+        <td>${escapeHtml(e.session_id || '-')}</td>
+        <td>${escapeHtml(beforeK)}</td>
+        <td>${escapeHtml(afterK)}</td>
+        <td style="color:var(--green,#4ade80);font-weight:600;">-${escapeHtml(savedK)}</td>
+      </tr>`;
+      })
+      .join('');
+  } else {
+    ceTable.style.display = 'none';
+    ceEmpty.style.display = '';
+  }
+}
+
+/** Chart.js comes from a CDN, so offline the page has to work without it. */
+function chartsAvailable(): boolean {
+  return typeof Chart !== 'undefined';
+}
+
 /* ── Charts ─────────────────────────────────────────────────── */
 function updateCharts(timeline: TimelineData, stats: StatsData): void {
+  if (!chartsAvailable()) return;
   const c = getChartColors();
   const commonScales = {
     x: { ticks: { color: c.text, maxTicksLimit: 10, font: { size: 11 } }, grid: { color: c.grid, drawBorder: false } },
@@ -364,36 +402,6 @@ function updateCharts(timeline: TimelineData, stats: StatsData): void {
         scales: commonScales,
       },
     });
-  }
-
-  // Compaction events table (implicit compactions from token drops)
-  const compactEvents = stats.compaction.events ?? [];
-  const ceBody = requireElement('compaction-events-body');
-  const ceEmpty = requireElement('compaction-events-empty');
-  const ceTable = requireElement('compaction-events-table');
-  if (compactEvents.length > 0) {
-    ceTable.style.display = '';
-    ceEmpty.style.display = 'none';
-    ceBody.innerHTML = compactEvents
-      .slice()
-      .reverse()
-      .map((e: CompactEvent) => {
-        const time = new Date(e.ts * 1000).toLocaleTimeString();
-        const savedK = (e.saved / 1000).toFixed(1) + 'k';
-        const beforeK = (e.before / 1000).toFixed(1) + 'k';
-        const afterK = (e.after / 1000).toFixed(1) + 'k';
-        return `<tr>
-        <td>${escapeHtml(time)}</td>
-        <td>${escapeHtml(e.session_id || '-')}</td>
-        <td>${escapeHtml(beforeK)}</td>
-        <td>${escapeHtml(afterK)}</td>
-        <td style="color:var(--green,#4ade80);font-weight:600;">-${escapeHtml(savedK)}</td>
-      </tr>`;
-      })
-      .join('');
-  } else {
-    ceTable.style.display = 'none';
-    ceEmpty.style.display = '';
   }
 
   // Idle-compact outcomes — detailed skip reason breakdown
@@ -672,25 +680,26 @@ function applyPreset(name: string): void {
   showFeedback('Preset "' + name + '" applied. Click Save to persist.', 'warning');
 }
 
+function shownSettings(): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(_settingsData?.config ?? {}).map(([key, info]) => [key, info.value]));
+}
+
 async function saveSettings(): Promise<void> {
   const btn = document.getElementById('save-settings-btn') as HTMLButtonElement;
   btn.disabled = true;
   btn.textContent = 'Saving…';
 
-  const updates: Record<string, number> = {};
-  let hasInvalid = false;
-  for (const key of Object.keys(SETTING_LABELS)) {
-    const input = document.getElementById('setting-' + key) as HTMLInputElement | null;
-    if (!input) continue;
-    if (input.classList.contains('invalid')) {
-      hasInvalid = true;
-      continue;
-    }
-    updates[key] = parseFloat(input.value);
+  const fields = settingFieldStates();
+  if (Object.values(fields).some((field) => field.invalid)) {
+    showFeedback('Fix invalid values (highlighted in red) before saving.', 'error');
+    btn.disabled = false;
+    btn.textContent = '💾 Save Changes';
+    return;
   }
 
-  if (hasInvalid) {
-    showFeedback('Fix invalid values (highlighted in red) before saving.', 'error');
+  const updates = changedSettings(fields, shownSettings());
+  if (Object.keys(updates).length === 0) {
+    showFeedback('Nothing to save: no value was changed.', 'warning');
     btn.disabled = false;
     btn.textContent = '💾 Save Changes';
     return;

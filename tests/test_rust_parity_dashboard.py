@@ -404,6 +404,16 @@ CRASHING_LOG_LINES = (
 )
 
 
+UNUSABLE_ROWS = (
+    '{"ts": NaN, "hook": "x", "result": "y"}',
+    '{"ts": -5, "hook": "x", "result": "y"}',
+    '{"ts": 1797984946669, "hook": "x", "result": "y"}',
+    '{"ts": <NOW>, "hook": ["x"], "result": "y"}',
+    '{"ts": <NOW>, "hook": "x", "result": {"a": 1}}',
+    '{"ts": <NOW>, "session_id": ["a"], "tokens": 5}',
+)
+
+
 NON_OBJECT_LINES = ("null", '"s"', "[1, 2]", "5", "true")
 
 
@@ -728,6 +738,26 @@ class DashboardParity(unittest.TestCase):
                     ):
                         self.assertIn(b" 200 ", self.assert_same(request).split(b"\r\n")[0])
             replace_bytes(path, kept)
+
+    def test_rows_with_a_bad_time_or_name_are_skipped_by_both(self):
+        for name in ("log.jsonl", "session-outcomes.jsonl"):
+            path = self.layout.state / name
+            kept = path.read_bytes()
+            for line in UNUSABLE_ROWS:
+                row = line.replace("<NOW>", str(time.time() - 60))
+                with self.subTest(file=name, line=line):
+                    replace_bytes(path, kept + row.encode() + b"\n")
+                    for request in (get(b"/api/stats?days=1"), get(b"/api/timeline?days=7")):
+                        self.assertIn(b" 200 ", self.assert_same(request).split(b"\r\n")[0])
+            replace_bytes(path, kept)
+
+    def test_post_leaves_a_broken_config_json_alone(self):
+        for text in ("not json", '{"idle_compact_wait": 99,}', "[1]"):
+            with self.subTest(text):
+                python, rust = self.post_from(POST_CASES["update tokens"], text)
+                self.assertEqual(rust, python)
+                self.assertNotIn(b" 200 ", python[0].split(b"\r\n")[0])
+                self.assertEqual(python[1], text.encode())
 
     def test_stats_reads_the_transcript(self):
         answer = self.assert_same(get(b"/api/timeline"))

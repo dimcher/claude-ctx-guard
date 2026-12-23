@@ -255,5 +255,29 @@
    "❯  Message @general-purpose…"
   ],
   "expected": "prompt-not-empty"
+ },
+ {
+  "name": "draft that starts with an empty line",
+  "screen": [
+   "hello",
+   "────",
+   "❯",
+   "  second line of the draft",
+   "────",
+   "  ⏵⏵ auto mode on (shift+tab to cycle)"
+  ],
+  "expected": "prompt-not-empty"
+ },
+ {
+  "name": "draft that ends in a pasted shell prompt",
+  "screen": [
+   "hello",
+   "────",
+   "❯ look at this:",
+   "  ❯",
+   "────",
+   "  ⏵⏵ auto mode on (shift+tab to cycle)"
+  ],
+  "expected": "prompt-not-empty"
  }
 ]

@@ -1,4 +1,5 @@
 //! The detached worker: waits out the idle period, then types `/compact` once if the screen is safe.
+use crate::ended::session_has_ended;
 use crate::log::{log, merged};
 use crate::outcome::{from_kwargs, record_session_outcome, Outcome};
 use crate::pyfmt::{io_text, py_float, py_int, repr_str, R};
@@ -130,8 +131,13 @@ fn abandon_wait(job: &Job, watch: &IdleWatch) {
     record_worker_outcome(job.path, job.kwargs, false, "activity-during-wait");
 }
 
+/// True when the terminal lost the session: its process left, or /clear or /resume put another session in its place.
+fn session_is_gone(job: &Job) -> R<bool> {
+    Ok(session_left_terminal(job.tty, job.owner)? || session_has_ended(Some(job.session_id)))
+}
+
 fn attempt_if_still_there(job: &Job) -> R<(String, Value)> {
-    if session_left_terminal(job.tty, job.owner)? {
+    if session_is_gone(job)? {
         return Ok(("session-gone".to_string(), json!({"owner_pid": job.owner})));
     }
     if let Some(until) = active_pause()? {

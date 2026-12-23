@@ -11,19 +11,32 @@ pub struct Loaded {
     pub surrogates: Surrogates,
 }
 
-/// `load_settings`: a missing file is `{}`; anything that is not a JSON object is `Unreadable`.
+fn no_settings() -> Loaded {
+    Loaded {
+        settings: Value::Dict(Vec::new()),
+        surrogates: Surrogates::default(),
+    }
+}
+
+/// `utf-8-sig`: some Windows editors start the file with a byte order mark.
+fn without_bom(bytes: &[u8]) -> &[u8] {
+    bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes)
+}
+
+/// `load_settings`: a missing or blank file is `{}`; anything else that is not a JSON object is `Unreadable`.
 /// `extra` holds the other texts that end up in the output, so a surrogate stand-in avoids them.
 pub fn load_settings(path: &str, extra: &[&str]) -> Result<Loaded, Failure> {
     if !exists(path) {
-        return Ok(Loaded {
-            settings: Value::Dict(Vec::new()),
-            surrogates: Surrogates::default(),
-        });
+        return Ok(no_settings());
     }
     let unreadable = |detail: String| Failure::Unreadable(format!("{path}: {detail}"));
     let bytes = std::fs::read(path).map_err(|error| unreadable(crt_error_text(&error, path)))?;
+    let bytes = without_bom(&bytes);
     let text =
-        std::str::from_utf8(&bytes).map_err(|error| unreadable(decode_error(&bytes, &error)))?;
+        std::str::from_utf8(bytes).map_err(|error| unreadable(decode_error(bytes, &error)))?;
+    if text.trim().is_empty() {
+        return Ok(no_settings());
+    }
     let loaded = parse_settings(&universal_newlines(text), extra).map_err(|error| match error {
         ParseError::Syntax(message) => unreadable(message),
         ParseError::Depth(message) => Failure::raised("RecursionError", message),

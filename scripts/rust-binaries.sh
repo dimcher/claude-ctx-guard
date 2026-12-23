@@ -81,7 +81,13 @@ rust_recorded_sha() {
 rust_is_ours() {
     local path="$BIN_DIR/$1$RUST_EXE" recorded
     recorded=$(rust_recorded_sha "$1" || true)
-    [ -f "$path" ] && [ -n "$recorded" ] && [ "$(rust_file_sha "$path")" = "$recorded" ]
+    [ -f "$path" ] && [ -n "$recorded" ] && grep -qxF -- "$(rust_file_sha "$path")" <<< "$recorded"
+}
+
+# Written before the binary is moved into place, so an install stopped halfway still leaves every
+# placed binary on record and uninstall can remove it.
+rust_record_early() {
+    printf '%s  %s\n' "$(rust_file_sha "$2")" "$1" >> "$RUST_MANIFEST"
 }
 
 rust_present() {
@@ -228,6 +234,7 @@ rust_place_binary() {
     if rust_present "$binary" && ! rust_is_ours "$binary"; then
         rust_move_aside "$binary" "was not installed by us"
     fi
+    rust_record_early "$binary" "$staged"
     mv -f "$staged" "$BIN_DIR/$binary$RUST_EXE"
 }
 

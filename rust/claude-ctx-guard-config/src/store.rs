@@ -78,6 +78,41 @@ pub fn load_config() -> Result<Dict, Crash> {
     load_dict(&config_path())
 }
 
+/// Why the settings cannot be edited: Python's own crash, or a broken config.json that saving would wipe.
+pub enum Refusal {
+    Crash(Crash),
+    Unreadable(String),
+}
+
+fn unreadable(path: &str) -> Refusal {
+    Refusal::Unreadable(format!(
+        "{path} is not valid JSON, so nothing was saved. Fix or delete that file and try again."
+    ))
+}
+
+/// The settings to edit and save again: `{}` for a missing or blank file, a refusal for a broken one.
+pub fn load_config_to_change() -> Result<Dict, Refusal> {
+    let path = config_path();
+    let bytes = match fs::read(&path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        other => other.map_err(|_| unreadable(&path))?,
+    };
+    let text = String::from_utf8(bytes).map_err(|_| unreadable(&path))?;
+    if text.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    match parse_with(&text, parse_options()) {
+        Ok(parsed) => match parsed.value {
+            Value::Dict(pairs) => Ok(pairs),
+            _ => Err(unreadable(&path)),
+        },
+        Err(ParseError::Depth(message)) => {
+            Err(Refusal::Crash(Crash(format!("RecursionError: {message}"))))
+        }
+        Err(ParseError::Syntax(_)) => Err(unreadable(&path)),
+    }
+}
+
 pub fn get<'a>(dict: &'a Dict, key: &str) -> Option<&'a Value> {
     dict.iter().find(|(k, _)| k == key).map(|(_, v)| v)
 }

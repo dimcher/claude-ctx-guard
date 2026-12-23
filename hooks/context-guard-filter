@@ -5,7 +5,8 @@ Usage: context-guard-filter <spill-file> <done-marker>
 The first HEAD bytes pass through live. If the total stays under BUDGET the rest is printed
 at the end and the spill file is removed. Otherwise the middle is replaced by a note, the
 error-looking lines from it, and the last TAIL bytes. The done marker is written last so the
-shell can wait for the final print before it exits.
+shell can wait for the final print before it exits. A marker that is already there means the shell
+stopped waiting and printed the held back part itself, so nothing more is printed.
 """
 
 import os
@@ -134,6 +135,11 @@ class Capped:
         self.out.write(bytes(self.tail))
         return True
 
+    def release(self):
+        """Print everything still held back: without a spill file nothing may be hidden."""
+        self.out.write(self.held + bytes(self.pending) + bytes(self.tail))
+        self.out.flush()
+
     def note(self, spill):
         text = f"\n\n[context-guard: {self.total} bytes of output. Showing the first {HEAD} and last {TAIL}. Full output: {spill}. Grep it or read only the part you need.]\n"
         if self.hits:
@@ -148,7 +154,12 @@ def copy_stream(capped, spill_handle):
         data = stdin.read1(CHUNK)
         if not data:
             return
-        spill_handle.write(data)
+        try:
+            spill_handle.write(data)
+        except OSError:
+            capped.feed(data)
+            capped.release()
+            raise
         capped.feed(data)
 
 
@@ -157,15 +168,40 @@ def touch(path):
         pass
 
 
+def print_rest(capped, spill):
+    if not capped.finish(spill):
+        os.remove(spill)
+    sys.stdout.buffer.flush()
+
+
+def size_shown(marker):
+    """How many bytes the shell had on record when it stopped waiting and printed the rest itself."""
+    with open(marker, encoding="ascii", errors="replace") as handle:
+        text = handle.read()
+    return int(text) if text.isdigit() else None
+
+
+def print_later_note(capped, spill, marker):
+    """Say that more output came after the shell printed the rest, so it does not go missing unseen."""
+    shown = size_shown(marker)
+    more = 0 if shown is None else capped.total - max(shown, capped.head_bytes)
+    if more > 0:
+        text = f"\n[context-guard: {more} more bytes came from a background process after the command ended. Full output: {spill}. Grep it or read only the part you need.]\n"
+        capped.out.write(text.encode())
+        capped.out.flush()
+
+
 def main():
     spill, marker = sys.argv[1], sys.argv[2]
     capped = Capped(sys.stdout.buffer)
+    with open(spill, "wb", buffering=0) as spill_handle:
+        copy_stream(capped, spill_handle)
+    if os.path.exists(marker):
+        print_later_note(capped, spill, marker)
+        os.remove(marker)
+        return
     try:
-        with open(spill, "wb") as spill_handle:
-            copy_stream(capped, spill_handle)
-        if not capped.finish(spill):
-            os.remove(spill)
-        sys.stdout.buffer.flush()
+        print_rest(capped, spill)
     finally:
         touch(marker)
 

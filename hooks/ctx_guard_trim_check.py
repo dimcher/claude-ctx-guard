@@ -3,8 +3,9 @@
 bash-budget trims Bash output after the call through updatedToolOutput. A Claude Code version that
 ignores that field would put the full output into the context without any error. So each trim is
 recorded here as pending, with the spill file name (only in the trimmed text) and a probe slice
-from the hidden middle (only in the full text). The next Bash call reads the transcript tail and
-writes a verdict per Claude Code version. context-guard turns its PreToolUse wrapper back on for a
+from the hidden middle (only in the full text). The next Bash call finds the result of that same call
+(by tool_use_id) in the transcript tail and writes a verdict per Claude Code version. Other results
+are not looked at: they may hold the same text for their own reasons, such as an earlier Read. context-guard turns its PreToolUse wrapper back on for a
 version marked not honored, and keeps it on for versions older than VERIFIED_FROM.
 """
 
@@ -67,7 +68,23 @@ def load_state():
         return {"pending": [], "verdicts": {}}
     state.setdefault("pending", [])
     state.setdefault("verdicts", {})
+    state["verdicts"] = trusted_verdicts(state["verdicts"])
     return state
+
+
+def is_untrusted(verdict):
+    """An "ignored" verdict from before results were matched by call id: it may be a false alarm."""
+    return (
+        isinstance(verdict, dict)
+        and verdict.get("honored") is False
+        and verdict.get("by_call_id") is not True
+    )
+
+
+def trusted_verdicts(verdicts):
+    if not isinstance(verdicts, dict):
+        return verdicts
+    return {version: found for version, found in verdicts.items() if not is_untrusted(found)}
 
 
 def save_state(state):
@@ -90,18 +107,19 @@ def probe_from(hidden, shown):
     return None
 
 
-def record_trim(transcript, spill_path, hidden, shown):
+def record_trim(transcript, call_id, spill_path, hidden, shown):
     """Remember one trim so a later call can see what reached the transcript."""
     version = transcript_version(transcript)
-    if not transcript or not version:
+    if not transcript or not version or not isinstance(call_id, str) or not call_id:
         return
     with ctx_guard_log.locked(STATE_PATH):
-        add_pending(new_entry(transcript, spill_path, hidden, shown, version))
+        add_pending(new_entry(transcript, call_id, spill_path, hidden, shown, version))
 
 
-def new_entry(transcript, spill_path, hidden, shown, version):
+def new_entry(transcript, call_id, spill_path, hidden, shown, version):
     return {
         "transcript": transcript,
+        "tool_use_id": call_id,
         "spill": os.path.basename(spill_path),
         "probe": probe_from(hidden, shown),
         "version": version,
@@ -115,7 +133,7 @@ def add_pending(entry):
     save_state(state)
 
 
-def result_texts(transcript):
+def result_texts(transcript, call_id):
     for line in read_tail(transcript, RESULT_TAIL_BYTES).split("\n"):
         if '"tool_result"' not in line:
             continue
@@ -124,15 +142,23 @@ def result_texts(transcript):
         except (ValueError, AttributeError):
             continue
         for block in content if isinstance(content, list) else []:
-            if isinstance(block, dict) and block.get("type") == "tool_result":
+            if is_result_of(block, call_id):
                 yield json.dumps(block.get("content"), ensure_ascii=False)
+
+
+def is_result_of(block, call_id):
+    return (
+        isinstance(block, dict)
+        and block.get("type") == "tool_result"
+        and block.get("tool_use_id") == call_id
+    )
 
 
 def verdict_for(entry):
     """True when the trimmed text reached the transcript, False when the full text did, None when unseen."""
     probe = entry.get("probe")
     encoded_probe = json.dumps(probe, ensure_ascii=False)[1:-1] if probe else None
-    for text in result_texts(entry.get("transcript")):
+    for text in result_texts(entry.get("transcript"), entry["tool_use_id"]):
         if entry["spill"] in text:
             return True
         if encoded_probe and encoded_probe in text:
@@ -141,6 +167,8 @@ def verdict_for(entry):
 
 
 def settle(entry, state):
+    if not entry.get("tool_use_id"):
+        return True
     honored = verdict_for(entry)
     if honored is None:
         if time.time() - entry.get("ts", 0) > PENDING_KEEP_SECONDS:
@@ -148,7 +176,11 @@ def settle(entry, state):
             return True
         return False
     previous = state["verdicts"].get(entry["version"], {}).get("honored")
-    state["verdicts"][entry["version"]] = {"honored": honored, "ts": time.time()}
+    state["verdicts"][entry["version"]] = {
+        "honored": honored,
+        "by_call_id": True,
+        "ts": time.time(),
+    }
     if previous is not honored:
         log_event("trim_honored" if honored else "trim_not_honored", {"version": entry["version"]})
     return True

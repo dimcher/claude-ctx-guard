@@ -15,6 +15,7 @@ from typing import NamedTuple
 
 MARKER = "[redacted]"
 MIN_VALUE_CHARS = 8
+MAX_CODE_CHARS = 1000
 BLOCK_BODY_CHARS = 20000
 HIDING_CATEGORIES = frozenset({"Cc", "Cf"})
 TAG_BLOCK = range(0xE0000, 0xE0080)
@@ -22,14 +23,15 @@ QUOTES = "\"'"
 KEY_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-")
 KEY_LOOKBACK = 64
 KEY_PREFIX = re.compile(
-    r"""(?i)((?:password|passwd|pwd|secret|token|apikey|api[_-]?key|access[_-]?key|private[_-]?key|credential)"""
-    r"""[A-Za-z0-9_.-]{0,48})["']?\s*[:=]\s*(["']?)"""
+    r"""(?i)((?:password|passwd|pwd|secret|token|apikey|api[_-]?key|access[_-]?key|private[_-]?key|credential|passphrase)"""
+    r"""[A-Za-z0-9_.-]{0,48})(?:\\*["'])?\s*[:=]\s*((?:\\*["'])?)"""
 )
 SECRET_PARTS = frozenset(
     {
         "password",
         "passwd",
         "pwd",
+        "passphrase",
         "secret",
         "secrets",
         "token",
@@ -86,8 +88,13 @@ CODE_SHAPE = re.compile(
     r"(?:\.[A-Za-z_][A-Za-z0-9_]*)+(?:[(\[].*)?"
     r"|\$[A-Za-z_][A-Za-z0-9_]*|\$\{[^}]*\}|%[A-Za-z0-9_]+%"
 )
-BLOCK_START = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
-BLOCK_END = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY-----")
+BLOCK_START = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----")
+BLOCK_END = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----")
+BLOCK_BODY = re.compile(r"[A-Za-z0-9+/=]{40}|Proc-Type:|DEK-Info:")
+BLOCK_LINE_END = re.compile(r"[ \t]*(?:[\r\n]|\\+[rn])")
+BLOCK_BODY_REACH = 300
+BLOCK_END_CHARS = 100
+WORD_START = "(?<![A-Za-z0-9_])"
 
 
 class Pattern(NamedTuple):
@@ -106,34 +113,69 @@ class Pattern(NamedTuple):
 PATTERNS = (
     Pattern(
         "authorization_bearer",
-        re.compile(r"(?i)(authorization\s*[:=]\s*[\"']?(?:bearer|basic)\s+)[A-Za-z0-9._~+/=-]{8,}"),
+        re.compile(
+            r"(?i)(authorization(?:\\*[\"'])?\s*[:=]\s*(?:\\*[\"'])?(?:bearer|basic|token)\s+)[A-Za-z0-9._~+/=-]{8,}"
+        ),
         rf"\1{MARKER}",
     ),
     Pattern(
         "url_userinfo",
-        re.compile(r"(://[^\s/:@\"'<>]+:)[^\s/@\"'<>]+(@)"),
+        re.compile(r"(://[^\s/:@\"'<>]*:)[^\s/\"'<>]+(@)"),
+        rf"\1{MARKER}\2",
+    ),
+    Pattern(
+        "url_token",
+        re.compile(r"(://)[^\s/:@?#&\"'<>]{20,}(@)"),
         rf"\1{MARKER}\2",
     ),
     Pattern(
         "cli_secret_flag",
         re.compile(
-            r"(?i)(--(?:password|passwd|token|secret|api-key|apikey|api_key)(?:=|\s+))(?:\"[^\"\r\n]*\"|'[^'\r\n]*'|[^\s\"'-][^\s\"']*)"
+            "(?i)"
+            + WORD_START
+            + r"(--(?:password|passwd|token|secret|api-key|apikey|api_key)(?:=|\s+))(?:\"[^\"\r\n]*\"|'[^'\r\n]*'|[^\s\"'-][^\s\"']*)"
         ),
         rf"\1{MARKER}",
         True,
     ),
-    Pattern("aws_access_key_id", re.compile(r"(?:AKIA|ASIA)[A-Z0-9]{16}"), MARKER, True, True),
+    Pattern(
+        "aws_access_key_id",
+        re.compile(WORD_START + r"(?:AKIA|ASIA)[A-Z0-9]{16}"),
+        MARKER,
+        True,
+        True,
+    ),
     Pattern(
         "github_token",
-        re.compile(r"(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})"),
+        re.compile(WORD_START + r"(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})"),
         MARKER,
         True,
     ),
-    Pattern("slack_token", re.compile(r"xox[abprs]-[A-Za-z0-9-]{10,}"), MARKER, True),
-    Pattern("sk_api_key", re.compile(r"sk-[A-Za-z0-9_-]{20,}"), MARKER, True),
+    Pattern(
+        "slack_token",
+        re.compile(WORD_START + r"(?:xox[abeprs]|xapp)-[A-Za-z0-9-]{10,}"),
+        MARKER,
+        True,
+    ),
+    Pattern("sk_api_key", re.compile(WORD_START + r"sk-[A-Za-z0-9_-]{20,}"), MARKER, True),
     Pattern(
         "jwt",
-        re.compile(r"eyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}"),
+        re.compile(WORD_START + r"eyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}"),
+        MARKER,
+        True,
+    ),
+    Pattern(
+        "slack_webhook",
+        re.compile(r"(hooks\.slack\.com/(?:services|workflows|triggers)/)[A-Za-z0-9/_-]{20,}"),
+        rf"\1{MARKER}",
+    ),
+    Pattern(
+        "service_token",
+        re.compile(
+            WORD_START + r"(?:npm_[A-Za-z0-9]{30,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}"
+            r"|AIza[A-Za-z0-9_-]{35}|glpat-[A-Za-z0-9_-]{20,}"
+            r"|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,})"
+        ),
         MARKER,
         True,
     ),
@@ -190,12 +232,20 @@ def apply_bounded(text, pattern):
     return "".join(pieces), found
 
 
+def has_key_body(text, body_start):
+    """True when the header ends its line, as in a key file, or key text follows it on the same line."""
+    if BLOCK_LINE_END.match(text, body_start):
+        return True
+    return bool(BLOCK_BODY.search(text, body_start, body_start + BLOCK_BODY_REACH))
+
+
 def block_end(text, body_start):
-    """Where a private key block that starts its body at body_start ends: its END line, or the text end."""
-    found = BLOCK_END.search(text, body_start)
+    """The END line, or the text end. A header quoted inside a line (a grep pattern, a sentence) has no key
+    after it and ends right there, so the text after it stays."""
+    found = BLOCK_END.search(text, body_start, body_start + BLOCK_BODY_CHARS + BLOCK_END_CHARS)
     if found and found.start() - body_start <= BLOCK_BODY_CHARS:
         return found.end()
-    return len(text)
+    return len(text) if has_key_body(text, body_start) else body_start
 
 
 def redact_blocks(text):
@@ -268,25 +318,42 @@ def looks_like_code(value):
 
 
 def value_after(text, start, quote):
-    """The value that starts at start: up to the closing quote, or one run with no space or separator."""
-    return (QUOTED_VALUE[quote] if quote else UNQUOTED_VALUE).match(text, start).group(0)
+    """The value that starts at start: up to the closing quote, or one run with no space or separator.
+
+    quote is the opening quote as written. An escaped one (JSON inside JSON) closes with an escaped one.
+    """
+    if not quote:
+        return UNQUOTED_VALUE.match(text, start).group(0)
+    value = QUOTED_VALUE[quote[-1]].match(text, start).group(0)
+    return value.rstrip("\\") if len(quote) > 1 else value
 
 
 def resolve_value(text, start, quote):
     """(start, value, quote) of the value; an empty quoted value glued to more characters counts as a bare one."""
     value = value_after(text, start, quote)
     glued = text[start + 1 : start + 2]
-    closes_empty = bool(quote) and not value and text[start : start + 1] == quote
+    closes_empty = bool(quote) and not value and text[start : start + 1] == quote[-1]
     if closes_empty and glued and not glued.isspace() and glued not in VALUE_STOPS:
         return resolve_value(text, start + 1, "")
     return start, value, quote
+
+
+def looks_like_folder(value):
+    return value == "~" or value.startswith("~/") or (value.startswith("/") and "/" in value[1:])
+
+
+def is_plain_value(name, value):
+    """True for a token count (max_tokens=200000000) or a working directory (PWD=/some/path)."""
+    parts = key_parts(name)
+    is_count = parts[-1] == "tokens" and value.isascii() and value.isdigit()
+    return is_count or (parts == ["pwd"] and looks_like_folder(value))
 
 
 def value_is_secret(text, start, value, quote):
     """True when the value is long enough, is not already a marker, and a bare one does not read as code."""
     if len(value) < MIN_VALUE_CHARS or text.startswith(MARKER, start):
         return False
-    return bool(quote) or not looks_like_code(value)
+    return bool(quote) or len(value) > MAX_CODE_CHARS or not looks_like_code(value)
 
 
 def redact_key_values(text):
@@ -294,14 +361,16 @@ def redact_key_values(text):
     pieces = []
     copied = at = found = 0
     while prefix := KEY_PREFIX.search(text, at):
+        at = prefix.start() + 1
+        name = key_name(text, prefix)
+        if not is_secret_key(name):
+            continue
         start, value, quote = resolve_value(text, prefix.end(), prefix.group(2))
-        if is_secret_key(key_name(text, prefix)) and value_is_secret(text, start, value, quote):
+        if value_is_secret(text, start, value, quote) and not is_plain_value(name, value):
             pieces.append(text[copied:start])
             pieces.append(MARKER)
             copied = at = start + len(value)
             found += 1
-        else:
-            at = prefix.start() + 1
     pieces.append(text[copied:])
     return "".join(pieces), found
 

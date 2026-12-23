@@ -5,15 +5,19 @@ use unicode_normalization::UnicodeNormalization;
 
 pub const MARKER: &str = "[redacted]";
 const MIN_VALUE_CHARS: usize = 8;
+const MAX_CODE_CHARS: usize = 1000;
+const BLOCK_BODY_REACH: usize = 300;
+const BLOCK_END_CHARS: usize = 100;
 const BLOCK_BODY_CHARS: usize = 20_000;
 const SPACE: &str = r"[\s\x1c-\x1f]";
 const NOT_SPACE: &str = r"\s\x1c-\x1f";
 const KEY_LOOKBACK: usize = 64;
 const CODE_WORDS: [&str; 6] = ["none", "null", "nil", "true", "false", "undefined"];
-const SECRET_PARTS: [&str; 10] = [
+const SECRET_PARTS: [&str; 11] = [
     "password",
     "passwd",
     "pwd",
+    "passphrase",
     "secret",
     "secrets",
     "token",
@@ -67,6 +71,7 @@ struct Plain {
 struct Redactor {
     block_start: Regex,
     block_end: Regex,
+    block_body: Regex,
     plain: Vec<Plain>,
     key_prefix: Regex,
     code_shape: Regex,
@@ -78,17 +83,21 @@ fn compile(pattern: &str) -> Regex {
 
 fn bearer_pattern() -> String {
     format!(
-        r#"(?i)(authorization{SPACE}*[:=]{SPACE}*["']?(?:bearer|basic){SPACE}+)[A-Za-z0-9._~+/=-]{{8,}}"#
+        r#"(?i)(authorization(?:\\*["'])?{SPACE}*[:=]{SPACE}*(?:\\*["'])?(?:bearer|basic|token){SPACE}+)[A-Za-z0-9._~+/=-]{{8,}}"#
     )
 }
 
 fn url_userinfo_pattern() -> String {
-    format!(r#"(://[^{NOT_SPACE}/:@"'<>]+:)[^{NOT_SPACE}/@"'<>]+(@)"#)
+    format!(r#"(://[^{NOT_SPACE}/:@"'<>]*:)[^{NOT_SPACE}/"'<>]+(@)"#)
+}
+
+fn url_token_pattern() -> String {
+    format!(r#"(://)[^{NOT_SPACE}/:@?#&"'<>]{{20,}}(@)"#)
 }
 
 fn cli_flag_pattern() -> String {
     format!(
-        r#"(?i)(--(?:password|passwd|token|secret|api-key|apikey|api_key)(?:=|{SPACE}+))(?:"[^"\r\n]*"|'[^'\r\n]*'|[^{NOT_SPACE}"'-][^{NOT_SPACE}"']*)"#
+        r#"(?i)(?-u:\b{{start-half}})(--(?:password|passwd|token|secret|api-key|apikey|api_key)(?:=|{SPACE}+))(?:"[^"\r\n]*"|'[^'\r\n]*'|[^{NOT_SPACE}"'-][^{NOT_SPACE}"']*)"#
     )
 }
 
@@ -104,17 +113,34 @@ fn plain(pattern: &str, replacement: &str, word_start: bool, word_end: bool) -> 
 fn token_patterns() -> Vec<Plain> {
     let whole = MARKER.to_string();
     vec![
-        plain(r"(?:AKIA|ASIA)[A-Z0-9]{16}", &whole, true, true),
+        plain(r"(?-u:\b)(?:AKIA|ASIA)[A-Z0-9]{16}", &whole, true, true),
         plain(
-            r"(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})",
+            r"(?-u:\b)(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})",
             &whole,
             true,
             false,
         ),
-        plain(r"xox[abprs]-[A-Za-z0-9-]{10,}", &whole, true, false),
-        plain(r"sk-[A-Za-z0-9_-]{20,}", &whole, true, false),
         plain(
-            r"eyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}",
+            r"(?-u:\b)(?:xox[abeprs]|xapp)-[A-Za-z0-9-]{10,}",
+            &whole,
+            true,
+            false,
+        ),
+        plain(r"(?-u:\b)sk-[A-Za-z0-9_-]{20,}", &whole, true, false),
+        plain(
+            r"(?-u:\b)eyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}",
+            &whole,
+            true,
+            false,
+        ),
+        plain(
+            r"(hooks\.slack\.com/(?:services|workflows|triggers)/)[A-Za-z0-9/_-]{20,}",
+            &format!("${{1}}{MARKER}"),
+            false,
+            false,
+        ),
+        plain(
+            r"(?-u:\b)(?:npm_[A-Za-z0-9]{30,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|AIza[A-Za-z0-9_-]{35}|glpat-[A-Za-z0-9_-]{20,}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,})",
             &whole,
             true,
             false,
@@ -132,6 +158,12 @@ fn plain_patterns() -> Vec<Plain> {
             false,
             false,
         ),
+        plain(
+            &url_token_pattern(),
+            &format!("${{1}}{MARKER}${{2}}"),
+            false,
+            false,
+        ),
         plain(&cli_flag_pattern(), &keep_first, true, false),
     ];
     all.extend(token_patterns());
@@ -140,7 +172,7 @@ fn plain_patterns() -> Vec<Plain> {
 
 fn key_prefix_pattern() -> String {
     format!(
-        r#"(?i)((?:password|passwd|pwd|secret|token|apikey|api[_-]?key|access[_-]?key|private[_-]?key|credential)[A-Za-z0-9_.-]{{0,48}})["']?{SPACE}*[:=]{SPACE}*(["']?)"#
+        r#"(?i)((?:password|passwd|pwd|secret|token|apikey|api[_-]?key|access[_-]?key|private[_-]?key|credential|passphrase)[A-Za-z0-9_.-]{{0,48}})(?:\\*["'])?{SPACE}*[:=]{SPACE}*((?:\\*["'])?)"#
     )
 }
 
@@ -152,8 +184,9 @@ fn code_shape_pattern() -> String {
 impl Redactor {
     fn new() -> Redactor {
         Redactor {
-            block_start: compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"),
-            block_end: compile(r"-----END [A-Z0-9 ]*PRIVATE KEY-----"),
+            block_start: compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"),
+            block_end: compile(r"-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"),
+            block_body: compile(r"[A-Za-z0-9+/=]{40}|Proc-Type:|DEK-Info:"),
             plain: plain_patterns(),
             key_prefix: compile(&key_prefix_pattern()),
             code_shape: compile(&code_shape_pattern()),
@@ -231,11 +264,36 @@ fn within_chars(text: &str, from: usize, limit: usize) -> usize {
         .map_or(text.len(), |(offset, _)| from + offset)
 }
 
+/// True when only blanks stand between the header and a line break, real or escaped as in JSON.
+fn ends_its_line(after_header: &str) -> bool {
+    let rest = after_header.trim_start_matches([' ', '\t']);
+    let unescaped = rest.trim_start_matches('\\');
+    let breaks: [char; 2] = if unescaped.len() < rest.len() {
+        ['r', 'n']
+    } else {
+        ['\r', '\n']
+    };
+    unescaped.starts_with(breaks)
+}
+
+/// True when the header ends its line, as in a key file, or key text follows it on the same line.
+fn has_key_body(redactor: &Redactor, text: &str, body_start: usize) -> bool {
+    if ends_its_line(&text[body_start..]) {
+        return true;
+    }
+    let reach = within_chars(text, body_start, BLOCK_BODY_REACH);
+    redactor.block_body.is_match(&text[body_start..reach])
+}
+
+/// The END line, or the text end. A header quoted inside a line (a grep pattern, a sentence) has no
+/// key after it and ends right there, so the text after it stays.
 fn block_end_after(redactor: &Redactor, text: &str, body_start: usize) -> usize {
     let reach = within_chars(text, body_start, BLOCK_BODY_CHARS);
-    match redactor.block_end.find_at(text, body_start) {
+    let end_reach = within_chars(text, body_start, BLOCK_BODY_CHARS + BLOCK_END_CHARS);
+    match redactor.block_end.find_at(&text[..end_reach], body_start) {
         Some(found) if found.start() <= reach => found.end(),
-        _ => text.len(),
+        _ if has_key_body(redactor, text, body_start) => text.len(),
+        _ => body_start,
     }
 }
 
@@ -257,26 +315,35 @@ fn is_value_char(c: char) -> bool {
     !(is_py_space(c) || matches!(c, '"' | '\'' | ',' | ';' | '&'))
 }
 
-fn is_value_char_after(quote: Option<char>, c: char) -> bool {
+/// The opening quote of a value; an escaped one (JSON inside JSON) closes with an escaped one.
+#[derive(Clone, Copy)]
+struct Quote {
+    mark: char,
+    escaped: bool,
+}
+
+fn is_value_char_after(quote: Option<Quote>, c: char) -> bool {
     match quote {
-        Some(mark) => c != mark && c != '\r' && c != '\n',
+        Some(Quote { mark, .. }) => c != mark && c != '\r' && c != '\n',
         None => is_value_char(c),
     }
 }
 
-fn value_chars(rest: &str, quote: Option<char>) -> (usize, usize) {
-    rest.chars()
-        .take_while(|c| is_value_char_after(quote, *c))
-        .fold((0, 0), |(chars, bytes), c| {
-            (chars + 1, bytes + c.len_utf8())
-        })
+fn value_text(rest: &str, quote: Option<Quote>) -> &str {
+    let end = rest
+        .find(|c| !is_value_char_after(quote, c))
+        .unwrap_or(rest.len());
+    match quote {
+        Some(Quote { escaped: true, .. }) => rest[..end].trim_end_matches('\\'),
+        _ => &rest[..end],
+    }
 }
 
 struct Value {
     start: usize,
     chars: usize,
     bytes: usize,
-    quote: Option<char>,
+    quote: Option<Quote>,
 }
 
 fn glued_after_empty_quote(rest: &str, mark: char) -> bool {
@@ -287,18 +354,18 @@ fn glued_after_empty_quote(rest: &str, mark: char) -> bool {
             .is_some_and(|c| !is_py_space(c) && !matches!(c, '"' | '\'' | ',' | ';' | '&'))
 }
 
-fn resolve_value(text: &str, start: usize, quote: Option<char>) -> Value {
+fn resolve_value(text: &str, start: usize, quote: Option<Quote>) -> Value {
     let rest = &text[start..];
-    let (chars, bytes) = value_chars(rest, quote);
+    let value = value_text(rest, quote);
     let empty_then_glued =
-        quote.is_some_and(|mark| chars == 0 && glued_after_empty_quote(rest, mark));
+        quote.is_some_and(|q| value.is_empty() && glued_after_empty_quote(rest, q.mark));
     if empty_then_glued {
         return resolve_value(text, start + 1, None);
     }
     Value {
         start,
-        chars,
-        bytes,
+        chars: value.chars().count(),
+        bytes: value.len(),
         quote,
     }
 }
@@ -390,11 +457,32 @@ fn value_is_secret(redactor: &Redactor, text: &str, value: &Value) -> bool {
     if value.chars < MIN_VALUE_CHARS || rest.starts_with(MARKER) {
         return false;
     }
-    value.quote.is_some() || !looks_like_code(redactor, &rest[..value.bytes])
+    value.quote.is_some()
+        || value.chars > MAX_CODE_CHARS
+        || !looks_like_code(redactor, &rest[..value.bytes])
 }
 
-fn opening_quote(quote: Option<regex::Match>) -> Option<char> {
-    quote.and_then(|found| found.as_str().chars().next())
+/// True for a token count (max_tokens=200000000) or a working directory (PWD=/some/path).
+fn looks_like_folder(value: &str) -> bool {
+    let below_root = value
+        .strip_prefix('/')
+        .is_some_and(|rest| rest.contains('/'));
+    value == "~" || value.starts_with("~/") || below_root
+}
+
+fn is_plain_value(name: &str, value: &str) -> bool {
+    let parts = key_parts(name);
+    let is_count = parts.last().is_some_and(|part| part == "tokens")
+        && value.bytes().all(|b| b.is_ascii_digit());
+    is_count || (parts == ["pwd"] && looks_like_folder(value))
+}
+
+fn opening_quote(quote: Option<regex::Match>) -> Option<Quote> {
+    let text = quote?.as_str();
+    text.chars().next_back().map(|mark| Quote {
+        mark,
+        escaped: text.len() > 1,
+    })
 }
 
 fn redact_key_values(redactor: &Redactor, text: &str) -> (String, usize) {
@@ -407,16 +495,19 @@ fn redact_key_values(redactor: &Redactor, text: &str) -> (String, usize) {
             break;
         };
         let whole = caps.get(0).expect("group 0 always matches");
-        let name = caps.get(1).expect("key group always matches");
+        let name = key_name(text, &caps.get(1).expect("key group always matches"));
+        at = next_char_boundary(text, whole.start());
+        if !is_secret_key(name) {
+            continue;
+        }
         let value = resolve_value(text, whole.end(), opening_quote(caps.get(2)));
-        if is_secret_key(key_name(text, &name)) && value_is_secret(redactor, text, &value) {
+        let written = &text[value.start..value.start + value.bytes];
+        if value_is_secret(redactor, text, &value) && !is_plain_value(name, written) {
             out.push_str(&text[copied..value.start]);
             out.push_str(MARKER);
             copied = value.start + value.bytes;
             at = copied;
             count += 1;
-        } else {
-            at = next_char_boundary(text, whole.start());
         }
     }
     out.push_str(&text[copied..]);

@@ -534,6 +534,19 @@
 		});
 	}
 	/**
+	* The numbers the user changed, against what the page was showing. A value left alone is not sent, because saving it
+	* would pin it in config.json and switch off its calibrated or environment source.
+	*/
+	function changedSettings(fields, shown) {
+		const changed = {};
+		for (const [key, field] of Object.entries(fields)) {
+			const value = fieldNumber(field);
+			const isShown = Math.abs(Number(value) - Number(shown[key])) < TOLERANCE;
+			if (value !== null && !isShown) changed[key] = value;
+		}
+		return changed;
+	}
+	/**
 	* Name of the first preset whose every value equals what the fields hold, or null.
 	* A preset that leaves any field out never matches, so a partial preset cannot light up.
 	*/
@@ -1231,9 +1244,10 @@
 	}
 	function renderData(stats, timeline) {
 		updateStats(stats, timeline);
-		updateCharts(timeline, stats);
 		updateHookTable(stats.hooks);
+		updateCompactionTable(stats.compaction.events ?? []);
 		if (isTechTabActive()) renderTechTab(stats);
+		updateCharts(timeline, stats);
 	}
 	function getPreferredTheme() {
 		const stored = localStorage.getItem("ctx-guard-theme");
@@ -1453,7 +1467,37 @@
 		}
 		if (headerSavings) headerSavings.textContent = "Total Savings: " + formatNumber(s.compaction.total_savings);
 	}
+	function updateCompactionTable(compactEvents) {
+		const ceBody = requireElement("compaction-events-body");
+		const ceEmpty = requireElement("compaction-events-empty");
+		const ceTable = requireElement("compaction-events-table");
+		if (compactEvents.length > 0) {
+			ceTable.style.display = "";
+			ceEmpty.style.display = "none";
+			ceBody.innerHTML = compactEvents.slice().reverse().map((e) => {
+				const time = (/* @__PURE__ */ new Date(e.ts * 1e3)).toLocaleTimeString();
+				const savedK = (e.saved / 1e3).toFixed(1) + "k";
+				const beforeK = (e.before / 1e3).toFixed(1) + "k";
+				const afterK = (e.after / 1e3).toFixed(1) + "k";
+				return `<tr>
+        <td>${escapeHtml(time)}</td>
+        <td>${escapeHtml(e.session_id || "-")}</td>
+        <td>${escapeHtml(beforeK)}</td>
+        <td>${escapeHtml(afterK)}</td>
+        <td style="color:var(--green,#4ade80);font-weight:600;">-${escapeHtml(savedK)}</td>
+      </tr>`;
+			}).join("");
+		} else {
+			ceTable.style.display = "none";
+			ceEmpty.style.display = "";
+		}
+	}
+	/** Chart.js comes from a CDN, so offline the page has to work without it. */
+	function chartsAvailable() {
+		return typeof Chart !== "undefined";
+	}
 	function updateCharts(timeline, stats) {
+		if (!chartsAvailable()) return;
 		const c = getChartColors();
 		const commonScales = {
 			x: {
@@ -1515,30 +1559,6 @@
 					scales: commonScales
 				}
 			});
-		}
-		const compactEvents = stats.compaction.events ?? [];
-		const ceBody = requireElement("compaction-events-body");
-		const ceEmpty = requireElement("compaction-events-empty");
-		const ceTable = requireElement("compaction-events-table");
-		if (compactEvents.length > 0) {
-			ceTable.style.display = "";
-			ceEmpty.style.display = "none";
-			ceBody.innerHTML = compactEvents.slice().reverse().map((e) => {
-				const time = (/* @__PURE__ */ new Date(e.ts * 1e3)).toLocaleTimeString();
-				const savedK = (e.saved / 1e3).toFixed(1) + "k";
-				const beforeK = (e.before / 1e3).toFixed(1) + "k";
-				const afterK = (e.after / 1e3).toFixed(1) + "k";
-				return `<tr>
-        <td>${escapeHtml(time)}</td>
-        <td>${escapeHtml(e.session_id || "-")}</td>
-        <td>${escapeHtml(beforeK)}</td>
-        <td>${escapeHtml(afterK)}</td>
-        <td style="color:var(--green,#4ade80);font-weight:600;">-${escapeHtml(savedK)}</td>
-      </tr>`;
-			}).join("");
-		} else {
-			ceTable.style.display = "none";
-			ceEmpty.style.display = "";
 		}
 		if (idleChart) idleChart.destroy();
 		const skipReasons = stats.idle_compact.skip_reasons || {};
@@ -1788,23 +1808,23 @@
 		highlightMatchingPreset();
 		showFeedback("Preset \"" + name + "\" applied. Click Save to persist.", "warning");
 	}
+	function shownSettings() {
+		return Object.fromEntries(Object.entries(_settingsData?.config ?? {}).map(([key, info]) => [key, info.value]));
+	}
 	async function saveSettings() {
 		const btn = document.getElementById("save-settings-btn");
 		btn.disabled = true;
 		btn.textContent = "Saving…";
-		const updates = {};
-		let hasInvalid = false;
-		for (const key of Object.keys(SETTING_LABELS)) {
-			const input = document.getElementById("setting-" + key);
-			if (!input) continue;
-			if (input.classList.contains("invalid")) {
-				hasInvalid = true;
-				continue;
-			}
-			updates[key] = parseFloat(input.value);
-		}
-		if (hasInvalid) {
+		const fields = settingFieldStates();
+		if (Object.values(fields).some((field) => field.invalid)) {
 			showFeedback("Fix invalid values (highlighted in red) before saving.", "error");
+			btn.disabled = false;
+			btn.textContent = "💾 Save Changes";
+			return;
+		}
+		const updates = changedSettings(fields, shownSettings());
+		if (Object.keys(updates).length === 0) {
+			showFeedback("Nothing to save: no value was changed.", "warning");
 			btn.disabled = false;
 			btn.textContent = "💾 Save Changes";
 			return;

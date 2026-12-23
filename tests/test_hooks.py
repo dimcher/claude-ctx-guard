@@ -2166,7 +2166,8 @@ def slow_load():
 check.load_state = slow_load
 transcript = sys.argv[2] + "/transcript.jsonl"
 for index in range(3):
-    check.record_trim(transcript, "spill-" + sys.argv[3] + str(index), "", "")
+    name = sys.argv[3] + str(index)
+    check.record_trim(transcript, "toolu-" + name, "spill-" + name, "", "")
 """
 
 

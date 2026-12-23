@@ -42,6 +42,8 @@ claude-ctx-guard-config wizard
 
 Validation rules: `idle_compact_tokens` (10K–200K), `idle_compact_ceiling` (20K–500K), `idle_compact_cache_ratio` (0.0–1.0), `idle_compact_wait` (30–3600). Cross-validation warns when tokens ≥ ceiling.
 
+A `config.json` that is not valid JSON is never overwritten: `set`, `preset`, `reset` and the dashboard refuse to save and name the file to fix. A missing or blank file counts as empty.
+
 ### Installation Presets
 
 During `install.sh --interactive`, choose a preset for fresh installs:

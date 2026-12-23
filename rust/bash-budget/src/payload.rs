@@ -54,6 +54,17 @@ pub fn is_bash_call(payload: &Value) -> bool {
     matches!(payload.get("tool_name"), Some(Value::Str(name)) if name == "Bash")
 }
 
+pub fn is_subagent(payload: &Value) -> bool {
+    payload.get("agent_id").is_some_and(Value::truthy)
+}
+
+pub fn tool_use_id(payload: &Value) -> Option<&str> {
+    match payload.get("tool_use_id") {
+        Some(Value::Str(id)) => Some(id),
+        _ => None,
+    }
+}
+
 pub fn bash_response(payload: &Value) -> Option<&Value> {
     payload
         .get("tool_response")

@@ -2,8 +2,8 @@ use crate::keys::{key_names, preset, tuning_key_names, validate, Num, PRESET_NAM
 use crate::prompt::Prompt;
 use crate::resolve::resolve;
 use crate::store::{
-    config_path, get, load_config, remove, save_config, set, state_dir, Dict, DUMP_DEPTH,
-    WIZARD_DUMP_DEPTH,
+    config_path, get, load_config, load_config_to_change, remove, save_config, set, state_dir,
+    Dict, Refusal, DUMP_DEPTH, WIZARD_DUMP_DEPTH,
 };
 use crate::{say, warn, Crash, Outcome};
 use ctx_guard_common::pyint::{py_strip, PyInt};
@@ -129,6 +129,17 @@ fn compiled_recall_notes(key: &str, value: &Num) -> Vec<String> {
     notes
 }
 
+/// Exit 1 with the reason when config.json is broken, so its text stays as it is.
+fn refuse(refusal: Refusal) -> Outcome {
+    match refusal {
+        Refusal::Crash(crash) => Err(crash),
+        Refusal::Unreadable(message) => {
+            warn(&format!("{RED}Error: {message}{NC}"));
+            Ok(1)
+        }
+    }
+}
+
 pub fn set_value(key: &str, raw: &str, depth: usize) -> Outcome {
     let value: Num = match validate(key, raw) {
         Ok(value) => value,
@@ -137,7 +148,10 @@ pub fn set_value(key: &str, raw: &str, depth: usize) -> Outcome {
             return Ok(1);
         }
     };
-    let mut cfg = load_config()?;
+    let mut cfg = match load_config_to_change() {
+        Ok(cfg) => cfg,
+        Err(refusal) => return refuse(refusal),
+    };
     set(&mut cfg, key, value.to_json());
     let mut warnings = cross_validate(&cfg)?;
     warnings.extend(compiled_recall_notes(key, &value));
@@ -198,7 +212,10 @@ fn reset_key(mut cfg: Dict, key: &str) -> Outcome {
 }
 
 pub fn reset(key: Option<&str>, prompt: &mut Prompt) -> Outcome {
-    let cfg = load_config()?;
+    let cfg = match load_config_to_change() {
+        Ok(cfg) => cfg,
+        Err(refusal) => return refuse(refusal),
+    };
     match key {
         None => reset_all(&cfg, prompt),
         Some(key) => reset_key(cfg, key),
@@ -214,7 +231,10 @@ pub fn apply_preset(name: &str, depth: usize) -> Outcome {
         ));
         return Ok(1);
     };
-    let mut cfg = load_config()?;
+    let mut cfg = match load_config_to_change() {
+        Ok(cfg) => cfg,
+        Err(refusal) => return refuse(refusal),
+    };
     for (key, value) in &values {
         set(&mut cfg, key, value.to_json());
     }

@@ -183,6 +183,15 @@ class BinaryInstallCase(BinaryInstallHarness):
         assert self.manifest_names() == sorted(BINARIES)
         assert self.leftovers() == []
 
+    def test_uninstall_removes_a_binary_placed_by_an_install_that_was_stopped(self):
+        stop_after_first = (
+            'mv() { command mv "$@"; case "${@: -1}" in "$BIN_DIR"/*) exit 0 ;; esac; }\n'
+        )
+        self.run_helpers(stop_after_first + "rust_refresh_binaries\n")
+        assert len(self.installed()) == 1
+        self.uninstall()
+        assert self.installed() == []
+
     def test_install_moves_a_foreign_file_aside_instead_of_overwriting_it(self):
         self.bin_dir.mkdir(parents=True)
         (self.bin_dir / "bash-budget").write_text("someone else's tool\n")

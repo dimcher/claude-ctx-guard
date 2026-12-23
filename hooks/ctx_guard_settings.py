@@ -69,8 +69,9 @@ def load_settings(path):
     if not os.path.exists(path):
         return {}
     try:
-        with open(path, encoding="utf-8") as handle:
-            settings = json.load(handle)
+        with open(path, encoding="utf-8-sig") as handle:
+            text = handle.read()
+        settings = json.loads(text) if text.strip() else {}
     except (OSError, ValueError) as error:
         raise UnreadableSettings(f"{path}: {error}") from error
     if not isinstance(settings, dict):
