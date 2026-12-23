@@ -708,9 +708,14 @@ fn with_tray_icon(builder: TrayIconBuilder<Wry>, app: &AppHandle<Wry>) -> TrayIc
     }
 }
 
+/// Windows has no template recoloring, so use the white version of the same
+/// shield: visible on the dark taskbar, like the macOS icon on a dark menu bar.
 #[cfg(not(target_os = "macos"))]
 fn with_tray_icon(builder: TrayIconBuilder<Wry>, app: &AppHandle<Wry>) -> TrayIconBuilder<Wry> {
-    with_window_icon(builder, app)
+    match tauri::image::Image::from_bytes(include_bytes!("../icons/tray-template-white.png")) {
+        Ok(icon) => builder.icon(icon),
+        Err(_) => with_window_icon(builder, app),
+    }
 }
 
 fn with_window_icon(builder: TrayIconBuilder<Wry>, app: &AppHandle<Wry>) -> TrayIconBuilder<Wry> {

@@ -442,6 +442,72 @@ class TestTrayUnknownAction(unittest.TestCase):
         self.assertEqual(ctx.exception.code, 1)
 
 
+class TestTrayIcons(unittest.TestCase):
+    """The Windows tray icon must be the white shield, like macOS on a dark menu bar."""
+
+    def png_pixels(self, path):
+        import struct
+        import zlib
+
+        data = Path(path).read_bytes()
+        self.assertTrue(data[:8] == b"\x89PNG\r\n\x1a\n")
+        pos, idat = 8, b""
+        while pos < len(data):
+            length, ctype = struct.unpack(">I4s", data[pos : pos + 8])
+            chunk = data[pos + 8 : pos + 8 + length]
+            if ctype == b"IHDR":
+                width, height, depth, color = struct.unpack(">IIBB", chunk[:10])
+                self.assertEqual((depth, color), (8, 6))  # 8-bit RGBA
+            elif ctype == b"IDAT":
+                idat += chunk
+            pos += 12 + length
+        raw = zlib.decompress(idat)
+        stride = width * 4
+        rows, prev, offset = [], bytearray(stride), 0
+        for _ in range(height):
+            ftype, offset = raw[offset], offset + 1
+            line = bytearray(raw[offset : offset + stride])
+            offset += stride
+            for i in range(stride):
+                left = line[i - 4] if i >= 4 else 0
+                up = prev[i]
+                up_left = prev[i - 4] if i >= 4 else 0
+                if ftype == 1:
+                    line[i] = (line[i] + left) & 0xFF
+                elif ftype == 2:
+                    line[i] = (line[i] + up) & 0xFF
+                elif ftype == 3:
+                    line[i] = (line[i] + ((left + up) >> 1)) & 0xFF
+                elif ftype == 4:
+                    p = left + up - up_left
+                    pa, pb, pc = abs(p - left), abs(p - up), abs(p - up_left)
+                    pred = left if pa <= pb and pa <= pc else (up if pb <= pc else up_left)
+                    line[i] = (line[i] + pred) & 0xFF
+            rows.append(bytes(line))
+            prev = line
+        return width, height, rows
+
+    def test_windows_icon_is_white_and_the_template_is_black(self):
+        icons = TAURI_DIR / "icons"
+        for name, rgb in (
+            ("tray-template-white.png", (255, 255, 255)),
+            ("tray-template.png", (0, 0, 0)),
+        ):
+            width, height, rows = self.png_pixels(icons / name)
+            opaque = 0
+            for row in rows:
+                for i in range(0, len(row), 4):
+                    if row[i + 3] > 0:
+                        opaque += 1
+                        self.assertEqual(tuple(row[i : i + 3]), rgb, name)
+            self.assertGreater(opaque, 0, name)
+
+    def test_the_windows_branch_loads_the_white_icon(self):
+        source = (TAURI_DIR / "src" / "tray.rs").read_text()
+        windows = source.index('#[cfg(not(target_os = "macos"))]')
+        self.assertIn("tray-template-white.png", source[windows:])
+
+
 class TestDesktopPythonChoice(unittest.TestCase):
     """The tray must start the dashboard with an interpreter new enough for it."""
 
