@@ -12,6 +12,5 @@ Known gaps to fix later, one file each. Delete a file in the PR that fixes it.
 - [Tell the user the tray icon may sit in the overflow](windows-tray-overflow-hint.md)
 - [Remove the WebView2 data folder on uninstall](windows-tray-webview-data.md)
 - [A failed Windows tray build should not block the release](windows-tray-release-isolation.md)
-- [`ctx-guard tray install` and `uninstall` on Windows](windows-tray-install-commands.md)
 - [Check the process folder on Windows](windows-tray-process-cwd.md)
 - [Check the macOS panel position after the Windows change](macos-panel-clamp.md)
