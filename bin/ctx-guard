@@ -745,7 +745,7 @@ def _tray_status_windows():
         if result.returncode == 0:
             print("✅ Start at login is registered")
         else:
-            print("⚠️  Start at login is not registered (run the installer again)")
+            print("⚠️  Start at login is not registered (run 'ctx-guard tray install')")
     except Exception:
         print("⚠️  Could not check the start at login entry")
     _report_dashboard_server()
@@ -796,6 +796,64 @@ def _tray_stop_windows():
         sys.exit(1)
 
 
+def _windows_run_value():
+    """The CtxGuard value of the HKCU Run key, or None when it is absent."""
+    try:
+        result = subprocess.run(
+            ["reg", "query", WINDOWS_RUN_KEY, "/v", "CtxGuard"],
+            capture_output=True, text=True, timeout=5,
+        )
+    except Exception:
+        return None
+    if result.returncode != 0:
+        return None
+    for line in result.stdout.splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and parts[0] == "CtxGuard" and parts[1].startswith("REG_"):
+            return " ".join(parts[2:])
+    return None
+
+
+def _windows_run_is_ours(exe):
+    """True when the Run value points at this exe, quoted like the installer writes it."""
+    value = _windows_run_value()
+    return value is not None and value.lower() == f'"{exe}"'.lower()
+
+
+def _tray_install_windows():
+    exe = _windows_tray_path()
+    if not os.path.isfile(exe):
+        print(f"Error: {exe} not found.", file=sys.stderr)
+        print("Build it first: cd desktop/src-tauri && cargo build --release", file=sys.stderr)
+        sys.exit(1)
+    try:
+        result = subprocess.run(
+            ["reg", "add", WINDOWS_RUN_KEY, "/v", "CtxGuard", "/t", "REG_SZ",
+             "/d", f'"{exe}"', "/f"],
+            capture_output=True, text=True, timeout=5,
+        )
+    except Exception as e:
+        print(f"Error registering start at login: {e}", file=sys.stderr)
+        sys.exit(1)
+    if result.returncode != 0:
+        print("Error: could not register start at login.", file=sys.stderr)
+        sys.exit(1)
+    print("✅ Start at login is registered")
+    _tray_start_windows()
+
+
+def _tray_uninstall_windows():
+    if _windows_run_is_ours(_windows_tray_path()):
+        try:
+            subprocess.run(
+                ["reg", "delete", WINDOWS_RUN_KEY, "/v", "CtxGuard", "/f"],
+                capture_output=True, text=True, timeout=5,
+            )
+        except Exception:
+            pass
+    _tray_stop_windows()
+
+
 def _tray_windows(action):
     if action == "status":
         _tray_status_windows()
@@ -803,12 +861,13 @@ def _tray_windows(action):
         _tray_start_windows()
     elif action == "stop":
         _tray_stop_windows()
-    elif action in ("install", "uninstall"):
-        print(f"ctx-guard tray {action} is for macOS. On Windows the installer sets up start at login.", file=sys.stderr)
-        sys.exit(1)
+    elif action == "install":
+        _tray_install_windows()
+    elif action == "uninstall":
+        _tray_uninstall_windows()
     else:
         print(f"Unknown tray action: {action}", file=sys.stderr)
-        print("Usage: ctx-guard tray [start|stop|status]", file=sys.stderr)
+        print("Usage: ctx-guard tray [start|stop|status|install|uninstall]", file=sys.stderr)
         sys.exit(1)
 
 

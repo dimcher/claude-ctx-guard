@@ -128,16 +128,63 @@ class TestWindowsTray(unittest.TestCase):
                 cmd_tray(["start"])
         self.assertEqual(raised.exception.code, 1)
 
-    def test_install_is_not_offered(self):
-        with self.assertRaises(SystemExit) as raised:
-            cmd_tray(["install"])
+    def test_install_registers_login_and_starts(self):
+        reg_add = MagicMock(returncode=0)
+        pids = MagicMock(returncode=0, stdout=PIDS_NONE)
+        out = io.StringIO()
+        with _windows_flags(), patch("os.path.isfile", return_value=True):
+            with patch("subprocess.run", side_effect=[reg_add, pids]) as mock_run:
+                with patch("subprocess.Popen") as popen, patch("sys.stdout", out):
+                    cmd_tray(["install"])
+        self.assertEqual(mock_run.call_args_list[0][0][0][:2], ["reg", "add"])
+        self.assertIn("CtxGuard", mock_run.call_args_list[0][0][0])
+        self.assertEqual(popen.call_count, 1)
+        self.assertIn("Start at login is registered", out.getvalue())
+
+    def test_install_without_an_installed_program_fails(self):
+        with patch("os.path.isfile", return_value=False):
+            with self.assertRaises(SystemExit) as raised:
+                cmd_tray(["install"])
         self.assertEqual(raised.exception.code, 1)
+
+    def test_uninstall_removes_login_entry_and_stops(self):
+        query = MagicMock(
+            returncode=0,
+            stdout='    CtxGuard    REG_SZ    "C:\\Users\\u\\CtxGuard.exe"\r\n',
+        )
+        deleted = MagicMock(returncode=0)
+        pids = MagicMock(returncode=0, stdout=PIDS_RUNNING)
+        killed = MagicMock(returncode=0)
+        out = io.StringIO()
+        with patch.object(_cli, "_windows_tray_path", return_value=r"C:\Users\u\CtxGuard.exe"):
+            with patch("subprocess.run", side_effect=[query, deleted, pids, killed]) as mock_run:
+                with patch("sys.stdout", out):
+                    cmd_tray(["uninstall"])
+        commands = [call[0][0] for call in mock_run.call_args_list]
+        self.assertEqual(commands[0][:2], ["reg", "query"])
+        self.assertEqual(
+            commands[1], ["reg", "delete", _cli.WINDOWS_RUN_KEY, "/v", "CtxGuard", "/f"]
+        )
+        self.assertEqual(commands[3], ["taskkill", "/PID", "4242", "/T", "/F"])
+        self.assertIn("stopped", out.getvalue())
+
+    def test_uninstall_keeps_a_foreign_login_entry(self):
+        query = MagicMock(
+            returncode=0,
+            stdout='    CtxGuard    REG_SZ    "C:\\Other\\CtxGuard.exe"\r\n',
+        )
+        pids = MagicMock(returncode=0, stdout=PIDS_NONE)
+        with patch.object(_cli, "_windows_tray_path", return_value=r"C:\Users\u\CtxGuard.exe"):
+            with patch("subprocess.run", side_effect=[query, pids]) as mock_run:
+                cmd_tray(["uninstall"])
+        commands = [call[0][0] for call in mock_run.call_args_list]
+        self.assertNotIn(["reg", "delete", _cli.WINDOWS_RUN_KEY, "/v", "CtxGuard", "/f"], commands)
 
     def test_unknown_action_prints_the_windows_usage(self):
         err = io.StringIO()
         with patch("sys.stderr", err), self.assertRaises(SystemExit):
             cmd_tray(["bogus"])
-        self.assertIn("Usage: ctx-guard tray [start|stop|status]", err.getvalue())
+        self.assertIn("Usage: ctx-guard tray [start|stop|status|install|uninstall]", err.getvalue())
 
 
 @patch.object(_cli.sys, "platform", "darwin")
