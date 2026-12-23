@@ -849,8 +849,8 @@ class TestMonitorSessionCards(unittest.TestCase):
         expression = "cardHtml(liveSessions(timeline)[0], timeline, {}, null, 0)"
         return self.run_panel(expression, self.timeline(status, tokens), platform)
 
-    def test_an_idle_session_over_its_threshold_has_no_compact_button_on_windows(self):
-        assert "data-session=" not in self.card("idle", tokens=90000, platform="Win32")
+    def test_an_idle_session_over_its_threshold_can_be_compacted_on_windows(self):
+        assert "data-session=" in self.card("idle", tokens=90000, platform="Win32")
 
     def test_a_working_session_has_no_compact_button(self):
         card = self.card("active")

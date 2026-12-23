@@ -226,9 +226,16 @@ def exchange(port, raw, read_event=False):
     return b"".join(chunks)
 
 
-def masked(answer, port):
-    """The answer with the port, Date, Server and generated_at stamps masked."""
-    text = re.sub(rb"(?<![0-9.])" + str(port).encode() + rb"(?![0-9])", b"<PORT>", answer)
+def masked(answer, *ports):
+    """The answer with the ports, Date, Server and generated_at stamps masked.
+
+    Both ports are masked in both answers: a fixture value (a token count)
+    can coincide with one server's port, and masking only that server's port
+    would rewrite the value on one side only.
+    """
+    text = answer
+    for port in ports:
+        text = re.sub(rb"(?<![0-9.])" + str(port).encode() + rb"(?![0-9])", b"<PORT>", text)
     lines = []
     head, sep, body = text.partition(b"\r\n\r\n")
     if not text.startswith(b"HTTP/"):
@@ -691,7 +698,8 @@ class DashboardParity(unittest.TestCase):
     def answers(self, raw, read_event=False):
         python = exchange(self.pair.python_port, raw, read_event)
         rust = exchange(self.pair.rust_port, raw, read_event)
-        return masked(python, self.pair.python_port), masked(rust, self.pair.rust_port)
+        ports = (self.pair.python_port, self.pair.rust_port)
+        return masked(python, *ports), masked(rust, *ports)
 
     def assert_same(self, raw, read_event=False):
         python, rust = self.answers(raw, read_event)
@@ -801,7 +809,7 @@ class DashboardParity(unittest.TestCase):
         results = []
         for port in (self.pair.python_port, self.pair.rust_port):
             self.reset_config(config, config_text)
-            answer = masked(exchange(port, raw), port)
+            answer = masked(exchange(port, raw), self.pair.python_port, self.pair.rust_port)
             left = same_line_ends(config.read_bytes()) if config.exists() else None
             mode = config.stat().st_mode & 0o777 if config.exists() else None
             results.append((answer, left, mode))
