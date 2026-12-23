@@ -342,11 +342,19 @@ def looks_like_folder(value):
     return value == "~" or value.startswith("~/") or (value.startswith("/") and "/" in value[1:])
 
 
-def is_plain_value(name, value):
-    """True for a token count (max_tokens=200000000) or a working directory (PWD=/some/path)."""
-    parts = key_parts(name)
-    is_count = parts[-1] == "tokens" and value.isascii() and value.isdigit()
-    return is_count or (parts == ["pwd"] and looks_like_folder(value))
+def is_shell_folder(text, name, name_end, value):
+    """True for the shell's PWD=/some/path. After a semicolon it is the password of a connection string."""
+    after_semicolon = text.endswith((";", "; "), 0, name_end - len(name))
+    return name == "PWD" and not after_semicolon and looks_like_folder(value)
+
+
+def is_token_count(name, value):
+    """True for max_tokens=200000000."""
+    return key_parts(name)[-1] == "tokens" and value.isascii() and value.isdigit()
+
+
+def is_plain_value(text, name, name_end, value):
+    return is_token_count(name, value) or is_shell_folder(text, name, name_end, value)
 
 
 def value_is_secret(text, start, value, quote):
@@ -366,7 +374,9 @@ def redact_key_values(text):
         if not is_secret_key(name):
             continue
         start, value, quote = resolve_value(text, prefix.end(), prefix.group(2))
-        if value_is_secret(text, start, value, quote) and not is_plain_value(name, value):
+        if value_is_secret(text, start, value, quote) and not is_plain_value(
+            text, name, prefix.end(1), value
+        ):
             pieces.append(text[copied:start])
             pieces.append(MARKER)
             copied = at = start + len(value)

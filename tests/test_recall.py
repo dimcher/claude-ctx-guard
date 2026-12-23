@@ -1633,6 +1633,12 @@ class TestRedaction(unittest.TestCase):
             with self.subTest(value):
                 assert ctx_guard_redact.redact(f"pwd={value}") == ("pwd=[redacted]", 1)
 
+    def test_a_connection_string_password_that_looks_like_a_folder_is_redacted(self):
+        for key in ("Pwd=", "pwd=", "Server=db;Uid=sa;PWD=", "Server=db; PWD="):
+            with self.subTest(key):
+                cleaned = ctx_guard_redact.redact(f"{key}/aB3x/Kq9Lm2Z;")[0]
+                assert cleaned == f"{key}[redacted];"
+
     def test_text_that_only_names_a_key_header_is_kept(self):
         text = 'grep for "-----BEGIN RSA PRIVATE KEY-----"\n\nfailed with QZX-4411'
         assert "QZX-4411" in ctx_guard_redact.redact(text)[0]

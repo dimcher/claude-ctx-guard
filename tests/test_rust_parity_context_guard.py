@@ -577,15 +577,29 @@ class TestWrappedCommandsRun(unittest.TestCase):
     def test_a_character_across_the_shown_part_is_not_cut_while_a_background_process_runs(self):
         text = "a" * 2998 + "\u20ac" * 4 + "b" * 100
         for code, output in self.run_wrapped(f"sleep 12 & printf %s '{text}'"):
-            self.assertEqual((code, output), (0, text))
-
-    def test_output_that_comes_after_the_command_ended_is_announced(self):
-        note = "more bytes came from a background process"
-        late = "(sleep 15; seq 1 3000; echo LATE) &"
-        for code, output in self.run_wrapped(f"{late} seq 1 1000", last_text=note):
             self.assertEqual(code, 0)
-            self.assertIn("\n1000\n", output)
-            self.assertIn(note, output)
+            self.assertTrue(output.startswith(text + "\n[context-guard: "), output[-300:])
+
+    def test_a_background_process_that_outlives_the_command_gets_its_output_file_named(self):
+        for code, output in self.run_wrapped("sleep 12 & echo RESULT"):
+            self.assertEqual(code, 0)
+            self.assertRegex(
+                output, r"^RESULT\n\n\[context-guard: .* goes to .*/spill/bash-.*\.txt\.\]\n$"
+            )
+
+    def test_a_busy_background_process_does_not_flood_the_output(self):
+        writer = "(for i in $(seq 1 1500); do printf '%02000d' 0; sleep 0.005; done) &"
+        for code, output in self.run_wrapped(f"{writer} echo RESULT"):
+            self.assertEqual(code, 0)
+            self.assertIn("RESULT", output)
+            self.assertIn("still holds the stream", output)
+            self.assertLess(len(output), 6000)
+
+    def test_output_is_shown_once_when_the_stream_closes_while_the_shell_gives_up(self):
+        slow_wc = 'wc() { sleep 3; command wc "$@"; }'
+        for code, output in self.run_wrapped(f"{slow_wc}; sleep 6.5 & seq 1 3000"):
+            self.assertEqual(code, 0)
+            self.assertEqual(output.count("\n3000\n"), 1, output[-400:])
 
     def test_a_missing_spill_folder_adds_no_errors_from_the_wrapper(self):
         for code, output in self.run_wrapped("echo RESULT; exit 3", remove_spill):

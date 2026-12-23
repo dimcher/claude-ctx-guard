@@ -33,6 +33,7 @@ const IMAGE_EXTS: [&str; 5] = [".png", ".jpg", ".jpeg", ".gif", ".webp"];
 const TRANSCRIPT_TAIL: usize = 400;
 const TOP_RESULTS: usize = 5;
 const WAIT_TICKS: u32 = 100;
+const WAIT_SECONDS: u32 = 5;
 const FILTER_BUDGET: u32 = 8000;
 const FILTER_HEAD: u32 = 3000;
 const FILTER_TAIL: u32 = 2000;
@@ -240,20 +241,40 @@ fn char_start_function(spill: &str) -> String {
     )
 }
 
-/// Shell function for a background process that keeps the stream open: the filter cannot finish, so the
-/// shell prints what the filter still holds back, from the spill file. The marker holds the size shown.
-fn late_output(spill: &str, marker: &str) -> String {
+/// Shell function that waits for the filter's last print. The clock ends it too, as many short sleeps
+/// take longer than they say; SECONDS can have a fraction in zsh.
+fn wait_function(marker: &str) -> String {
     format!(
         concat!(
-            "__cg_late() {{ [ -f {spill} ] || return 0; __cg_n=$(($(wc -c < {spill}))); ",
-            "{{ printf %s \"$__cg_n\" > {marker}; }} 2>/dev/null || :; ",
+            "__cg_until() {{ __cg_i=0; {now}__cg_from=$__cg_now; ",
+            "while [ ! -e {marker} ] && [ $__cg_i -lt {ticks} ] && [ $((__cg_now - __cg_from)) -lt {seconds} ]; ",
+            "do sleep 0.05; __cg_i=$((__cg_i + 1)); {now}done; }}"
+        ),
+        now = "__cg_now=${SECONDS-0}; __cg_now=${__cg_now%.*}; ",
+        marker = marker,
+        ticks = WAIT_TICKS,
+        seconds = WAIT_SECONDS
+    )
+}
+
+/// Shell functions for a background process that keeps the stream open: the filter cannot finish, so the
+/// shell prints what the filter still holds back, from the spill file, and no more than the size it measured.
+/// Only the side that creates the claim file prints the rest, so it is never shown twice.
+fn late_output(spill: &str, claim: &str) -> String {
+    format!(
+        concat!(
+            "__cg_rest() {{ tail -c +$__cg_s {spill} | head -c $((__cg_n - __cg_s + 1)) || :; }}\n",
+            "__cg_late() {{ [ -f {spill} ] || return 0; ",
+            "if ! (set -C; : > {claim}) 2>/dev/null && [ -e {claim} ]; then __cg_until; return 0; fi; ",
+            "__cg_n=$(($(wc -c < {spill}))); ",
             "if [ $__cg_n -gt {budget} ]; then ",
             "printf '\\n\\n[context-guard: %s bytes of output so far, and a background process still holds the stream. Showing the first {head} and last {tail}. Full output: %s. Grep it or read only the part you need.]\\n\\n' \"$__cg_n\" {spill}; ",
-            "__cg_start $((__cg_n - {tail} + 1)); tail -c +$__cg_s {spill}; ",
-            "elif [ $__cg_n -gt {head} ]; then __cg_start {after_head}; tail -c +$__cg_s {spill}; fi; }}"
+            "__cg_start $((__cg_n - {tail} + 1)); __cg_rest; return 0; fi; ",
+            "if [ $__cg_n -gt {head} ]; then __cg_start {after_head}; __cg_rest; fi; ",
+            "printf '\\n[context-guard: a background process still holds the stream. Its later output goes to %s.]\\n' {spill}; }}"
         ),
         spill = spill,
-        marker = marker,
+        claim = claim,
         budget = FILTER_BUDGET,
         head = FILTER_HEAD,
         tail = FILTER_TAIL,
@@ -265,24 +286,29 @@ fn bash_wrapper(command: &str, path: &Path) -> Option<String> {
     let path = shell_path(&path.to_string_lossy());
     let spill = shell_quote(&path);
     let marker = shell_quote(&format!("{}.done", path));
+    let claim = shell_quote(&format!("{}.claim", path));
     let wait = format!(
         concat!(
             "__cg_wait() {{ __cg_ec=$?; [ -n \"${{__cg_done-}}\" ] && return $__cg_ec; __cg_done=1; ",
-            "exec 1>&8 2>&9 7>&-; __cg_i=0; ",
-            "while [ ! -e {marker} ] && [ $__cg_i -lt {ticks} ]; do sleep 0.05; __cg_i=$((__cg_i + 1)); done; ",
-            "if [ -e {marker} ]; then rm -f {marker}; else __cg_late; fi; return $__cg_ec; }}"
+            "exec 1>&8 2>&9 7>&-; __cg_until; [ -e {marker} ] || __cg_late; ",
+            "if [ -e {marker} ]; then rm -f {marker} {claim}; fi; return $__cg_ec; }}"
         ),
         marker = marker,
-        ticks = WAIT_TICKS
+        claim = claim
     );
     let stream = format!(
         "{} || {{ cat; : > {marker}; }}",
         filter_launch(&spill, &marker)?
     );
-    let char_start = char_start_function(&spill);
-    let late = late_output(&spill, &marker);
+    let functions = [
+        char_start_function(&spill),
+        wait_function(&marker),
+        late_output(&spill, &claim),
+        wait,
+    ]
+    .join("\n");
     Some(format!(
-        "__cg_f={spill}\nexec 8>&1 9>&2\nexec 7> >({stream})\n{char_start}\n{late}\n{wait}\ntrap __cg_wait EXIT\ntrap '__cg_wait; exit 143' TERM HUP INT\n{{\n{command}\n}} >&7 2>&1\n__cg_wait"
+        "__cg_f={spill}\nexec 8>&1 9>&2\nexec 7> >({stream})\n{functions}\ntrap __cg_wait EXIT\ntrap '__cg_wait; exit 143' TERM HUP INT\n{{\n{command}\n}} >&7 2>&1\n__cg_wait"
     ))
 }
 
