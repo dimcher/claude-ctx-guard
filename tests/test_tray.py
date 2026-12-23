@@ -489,8 +489,10 @@ class TestTrayIcons(unittest.TestCase):
 
     def test_windows_icon_is_white_and_the_template_is_black(self):
         icons = TAURI_DIR / "icons"
-        for name, rgb in (("tray-template-white.png", (255, 255, 255)),
-                          ("tray-template.png", (0, 0, 0))):
+        for name, rgb in (
+            ("tray-template-white.png", (255, 255, 255)),
+            ("tray-template.png", (0, 0, 0)),
+        ):
             width, height, rows = self.png_pixels(icons / name)
             opaque = 0
             for row in rows:
