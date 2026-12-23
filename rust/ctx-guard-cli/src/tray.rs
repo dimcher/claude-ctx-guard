@@ -151,9 +151,64 @@ fn windows_report_app() {
 fn windows_report_login() {
     match capture(&argv(&["reg", "query", RUN_KEY, "/v", "CtxGuard"]), SHORT) {
         Ok(done) if done.status == 0 => say("✅ Start at login is registered"),
-        Ok(_) => say("⚠️  Start at login is not registered (run the installer again)"),
+        Ok(_) => say("⚠️  Start at login is not registered (run 'ctx-guard tray install')"),
         Err(_) => say("⚠️  Could not check the start at login entry"),
     }
+}
+
+/// The CtxGuard value of the HKCU Run key in `reg query` output, or None.
+fn parse_run_value(output: &str) -> Option<String> {
+    for line in output.lines() {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() >= 3 && parts[0] == "CtxGuard" && parts[1].starts_with("REG_") {
+            return Some(parts[2..].join(" "));
+        }
+    }
+    None
+}
+
+fn run_value() -> Option<String> {
+    let done = capture(&argv(&["reg", "query", RUN_KEY, "/v", "CtxGuard"]), SHORT).ok()?;
+    (done.status == 0).then(|| parse_run_value(&done.stdout)).flatten()
+}
+
+/// True when the Run value points at this exe, quoted like the installer writes it.
+fn run_value_is_ours(exe: &str) -> bool {
+    run_value()
+        .map(|value| value.eq_ignore_ascii_case(&format!("\"{exe}\"")))
+        .unwrap_or(false)
+}
+
+fn windows_install() {
+    let exe = windows_tray_path();
+    if !is_file(&exe) {
+        warn(&format!("Error: {exe} not found."));
+        warn("Build it first: cd desktop/src-tauri && cargo build --release");
+        exit(1)
+    }
+    let data = format!("\"{exe}\"");
+    match capture(
+        &argv(&["reg", "add", RUN_KEY, "/v", "CtxGuard", "/t", "REG_SZ", "/d", &data, "/f"]),
+        SHORT,
+    ) {
+        Ok(done) if done.status == 0 => say("✅ Start at login is registered"),
+        Ok(_) => {
+            warn("Error: could not register start at login.");
+            exit(1)
+        }
+        Err(error) => {
+            warn(&format!("Error registering start at login: {error}"));
+            exit(1)
+        }
+    }
+    windows_start();
+}
+
+fn windows_uninstall() {
+    if run_value_is_ours(&windows_tray_path()) {
+        let _ = capture(&argv(&["reg", "delete", RUN_KEY, "/v", "CtxGuard", "/f"]), SHORT);
+    }
+    windows_stop();
 }
 
 fn windows_status() {
@@ -213,15 +268,11 @@ fn windows_tray(action: &str) {
         "status" => windows_status(),
         "start" => windows_start(),
         "stop" => windows_stop(),
-        "install" | "uninstall" => {
-            warn(&format!(
-                "ctx-guard tray {action} is for macOS. On Windows the installer sets up start at login."
-            ));
-            exit(1)
-        }
+        "install" => windows_install(),
+        "uninstall" => windows_uninstall(),
         other => {
             warn(&format!("Unknown tray action: {other}"));
-            warn("Usage: ctx-guard tray [start|stop|status]");
+            warn("Usage: ctx-guard tray [start|stop|status|install|uninstall]");
             exit(1)
         }
     }
@@ -453,7 +504,7 @@ pub fn tray(args: &[String], cli_file: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{escape_ere, parse_pids, pids_script, recorded_app, recorded_path};
+    use super::{escape_ere, parse_pids, parse_run_value, pids_script, recorded_app, recorded_path};
 
     #[test]
     fn only_numbers_are_taken_as_pids() {
@@ -483,6 +534,17 @@ mod tests {
             Some("C:\\Users\\u\\CtxGuard.exe")
         );
         assert_eq!(recorded_path("abc  /Applications/CtxGuard.app\n"), None);
+    }
+
+    #[test]
+    fn the_run_value_is_the_data_after_the_type() {
+        let output = "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\r\n    CtxGuard    REG_SZ    \"C:\\Users\\John Doe\\CtxGuard.exe\"\r\n";
+        assert_eq!(
+            parse_run_value(output).as_deref(),
+            Some("\"C:\\Users\\John Doe\\CtxGuard.exe\"")
+        );
+        assert_eq!(parse_run_value(""), None);
+        assert_eq!(parse_run_value("    Other    REG_SZ    x\n"), None);
     }
 
     #[test]
