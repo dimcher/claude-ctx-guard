@@ -408,7 +408,7 @@ pub fn show_startup_error(app: &AppHandle<Wry>, message: &str) {
     let _ = window.show();
 }
 
-/// Shared helper: trigger /compact via iTerm2 (macOS only).
+/// Shared helper: trigger /compact via iTerm2 (macOS) or the newest session's terminal (Windows).
 pub async fn trigger_compact_impl() -> Result<String, String> {
     #[cfg(target_os = "macos")]
     {
@@ -429,7 +429,33 @@ pub async fn trigger_compact_impl() -> Result<String, String> {
 
     #[cfg(not(target_os = "macos"))]
     {
-        Err("Trigger compaction is only supported on macOS".to_string())
+        // Windows: compact the newest session through the same path the panel uses.
+        let dir = std::path::Path::new(&std::env::var("USERPROFILE").unwrap_or_default())
+            .join(".claude/sessions");
+        let newest = std::fs::read_dir(&dir)
+            .ok()
+            .and_then(|entries| {
+                entries
+                    .flatten()
+                    .filter_map(|entry| Some(entry.path()))
+                    .filter(|path| path.extension().map_or(false, |ext| ext == "json"))
+                    .max_by_key(|path| path.metadata().and_then(|meta| meta.modified()).ok())
+            })
+            .ok_or("No session found")?;
+        let text = std::fs::read_to_string(&newest).map_err(|e| e.to_string())?;
+        let session_id = serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|value| value.get("sessionId").and_then(|id| id.as_str()).map(str::to_string))
+            .ok_or("No session id in the newest session file")?;
+        let output = ctx_guard_command(&["compact-session", &session_id])
+            .output()
+            .await
+            .map_err(|e| format!("Failed to run ctx-guard: {e}"))?;
+        if output.status.success() {
+            Ok("Sent /compact".to_string())
+        } else {
+            Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
+        }
     }
 }
 
