@@ -802,11 +802,20 @@ mod tests {
         let bin_dir = home.join(".claude/scripts/bin");
         fs::create_dir_all(&bin_dir).unwrap();
         env::set_var("USERPROFILE", &home);
+        // Windows CI has no `python3` on PATH (only `python` via the `py` launcher),
+        // so put a fake one there to make the fallback deterministic.
+        let python_dir = scratch("python3-path");
+        write_file(&python_dir, "python3", b"");
+        let original_path = env::var_os("PATH").unwrap_or_default();
+        let mut path = env::split_paths(&original_path).collect::<Vec<_>>();
+        path.insert(0, python_dir);
+        env::set_var("PATH", env::join_paths(path).unwrap());
         assert!(filter_launch("S", "M").unwrap().starts_with("python3 -I "));
         write_file(&bin_dir, "context-guard-filter.exe", b"");
         let launch = filter_launch("S", "M").unwrap();
         assert!(launch.contains("/.claude/scripts/bin/context-guard-filter.exe"));
         assert!(!launch.contains('\\'));
+        env::set_var("PATH", original_path);
     }
 
     #[cfg(windows)]
