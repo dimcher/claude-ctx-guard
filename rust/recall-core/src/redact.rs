@@ -462,7 +462,6 @@ fn value_is_secret(redactor: &Redactor, text: &str, value: &Value) -> bool {
         || !looks_like_code(redactor, &rest[..value.bytes])
 }
 
-/// True for a token count (max_tokens=200000000) or a working directory (PWD=/some/path).
 fn looks_like_folder(value: &str) -> bool {
     let below_root = value
         .strip_prefix('/')
@@ -470,11 +469,21 @@ fn looks_like_folder(value: &str) -> bool {
     value == "~" || value.starts_with("~/") || below_root
 }
 
-fn is_plain_value(name: &str, value: &str) -> bool {
-    let parts = key_parts(name);
-    let is_count = parts.last().is_some_and(|part| part == "tokens")
-        && value.bytes().all(|b| b.is_ascii_digit());
-    is_count || (parts == ["pwd"] && looks_like_folder(value))
+/// True for the shell's PWD=/some/path. After a semicolon it is the password of a connection string.
+fn is_shell_folder(text: &str, name: &str, name_end: usize, value: &str) -> bool {
+    let before = &text[..name_end - name.len()];
+    let after_semicolon = before.ends_with(';') || before.ends_with("; ");
+    name == "PWD" && !after_semicolon && looks_like_folder(value)
+}
+
+/// True for max_tokens=200000000.
+fn is_token_count(name: &str, value: &str) -> bool {
+    key_parts(name).last().is_some_and(|part| part == "tokens")
+        && value.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_plain_value(text: &str, name: &str, name_end: usize, value: &str) -> bool {
+    is_token_count(name, value) || is_shell_folder(text, name, name_end, value)
 }
 
 fn opening_quote(quote: Option<regex::Match>) -> Option<Quote> {
@@ -495,14 +504,17 @@ fn redact_key_values(redactor: &Redactor, text: &str) -> (String, usize) {
             break;
         };
         let whole = caps.get(0).expect("group 0 always matches");
-        let name = key_name(text, &caps.get(1).expect("key group always matches"));
+        let secret_word = caps.get(1).expect("key group always matches");
+        let name = key_name(text, &secret_word);
         at = next_char_boundary(text, whole.start());
         if !is_secret_key(name) {
             continue;
         }
         let value = resolve_value(text, whole.end(), opening_quote(caps.get(2)));
         let written = &text[value.start..value.start + value.bytes];
-        if value_is_secret(redactor, text, &value) && !is_plain_value(name, written) {
+        if value_is_secret(redactor, text, &value)
+            && !is_plain_value(text, name, secret_word.end(), written)
+        {
             out.push_str(&text[copied..value.start]);
             out.push_str(MARKER);
             copied = value.start + value.bytes;

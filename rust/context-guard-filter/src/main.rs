@@ -13,7 +13,6 @@ use regex::bytes::Regex;
 use std::env;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Write};
-use std::path::Path;
 use std::sync::OnceLock;
 
 const HOOK: &str = "context-guard-filter";
@@ -194,18 +193,6 @@ impl<'a> Capped<'a> {
         true
     }
 
-    /// Say that more output came after the shell printed the rest, so it does not go missing unseen.
-    fn write_later_note(&mut self, spill: &str, shown: Option<usize>) {
-        let seen = shown.map_or(self.total, |size| size.max(self.head_bytes));
-        let more = self.total.saturating_sub(seen);
-        if more > 0 {
-            let _ = write!(
-                self.out,
-                "\n[context-guard: {more} more bytes came from a background process after the command ended. Full output: {spill}. Grep it or read only the part you need.]\n"
-            );
-        }
-    }
-
     /// Print everything still held back: without a spill file nothing may be hidden.
     fn release(&mut self) {
         let _ = self.out.write_all(&self.held);
@@ -244,18 +231,22 @@ fn main() {
     let body_marker = marker.clone();
     if !guard(HOOK, move || filter(&body_spill, &body_marker)) {
         recover_after_crash(&spill);
-    }
-    if fs::remove_file(&marker).is_err() {
-        let _ = File::create(&marker);
+        touch(&marker);
     }
 }
 
-/// How many bytes the shell had on record when it stopped waiting and printed the rest itself.
-fn size_shown(marker: &str) -> Option<usize> {
-    fs::read_to_string(marker).ok()?.parse().ok()
+fn touch(path: &str) {
+    let _ = File::create(path);
+}
+
+/// False when the shell got tired of waiting and prints the rest itself.
+fn claim_last_print(claim: &str) -> bool {
+    let created = File::create_new(claim);
+    !matches!(created, Err(error) if error.kind() == io::ErrorKind::AlreadyExists)
 }
 
 fn filter(spill: &str, marker: &str) {
+    let claim = format!("{spill}.claim");
     let stdout = io::stdout();
     let mut out = BufWriter::new(stdout.lock());
     let mut capped = Capped::new(&mut out);
@@ -263,12 +254,15 @@ fn filter(spill: &str, marker: &str) {
     if !saved {
         capped.release();
         let _ = io::copy(&mut io::stdin().lock(), &mut out);
-    } else if Path::new(marker).exists() {
-        capped.write_later_note(spill, size_shown(marker));
+    } else if !claim_last_print(&claim) {
+        let _ = fs::remove_file(&claim);
+        return;
     } else if !capped.finish(spill) {
+        let _ = out.flush();
         let _ = fs::remove_file(spill);
     }
     let _ = out.flush();
+    touch(marker);
 }
 
 /// False when the spill file could not take the output, so nothing may be hidden from here on.
