@@ -75,8 +75,8 @@ All notable changes to claude-ctx-guard are documented here.
 
 ### Fixes
 - idle-compact: `/clear` or `/resume` during the wait no longer gets `/compact` typed into the new session; the worker logs `session-gone`. A draft of several lines is no longer taken for an empty prompt.
-- recall: secrets inside escaped JSON, `Authorization: token`, tokens in web addresses, and npm, Stripe, Google, GitLab, SendGrid and Slack app keys are replaced too. Token counts and `PWD=/path` stay. Very long lines no longer make redaction slow. An older index is dropped and built again.
-- context-guard: a wrapped command that uses `set -u` works, output is shown while a background process still runs (a note says so when more comes later), and output is no longer lost when the spill folder cannot be written.
+- recall: secrets inside escaped JSON, `Authorization: token`, tokens in web addresses, and npm, Stripe, Google, GitLab, SendGrid and Slack app keys are replaced too. Token counts and the shell's `PWD=/path` stay. Very long lines no longer make redaction slow. An older index is dropped and built again.
+- context-guard: a wrapped command that uses `set -u` works, output is shown while a background process still runs (at most about 5KB, with the file where later output goes), and output is no longer lost when the spill folder cannot be written.
 - bash-budget: the check that a trim was honored looks only at the result of the same call. Before, the same text in another result, such as an earlier Read, could mark trimming as broken and switch the wrapper on. Old verdicts of that kind are dropped.
 - settings: a broken `config.json` is left as it is, and the command or the dashboard says so, instead of being replaced with only the new value. `nan` is refused. The dashboard form saves only the fields you changed.
 - dashboard and health-dashboard: a damaged log row (a time that is not a number, is negative or is in milliseconds, or a name that is a list) is skipped instead of breaking the page or the report. The page still shows its tables when the chart library does not load.

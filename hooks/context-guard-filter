@@ -169,36 +169,31 @@ def touch(path):
 
 
 def print_rest(capped, spill):
-    if not capped.finish(spill):
-        os.remove(spill)
+    is_spill_needed = capped.finish(spill)
     sys.stdout.buffer.flush()
+    if not is_spill_needed:
+        os.remove(spill)
 
 
-def size_shown(marker):
-    """How many bytes the shell had on record when it stopped waiting and printed the rest itself."""
-    with open(marker, encoding="ascii", errors="replace") as handle:
-        text = handle.read()
-    return int(text) if text.isdigit() else None
-
-
-def print_later_note(capped, spill, marker):
-    """Say that more output came after the shell printed the rest, so it does not go missing unseen."""
-    shown = size_shown(marker)
-    more = 0 if shown is None else capped.total - max(shown, capped.head_bytes)
-    if more > 0:
-        text = f"\n[context-guard: {more} more bytes came from a background process after the command ended. Full output: {spill}. Grep it or read only the part you need.]\n"
-        capped.out.write(text.encode())
-        capped.out.flush()
+def claim_last_print(claim):
+    """False when the shell got tired of waiting and prints the rest itself."""
+    try:
+        with open(claim, "x"):
+            return True
+    except FileExistsError:
+        return False
+    except OSError:
+        return True
 
 
 def main():
     spill, marker = sys.argv[1], sys.argv[2]
+    claim = spill + ".claim"
     capped = Capped(sys.stdout.buffer)
     with open(spill, "wb", buffering=0) as spill_handle:
         copy_stream(capped, spill_handle)
-    if os.path.exists(marker):
-        print_later_note(capped, spill, marker)
-        os.remove(marker)
+    if not claim_last_print(claim):
+        os.remove(claim)
         return
     try:
         print_rest(capped, spill)
