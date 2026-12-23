@@ -132,7 +132,16 @@ def is_compact_summary(line):
     entry = parse_entry(line)
     if entry and entry.get("isCompactSummary"):
         return True
-    return COMPACTION_MARK in line and '"type":"user"' in line.replace(" ", "")
+    return bool(entry) and entry.get("type") == "user" and message_text(entry).startswith(COMPACTION_MARK)
+
+
+def message_text(entry):
+    """The text a user message opens with, or "" for a tool result, which may only quote the mark."""
+    message = entry.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if isinstance(content, list):
+        content = content[0].get("text") if content and isinstance(content[0], dict) else None
+    return content.lstrip() if isinstance(content, str) else ""
 
 
 def classify_line(line):

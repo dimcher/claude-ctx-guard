@@ -47,10 +47,18 @@ NON_WORKER_RESULTS = frozenset((
 TOP_BUSY_MATCHES = 3
 
 
+YEAR_3000 = 32503680000
+
+
 def in_window(record, cutoff):
-    """True for a dict whose ts is a real number at or after the cutoff. A bool, a string or null never is."""
+    """True for a dict whose ts is a real number at or after the cutoff. A bool, a string, null or milliseconds never is."""
     ts = record.get("ts") if isinstance(record, dict) else None
-    return isinstance(ts, (int, float)) and not isinstance(ts, bool) and ts >= cutoff
+    return isinstance(ts, (int, float)) and not isinstance(ts, bool) and cutoff <= ts < YEAR_3000
+
+
+def has_plain_names(record):
+    """False for a damaged line whose hook or result is a list or an object, which cannot be counted by name."""
+    return not any(isinstance(record.get(name), (list, dict)) for name in ("hook", "result"))
 
 
 def load_log_entries(days):
@@ -65,7 +73,7 @@ def load_log_entries(days):
                     continue
                 try:
                     entry = json.loads(line)
-                    if in_window(entry, cutoff):
+                    if in_window(entry, cutoff) and has_plain_names(entry):
                         entries.append(entry)
                 except ValueError:
                     continue

@@ -398,6 +398,11 @@ SECRETS = [
     "-----BEGIN PRIVATE KEY-----\nnever ends " + "x" * 30,
     "secret = '[redacted]' and token=[redacted]",
     "x_access_key=abcdefgh1 and api_key:abcdefgh",
+    json.dumps({"content": 'DB_PASSWORD = "FakeSecretValue0123456789"'}),
+    "Authorization: token FakeSecretValue0123456789",
+    "redis://:FakeSecretValue0123456789@host",
+    "https://FakeSecretValue0123456789@github.com/x",
+    "tool --password FakeSecretValue0123456789 end",
 ]
 
 

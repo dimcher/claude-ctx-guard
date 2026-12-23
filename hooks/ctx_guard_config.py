@@ -124,6 +124,30 @@ def load_config():
         return {}
 
 
+class UnreadableConfig(ValueError):
+    """config.json is there but cannot be read as settings, so saving would throw away what it holds."""
+
+    def __init__(self):
+        super().__init__(
+            f"{CONFIG_PATH} is not valid JSON, so nothing was saved. Fix or delete that file and try again."
+        )
+
+
+def load_config_to_change():
+    """The settings to edit and save again: {} for a missing or blank file, UnreadableConfig for a broken one."""
+    try:
+        with open(CONFIG_PATH, encoding="utf-8") as f:
+            text = f.read()
+        data = json.loads(text) if text.strip() else {}
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        raise UnreadableConfig() from None
+    if not isinstance(data, dict):
+        raise UnreadableConfig()
+    return data
+
+
 def save_config(cfg):
     """Atomically write config dict to config.json. Creates parent dir if needed."""
     import tempfile
@@ -146,7 +170,7 @@ def save_config(cfg):
 
 def update_config(updates):
     """Merge updates into existing config.json. Only overwrites keys present in updates."""
-    existing = load_config()
+    existing = load_config_to_change()
     existing.update(updates)
     save_config(existing)
 
@@ -299,6 +323,8 @@ def validate(key, value):
 
     bounds = VALIDATION.get(key, {})
     lo, hi = bounds.get("min"), bounds.get("max")
+    if v != v:
+        return None, f"'{key}' must be a number, got '{value}'"
     if lo is not None and v < lo:
         return None, f"'{key}' must be >= {lo}, got {v}"
     if hi is not None and v > hi:

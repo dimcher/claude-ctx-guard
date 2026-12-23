@@ -411,6 +411,28 @@ class ConfigParity(unittest.TestCase):
         ]
         self.cases([Case(["set", "idle_compact_wait", "60"], config=text) for text in configs])
 
+    def test_a_broken_config_json_is_refused_and_left_as_it_was(self):
+        commands = (["set", "idle_compact_wait", "60"], ["preset", "balanced"], ["reset"])
+        for args in commands:
+            for text in ("{broken", '{"idle_compact_wait": 99,}', "[1]"):
+                with self.subTest(args=args, config=text):
+                    code, _, _, files = self.same(Case(args, config=text, stdin="y\n"))
+                    self.assertNotEqual(code, 0)
+                    self.assertIn(text.encode(), str(files).encode())
+
+    def test_a_blank_config_json_is_treated_as_missing(self):
+        for text in ("", " \n"):
+            with self.subTest(config=text):
+                code = self.same(Case(["set", "idle_compact_wait", "60"], config=text))[0]
+                self.assertEqual(code, 0)
+
+    def test_nan_is_never_saved(self):
+        for raw in ("nan", "NaN", "-nan"):
+            with self.subTest(raw):
+                code, _, _, files = self.same(Case(["set", "idle_compact_cache_ratio", raw]))
+                self.assertNotEqual(code, 0)
+                self.assertNotIn("NaN", str(files))
+
     def test_set_warns_when_threshold_is_not_below_ceiling(self):
         configs = [
             '{"idle_compact_ceiling": 50000}',

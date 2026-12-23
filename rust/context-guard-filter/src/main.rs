@@ -6,12 +6,14 @@
 //! the rest is printed at the end and the spill file is removed. Otherwise
 //! the middle is replaced by a note, the error-looking lines from it, and
 //! the last TAIL bytes. The done marker is written last so the shell can
-//! wait for the final print before it exits.
+//! wait for the final print before it exits. A marker that is already there means the shell
+//! stopped waiting and printed the held back part itself, so nothing more is printed.
 use ctx_guard_common::crash::guard;
 use regex::bytes::Regex;
 use std::env;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Write};
+use std::path::Path;
 use std::sync::OnceLock;
 
 const HOOK: &str = "context-guard-filter";
@@ -192,6 +194,26 @@ impl<'a> Capped<'a> {
         true
     }
 
+    /// Say that more output came after the shell printed the rest, so it does not go missing unseen.
+    fn write_later_note(&mut self, spill: &str, shown: Option<usize>) {
+        let seen = shown.map_or(self.total, |size| size.max(self.head_bytes));
+        let more = self.total.saturating_sub(seen);
+        if more > 0 {
+            let _ = write!(
+                self.out,
+                "\n[context-guard: {more} more bytes came from a background process after the command ended. Full output: {spill}. Grep it or read only the part you need.]\n"
+            );
+        }
+    }
+
+    /// Print everything still held back: without a spill file nothing may be hidden.
+    fn release(&mut self) {
+        let _ = self.out.write_all(&self.held);
+        let _ = self.out.write_all(&self.pending);
+        let _ = self.out.write_all(&self.tail);
+        let _ = self.out.flush();
+    }
+
     fn note(&self, spill: &str) -> Vec<u8> {
         let mut text = format!(
             "\n\n[context-guard: {} bytes of output. Showing the first {} and last {}. Full output: {}. Grep it or read only the part you need.]\n",
@@ -219,36 +241,50 @@ fn main() {
     }
     let (spill, marker) = (args[1].clone(), args[2].clone());
     let body_spill = spill.clone();
-    if !guard(HOOK, move || filter(&body_spill)) {
+    let body_marker = marker.clone();
+    if !guard(HOOK, move || filter(&body_spill, &body_marker)) {
         recover_after_crash(&spill);
     }
-    let _ = File::create(&marker);
+    if fs::remove_file(&marker).is_err() {
+        let _ = File::create(&marker);
+    }
 }
 
-fn filter(spill: &str) {
+/// How many bytes the shell had on record when it stopped waiting and printed the rest itself.
+fn size_shown(marker: &str) -> Option<usize> {
+    fs::read_to_string(marker).ok()?.parse().ok()
+}
+
+fn filter(spill: &str, marker: &str) {
     let stdout = io::stdout();
     let mut out = BufWriter::new(stdout.lock());
     let mut capped = Capped::new(&mut out);
-    let mut spill_handle = File::create(spill).ok();
-    copy_input(&mut capped, &mut spill_handle);
-    if !capped.finish(spill) {
+    let saved = File::create(spill).is_ok_and(|mut file| copy_input(&mut capped, &mut file));
+    if !saved {
+        capped.release();
+        let _ = io::copy(&mut io::stdin().lock(), &mut out);
+    } else if Path::new(marker).exists() {
+        capped.write_later_note(spill, size_shown(marker));
+    } else if !capped.finish(spill) {
         let _ = fs::remove_file(spill);
     }
     let _ = out.flush();
 }
 
-fn copy_input(capped: &mut Capped<'_>, spill_handle: &mut Option<File>) {
+/// False when the spill file could not take the output, so nothing may be hidden from here on.
+fn copy_input(capped: &mut Capped<'_>, spill_file: &mut File) -> bool {
     let stdin = io::stdin();
     let mut input = stdin.lock();
     let mut buf = vec![0u8; CHUNK];
     loop {
         match input.read(&mut buf) {
-            Ok(0) | Err(_) => break,
+            Ok(0) | Err(_) => return true,
             Ok(n) => {
-                if let Some(h) = spill_handle.as_mut() {
-                    let _ = h.write_all(&buf[..n]);
-                }
+                let written = spill_file.write_all(&buf[..n]).is_ok();
                 capped.feed(&buf[..n]);
+                if !written {
+                    return false;
+                }
             }
         }
     }

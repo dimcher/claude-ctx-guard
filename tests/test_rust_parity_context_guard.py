@@ -2,10 +2,13 @@
 
 import json
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -122,6 +125,41 @@ def raw_lines(lines):
     return "".join(json.dumps(line, ensure_ascii=False) + "\n" for line in lines)
 
 
+PROBE = "a line from the hidden middle"
+
+
+def tool_result_line(call_id, text):
+    block = {"type": "tool_result", "tool_use_id": call_id, "content": text}
+    return (
+        json.dumps({"type": "user", "version": "2.1.340", "message": {"content": [block]}}) + "\n"
+    )
+
+
+def pending_trim(result_of):
+    """A trim of call toolu_1 is waiting; the full text is in the transcript as the result of another call."""
+
+    def setup(home):
+        transcript = home / "transcript.jsonl"
+        transcript.write_text(tool_result_line(result_of, PROBE), encoding="utf-8", newline="\n")
+        entry = {
+            "transcript": str(transcript),
+            "tool_use_id": "toolu_1",
+            "spill": "bash-1.txt",
+            "probe": PROBE,
+            "version": "2.1.340",
+            "ts": time.time(),
+        }
+        state = home / STATE_REL
+        state.mkdir(parents=True)
+        (state / "trim-check.json").write_text(json.dumps({"pending": [entry], "verdicts": {}}))
+
+    return setup
+
+
+def next_call(home):
+    return {**bash(), "transcript_path": str(home / "transcript.jsonl")}
+
+
 def make_filter(executable):
     def setup(home):
         bin_dir = home / ".claude" / "scripts" / "bin"
@@ -145,6 +183,19 @@ class TestContextGuardParity(ParityCase):
         rust.stdout = same_filter_launch(rust.stdout)
         self.assert_parity(python, rust)
         return python
+
+    def verdicts_after(self, result_of):
+        python, rust = run_pair(
+            "context-guard", "context-guard", next_call, setup=pending_trim(result_of)
+        )
+        self.assertEqual(rust.state["trim-check.json"], python.state["trim-check.json"])
+        return python.state["trim-check.json"]["verdicts"]
+
+    def test_the_full_text_in_another_result_does_not_mark_the_trim_as_ignored(self):
+        assert self.verdicts_after("toolu_read") == {}
+
+    def test_the_full_text_in_the_calls_own_result_marks_the_trim_as_ignored(self):
+        assert self.verdicts_after("toolu_1")["2.1.340"]["honored"] is False
 
     def check_each(self, payloads):
         for payload in payloads:
@@ -452,6 +503,106 @@ class TestContextGuardKnownDifferences(unittest.TestCase):
         )
         assert python.stdout is None
         assert rust.stdout is not None
+
+
+def remove_spill(home):
+    shutil.rmtree(home / STATE_REL / "spill")
+
+
+@skip_on_windows("the wrapped command is a bash script")
+@skip_without("context-guard")
+@skip_without("context-guard-filter")
+class TestWrappedCommandsRun(unittest.TestCase):
+    """Runs the command the hook hands back, with the filter that belongs to the same side."""
+
+    def side(self, language):
+        home = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, home, True)
+        rust = language == "rust"
+        folder = home / ".claude" / "scripts" / ("bin" if rust else "hooks")
+        folder.mkdir(parents=True)
+        source = binary_path("context-guard-filter") if rust else HOOKS_DIR / "context-guard-filter"
+        shutil.copy(source, folder)
+        hook = (
+            [str(binary_path("context-guard"))]
+            if rust
+            else [sys.executable, str(HOOKS_DIR / "context-guard")]
+        )
+        return home, hook
+
+    def wrap(self, home, hook, command):
+        env = {**base_env(home), "CONTEXT_GUARD_BASH_WRAP": "on"}
+        result = subprocess.run(
+            hook, input=json.dumps(bash(command)), capture_output=True, text=True, env=env
+        )
+        return json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]["command"]
+
+    def run_side(self, language, command, before_run, last_text):
+        home, hook = self.side(language)
+        wrapped_command = self.wrap(home, hook, command)
+        if before_run:
+            before_run(home)
+        output = home / "output.txt"
+        with open(output, "w") as handle:
+            code = subprocess.run(
+                ["bash", "-c", wrapped_command],
+                stdout=handle,
+                stderr=subprocess.STDOUT,
+                env=base_env(home),
+                timeout=60,
+            ).returncode
+        deadline = time.time() + 30
+        while last_text not in output.read_text(encoding="utf-8") and time.time() < deadline:
+            time.sleep(0.1)
+        return code, output.read_text(encoding="utf-8")
+
+    def run_wrapped(self, command, before_run=None, last_text=""):
+        """(exit code, output) of the wrapped command on each side, read once last_text is in it."""
+        with ThreadPoolExecutor(2) as pool:
+            sides = [
+                pool.submit(self.run_side, language, command, before_run, last_text)
+                for language in ("python", "rust")
+            ]
+            return [side.result() for side in sides]
+
+    def test_a_script_with_set_u_keeps_its_output_and_exit_code(self):
+        for code, output in self.run_wrapped("set -euo pipefail; echo RESULT; exit 3"):
+            self.assertEqual((code, output), (3, "RESULT\n"))
+
+    def test_output_is_shown_while_a_background_process_still_runs(self):
+        for code, output in self.run_wrapped("sleep 12 & seq 1 5000; echo RESULT"):
+            self.assertEqual(code, 0)
+            self.assertIn("RESULT", output)
+
+    def test_a_character_across_the_shown_part_is_not_cut_while_a_background_process_runs(self):
+        text = "a" * 2998 + "\u20ac" * 4 + "b" * 100
+        for code, output in self.run_wrapped(f"sleep 12 & printf %s '{text}'"):
+            self.assertEqual((code, output), (0, text))
+
+    def test_output_that_comes_after_the_command_ended_is_announced(self):
+        note = "more bytes came from a background process"
+        late = "(sleep 15; seq 1 3000; echo LATE) &"
+        for code, output in self.run_wrapped(f"{late} seq 1 1000", last_text=note):
+            self.assertEqual(code, 0)
+            self.assertIn("\n1000\n", output)
+            self.assertIn(note, output)
+
+    def test_a_missing_spill_folder_adds_no_errors_from_the_wrapper(self):
+        for code, output in self.run_wrapped("echo RESULT; exit 3", remove_spill):
+            self.assertEqual(code, 3)
+            self.assertIn("RESULT", output)
+            self.assertNotIn("wc:", output)
+            self.assertNotIn("__cg_late", output)
+
+    def test_output_is_not_lost_when_the_spill_folder_cannot_be_written(self):
+        def lock_spill(home):
+            spill = home / STATE_REL / "spill"
+            spill.chmod(0o500)
+            self.addCleanup(spill.chmod, 0o700)
+
+        for code, output in self.run_wrapped("seq 1 5000; echo RESULT", lock_spill):
+            self.assertEqual(code, 0)
+            self.assertIn("RESULT", output)
 
 
 if __name__ == "__main__":

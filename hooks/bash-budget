@@ -183,12 +183,22 @@ def largest_stream(response):
     return max(STREAMS, key=lambda name: len(stream_text(response, name)))
 
 
-def note_trim(transcript, path, response, updated):
-    """Record the trim for the self-check; a failure here never blocks the trim itself."""
+def note_trim(payload, path, response, updated):
+    """Record the trim for the self-check; a failure here never blocks the trim itself.
+
+    A subagent's hooks get the parent's transcript, where its results never appear, so it is not recorded."""
+    if payload.get("agent_id"):
+        return
     try:
         import ctx_guard_trim_check
         name = largest_stream(response)
-        ctx_guard_trim_check.record_trim(transcript, path, stream_text(response, name), stream_text(updated, name))
+        ctx_guard_trim_check.record_trim(
+            payload.get("transcript_path"),
+            payload.get("tool_use_id"),
+            path,
+            stream_text(response, name),
+            stream_text(updated, name),
+        )
     except Exception as error:
         log_event("bash_error", {"error": f"trim check: {str(error)[:180]}"})
 
@@ -214,7 +224,7 @@ def decide(payload, log_only):
     path = write_spill(response)
     log_event("bash_spill", {"bytes": size})
     updated = trimmed_response(response, path)
-    note_trim(payload.get("transcript_path"), path, response, updated)
+    note_trim(payload, path, response, updated)
     return post_tool_output(updated)
 
 

@@ -116,7 +116,7 @@ fn trim(payload: &Value, response: &Value, size: usize) -> Result<String, String
     let path = spill::write(response)?;
     log_event(HOOK, "bash_spill", json!({ "bytes": size }));
     let updated = trimmed_response(response, &path);
-    note_trim(payload::transcript_path(payload), &path, response, &updated);
+    note_trim(payload, &path, response, &updated);
     Ok(post_tool_output(&updated))
 }
 
@@ -186,13 +186,21 @@ fn largest_stream(response: &Value) -> &'static str {
     }
 }
 
-fn note_trim(transcript: Option<&str>, path: &str, response: &Value, updated: &Value) {
-    let Some(transcript) = transcript else {
+/// A subagent's hooks get the parent's transcript, where its results never appear, so it is not recorded.
+fn note_trim(payload: &Value, path: &str, response: &Value, updated: &Value) {
+    let Some(transcript) = payload::transcript_path(payload) else {
         return;
     };
+    let Some(call_id) = payload::tool_use_id(payload) else {
+        return;
+    };
+    if payload::is_subagent(payload) {
+        return;
+    }
     let name = largest_stream(response);
     record_trim(
         transcript,
+        call_id,
         path,
         stream_text(response, name),
         stream_text(updated, name),

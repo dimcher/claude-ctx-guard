@@ -1,5 +1,5 @@
 import { expect, test } from 'vite-plus/test';
-import { matchingPreset, type FieldState } from '../src/presets';
+import { changedSettings, matchingPreset, type FieldState } from '../src/presets';
 
 const PRESETS = {
   conservative: {
@@ -65,4 +65,20 @@ test('a preset that leaves a field out never matches', () => {
 
 test('no fields selects no preset', () => {
   expect(matchingPreset({}, PRESETS)).toBe(null);
+});
+
+const SHOWN = PRESETS.balanced;
+
+test('only the value the user changed is sent', () => {
+  expect(changedSettings(fields({ ...balancedText, idle_compact_wait: '301' }), SHOWN)).toEqual({
+    idle_compact_wait: 301,
+  });
+});
+
+test('nothing is sent when no value was changed', () => {
+  expect(changedSettings(fields({ ...balancedText, idle_compact_cache_ratio: '0.850' }), SHOWN)).toEqual({});
+});
+
+test('a value the page did not get from the server is sent', () => {
+  expect(changedSettings(fields({ idle_compact_wait: '300' }), {})).toEqual({ idle_compact_wait: 300 });
 });

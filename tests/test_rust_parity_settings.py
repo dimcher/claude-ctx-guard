@@ -277,6 +277,11 @@ class SettingsParityTest(unittest.TestCase):
     def test_empty_object(self):
         self.assert_both_modes(settings_text("{}"))
 
+    def test_a_blank_file_or_a_byte_order_mark_does_not_stop_the_install(self):
+        for text in ("", " \n", "\ufeff{}", '\ufeff{"model": "opus"}'):
+            with self.subTest(text=text):
+                self.assertEqual(self.assert_same(settings_text(text))["code"], 0)
+
     def test_foreign_hooks_kept(self):
         foreign = {
             "model": "opus",

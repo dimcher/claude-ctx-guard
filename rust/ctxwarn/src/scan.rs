@@ -53,8 +53,21 @@ fn has_summary_flag(line: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// The text a user message opens with, or nothing for a tool result, which may only quote the mark.
+fn message_text(entry: &Value) -> Option<&str> {
+    let content = entry.get("message")?.get("content")?;
+    match content {
+        Value::Array(blocks) => blocks.first()?.get("text")?.as_str(),
+        other => other.as_str(),
+    }
+}
+
 fn is_continuation_message(line: &str) -> bool {
-    line.contains(COMPACTION_MARK) && line.replace(' ', "").contains("\"type\":\"user\"")
+    parse_lenient(line).is_some_and(|entry| {
+        entry.get("type").and_then(Value::as_str) == Some("user")
+            && message_text(&entry)
+                .is_some_and(|text| text.trim_start().starts_with(COMPACTION_MARK))
+    })
 }
 
 fn is_compact_summary(line: &str) -> bool {

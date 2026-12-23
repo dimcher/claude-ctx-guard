@@ -12,6 +12,7 @@ misses in a row pause the hook for 24 hours. Fails open on any error. Does nothi
 import contextlib
 import datetime
 import glob
+import itertools
 import json
 import math
 import os
@@ -220,6 +221,7 @@ DIALOG_MARKERS = ("Esc to cancel", "Do you want", "Enter to select", "Enter to c
 BUSY_PATTERN = re.compile(r"esc to interrupt|\d+ (agents?|shells?|tasks?|monitors?)\b|↓ to manage|^\s*◯ \S", re.M)
 AGENT_VIEW_PILL = re.compile(r"←\s*\d+ agents?\b")
 PROMPT_CHAR = "❯"
+BOX_EDGE_CHAR = "─"
 PROMPT_HINT = re.compile(r'❯[ \u00a0](?:Try "[^"]*"|Message @[^\s…]+…)')
 
 
@@ -513,8 +515,14 @@ def fresh_entries(state):
     return {
         key: value
         for key, value in state.items()
-        if key == CONFIRM_KEY or (isinstance(value, dict) and value.get("ts", 0) >= cutoff)
+        if key == CONFIRM_KEY or entry_time(value) >= cutoff
     }
+
+
+def entry_time(value):
+    """When a state entry was written, or 0 for one that is not an entry or holds no number."""
+    written = value.get("ts") if isinstance(value, dict) else None
+    return written if isinstance(written, (int, float)) and not isinstance(written, bool) else 0
 
 
 def idle_entry(status, mtime, wait=None):
@@ -911,8 +919,22 @@ def has_dialog(lines):
 
 
 def prompt_is_empty(lines):
-    prompts = [line.strip() for line in lines if line.strip().startswith(PROMPT_CHAR)]
-    return bool(prompts) and shows_no_typed_text(prompts[-1])
+    rows = [row for row, line in enumerate(lines) if line.strip().startswith(PROMPT_CHAR)]
+    return bool(rows) and shows_no_typed_text(lines[rows[-1]].strip()) and fills_its_box(lines, rows[-1])
+
+
+def is_box_edge(line):
+    """Typed text is indented, so only the input box itself draws a line from the first column."""
+    return line.startswith(BOX_EDGE_CHAR)
+
+
+def fills_its_box(lines, row):
+    """True when the prompt on this row is all the input box holds. A draft of several lines can end in a line that
+    looks like an empty prompt. A screen with no edge below the prompt has no box to check."""
+    below = list(itertools.takewhile(lambda line: not is_box_edge(line), lines[row + 1:]))
+    if row + 1 + len(below) == len(lines):
+        return True
+    return row > 0 and is_box_edge(lines[row - 1]) and not any(line.strip() for line in below)
 
 
 def shows_no_typed_text(prompt):
@@ -1110,8 +1132,13 @@ def attempt_compact(tty):
     return "screen-not-safe", details
 
 
-def attempt_if_still_there(tty, owner):
-    if session_left_terminal(tty, owner):
+def session_is_gone(session_id, tty, owner):
+    """True when the terminal lost the session: its process left, or /clear or /resume put another session in its place."""
+    return session_left_terminal(tty, owner) or session_has_ended(session_id)
+
+
+def attempt_if_still_there(session_id, tty, owner):
+    if session_is_gone(session_id, tty, owner):
         return "session-gone", {"owner_pid": owner}
     until = active_pause()
     if until is not None:
@@ -1126,7 +1153,7 @@ def compact_when_idle(session_id, path, mtime, tty, outcome_kwargs=None, offset=
         _record_worker_outcome(path, outcome_kwargs, compacted=False,
                                decision="activity-during-wait")
         return
-    result, details = attempt_if_still_there(tty, owner)
+    result, details = attempt_if_still_there(session_id, tty, owner)
     WORKER_COMPACT_SENT["done"] = result == "sent"
     finish_idle(session_id, mtime, SHADOW_STATUS if result == "would-send" else "done",
                 compacted=result == "sent")

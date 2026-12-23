@@ -46,6 +46,9 @@ fn idle_entry(line: &str) -> Option<Py<Value>> {
 
 fn tally(stats: &mut IdleStats, found: &Value) {
     let decision = found.get("decision");
+    if is_str(decision, "regret") {
+        return;
+    }
     stats.total += 1;
     if truthy(found, "compacted") {
         stats.compacted += 1;

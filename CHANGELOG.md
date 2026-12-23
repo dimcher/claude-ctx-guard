@@ -74,6 +74,15 @@ All notable changes to claude-ctx-guard are documented here.
 - ctxwarn's cache-drop and slow-response warnings. They read a signal file that only the smart score wrote, so they could not fire. The growth, size and compaction warnings stay. `CTXWARN_SMART_THRESHOLD` is gone.
 
 ### Fixes
+- idle-compact: `/clear` or `/resume` during the wait no longer gets `/compact` typed into the new session; the worker logs `session-gone`. A draft of several lines is no longer taken for an empty prompt.
+- recall: secrets inside escaped JSON, `Authorization: token`, tokens in web addresses, and npm, Stripe, Google, GitLab, SendGrid and Slack app keys are replaced too. Token counts and `PWD=/path` stay. Very long lines no longer make redaction slow. An older index is dropped and built again.
+- context-guard: a wrapped command that uses `set -u` works, output is shown while a background process still runs (a note says so when more comes later), and output is no longer lost when the spill folder cannot be written.
+- bash-budget: the check that a trim was honored looks only at the result of the same call. Before, the same text in another result, such as an earlier Read, could mark trimming as broken and switch the wrapper on. Old verdicts of that kind are dropped.
+- settings: a broken `config.json` is left as it is, and the command or the dashboard says so, instead of being replaced with only the new value. `nan` is refused. The dashboard form saves only the fields you changed.
+- dashboard and health-dashboard: a damaged log row (a time that is not a number, is negative or is in milliseconds, or a name that is a list) is skipped instead of breaking the page or the report. The page still shows its tables when the chart library does not load.
+- ctxwarn: a message that only quotes the text of a compaction is not counted as one. ctx-status: a `regret` record is not counted as a decision.
+- install: a blank `settings.json` or one with a byte order mark no longer stops the install, and uninstall removes the compiled hooks an interrupted install left behind.
+- Tray app: a `server.py` started by a relative path counts as ours only when it runs from a folder the app starts it from.
 - idle-compact: only compacts sent to the same session in the last hour lengthen its wait. Before, a compact in another tab, or an attempt that was skipped (text in the prompt, an open dialog, a running shell), also stretched the wait from 5 to 10 or 15 minutes.
 - `ctx-guard status` prints the status text again, in the Python script and the compiled CLI. It sends the `/ctx-status` request (with `--verbose` when given) to the hook itself, never reads your terminal, and prints the message as plain text. Before, it printed nothing, or waited on your input.
 - Stopping the dashboard only touches this install's own server. `install.sh`, `update.sh` and `ctx-guard dashboard stop|restart|status` (Python and compiled) no longer stop a server that runs from another HOME or another user's `~/.claude`, and `install.sh` stops a tray app only when it lives under this HOME or this HOME installed it.

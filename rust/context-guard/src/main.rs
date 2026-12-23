@@ -33,6 +33,9 @@ const IMAGE_EXTS: [&str; 5] = [".png", ".jpg", ".jpeg", ".gif", ".webp"];
 const TRANSCRIPT_TAIL: usize = 400;
 const TOP_RESULTS: usize = 5;
 const WAIT_TICKS: u32 = 100;
+const FILTER_BUDGET: u32 = 8000;
+const FILTER_HEAD: u32 = 3000;
+const FILTER_TAIL: u32 = 2000;
 
 #[cfg(unix)]
 fn home_path(rel: &str) -> PathBuf {
@@ -225,16 +228,49 @@ fn filter_launch(spill: &str, marker: &str) -> Option<String> {
     ))
 }
 
+/// Shell function that moves a byte position in the spill file back to the start of its UTF-8 character.
+fn char_start_function(spill: &str) -> String {
+    format!(
+        concat!(
+            "__cg_start() {{ __cg_s=$1; for __cg_k in 1 2 3; do ",
+            "__cg_b=$(($(tail -c +$__cg_s {spill} | head -c 1 | od -An -tu1))) || break; ",
+            "if [ $__cg_b -ge 128 ] && [ $__cg_b -lt 192 ]; then __cg_s=$((__cg_s - 1)); else break; fi; done; }}"
+        ),
+        spill = spill
+    )
+}
+
+/// Shell function for a background process that keeps the stream open: the filter cannot finish, so the
+/// shell prints what the filter still holds back, from the spill file. The marker holds the size shown.
+fn late_output(spill: &str, marker: &str) -> String {
+    format!(
+        concat!(
+            "__cg_late() {{ [ -f {spill} ] || return 0; __cg_n=$(($(wc -c < {spill}))); ",
+            "{{ printf %s \"$__cg_n\" > {marker}; }} 2>/dev/null || :; ",
+            "if [ $__cg_n -gt {budget} ]; then ",
+            "printf '\\n\\n[context-guard: %s bytes of output so far, and a background process still holds the stream. Showing the first {head} and last {tail}. Full output: %s. Grep it or read only the part you need.]\\n\\n' \"$__cg_n\" {spill}; ",
+            "__cg_start $((__cg_n - {tail} + 1)); tail -c +$__cg_s {spill}; ",
+            "elif [ $__cg_n -gt {head} ]; then __cg_start {after_head}; tail -c +$__cg_s {spill}; fi; }}"
+        ),
+        spill = spill,
+        marker = marker,
+        budget = FILTER_BUDGET,
+        head = FILTER_HEAD,
+        tail = FILTER_TAIL,
+        after_head = FILTER_HEAD + 1
+    )
+}
+
 fn bash_wrapper(command: &str, path: &Path) -> Option<String> {
     let path = shell_path(&path.to_string_lossy());
     let spill = shell_quote(&path);
     let marker = shell_quote(&format!("{}.done", path));
     let wait = format!(
         concat!(
-            "__cg_wait() {{ __cg_ec=$?; [ -n \"$__cg_done\" ] && return $__cg_ec; __cg_done=1; ",
+            "__cg_wait() {{ __cg_ec=$?; [ -n \"${{__cg_done-}}\" ] && return $__cg_ec; __cg_done=1; ",
             "exec 1>&8 2>&9 7>&-; __cg_i=0; ",
             "while [ ! -e {marker} ] && [ $__cg_i -lt {ticks} ]; do sleep 0.05; __cg_i=$((__cg_i + 1)); done; ",
-            "rm -f {marker}; return $__cg_ec; }}"
+            "if [ -e {marker} ]; then rm -f {marker}; else __cg_late; fi; return $__cg_ec; }}"
         ),
         marker = marker,
         ticks = WAIT_TICKS
@@ -243,8 +279,10 @@ fn bash_wrapper(command: &str, path: &Path) -> Option<String> {
         "{} || {{ cat; : > {marker}; }}",
         filter_launch(&spill, &marker)?
     );
+    let char_start = char_start_function(&spill);
+    let late = late_output(&spill, &marker);
     Some(format!(
-        "__cg_f={spill}\nexec 8>&1 9>&2\nexec 7> >({stream})\n{wait}\ntrap __cg_wait EXIT\ntrap '__cg_wait; exit 143' TERM HUP INT\n{{\n{command}\n}} >&7 2>&1\n__cg_wait"
+        "__cg_f={spill}\nexec 8>&1 9>&2\nexec 7> >({stream})\n{char_start}\n{late}\n{wait}\ntrap __cg_wait EXIT\ntrap '__cg_wait; exit 143' TERM HUP INT\n{{\n{command}\n}} >&7 2>&1\n__cg_wait"
     ))
 }
 
