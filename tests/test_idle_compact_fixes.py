@@ -132,6 +132,7 @@ class TestPostCompactTokens(unittest.TestCase):
         assert "180k → 31k" in notify.call_args[0][1]
 
 
+@unittest.skipIf(os.name == "nt", "the iTerm2 path is macOS only")
 class TestCompactSessionNow(unittest.TestCase):
     STARTED = 1_800_000_000.0
 
@@ -230,8 +231,60 @@ class TestCompactSessionNow(unittest.TestCase):
             "no-match",
             "iterm-timeout",
         )
-        for outcome in (*outcomes, "prompt-not-empty", "background-work"):
+        for outcome in (*outcomes, "prompt-not-empty", "background-work", "send-failed"):
             assert outcome in self.mod.PANEL_REPLIES
+
+
+@unittest.skipIf(os.name != "nt", "the terminal-window path is Windows only")
+class TestWindowsCompactSession(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with patch.dict(os.environ, {"IDLE_COMPACT": "off"}):
+            cls.mod = load_hook("idle-compact")
+
+    def session(self, pid, session_id="abc"):
+        return {"pid": pid, "sessionId": session_id, "startedAt": 1_800_000_000_000}
+
+    def sessions_dir(self, *entries):
+        folder = tempfile.mkdtemp()
+        for entry in entries:
+            Path(folder, f"{entry['pid']}.json").write_text(json.dumps(entry))
+        return folder
+
+    def run_now(self, folder, handle=12345, send=True):
+        with (
+            patch.object(self.mod, "CLAUDE_SESSIONS_DIR", folder),
+            patch.object(self.mod, "windows_terminal_handle", return_value=handle) as find,
+            patch.object(self.mod, "windows_send_compact", return_value=send) as send_keys,
+            patch.object(self.mod, "log"),
+        ):
+            result = self.mod.compact_session_now("abc")
+        return result, find, send_keys
+
+    def test_types_compact_into_the_session_terminal(self):
+        folder = self.sessions_dir(self.session(4204), self.session(99, "other"))
+        result, find, send_keys = self.run_now(folder)
+        assert result == "sent"
+        assert find.call_args[0][0] == 4204
+        assert send_keys.call_args[0][0] == 12345
+
+    def test_a_session_without_a_file_is_not_open_in_a_terminal(self):
+        folder = self.sessions_dir(self.session(99, "other"))
+        result, find, send_keys = self.run_now(folder)
+        assert result == "no-terminal"
+        find.assert_not_called()
+        send_keys.assert_not_called()
+
+    def test_no_window_handle_means_no_terminal(self):
+        folder = self.sessions_dir(self.session(4204))
+        result, _, send_keys = self.run_now(folder, handle=None)
+        assert result == "no-terminal"
+        send_keys.assert_not_called()
+
+    def test_a_failed_send_is_reported(self):
+        folder = self.sessions_dir(self.session(4204))
+        result, _, _ = self.run_now(folder, send=False)
+        assert result == "send-failed"
 
 
 class TestSessionBaseTokens(unittest.TestCase):

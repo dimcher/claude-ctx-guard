@@ -130,7 +130,7 @@
  let lastData = null;
  let lastOkAt = 0;
  const compactNotes = {};
- const compactSupported = /Mac/.test(navigator.platform || navigator.userAgent || '');
+ const compactSupported = /Mac|Win/.test(navigator.platform || navigator.userAgent || '');
 
  function escapeHtml(value) {
   return String(value).replace(/[&<>"']/g, function(ch) { return HTML_ESCAPES[ch]; });
