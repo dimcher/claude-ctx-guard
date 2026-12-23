@@ -169,7 +169,9 @@ fn parse_run_value(output: &str) -> Option<String> {
 
 fn run_value() -> Option<String> {
     let done = capture(&argv(&["reg", "query", RUN_KEY, "/v", "CtxGuard"]), SHORT).ok()?;
-    (done.status == 0).then(|| parse_run_value(&done.stdout)).flatten()
+    (done.status == 0)
+        .then(|| parse_run_value(&done.stdout))
+        .flatten()
 }
 
 /// True when the Run value points at this exe, quoted like the installer writes it.
@@ -188,7 +190,9 @@ fn windows_install() {
     }
     let data = format!("\"{exe}\"");
     match capture(
-        &argv(&["reg", "add", RUN_KEY, "/v", "CtxGuard", "/t", "REG_SZ", "/d", &data, "/f"]),
+        &argv(&[
+            "reg", "add", RUN_KEY, "/v", "CtxGuard", "/t", "REG_SZ", "/d", &data, "/f",
+        ]),
         SHORT,
     ) {
         Ok(done) if done.status == 0 => say("✅ Start at login is registered"),
@@ -206,7 +210,10 @@ fn windows_install() {
 
 fn windows_uninstall() {
     if run_value_is_ours(&windows_tray_path()) {
-        let _ = capture(&argv(&["reg", "delete", RUN_KEY, "/v", "CtxGuard", "/f"]), SHORT);
+        let _ = capture(
+            &argv(&["reg", "delete", RUN_KEY, "/v", "CtxGuard", "/f"]),
+            SHORT,
+        );
     }
     windows_stop();
 }
@@ -504,7 +511,9 @@ pub fn tray(args: &[String], cli_file: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{escape_ere, parse_pids, parse_run_value, pids_script, recorded_app, recorded_path};
+    use super::{
+        escape_ere, parse_pids, parse_run_value, pids_script, recorded_app, recorded_path,
+    };
 
     #[test]
     fn only_numbers_are_taken_as_pids() {
