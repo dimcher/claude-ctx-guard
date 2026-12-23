@@ -10,7 +10,6 @@ the worker watches the transcript for the compact boundary for IDLE_COMPACT_CONF
 misses in a row pause the hook for 24 hours. Fails open on any error. Does nothing on Windows, which has no iTerm2.
 """
 import contextlib
-import datetime
 import glob
 import itertools
 import json
@@ -1662,6 +1661,7 @@ PANEL_REPLIES = {
     "prompt-not-empty": "Not sent: the prompt shows text or a suggestion (turn off prompt suggestions in /config)",
     "dialog": "Not sent: a question or dialog is open",
     "background-work": "Not sent: the session is still working",
+    "send-failed": "Could not type /compact into the terminal",
 }
 
 
@@ -1845,8 +1845,71 @@ def compact_in(tty, terminals):
         return "iterm-timeout", {}
 
 
+def windows_terminal_handle(pid):
+    """The main window handle of the terminal hosting the Claude process, or None."""
+    script = (
+        "$p = Get-CimInstance Win32_Process -Filter \"ProcessId=" + str(pid) + "\"; "
+        "while ($p) { "
+        " $proc = Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue; "
+        " if ($proc -and $proc.MainWindowHandle -ne 0) { $proc.MainWindowHandle; break } "
+        " $p = Get-CimInstance Win32_Process -Filter \"ProcessId=$($p.ParentProcessId)\" "
+        "}"
+    )
+    try:
+        out = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+            capture_output=True, text=True, timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out.returncode != 0:
+        return None
+    for line in out.stdout.splitlines():
+        line = line.strip()
+        if line.isdigit():
+            return int(line)
+    return None
+
+
+def windows_send_compact(handle):
+    """Bring the terminal window forward and type /compact into it."""
+    script = (
+        "Add-Type -Namespace W -Name L -MemberDefinition "
+        "'[DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(IntPtr h);'; "
+        "[W.L]::SetForegroundWindow([IntPtr]" + str(handle) + ") | Out-Null; "
+        "Start-Sleep -Milliseconds 300; "
+        "Add-Type -AssemblyName System.Windows.Forms; "
+        "[System.Windows.Forms.SendKeys]::SendWait('/compact'); "
+        "[System.Windows.Forms.SendKeys]::SendWait('{ENTER}')"
+    )
+    try:
+        out = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+            capture_output=True, text=True, timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return out.returncode == 0
+
+
+def windows_compact_session(session_id):
+    """The panel's per-session Compact button on Windows: type /compact into the session's terminal."""
+    files = session_files(session_id)
+    pid = files[0].get("pid") if files else None
+    if not isinstance(pid, int) or pid <= 1:
+        return "no-terminal"
+    handle = windows_terminal_handle(pid)
+    if not handle:
+        return "no-terminal"
+    return "sent" if windows_send_compact(handle) else "send-failed"
+
+
 def compact_session_now(session_id):
     """The panel's per-session Compact button: same screen checks as the idle path, but no wait and no pause."""
+    if os.name == "nt":
+        result = windows_compact_session(session_id)
+        log({"result": "panel-compact", "outcome": result, "session_id": session_id})
+        return result
     terminals = session_terminals(session_id)
     tty = terminals[0] if len(terminals) == 1 else None
     result, details = compact_in(tty, terminals)

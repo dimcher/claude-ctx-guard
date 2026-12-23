@@ -52,10 +52,6 @@ fn python_argv(session_id: &str, cli_file: &str) -> Vec<String> {
 }
 
 fn session_argv(session_id: &str, cli_file: &str) -> Vec<String> {
-    if cfg!(windows) {
-        warn("Error: compact-session is macOS only (it types into iTerm2).");
-        exit(1)
-    }
     match compiled_tool("idle-compact") {
         Some(binary) => vec![binary, SESSION_FLAG.into(), session_id.into()],
         None => python_argv(session_id, cli_file),

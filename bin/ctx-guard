@@ -105,9 +105,6 @@ def python_compact_argv(session_id):
 
 
 def compact_session_argv(session_id):
-    if os.name == "nt":
-        print("Error: compact-session is macOS only (it types into iTerm2).", file=sys.stderr)
-        sys.exit(1)
     compiled = compiled_idle_compact()
     if compiled:
         return [compiled, "--compact-session", session_id]
