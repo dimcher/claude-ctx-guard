@@ -716,6 +716,7 @@
 		<button class="tab-btn active" role="tab" aria-selected="true" aria-controls="panel-dashboard" id="tab-dashboard" data-action="tab" data-arg="dashboard">📊 Dashboard</button>
 		<button class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-tech" id="tab-tech" data-action="tab" data-arg="tech">🔧 Technical Details</button>
 		<button class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-settings" id="tab-settings" data-action="tab" data-arg="settings">⚙️ Settings</button>
+		<button class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-about" id="tab-about" data-action="tab" data-arg="about">ℹ️ About</button>
 	</nav>
 
 	<!-- Dashboard panel -->
@@ -994,10 +995,43 @@ Dashboard Server (server.py)
 
 	</div><!-- /panel-settings -->
 
+	<!-- About panel -->
+	<div class="tab-panel" id="panel-about" role="tabpanel" aria-labelledby="tab-about">
+
+		<div class="tech-section">
+			<h2>ℹ️ About claude-ctx-guard</h2>
+			<p>ctx-guard manages your Claude Code context window. It logs every session's token usage, compacts context while you are idle to save tokens, and reports the results on this dashboard. Data comes from <code>~/.claude/context-guard/</code> and updates live via SSE.</p>
+		</div>
+
+		<div class="tech-section">
+			<h2>📦 Installation</h2>
+			<div id="about-install">
+				<div class="tech-metric"><span class="tech-metric-label">Version</span><span class="tech-metric-value" id="about-version">…</span></div>
+				<div class="tech-metric"><span class="tech-metric-label">Release page</span><span class="tech-metric-value" id="about-release">—</span></div>
+				<div class="tech-metric"><span class="tech-metric-label">Installed since</span><span class="tech-metric-value" id="about-installed">…</span></div>
+				<div class="tech-metric"><span class="tech-metric-label">Last updated</span><span class="tech-metric-value" id="about-updated">…</span></div>
+				<div class="tech-metric"><span class="tech-metric-label">Dashboard server</span><span class="tech-metric-value" id="about-server">…</span></div>
+				<div class="tech-metric"><span class="tech-metric-label">Data directory</span><span class="tech-metric-value" id="about-state-dir">…</span></div>
+			</div>
+			<p id="about-note" style="display:none;margin-top:8px;color:var(--text-tertiary);"></p>
+		</div>
+
+		<div class="tech-section">
+			<h2>🔗 Project links</h2>
+			<ul>
+				<li><a href="https://github.com/dimcher/claude-ctx-guard" target="_blank" rel="noopener noreferrer" style="color:var(--accent);">GitHub repository</a> — source, issues and releases</li>
+				<li><a href="https://github.com/dimcher/claude-ctx-guard/releases" target="_blank" rel="noopener noreferrer" style="color:var(--accent);">Releases</a> — every published version</li>
+				<li><a href="https://github.com/dimcher/claude-ctx-guard/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer" style="color:var(--accent);">Changelog</a> — what changed in each release</li>
+				<li><a href="https://github.com/dimcher/claude-ctx-guard#readme" target="_blank" rel="noopener noreferrer" style="color:var(--accent);">Installation guide</a> — install.sh, update.sh and the Homebrew formula</li>
+			</ul>
+		</div>
+
+	</div><!-- /panel-about -->
+
  <!-- Footer -->
  <footer class="footer">
  <span>Reading from <code>~/.claude/context-guard/</code></span>
- <span><a href="https://github.com/dimcher/claude-ctx-guard" target="_blank" rel="noopener noreferrer">claude-ctx-guard</a> · Live updates via SSE (5s)</span>
+ <span><a href="https://github.com/dimcher/claude-ctx-guard" target="_blank" rel="noopener noreferrer">claude-ctx-guard</a><span id="footer-version"></span> · Live updates via SSE (5s)</span>
  </footer>
 </div>
 

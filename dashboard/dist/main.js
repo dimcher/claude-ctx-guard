@@ -969,6 +969,7 @@
 			panel.classList.toggle("active", panel.id === "panel-" + tabName);
 		});
 		if (tabName === "settings" && !_settingsData) loadSettings();
+		if (tabName === "about" && !_aboutLoaded) loadAbout();
 	}
 	var _settingsData = null;
 	var SETTING_LABELS = {
@@ -1100,6 +1101,74 @@
 		el.className = "settings-feedback " + type;
 		el.textContent = msg;
 		el.style.display = msg ? "block" : "none";
+	}
+	var _aboutLoaded = false;
+	function formatEpoch(epoch) {
+		if (epoch == null || isNaN(epoch)) return "—";
+		return (/* @__PURE__ */ new Date(epoch * 1e3)).toLocaleString(void 0, {
+			year: "numeric",
+			month: "short",
+			day: "numeric",
+			hour: "numeric",
+			minute: "2-digit"
+		});
+	}
+	function formatDuration(seconds) {
+		if (!isFinite(seconds) || seconds < 0) return "—";
+		const totalMinutes = Math.floor(seconds / 60);
+		const days = Math.floor(totalMinutes / 1440);
+		const hours = Math.floor(totalMinutes % 1440 / 60);
+		const minutes = totalMinutes % 60;
+		const parts = [];
+		if (days > 0) parts.push(days + "d");
+		if (hours > 0) parts.push(hours + "h");
+		parts.push(minutes + "m");
+		return parts.join(" ");
+	}
+	function setAboutValue(id, text) {
+		const el = document.getElementById(id);
+		if (el) el.textContent = text;
+	}
+	async function loadAbout() {
+		try {
+			const resp = await fetch("/api/about", { signal: AbortSignal.timeout(1e4) });
+			if (!resp.ok) throw new Error("HTTP " + resp.status);
+			const about = await resp.json();
+			_aboutLoaded = true;
+			renderAbout(about);
+		} catch (e) {
+			const note = document.getElementById("about-note");
+			if (note) {
+				note.style.display = "block";
+				note.textContent = "Install details unavailable (" + escapeHtml(e instanceof Error ? e.message : String(e)) + "): this dashboard server build does not expose /api/about. The links below still work.";
+			}
+			setAboutValue("about-version", "—");
+			setAboutValue("about-installed", "—");
+			setAboutValue("about-updated", "—");
+			setAboutValue("about-server", "—");
+		}
+	}
+	function renderAbout(about) {
+		setAboutValue("about-version", about.version || "unknown");
+		const releaseEl = document.getElementById("about-release");
+		if (releaseEl) {
+			if (about.release_url) {
+				const a = document.createElement("a");
+				a.href = about.release_url;
+				a.target = "_blank";
+				a.rel = "noopener noreferrer";
+				a.style.color = "var(--accent)";
+				a.textContent = about.version ? "View " + about.version + " on GitHub" : "View on GitHub";
+				releaseEl.replaceChildren(a);
+			} else releaseEl.textContent = "—";
+		}
+		setAboutValue("about-installed", formatEpoch(about.installed_at));
+		setAboutValue("about-updated", formatEpoch(about.last_updated));
+		const server = about.server || {};
+		setAboutValue("about-server", "up " + formatDuration(server.uptime_seconds) + " (since " + formatEpoch(server.started_at) + ")");
+		setAboutValue("about-state-dir", about.state_dir || "~/.claude/context-guard");
+		const footerVersion = document.getElementById("footer-version");
+		if (footerVersion && about.version) footerVersion.textContent = " " + about.version;
 	}
 	var CLICK_ACTIONS = {
 		dateFilter: (el) => {
