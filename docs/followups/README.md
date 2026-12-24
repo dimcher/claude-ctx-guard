@@ -1,0 +1,16 @@
+# Follow-ups
+
+Known gaps to fix later, one file each. Delete a file in the PR that fixes it.
+
+## Windows install and CLI
+
+- [Non-ASCII user folders in PowerShell 5.1 calls](powershell-non-ascii-paths.md)
+
+## Windows tray (after `feat/windows-tray`)
+
+- [Prove the Windows tray on CI](windows-tray-ci-proof.md)
+- [Tell the user the tray icon may sit in the overflow](windows-tray-overflow-hint.md)
+- [Remove the WebView2 data folder on uninstall](windows-tray-webview-data.md)
+- [A failed Windows tray build should not block the release](windows-tray-release-isolation.md)
+- [Check the process folder on Windows](windows-tray-process-cwd.md)
+- [Check the macOS panel position after the Windows change](macos-panel-clamp.md)

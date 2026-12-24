@@ -1,5 +1,6 @@
 mod browser;
 mod compact;
+mod control;
 mod dashboard;
 mod hooks;
 mod http;
@@ -44,7 +45,11 @@ const SUBCOMMANDS: [(&str, Option<&str>, &str); 10] = [
         Some("claude-ctx-guard-config"),
         "View or set configuration values",
     ),
-    ("dashboard", None, "Start web dashboard (default port 8765)"),
+    (
+        "dashboard",
+        None,
+        "Web dashboard (default port 8765): run it, or start|stop|restart|status",
+    ),
     (
         "tray",
         None,
@@ -76,13 +81,9 @@ fn unknown(subcommand: &str) -> ! {
     exit(1)
 }
 
-fn has_separator(text: &str) -> bool {
-    text.contains('/') || (cfg!(windows) && text.contains('\\'))
-}
-
 /// What the Python script's `__file__` would be: the path this was started by, made absolute.
 fn cli_file(argv0: &str) -> String {
-    if has_separator(argv0) {
+    if paths::has_separator(argv0) {
         return paths::abspath(argv0);
     }
     std::env::current_exe()
@@ -102,6 +103,7 @@ fn dispatch(subcommand: &str, remaining: &[String], file: &str) -> ! {
         }
         ("dashboard", _) => dashboard::dashboard(remaining, file),
         ("tray", _) => tray::tray(remaining, file),
+        ("status", Some(hook)) => hooks::run_status(hook, remaining),
         (_, Some(hook)) => hooks::run_hook(hook, remaining),
         (_, None) => {}
     }

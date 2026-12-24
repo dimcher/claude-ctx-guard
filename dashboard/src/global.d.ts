@@ -80,7 +80,21 @@ interface TokenStats {
 interface HookInfo {
   total: number;
   errors: number;
+  results?: Record<string, number>;
   last_error?: string;
+  last_ts?: number;
+}
+
+interface RecallStats {
+  index_runs: number;
+  chunks_indexed: number;
+  injections: number;
+  misses: number;
+  errors: number;
+  hit_rate: number | null;
+  chars_injected: number;
+  est_tokens_injected: number;
+  sessions_with_recall: number;
 }
 
 interface StatsData {
@@ -90,14 +104,15 @@ interface StatsData {
   compaction: CompactionStats;
   idle_compact: IdleCompact;
   thresholds?: Thresholds;
+  recall?: RecallStats;
   hooks: Record<string, HookInfo>;
 }
 
 interface SettingsConfigInfo {
   value: number;
-  default?: number;
-  min?: number;
-  max?: number;
+  default?: number | null;
+  min?: number | null;
+  max?: number | null;
   source: string;
 }
 

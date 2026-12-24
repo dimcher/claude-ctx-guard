@@ -7,15 +7,38 @@ Usage:
     claude-ctx-guard-config reset [key]       Remove override(s) from config.json
     claude-ctx-guard-config preset <name>     Apply conservative|balanced|aggressive
     claude-ctx-guard-config wizard            Interactive guided setup
+    claude-ctx-guard-config recall purge      Delete recall's index (recall.db) and saved state
+    claude-ctx-guard-config recall search <query> [--all] [--limit N]
+                                              Search recall's index from the shell
+    claude-ctx-guard-config recall report [--days N]
+                                              Show how recall was used (default 7 days)
+    claude-ctx-guard-config recall vectors fetch
+                                              Download the vector model (needs: pip install model2vec)
 """
+
+import argparse
+import collections
+import json
+import shutil
 import sys
 import os
+import time
 
 # Allow importing ctx_guard_config from same directory
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from ctx_guard_config import (
-    DEFAULTS, PRESETS, CONFIG_PATH,
-    load_config, save_config, resolve, resolve_all, validate, cross_validate,
+    DEFAULTS,
+    PRESETS,
+    TUNING_KEYS,
+    CONFIG_PATH,
+    UnreadableConfig,
+    load_config,
+    load_config_to_change,
+    save_config,
+    resolve,
+    resolve_all,
+    validate,
+    cross_validate,
 )
 
 CYAN = "\033[36m"
@@ -27,6 +50,17 @@ NC = "\033[0m"
 EXE_SUFFIX = ".exe" if os.name == "nt" else ""
 COMPILED = os.path.expanduser(f"~/.claude/scripts/bin/claude-ctx-guard-config{EXE_SUFFIX}")
 
+
+SEARCH_LIMIT = 5
+EXCERPT_CHARS = 500
+SESSION_LABEL_CHARS = 8
+REPORT_DAYS = 7
+REPORT_EVENTS = {
+    "recall_index": "index runs",
+    "recall_inject": "injections",
+    "recall_miss": "misses",
+    "recall_error": "errors",
+}
 
 RELEASE_STAMP = os.path.expanduser("~/.claude/context-guard/rust-binaries.release")
 
@@ -56,13 +90,21 @@ def compiled_is_same_release():
     return bool(name) and first_line(RELEASE_STAMP) == name
 
 
+PYTHON_ONLY_RECALL = ("vectors",)
+
+
+def python_only_command(args):
+    """True for the recall subcommands only Python has: they need the optional vector model."""
+    return len(args) >= 2 and args[0] == "recall" and args[1] in PYTHON_ONLY_RECALL
+
+
 def hand_over_to_compiled():
     """Run the compiled twin in place of this script when it is installed.
 
     CTX_GUARD_COMPILED=off, or binaries from another release, keep Python. A binary that
     cannot start leaves Python running.
     """
-    if os.environ.get("CTX_GUARD_COMPILED", "") == "off":
+    if os.environ.get("CTX_GUARD_COMPILED", "") == "off" or python_only_command(sys.argv[1:]):
         return
     if not (os.path.isfile(COMPILED) and os.access(COMPILED, os.X_OK)):
         return
@@ -78,7 +120,7 @@ def hand_over_to_compiled():
 
 def cmd_show():
     results = resolve_all()
-    print(f"\n{CYAN}=== Effective Thresholds ==={NC}\n")
+    print(f"\n{CYAN}=== Effective Settings ==={NC}\n")
     max_key = max(len(k) for k in results)
     for key in sorted(results):
         value, source = results[key]
@@ -92,16 +134,53 @@ def cmd_show():
     print(f"\n{DIM}Config file: {CONFIG_PATH}{NC}\n")
 
 
+COMPILED_RECALL = os.path.expanduser(f"~/.claude/scripts/bin/recall{EXE_SUFFIX}")
+COMPILED_RECALL_NOTE = (
+    "the compiled recall hook is keyword-only and ignores recall_vectors. "
+    "For meaning search run the Python hook: export CTX_GUARD_COMPILED=off before starting Claude Code."
+)
+
+
+VECTORS_BUDGET_NOTE = (
+    "meaning search needs time to load the model. "
+    "Set HOOK_TIME_BUDGET_MS to at least 1600 (default 800), for example: export HOOK_TIME_BUDGET_MS=2000"
+)
+
+
+def compiled_recall_is_wired():
+    """True when the recall binary is installed and CTX_GUARD_COMPILED does not switch it off."""
+    return os.path.exists(COMPILED_RECALL) and os.environ.get("CTX_GUARD_COMPILED") != "off"
+
+
+def compiled_recall_notes(key, value):
+    """The notes for turning recall_vectors on: the time budget, and the compiled hook that would ignore it."""
+    if key != "recall_vectors" or value != 1:
+        return []
+    notes = [VECTORS_BUDGET_NOTE]
+    if compiled_recall_is_wired():
+        notes.append(COMPILED_RECALL_NOTE)
+    return notes
+
+
+def settings_to_change():
+    """The saved settings, or exit 1 when config.json is broken and saving would wipe it."""
+    try:
+        return load_config_to_change()
+    except UnreadableConfig as err:
+        print(f"{RED}Error: {err}{NC}", file=sys.stderr)
+        sys.exit(1)
+
+
 def cmd_set(key, raw_value):
     val, err = validate(key, raw_value)
     if err:
         print(f"{RED}Error: {err}{NC}", file=sys.stderr)
         sys.exit(1)
 
-    cfg = load_config()
+    cfg = settings_to_change()
     cfg[key] = val
 
-    warnings = cross_validate({key: val}, cfg)
+    warnings = cross_validate({key: val}, cfg) + compiled_recall_notes(key, val)
     for w in warnings:
         print(f"{YELLOW}Warning: {w}{NC}")
 
@@ -111,7 +190,7 @@ def cmd_set(key, raw_value):
 
 
 def cmd_reset(key=None):
-    cfg = load_config()
+    cfg = settings_to_change()
     if key is None:
         if not cfg:
             print(f"{DIM}No overrides in config.json.{NC}")
@@ -141,7 +220,7 @@ def cmd_preset(name):
         sys.exit(1)
 
     preset = PRESETS[name]
-    cfg = load_config()
+    cfg = settings_to_change()
     cfg.update(preset)
     save_config(cfg)
 
@@ -150,11 +229,190 @@ def cmd_preset(name):
         print(f"  {k}: {v}")
 
 
+def recall_leftovers():
+    """The recall index files and the recall-state folder that exist now."""
+    state_dir = os.path.dirname(CONFIG_PATH)
+    names = ("recall.db", "recall.db-wal", "recall.db-shm", "recall-state")
+    paths = (os.path.join(state_dir, name) for name in names)
+    return [path for path in paths if os.path.lexists(path)]
+
+
+def remove_path(path):
+    """Delete a file, a link, or a folder with everything in it."""
+    if os.path.isdir(path) and not os.path.islink(path):
+        shutil.rmtree(path)
+    else:
+        os.remove(path)
+
+
+def cmd_recall_purge():
+    found = recall_leftovers()
+    if not found:
+        print(f"{DIM}No recall index or state to delete.{NC}")
+        return
+    try:
+        for path in found:
+            remove_path(path)
+    except OSError as err:
+        print(f"{RED}Error: {err}{NC}", file=sys.stderr)
+        sys.exit(1)
+    print(f"{GREEN}Deleted the recall index and its saved state.{NC}")
+
+
+def search_parser():
+    parser = argparse.ArgumentParser(prog=f"{sys.argv[0]} recall search")
+    parser.add_argument("query", nargs="+")
+    parser.add_argument("--all", action="store_true", dest="show_all")
+    parser.add_argument("--limit", type=int, default=SEARCH_LIMIT)
+    return parser
+
+
+def excerpt_of(hit):
+    """The hit's text trimmed to about EXCERPT_CHARS around the first matching term."""
+    import ctx_guard_recall
+
+    text = ctx_guard_recall.sanitize(hit.text)
+    start = ctx_guard_recall.first_match_position(text, hit.terms, hit.tokenizer)
+    return ctx_guard_recall.window(text, start, EXCERPT_CHARS)
+
+
+def print_hit(number, hit):
+    import ctx_guard_recall
+
+    clean = ctx_guard_recall.sanitize
+    label = clean(hit.session[:SESSION_LABEL_CHARS]) or "-"
+    print(
+        f"[{number}] source={clean(hit.source)} origin={clean(hit.origin)} "
+        f"session={label} score={hit.score:.2f}"
+    )
+    print(f"    {excerpt_of(hit)}")
+
+
+def search_hits(query, show_all, limit):
+    """The hits from recall.db, or None with a message printed when there is no index to search."""
+    import ctx_guard_recall
+
+    if not os.path.exists(ctx_guard_recall.DB_PATH):
+        print(f"{DIM}No recall index yet.{NC}")
+        return None
+    with ctx_guard_recall.connected() as conn:
+        if ctx_guard_recall.scope_chunk_count(conn, ctx_guard_recall.EVERY_SESSION) == 0:
+            print(f"{DIM}The recall index is empty.{NC}")
+            return None
+        return ctx_guard_recall.search(conn, query, limit, strict=not show_all)
+
+
+def cmd_recall_search(args):
+    options = search_parser().parse_args(args)
+    try:
+        hits = search_hits(" ".join(options.query), options.show_all, max(1, options.limit))
+    except Exception as err:
+        print(f"{RED}Error: {type(err).__name__}: {err}{NC}", file=sys.stderr)
+        sys.exit(1)
+    if hits is None:
+        return
+    if not hits:
+        print(f"{DIM}No matches.{NC}")
+    for number, hit in enumerate(hits, 1):
+        print_hit(number, hit)
+
+
+def recall_log_rows(days):
+    """The recall rows of log.jsonl from the last days days."""
+    path = os.path.join(os.path.dirname(CONFIG_PATH), "log.jsonl")
+    cutoff = time.time() - days * 86400
+    rows = []
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            lines = handle.read().splitlines()
+    except OSError:
+        return rows
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("hook") == "recall" and row_time(row) >= cutoff:
+            rows.append(row)
+    return rows
+
+
+def row_time(row):
+    stamp = row.get("ts")
+    return stamp if isinstance(stamp, (int, float)) and not isinstance(stamp, bool) else 0
+
+
+def number_of(row, key):
+    value = row.get(key)
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else 0
+
+
+def tally_rows(rows):
+    """Totals over the rows, and per-session counts of each event."""
+    totals = collections.Counter()
+    sessions = collections.defaultdict(collections.Counter)
+    for row in rows:
+        event = row.get("event")
+        if not isinstance(event, str) or event not in REPORT_EVENTS:
+            continue
+        kind = REPORT_EVENTS[event]
+        totals[kind] += 1
+        totals["chunks"] += number_of(row, "chunks")
+        totals["redactions"] += number_of(row, "redactions")
+        totals["chars"] += number_of(row, "chars")
+        sessions[str(row.get("session_id", "-"))][kind] += 1
+    return totals, sessions
+
+
+def report_lines(totals, sessions, days):
+    """The report as lines of plain text."""
+    shots = totals["injections"] + totals["misses"]
+    rate = f"{100 * totals['injections'] / shots:.0f}%" if shots else "n/a"
+    average = totals["chars"] / totals["injections"] if totals["injections"] else 0
+    lines = [f"Recall usage, last {days} days", ""]
+    for label, value in (
+        ("index runs", totals["index runs"]),
+        ("chunks indexed", totals["chunks"]),
+        ("secrets redacted", totals["redactions"]),
+        ("injections", totals["injections"]),
+        ("misses", totals["misses"]),
+        ("errors", totals["errors"]),
+        ("hit rate", rate),
+        ("avg chars injected", f"{average:.0f}"),
+        ("est. tokens injected", f"{totals['chars'] // 4}"),
+    ):
+        lines.append(f"  {label:<22}{value}")
+    return lines + session_lines(sessions)
+
+
+def session_lines(sessions):
+    if not sessions:
+        return []
+    header = f"  {'session':<10}{'index':>7}{'inject':>8}{'miss':>6}{'error':>7}"
+    lines = ["", "Per session", header]
+    for session in sorted(sessions, key=lambda name: -sum(sessions[name].values())):
+        count = sessions[session]
+        name = session[:SESSION_LABEL_CHARS]
+        lines.append(
+            f"  {name:<10}{count['index runs']:>7}{count['injections']:>8}"
+            f"{count['misses']:>6}{count['errors']:>7}"
+        )
+    return lines
+
+
+def cmd_recall_report(args):
+    parser = argparse.ArgumentParser(prog=f"{sys.argv[0]} recall report")
+    parser.add_argument("--days", type=int, default=REPORT_DAYS)
+    days = max(1, parser.parse_args(args).days)
+    totals, sessions = tally_rows(recall_log_rows(days))
+    print("\n".join(report_lines(totals, sessions, days)))
+
+
 def cmd_wizard():
     print(f"\n{CYAN}=== Threshold Wizard ==={NC}\n")
     cfg = load_config()
 
-    keys = list(DEFAULTS.keys())
+    keys = list(TUNING_KEYS)
     for i, key in enumerate(keys, 1):
         current, source = resolve(key)
         default = DEFAULTS[key]
@@ -195,6 +453,41 @@ def cmd_wizard():
     cmd_set(key, raw)
 
 
+def megabytes(size):
+    return f"{size / 1_000_000:.1f} MB"
+
+
+def cmd_recall_vectors_fetch():
+    import ctx_guard_recall_vectors
+
+    name = resolve("recall_vector_model")[0]
+    print(f"{DIM}Downloading {name} into the Hugging Face cache...{NC}")
+    try:
+        folder, size = ctx_guard_recall_vectors.fetch_model(name)
+    except Exception as err:
+        print(f"{RED}Error: {type(err).__name__}: {err}{NC}", file=sys.stderr)
+        sys.exit(1)
+    print(f"{GREEN}Downloaded {name}: {megabytes(size)} in {folder}{NC}")
+    print(f"{DIM}Turn it on with: {sys.argv[0]} set recall_vectors 1{NC}")
+
+
+def run_recall(args):
+    if args[:1] == ["search"] and len(args) > 1:
+        cmd_recall_search(args[1:])
+    elif args[:1] == ["report"]:
+        cmd_recall_report(args[1:])
+    elif args == ["purge"]:
+        cmd_recall_purge()
+    elif args == ["vectors", "fetch"]:
+        cmd_recall_vectors_fetch()
+    elif args[:1] == ["search"]:
+        print(f"Usage: {sys.argv[0]} recall search <query> [--all] [--limit N]", file=sys.stderr)
+        sys.exit(1)
+    else:
+        print(f"Usage: {sys.argv[0]} recall purge", file=sys.stderr)
+        sys.exit(1)
+
+
 def main():
     hand_over_to_compiled()
     args = sys.argv[1:]
@@ -214,11 +507,15 @@ def main():
         cmd_reset(args[1] if len(args) > 1 else None)
     elif cmd == "preset":
         if len(args) != 2:
-            print(f"Usage: {sys.argv[0]} preset <conservative|balanced|aggressive>", file=sys.stderr)
+            print(
+                f"Usage: {sys.argv[0]} preset <conservative|balanced|aggressive>", file=sys.stderr
+            )
             sys.exit(1)
         cmd_preset(args[1])
     elif cmd == "wizard":
         cmd_wizard()
+    elif cmd == "recall":
+        run_recall(args[1:])
     else:
         print(f"{RED}Unknown command '{cmd}'. Run without args for usage.{NC}", file=sys.stderr)
         sys.exit(1)

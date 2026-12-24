@@ -2,6 +2,8 @@ use crate::bigint::BigInt;
 use crate::keys::{stable_sort, Key, Norm, OrderedMap};
 use crate::localtime::{activity_keys, ord_to_ymd};
 use crate::num::{py_max, py_sum, Num};
+use crate::recall::Recall;
+use crate::sessions::{session_state, SessionState};
 use crate::values::{
     computed, count, dict, field, field_or, int, is_str, numeric, numeric_opt, short_id, text,
     Numeric,
@@ -11,9 +13,11 @@ use ctx_guard_common::pyjson::Value;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const LIVE_SESSION_MAX_AGE_SECONDS: i64 = 14400;
+const CLOSED_SESSION_SHOW_SECONDS: i64 = 600;
 const IDLE_SESSION_THRESHOLD_SECONDS: i64 = 1800;
 const IMPLICIT_COMPACT_MIN_DROP: i64 = 10000;
 const IMPLICIT_COMPACT_MAX_GAP: i64 = 600;
+const EXPLICIT_COMPACT_MARGIN: i64 = 60;
 const SKIP_RESULTS: [&str; 5] = [
     "activity-during-wait",
     "screen-not-safe",
@@ -145,7 +149,8 @@ struct Outcomes {
     threshold: Value,
     ceiling: Value,
     points: OrderedMap<String, Vec<(Numeric, BigInt)>>,
-    explicit_ts: OrderedMap<String, Vec<Num>>,
+    priced_ts: OrderedMap<String, Vec<Num>>,
+    unpriced_ts: OrderedMap<String, Vec<(Num, usize)>>,
     marks: Vec<Mark>,
     full_ids: OrderedMap<String, String>,
     logged: Vec<Logged>,
@@ -178,7 +183,8 @@ impl Outcomes {
             threshold: Value::Null,
             ceiling: Value::Null,
             points: OrderedMap::default(),
-            explicit_ts: OrderedMap::default(),
+            priced_ts: OrderedMap::default(),
+            unpriced_ts: OrderedMap::default(),
             marks: Vec::new(),
             full_ids: OrderedMap::default(),
             logged: Vec::new(),
@@ -328,25 +334,20 @@ impl Outcomes {
         } else {
             None
         };
+        let logged_index = self.logged.len();
         self.logged.push(Logged {
             sid: sid.clone(),
             saved: saved_tokens(tokens_raw, post)?,
         });
-        let (Some(tokens), Some(post_n)) = (numeric(tokens_raw), numeric(post)) else {
+        let known = known_savings(tokens_raw, post);
+        self.note_explicit_ts(sid, ts_raw, known.is_none().then_some(logged_index));
+        let Some((tokens, post_n)) = known else {
             return Ok(());
         };
-        if !(tokens.num.gt(&post_n.num) && post_n.num.is_positive()) {
-            return Ok(());
-        }
         let diff = tokens.num.sub(&post_n.num)?;
         let saved = diff.truncate()?;
         self.total_savings = self.total_savings.add(&saved);
         self.savings.push(saved);
-        if let (Some(sid), Some(ts)) = (sid, numeric(ts_raw)) {
-            self.explicit_ts
-                .or_insert_with(sid, Vec::new)
-                .push(ts.num.round_tenths());
-        }
         let event = dict(vec![
             ("ts", ts_raw.clone()),
             ("pre", tokens_raw.clone()),
@@ -357,6 +358,20 @@ impl Outcomes {
         Ok(())
     }
 
+    fn note_explicit_ts(&mut self, sid: Option<String>, ts_raw: &Value, unpriced: Option<usize>) {
+        let (Some(sid), Some(ts)) = (sid, numeric(ts_raw)) else {
+            return;
+        };
+        let rounded = ts.num.round_tenths();
+        match unpriced {
+            Some(index) => self
+                .unpriced_ts
+                .or_insert_with(sid, Vec::new)
+                .push((rounded, index)),
+            None => self.priced_ts.or_insert_with(sid, Vec::new).push(rounded),
+        }
+    }
+
     fn note_global_thresholds(&mut self, outcome: &Value) -> Result<(), Crash> {
         if let Some(t) = positive(numeric_opt(field(outcome, "threshold")?)) {
             self.threshold = t.raw;
@@ -365,6 +380,15 @@ impl Outcomes {
             self.ceiling = c.raw;
         }
         Ok(())
+    }
+}
+
+fn known_savings(tokens_raw: &Value, post: &Value) -> Option<(Numeric, Numeric)> {
+    match (numeric(tokens_raw), numeric(post)) {
+        (Some(tokens), Some(post_n)) if tokens.num.gt(&post_n.num) && post_n.num.is_positive() => {
+            Some((tokens, post_n))
+        }
+        _ => None,
     }
 }
 
@@ -381,14 +405,19 @@ fn point_tuple_lt(a: &(Numeric, BigInt), b: &(Numeric, BigInt)) -> bool {
     a.0.num.lt(&b.0.num)
 }
 
+fn sort_points_by_ts(points: &mut Vec<(Numeric, BigInt)>) {
+    let keys: Vec<Option<Num>> = points.iter().map(|p| Some(p.0.num.clone())).collect();
+    if !is_sorted(&keys) {
+        stable_sort(points, &point_tuple_lt);
+    }
+}
+
 fn implicit_compactions(
     points: &mut OrderedMap<String, Vec<(Numeric, BigInt)>>,
 ) -> Result<Vec<Implicit>, Crash> {
     let mut found = Vec::new();
     for (sid, pts) in points.iter_mut() {
-        if pts.len() > 1 && pts[pts.len() - 1].0.num.lt(&pts[0].0.num) {
-            stable_sort(pts, &point_tuple_lt);
-        }
+        sort_points_by_ts(pts);
         for pair in pts.windows(2) {
             let (prev, curr) = (&pair[0], &pair[1]);
             let drop = prev.1.sub(&curr.1);
@@ -411,26 +440,63 @@ fn implicit_compactions(
     Ok(found)
 }
 
+/// An implicit drop is the same compaction as a logged one when that one falls inside the two
+/// readings it was found between, give or take the margin.
 fn overlaps_explicit(ic: &Implicit, times: Option<&Vec<Num>>) -> Result<bool, Crash> {
-    for et in times.into_iter().flatten() {
-        if ic.ts.num.sub(et)?.abs().lt(&small(60)) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    let (low, high) = explicit_window(ic)?;
+    Ok(times
+        .into_iter()
+        .flatten()
+        .any(|et| low.le(et) && et.le(&high)))
+}
+
+fn explicit_window(ic: &Implicit) -> Result<(Num, Num), Crash> {
+    let low = ic.start_ts.num.sub(&small(EXPLICIT_COMPACT_MARGIN))?;
+    let high = ic.ts.num.add(&small(EXPLICIT_COMPACT_MARGIN))?;
+    Ok((low, high))
+}
+
+/// `_spanned_unpriced_entry`: the first logged compaction without savings inside the window.
+fn spanned_unpriced(
+    ic: &Implicit,
+    times: Option<&Vec<(Num, usize)>>,
+) -> Result<Option<usize>, Crash> {
+    let (low, high) = explicit_window(ic)?;
+    Ok(times
+        .into_iter()
+        .flatten()
+        .find(|(et, _)| low.le(et) && et.le(&high))
+        .map(|(_, index)| *index))
+}
+
+struct Deduped {
+    kept: Vec<Implicit>,
+    absorbed: Vec<(usize, BigInt)>,
 }
 
 fn dedupe(
     implicit: Vec<Implicit>,
-    explicit: &OrderedMap<String, Vec<Num>>,
-) -> Result<Vec<Implicit>, Crash> {
-    let mut kept = Vec::new();
+    priced: &OrderedMap<String, Vec<Num>>,
+    unpriced: &OrderedMap<String, Vec<(Num, usize)>>,
+) -> Result<Deduped, Crash> {
+    let mut deduped = Deduped {
+        kept: Vec::new(),
+        absorbed: Vec::new(),
+    };
     for ic in implicit {
-        if !overlaps_explicit(&ic, explicit.get(&ic.sid))? {
-            kept.push(ic);
+        if overlaps_explicit(&ic, priced.get(&ic.sid))? {
+            continue;
+        }
+        match spanned_unpriced(&ic, unpriced.get(&ic.sid))? {
+            Some(index) => {
+                if !deduped.absorbed.iter().any(|(taken, _)| *taken == index) {
+                    deduped.absorbed.push((index, ic.saved));
+                }
+            }
+            None => deduped.kept.push(ic),
         }
     }
-    Ok(kept)
+    Ok(deduped)
 }
 
 struct HookStat {
@@ -438,6 +504,7 @@ struct HookStat {
     total: u64,
     results: OrderedMap<Norm, (String, u64)>,
     errors: u64,
+    last_ts: Option<Numeric>,
     last_error: Option<(Value, Value)>,
 }
 
@@ -447,6 +514,12 @@ impl HookStat {
             ("total".to_string(), count(self.total as usize)),
             ("results".to_string(), counts(&self.results)),
             ("errors".to_string(), count(self.errors as usize)),
+            (
+                "last_ts".to_string(),
+                self.last_ts
+                    .as_ref()
+                    .map_or(Value::Null, |ts| ts.raw.clone()),
+            ),
         ];
         if let Some((message, ts)) = &self.last_error {
             pairs.push(("last_error".to_string(), message.clone()));
@@ -479,6 +552,7 @@ struct Logs {
     idle_confirmed: usize,
     idle_skipped: usize,
     skip_reasons: OrderedMap<String, u64>,
+    recall: Recall,
 }
 
 impl Logs {
@@ -493,6 +567,7 @@ impl Logs {
             idle_confirmed: 0,
             idle_skipped: 0,
             skip_reasons: OrderedMap::default(),
+            recall: Recall::default(),
         }
     }
 
@@ -508,9 +583,11 @@ impl Logs {
             total: 0,
             results: OrderedMap::default(),
             errors: 0,
+            last_ts: None,
             last_error: None,
         });
         stat.total += 1;
+        note_last_ts(stat, entry_ts.as_ref());
         bump(&mut stat.results, &result_key);
         if ERROR_RESULTS.iter().any(|r| is_str(&result, r)) {
             note_error(stat, entry, &entry_ts_raw)?;
@@ -522,6 +599,7 @@ impl Logs {
         if is_str(&hook_raw, "idle-compact") {
             self.note_idle(&result);
         }
+        self.recall.note(entry);
         Ok(())
     }
 
@@ -577,6 +655,20 @@ impl Logs {
                 .map(|(_, stat)| (stat.text.clone(), stat.to_value()))
                 .collect(),
         )
+    }
+}
+
+/// `_note_last_ts`: keep the newest numeric timestamp seen for a hook.
+fn note_last_ts(stat: &mut HookStat, ts: Option<&Numeric>) {
+    let Some(ts) = ts else {
+        return;
+    };
+    let newer = stat
+        .last_ts
+        .as_ref()
+        .is_none_or(|known| ts.num.gt(&known.num));
+    if newer {
+        stat.last_ts = Some(ts.clone());
     }
 }
 
@@ -685,26 +777,56 @@ struct Liveness {
     status: Vec<(String, Value)>,
 }
 
+fn session_age(o: &Outcomes, sid: &String, last: &Point, now: f64) -> Result<Num, Crash> {
+    let seen = o.last_seen.get(sid).map_or(small(0), |s| s.num.clone());
+    let last_ts = if seen.gt(&last.ts.num) {
+        seen
+    } else {
+        last.ts.num.clone()
+    };
+    Num::Float(now).sub(&last_ts)
+}
+
+/// A session a kept file names is listed however old; only the age rule drops one when closing cannot be trusted.
+fn session_liveness(sid: &str, age: &Num, state: &SessionState) -> Option<&'static str> {
+    if state.ended.contains(sid) {
+        return None;
+    }
+    if state.busy.contains(sid) {
+        return Some("active");
+    }
+    if state
+        .named
+        .as_ref()
+        .is_some_and(|named| !named.contains(sid))
+    {
+        return age
+            .le(&small(CLOSED_SESSION_SHOW_SECONDS))
+            .then_some("closed");
+    }
+    if state.idle.contains(sid) {
+        return Some("idle");
+    }
+    if state.named.is_none() && !age.le(&small(LIVE_SESSION_MAX_AGE_SECONDS)) {
+        return None;
+    }
+    Some(if age.gt(&small(IDLE_SESSION_THRESHOLD_SECONDS)) {
+        "idle"
+    } else {
+        "active"
+    })
+}
+
 fn classify_sessions(o: &Outcomes, now: f64) -> Result<Liveness, Crash> {
+    let state = session_state(now);
     let mut live = Vec::new();
     let mut status = Vec::new();
     for (sid, points) in o.trajectories.iter() {
         let Some(last) = points.last() else { continue };
-        let seen = o.last_seen.get(sid).map_or(small(0), |s| s.num.clone());
-        let last_ts = if seen.gt(&last.ts.num) {
-            seen
-        } else {
-            last.ts.num.clone()
-        };
-        let age = Num::Float(now).sub(&last_ts)?;
-        if age.le(&small(LIVE_SESSION_MAX_AGE_SECONDS)) {
-            let state = if age.gt(&small(IDLE_SESSION_THRESHOLD_SECONDS)) {
-                "idle"
-            } else {
-                "active"
-            };
+        let age = session_age(o, sid, last, now)?;
+        if let Some(label) = session_liveness(sid, &age, &state) {
             live.push(sid.clone());
-            status.push((sid.clone(), text(state)));
+            status.push((sid.clone(), text(label)));
         }
     }
     Ok(Liveness { live, status })
@@ -923,6 +1045,7 @@ fn stats_value(p: &Parts) -> Vec<(String, Value)> {
                 ("ceiling", p.o.ceiling.clone()),
             ]),
         ),
+        ("recall", p.logs.recall.to_value()),
     ];
     pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect()
 }
@@ -1017,7 +1140,12 @@ fn read_logs(entries: &[Value]) -> Result<Logs, Crash> {
     Ok(logs)
 }
 
-fn fold_in_implicit(o: &mut Outcomes, deduped: &[Implicit]) {
+fn fold_in_implicit(o: &mut Outcomes, absorbed: &[(usize, BigInt)], deduped: &[Implicit]) {
+    for (index, saved) in absorbed {
+        o.total_savings = o.total_savings.add(saved);
+        o.savings.push(saved.clone());
+        o.logged[*index].saved = Some(saved.clone());
+    }
     for ic in deduped {
         o.total_savings = o.total_savings.add(&ic.saved);
         o.savings.push(ic.saved.clone());
@@ -1044,8 +1172,11 @@ fn sort_timelines(o: &mut Outcomes, logs: &mut Logs) -> Result<(), Crash> {
 pub fn compute(log_entries: &[Value], outcomes: &[Value]) -> Result<Computed, Crash> {
     let mut o = read_outcomes(outcomes)?;
     let implicit = implicit_compactions(&mut o.points)?;
-    let deduped = dedupe(implicit, &o.explicit_ts)?;
-    fold_in_implicit(&mut o, &deduped);
+    let Deduped {
+        kept: deduped,
+        absorbed,
+    } = dedupe(implicit, &o.priced_ts, &o.unpriced_ts)?;
+    fold_in_implicit(&mut o, &absorbed, &deduped);
     let summary = summarize(&o)?;
     let mut logs = read_logs(log_entries)?;
     sort_timelines(&mut o, &mut logs)?;

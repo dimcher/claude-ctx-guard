@@ -857,3 +857,20 @@ class TestHealthDashboardRapidRecompact(unittest.TestCase):
         assert "rapid_recompact" not in [
             a["type"] for a in self.mod.detect_anomalies([self.sent(1, "a")])
         ]
+
+    def test_prompt_refusals_warn_only_while_suggestions_are_on(self):
+        refusal = {
+            "hook": "idle-compact",
+            "result": "screen-not-safe",
+            "failed_check": "prompt-not-empty",
+        }
+        entries = [
+            refusal,
+            refusal,
+            {"hook": "idle-compact", "result": "screen-not-safe", "failed_check": "dialog"},
+        ]
+        [warning] = self.mod.prompt_suggestion_anomalies(entries, suggestions_off=False)
+        assert warning["type"] == "prompt_suggestions_on"
+        assert warning["count"] == 2
+        assert self.mod.prompt_suggestion_anomalies(entries, suggestions_off=True) == []
+        assert self.mod.prompt_suggestion_anomalies(entries[2:], suggestions_off=False) == []

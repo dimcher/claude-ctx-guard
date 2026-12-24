@@ -18,8 +18,6 @@ The port follows Python 3.13, so the tests run only there. Accepted gaps, not co
   holds those exact characters is written back as surrogate escapes.
 * int() of a Content-Length or an environment value with non-ASCII digits, and float() of an
   environment value with non-ASCII digits, fail in Rust and work in Python.
-* A Content-Length so large that Python cannot allocate the buffer raises MemoryError there;
-  Rust waits for the body like any other length up to 2**63 - 1.
 * Error messages that name a temp file (mkstemp) differ in the random part of the name.
 * hooks/ctx_guard_config.py is not run: Rust only checks that it can be read, and follows the
   file as shipped. A user-edited copy is not followed.
@@ -38,6 +36,7 @@ import inspect
 import json
 import os
 import random
+import re
 import shutil
 import signal
 import socket
@@ -227,9 +226,16 @@ def exchange(port, raw, read_event=False):
     return b"".join(chunks)
 
 
-def masked(answer, port):
-    """The answer with the port, Date, Server and generated_at stamps masked."""
-    text = answer.replace(str(port).encode(), b"<PORT>")
+def masked(answer, *ports):
+    """The answer with the ports, Date, Server and generated_at stamps masked.
+
+    Both ports are masked in both answers: a fixture value (a token count)
+    can coincide with one server's port, and masking only that server's port
+    would rewrite the value on one side only.
+    """
+    text = answer
+    for port in ports:
+        text = re.sub(rb"(?<![0-9.])" + str(port).encode() + rb"(?![0-9])", b"<PORT>", text)
     lines = []
     head, sep, body = text.partition(b"\r\n\r\n")
     if not text.startswith(b"HTTP/"):
@@ -254,6 +260,29 @@ def mask_generated_at(body):
         out += before + marker + b"<NOW>" + b'"'
         body = rest
     return out + body
+
+
+def build_recall_entries(now):
+    """Recall hook rows, valid and malformed, for the recall summary."""
+    base = {"ts": now - 30, "hook": "recall"}
+    return [
+        {**base, "event": "recall_index", "session_id": SESSION, "chunks": 42, "spills": 3},
+        {**base, "event": "recall_index", "chunks": "many"},
+        {**base, "event": "recall_index", "chunks": True},
+        {**base, "event": "recall_inject", "session_id": SESSION, "chars": 5120, "snippets": 2},
+        {**base, "event": "recall_inject", "session_id": OTHER_SESSION, "chars": 7},
+        {**base, "event": "recall_inject", "session_id": 12, "chars": 2.5},
+        {**base, "event": "recall_inject", "session_id": "", "chars": -4},
+        {**base, "event": "recall_inject", "chars": 10**30},
+        {**base, "event": "recall_miss", "session_id": SESSION},
+        {**base, "event": "recall_miss"},
+        {**base, "event": "recall_error", "session_id": SESSION, "stage": "index"},
+        {**base, "event": "recall_error"},
+        {**base, "event": 5},
+        {**base, "event": "recall_other"},
+        {"ts": now - 20, "hook": "recall"},
+        {"ts": now - 20, "hook": 7, "event": "recall_miss"},
+    ]
 
 
 def build_log(now):
@@ -281,6 +310,7 @@ def build_log(now):
         if "error" in result:
             entry["error"] = f"boom {index} é中"
         entries.append(entry)
+    entries.extend(build_recall_entries(now))
     entries.extend(
         [
             "not json",
@@ -379,6 +409,19 @@ CRASHING_LOG_LINES = (
     '{"ts": 12345678901234567890123, "hook": "big"}',
     '{"hook": "nested", "result": {"a": [1, {"b": null}]}}',
 )
+
+
+UNUSABLE_ROWS = (
+    '{"ts": NaN, "hook": "x", "result": "y"}',
+    '{"ts": -5, "hook": "x", "result": "y"}',
+    '{"ts": 1797984946669, "hook": "x", "result": "y"}',
+    '{"ts": <NOW>, "hook": ["x"], "result": "y"}',
+    '{"ts": <NOW>, "hook": "x", "result": {"a": 1}}',
+    '{"ts": <NOW>, "session_id": ["a"], "tokens": 5}',
+)
+
+
+NON_OBJECT_LINES = ("null", '"s"', "[1, 2]", "5", "true")
 
 
 def get(path, extra=b""):
@@ -501,6 +544,8 @@ POST_CASES = {
     + b'{"idle_compact_wait":60}'[:20],
     "length past body": b"POST /api/config HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: 500\r\n\r\n{}",
     "length past int64": b"POST /api/config HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: 99999999999999999999\r\n\r\n",
+    "length over the cap": b"POST /api/config HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: 65537\r\n\r\n",
+    "length at the cap": b"POST /api/config HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: 65536\r\n\r\n{}",
     "query on path": post(b'{"idle_compact_wait": 90}', path=b"/api/config?x=1"),
     "wrong path": b"POST /api/stats HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n",
     "foreign origin": b"POST /api/config HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://evil\r\n\r\n",
@@ -568,6 +613,17 @@ def random_field(rng, key):
     return rng.choice(expected[key]) if rng.random() < 0.8 else random_value(rng)
 
 
+def add_random_recall_fields(rng, entry):
+    """Turns a random log entry into a recall row with fields of any type."""
+    entry["hook"] = "recall"
+    entry["event"] = rng.choice(
+        ["recall_index", "recall_inject", "recall_miss", "recall_error", "other", None]
+    )
+    entry["session_id"] = rng.choice([SESSION, OTHER_SESSION, "", 3, None])
+    entry["chars"] = rng.choice([0, 400, 5120, -1, 2.5, True, "9", 10**12])
+    entry["chunks"] = rng.choice([0, 12, 42, -1, 1.5, False, "x"])
+
+
 def random_log_entry(rng, now):
     entry = {
         "ts": random_ts(rng, now),
@@ -590,6 +646,8 @@ def random_log_entry(rng, now):
         entry["cache_ratio"] = rng.choice([0.4, 0.95, 1, True, "x"])
     if rng.random() < 0.2:
         entry["error"] = random_value(rng)
+    if rng.random() < 0.3:
+        add_random_recall_fields(rng, entry)
     return entry
 
 
@@ -640,7 +698,8 @@ class DashboardParity(unittest.TestCase):
     def answers(self, raw, read_event=False):
         python = exchange(self.pair.python_port, raw, read_event)
         rust = exchange(self.pair.rust_port, raw, read_event)
-        return masked(python, self.pair.python_port), masked(rust, self.pair.rust_port)
+        ports = (self.pair.python_port, self.pair.rust_port)
+        return masked(python, *ports), masked(rust, *ports)
 
     def assert_same(self, raw, read_event=False):
         python, rust = self.answers(raw, read_event)
@@ -673,9 +732,76 @@ class DashboardParity(unittest.TestCase):
                 self.assert_same(get(b"/api/live"), read_event=True)
         replace_bytes(log, kept)
 
+    def test_rows_that_are_not_objects_are_skipped_by_both(self):
+        for name in ("log.jsonl", "session-outcomes.jsonl"):
+            path = self.layout.state / name
+            kept = path.read_bytes()
+            for line in NON_OBJECT_LINES:
+                with self.subTest(file=name, line=line):
+                    replace_bytes(path, kept + line.encode() + b"\n")
+                    for request in (
+                        get(b"/api/stats"),
+                        get(b"/api/stats?days=1"),
+                        get(b"/api/timeline?days=7"),
+                    ):
+                        self.assertIn(b" 200 ", self.assert_same(request).split(b"\r\n")[0])
+            replace_bytes(path, kept)
+
+    def test_rows_with_a_bad_time_or_name_are_skipped_by_both(self):
+        for name in ("log.jsonl", "session-outcomes.jsonl"):
+            path = self.layout.state / name
+            kept = path.read_bytes()
+            for line in UNUSABLE_ROWS:
+                row = line.replace("<NOW>", str(time.time() - 60))
+                with self.subTest(file=name, line=line):
+                    replace_bytes(path, kept + row.encode() + b"\n")
+                    for request in (get(b"/api/stats?days=1"), get(b"/api/timeline?days=7")):
+                        self.assertIn(b" 200 ", self.assert_same(request).split(b"\r\n")[0])
+            replace_bytes(path, kept)
+
+    def test_post_leaves_a_broken_config_json_alone(self):
+        for text in ("not json", '{"idle_compact_wait": 99,}', "[1]"):
+            with self.subTest(text):
+                python, rust = self.post_from(POST_CASES["update tokens"], text)
+                self.assertEqual(rust, python)
+                self.assertNotIn(b" 200 ", python[0].split(b"\r\n")[0])
+                self.assertEqual(python[1], text.encode())
+
     def test_stats_reads_the_transcript(self):
         answer = self.assert_same(get(b"/api/timeline"))
         self.assertIn(b'"by": "auto"', answer)
+
+    def test_compaction_dedup_and_out_of_order_readings(self):
+        outcomes = self.dedup_outcomes(time.time())
+        write_jsonl(self.layout.state / "session-outcomes.jsonl", outcomes)
+        try:
+            answer = self.assert_same(get(b"/api/stats"))
+            self.assert_same(get(b"/api/timeline"))
+            compaction = json.loads(answer.partition(b"\r\n\r\n")[2])["compaction"]
+            self.assertEqual(compaction["total_compacted"], 3)
+            self.assertEqual(compaction["total_savings"], 310000)
+        finally:
+            write_fixtures(self.layout)
+
+    def dedup_outcomes(self, now):
+        base = now - 3000
+        logged = {"compacted": True, "decision": "sent"}
+        sessions = ("aaaaaaaaaaaa-1", "bbbbbbbbbbbb-1", "cccccccccccc-1")
+        return [
+            {
+                "ts": base,
+                "session_id": sessions[0],
+                "tokens": 150000,
+                "post_tokens": 40000,
+                **logged,
+            },
+            {"ts": base + 300, "session_id": sessions[0], "tokens": 40000},
+            {"ts": base, "session_id": sessions[1], "tokens": 150000, **logged},
+            {"ts": base + 180, "session_id": sessions[1], "tokens": 40000},
+            {"ts": base, "session_id": sessions[2], "tokens": 150000},
+            {"ts": base + 200, "session_id": sessions[2], "tokens": 148000},
+            {"ts": base + 100, "session_id": sessions[2], "tokens": 60000},
+        ]
 
     def post_from(self, raw, config_text):
         """POST on each side from the same config.json; the answers and the files left."""
@@ -683,7 +809,7 @@ class DashboardParity(unittest.TestCase):
         results = []
         for port in (self.pair.python_port, self.pair.rust_port):
             self.reset_config(config, config_text)
-            answer = masked(exchange(port, raw), port)
+            answer = masked(exchange(port, raw), self.pair.python_port, self.pair.rust_port)
             left = same_line_ends(config.read_bytes()) if config.exists() else None
             mode = config.stat().st_mode & 0o777 if config.exists() else None
             results.append((answer, left, mode))
@@ -787,6 +913,174 @@ class DashboardParity(unittest.TestCase):
         write_fixtures(self.layout)
 
 
+INFO_VARYING = ("server", "pid", "started_at", "uptime_s", "port")
+INFO_KEYS = ["server", "version", "started_at", "uptime_s", "port", "pid", "files"]
+FILE_KEYS = ["name", "path", "bytes", "mtime"]
+
+
+def split_answer(answer):
+    """(status line, headers without the varying ones, parsed JSON body) of one answer."""
+    head, _, body = answer.partition(b"\r\n\r\n")
+    lines = head.decode().split("\r\n")
+    varying = ("Date: ", "Server: ", "Content-Length: ")
+    kept = [line for line in lines[1:] if not line.startswith(varying)]
+    return lines[0], kept, json.loads(body)
+
+
+def info_of(port):
+    """The parsed /api/info answer of one server."""
+    return split_answer(exchange(port, get(b"/api/info")))
+
+
+def without_varying(info):
+    return {key: value for key, value in info.items() if key not in INFO_VARYING}
+
+
+@unittest.skipUnless(ON_PY313, "the dashboard port follows Python 3.13")
+@skip_without(BINARY)
+class DashboardInfoParity(unittest.TestCase):
+    maxDiff = None
+
+    @classmethod
+    def setUpClass(cls):
+        cls.temp = tempfile.TemporaryDirectory()
+        cls.layout = Layout(cls.temp.name)
+        write_fixtures(cls.layout)
+        scripts = cls.layout.home / ".claude" / "scripts"
+        scripts.mkdir(parents=True)
+        (scripts / "VERSION").write_text("v9.8.7\nsecond line\n", encoding="utf-8", newline="\n")
+        cls.pair = Pair(cls.layout)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.pair.stop()
+        cls.temp.cleanup()
+
+    def both(self):
+        python = info_of(self.pair.python_port)
+        rust = info_of(self.pair.rust_port)
+        return python, rust
+
+    def test_same_status_headers_and_document_apart_from_the_varying_fields(self):
+        (py_status, py_headers, py_info), (rs_status, rs_headers, rs_info) = self.both()
+        self.assertEqual(rs_status, py_status)
+        self.assertEqual(rs_headers, py_headers)
+        self.assertEqual(without_varying(rs_info), without_varying(py_info))
+
+    def test_the_varying_fields_have_the_same_types_and_their_own_values(self):
+        (_, _, py_info), (_, _, rs_info) = self.both()
+        self.assertEqual(list(py_info), INFO_KEYS)
+        self.assertEqual(list(rs_info), INFO_KEYS)
+        self.assertEqual((py_info["server"], rs_info["server"]), ("python", "rust"))
+        self.assertEqual(py_info["port"], self.pair.python_port)
+        self.assertEqual(rs_info["port"], self.pair.rust_port)
+        self.assertEqual(py_info["pid"], self.pair.python.pid)
+        self.assertEqual(rs_info["pid"], self.pair.rust.pid)
+        for info in (py_info, rs_info):
+            self.assertIsInstance(info["started_at"], float)
+            self.assertIsInstance(info["uptime_s"], (int, float))
+            self.assertGreaterEqual(info["uptime_s"], 0)
+            self.assertAlmostEqual(info["started_at"] + info["uptime_s"], time.time(), delta=5)
+
+    def test_the_version_comes_from_the_installed_version_file(self):
+        (_, _, py_info), (_, _, rs_info) = self.both()
+        self.assertEqual((py_info["version"], rs_info["version"]), ("v9.8.7", "v9.8.7"))
+
+    def test_files_list_the_three_data_files_with_tilde_paths(self):
+        (_, _, py_info), (_, _, rs_info) = self.both()
+        for info in (py_info, rs_info):
+            self.assertEqual(
+                [(f["name"], f["path"]) for f in info["files"]],
+                [
+                    ("log.jsonl", "~/.claude/context-guard/log.jsonl"),
+                    ("session-outcomes.jsonl", "~/.claude/context-guard/session-outcomes.jsonl"),
+                    ("config.json", "~/.claude/context-guard/config.json"),
+                ],
+            )
+            self.assertTrue(all(list(f) == FILE_KEYS for f in info["files"]))
+
+    def test_a_missing_file_is_null_and_a_present_one_has_its_size_and_mtime(self):
+        config = self.layout.state / "config.json"
+        config.unlink(missing_ok=True)
+        (_, _, py_info), (_, _, rs_info) = self.both()
+        self.assertEqual(py_info["files"], rs_info["files"])
+        self.assertEqual(py_info["files"][2]["bytes"], None)
+        self.assertEqual(py_info["files"][2]["mtime"], None)
+        config.write_text('{"a": 1}', encoding="utf-8", newline="\n")
+        try:
+            (_, _, py_info), (_, _, rs_info) = self.both()
+            self.assertEqual(py_info["files"], rs_info["files"])
+            self.assertEqual(py_info["files"][2]["bytes"], 8)
+            self.assertIsInstance(py_info["files"][2]["mtime"], float)
+        finally:
+            config.unlink()
+
+    def test_a_missing_version_file_reads_unknown_on_both(self):
+        version = self.layout.home / ".claude" / "scripts" / "VERSION"
+        kept = version.read_bytes()
+        version.unlink()
+        try:
+            (_, _, py_info), (_, _, rs_info) = self.both()
+            self.assertEqual((py_info["version"], rs_info["version"]), ("unknown", "unknown"))
+        finally:
+            replace_bytes(version, kept)
+
+    def test_odd_line_breaks_in_the_version_file_read_the_same(self):
+        version = self.layout.home / ".claude" / "scripts" / "VERSION"
+        kept = version.read_bytes()
+        cases = (
+            b"1.2\x0c3\r\n",
+            b"4.0\r5\n",
+            b"1.2\xc2\x853\n",
+            b" \x1c1.0\x1c\n",
+            b"\t v2.0 \r\n",
+            b"\xef\xbb\xbf2.0\n",
+            b"\xff\xfe3.0\n",
+            b"\n5.0\n",
+        )
+        try:
+            for content in cases:
+                replace_bytes(version, content)
+                (_, _, py_info), (_, _, rs_info) = self.both()
+                with self.subTest(content):
+                    self.assertEqual(py_info["version"], rs_info["version"])
+        finally:
+            replace_bytes(version, kept)
+
+    def test_refusals_match_the_other_endpoints(self):
+        cases = (
+            b"GET /api/info HTTP/1.1\r\nHost: evil.example\r\n\r\n",
+            b"GET /api/info HTTP/1.1\r\n\r\n",
+        )
+        for raw in cases:
+            python = masked(exchange(self.pair.python_port, raw), self.pair.python_port)
+            rust = masked(exchange(self.pair.rust_port, raw), self.pair.rust_port)
+            with self.subTest(raw):
+                self.assertEqual(rust, python)
+
+    def test_a_foreign_origin_gets_no_cors_header(self):
+        raw = get(b"/api/info", b"Origin: http://evil.example\r\n")
+        for port in (self.pair.python_port, self.pair.rust_port):
+            _, headers, _ = split_answer(exchange(port, raw))
+            self.assertFalse([h for h in headers if h.startswith("Access-Control")])
+
+    def test_last_ts_per_hook_matches_and_is_the_newest_timestamp(self):
+        python = exchange(self.pair.python_port, get(b"/api/stats"))
+        rust = exchange(self.pair.rust_port, get(b"/api/stats"))
+        py_hooks = split_answer(python)[2]["hooks"]
+        rs_hooks = split_answer(rust)[2]["hooks"]
+        self.assertEqual(rs_hooks, py_hooks)
+        self.assertTrue(py_hooks)
+        for name, stat in py_hooks.items():
+            with self.subTest(name):
+                self.assertIn("last_ts", stat)
+        self.assertTrue(any(stat["last_ts"] is not None for stat in py_hooks.values()))
+
+    def test_live_stream_does_not_carry_info(self):
+        answer = exchange(self.pair.rust_port, get(b"/api/live"), read_event=True)
+        self.assertNotIn(b'"uptime_s"', answer)
+
+
 @unittest.skipUnless(ON_PY313, "the dashboard port follows Python 3.13")
 @skip_without(BINARY)
 class DashboardEnvParity(unittest.TestCase):
@@ -821,6 +1115,201 @@ class DashboardEnvParity(unittest.TestCase):
                         self.assertEqual(rust, python)
                 finally:
                     pair.stop()
+
+
+FAKE_SESSION_PS = """#!/bin/sh
+[ -n "$FAKE_PS_BROKEN" ] && exit 1
+listed=$(/bin/ps "$@") || exit $?
+printf '%s\\n' "$listed" | awk '$1 < 5100 || $1 > 5199'
+for proc in "$FAKE_PS_PROCS"/*; do
+  [ -f "$proc" ] && printf '%s %s\\n' "${proc##*/}" "$(cat "$proc")"
+done
+exit 0
+"""
+LIVE_CLAUDE_PS = "00:30 /usr/local/bin/claude\n"
+REPLACED_SESSION_PID = 5101
+BUSY_SESSION_PID = 5102
+DEAD_SESSION_PID = 5103
+BUSY_OLD_SESSION = "old-session-id-1"
+
+
+def write_session_file(layout, pid, current, former=(), status=None):
+    folder = layout.home / ".claude" / "sessions"
+    folder.mkdir(parents=True, exist_ok=True)
+    body = {
+        "pid": pid,
+        "sessionId": current,
+        "startedAt": int((time.time() - 30) * 1000),
+        "formerNames": [{"name": "x", "sessionId": sid} for sid in former],
+    }
+    if status:
+        body["status"] = status
+    (folder / f"{pid}.json").write_text(json.dumps(body), encoding="utf-8", newline="\n")
+
+
+REUSED_PS = "00:30 /bin/zsh\n"
+GARBLED_PS = "garbled\n"
+SPACED_CLAUDE_PS = "00:30 /Applications/My App/claude\n"
+HUGE_PID = 99999999999999999999
+
+
+def session_fake_bin(live_pids, reused_pids=(), garbled_pids=(), broken=False, spaced_pids=()):
+    folder = Path(tempfile.mkdtemp(prefix="dashboard-fakeps-"))
+    procs = folder / "procs"
+    procs.mkdir()
+    (folder / "ps").write_text(FAKE_SESSION_PS, encoding="utf-8", newline="\n")
+    (folder / "ps").chmod(0o755)
+    for pid in live_pids:
+        (procs / str(pid)).write_text(LIVE_CLAUDE_PS, encoding="utf-8", newline="\n")
+    for pid in reused_pids:
+        (procs / str(pid)).write_text(REUSED_PS, encoding="utf-8", newline="\n")
+    for pid in garbled_pids:
+        (procs / str(pid)).write_text(GARBLED_PS, encoding="utf-8", newline="\n")
+    for pid in spaced_pids:
+        (procs / str(pid)).write_text(SPACED_CLAUDE_PS, encoding="utf-8", newline="\n")
+    env = {"PATH": f"{folder}:/usr/bin:/bin", "FAKE_PS_PROCS": str(procs)}
+    return {**env, "FAKE_PS_BROKEN": "1"} if broken else env
+
+
+@unittest.skipUnless(ON_PY313, "the dashboard port follows Python 3.13")
+@skip_without(BINARY)
+class DashboardSessionFilesParity(unittest.TestCase):
+    """Ended and busy sessions come from Claude Code's live-session files."""
+
+    maxDiff = None
+
+    def timeline(self, with_files, live_pids, reused_pids=(), saved=None, **ps):
+        with tempfile.TemporaryDirectory() as temp:
+            layout = Layout(temp)
+            write_fixtures(layout)
+            if with_files:
+                self.write_files(layout)
+            if saved is not None:
+                (layout.state / "ended-sessions.json").write_text(json.dumps(saved))
+            pair = Pair(layout, session_fake_bin(live_pids, reused_pids, **ps))
+            try:
+                raw = get(b"/api/timeline")
+                python = masked(exchange(pair.python_port, raw), pair.python_port)
+                rust = masked(exchange(pair.rust_port, raw), pair.rust_port)
+            finally:
+                pair.stop()
+            self.written = self.read_saved(layout)
+        self.assertEqual(rust, python)
+        return json.loads(python.partition(b"\r\n\r\n")[2])
+
+    def read_saved(self, layout):
+        path = layout.state / "ended-sessions.json"
+        return json.loads(path.read_text()) if path.exists() else None
+
+    def write_files(self, layout):
+        write_session_file(layout, REPLACED_SESSION_PID, "brand-new-session", [SESSION])
+        write_session_file(layout, BUSY_SESSION_PID, BUSY_OLD_SESSION, status="busy")
+        write_session_file(layout, DEAD_SESSION_PID, "another-new-one", [OTHER_SESSION])
+
+    @skip_on_windows("the fake ps is a shell script, and Windows has no ps")
+    def test_a_replaced_session_is_dropped_and_a_busy_one_is_active(self):
+        live = [REPLACED_SESSION_PID, BUSY_SESSION_PID]
+        status = self.timeline(True, live)["session_status"]
+        self.assertNotIn(SESSION[:12], status)
+        self.assertEqual(status[BUSY_OLD_SESSION[:12]], "active")
+        self.assertIn(OTHER_SESSION[:12], status)
+
+    @skip_on_windows("the fake ps is a shell script, and Windows has no ps")
+    def test_a_pid_reused_by_another_program_does_not_drop_the_session(self):
+        status = self.timeline(True, [BUSY_SESSION_PID], reused_pids=[REPLACED_SESSION_PID])
+        self.assertIn(SESSION[:12], status["session_status"])
+
+    @skip_on_windows("the fake ps is a shell script, and Windows has no ps")
+    def test_a_detected_ended_id_is_saved(self):
+        self.timeline(True, [REPLACED_SESSION_PID])
+        self.assertIn(SESSION, self.written)
+
+    def test_a_saved_id_stays_dropped_without_any_process(self):
+        saved = {SESSION: int(time.time())}
+        status = self.timeline(False, [], saved=saved)["session_status"]
+        self.assertNotIn(SESSION[:12], status)
+
+    def test_a_saved_id_older_than_a_day_is_not_dropped(self):
+        saved = {SESSION: int(time.time()) - 25 * 3600}
+        status = self.timeline(False, [], saved=saved)["session_status"]
+        self.assertIn(SESSION[:12], status)
+
+    @skip_on_windows("the fake ps is a shell script, and Windows has no ps")
+    def test_without_live_processes_every_session_is_closed(self):
+        status = self.timeline(True, [])["session_status"]
+        self.assertIn(status.get(SESSION[:12]), (None, "closed"))
+        self.assertIn(status.get(BUSY_OLD_SESSION[:12]), (None, "closed"))
+
+    def test_without_a_working_ps_nothing_is_closed(self):
+        status = self.timeline(True, [], broken=True)["session_status"]
+        self.assertIn(SESSION[:12], status)
+        self.assertNotEqual(status[SESSION[:12]], "closed")
+
+    def test_a_missing_sessions_folder_changes_nothing(self):
+        status = self.timeline(False, [REPLACED_SESSION_PID])["session_status"]
+        self.assertIn(SESSION[:12], status)
+
+    @skip_on_windows("the fake ps is a shell script, and Windows has no ps")
+    def test_a_session_no_file_names_is_closed_while_another_is_live(self):
+        self.write_files = lambda layout: write_session_file(
+            layout, BUSY_SESSION_PID, BUSY_OLD_SESSION, status="busy"
+        )
+        status = self.timeline(True, [BUSY_SESSION_PID])["session_status"]
+        self.assertEqual(status[SESSION[:12]], "closed")
+        self.assertEqual(status[OTHER_SESSION[:12]], "closed")
+        self.assertEqual(status[BUSY_OLD_SESSION[:12]], "active")
+
+    @skip_on_windows("the fake ps is a shell script, and Windows has no ps")
+    def test_an_unreadable_session_file_closes_nothing(self):
+        def files(layout):
+            write_session_file(layout, BUSY_SESSION_PID, BUSY_OLD_SESSION, status="busy")
+            (layout.home / ".claude" / "sessions" / "5104.json").write_text('{"pid": 51')
+
+        self.write_files = files
+        status = self.timeline(True, [BUSY_SESSION_PID])["session_status"]
+        self.assertEqual(status[SESSION[:12]], "active")
+
+    @skip_on_windows("the fake ps is a shell script, and Windows has no ps")
+    def test_odd_pids_and_a_command_path_with_spaces_agree(self):
+        def files(layout):
+            write_session_file(layout, BUSY_SESSION_PID, BUSY_OLD_SESSION, status="busy")
+            write_session_file(layout, HUGE_PID, SESSION)
+            write_session_file(layout, 123456, OTHER_SESSION)
+
+        self.write_files = files
+        status = self.timeline(True, [], spaced_pids=[BUSY_SESSION_PID])["session_status"]
+        self.assertEqual(status[BUSY_OLD_SESSION[:12]], "active")
+        self.assertNotEqual(status[SESSION[:12]], "closed")
+        self.assertEqual(status[OTHER_SESSION[:12]], "closed")
+
+    @skip_on_windows("the fake ps is a shell script, and Windows has no ps")
+    def test_an_unreadable_process_line_closes_nothing(self):
+        def files(layout):
+            write_session_file(layout, BUSY_SESSION_PID, BUSY_OLD_SESSION, status="busy")
+            write_session_file(layout, DEAD_SESSION_PID, SESSION)
+
+        self.write_files = files
+        status = self.timeline(True, [BUSY_SESSION_PID], garbled_pids=[DEAD_SESSION_PID])
+        self.assertNotEqual(status["session_status"][SESSION[:12]], "closed")
+        self.assertNotEqual(status["session_status"][OTHER_SESSION[:12]], "closed")
+
+    @skip_on_windows("the fake ps is a shell script, and Windows has no ps")
+    def test_a_crashed_session_with_a_stale_file_is_closed(self):
+        def files(layout):
+            write_session_file(layout, BUSY_SESSION_PID, BUSY_OLD_SESSION, status="busy")
+            write_session_file(layout, DEAD_SESSION_PID, SESSION)
+
+        self.write_files = files
+        status = self.timeline(True, [BUSY_SESSION_PID])["session_status"]
+        self.assertIn(status.get(SESSION[:12]), (None, "closed"))
+
+    @skip_on_windows("the fake ps is a shell script, and Windows has no ps")
+    def test_an_idle_status_is_idle_at_once(self):
+        self.write_files = lambda layout: write_session_file(
+            layout, BUSY_SESSION_PID, SESSION, status="idle"
+        )
+        status = self.timeline(True, [BUSY_SESSION_PID])["session_status"]
+        self.assertEqual(status[SESSION[:12]], "idle")
 
 
 @unittest.skipUnless(ON_PY313, "the dashboard port follows Python 3.13")

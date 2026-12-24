@@ -4,10 +4,12 @@
 
 | Hook | Matcher | Budget | What the model sees |
 |---|---|---|---|
-| `bash-budget` | `Bash` | 8000 characters (stdout + stderr) | first ~3000 and last ~2000 of each stream, cut at line breaks, plus up to 20 error-looking lines from the hidden middle and the spill path |
+| `bash-budget` | `Bash` | 8000 characters (stdout + stderr) | one view of ~5000 characters shared by both streams: a stream gets up to half of it when the other one is longer, and the longer stream gets the rest. Each cut stream keeps its first 60% and last 40%, cut at line breaks, plus up to 20 error-looking lines from the hidden middle, each with up to 2 non-blank lines after it (10 at most in all, 200 characters each), and the spill path |
 | `output-budget` | `mcp__.*` | `OUTPUT_BUDGET_BYTES` (20000) | the first `OUTPUT_BUDGET_HEAD` (6000) and the last `OUTPUT_BUDGET_TAIL` (2000) bytes, cut at line breaks, with a note between them that gives the spill path and says when the cut result was JSON |
 
-The tail is there because paged results put their cursor (`next_cursor`, `pageInfo`) at the end. `OUTPUT_BUDGET_TAIL=0` keeps only the head.
+The tail is there because paged results put their cursor (`next_cursor`, `pageInfo`) at the end. `OUTPUT_BUDGET_TAIL=0` keeps only the head. When head plus tail is more than `OUTPUT_BUDGET_BYTES`, both are scaled down in the same ratio so the result never grows past the budget.
+
+For bash-budget the budget is the size of both streams together, so two 4500-character streams are cut too, each to about 2500.
 
 Full output goes to `~/.claude/context-guard/spill/` (mode 600, pruned after 3 days).
 
@@ -20,13 +22,15 @@ Full output goes to `~/.claude/context-guard/spill/` (mode 600, pruned after 3 d
 
 Bash output in subagents *is* trimmed, on purpose: a subagent's own context fills up the same way, and it can grep the spill file for the part it needs.
 
+A Bash command that fails is not trimmed when the `context-guard` wrapper is off: Claude Code runs these hooks only after a call that succeeded.
+
 ## Switches
 
-`BASH_BUDGET=off|log|trim` and `OUTPUT_BUDGET=off|log|trim`. `CONTEXT_GUARD=off` turns off both of them as well as context-guard. `log` changes nothing and records what would happen (`bash_shape`, `mcp_would_trim`), which is the way to measure before turning a budget on.
+`BASH_BUDGET=off|log|trim`, `OUTPUT_BUDGET=off|log|trim` and `CONTEXT_GUARD_READ=off|log|trim` (the last one covers the context-guard Read cap and image shrinking). `CONTEXT_GUARD=off` (any case, spaces around it are fine) turns off both budgets as well as context-guard, in one switch. `log` changes nothing and records what would happen (`bash_shape`, `bash_would_trim` with the size a trim would keep, `mcp_would_trim` with the size it would show, `read_would_trim`, `image_would_shrink`), which is the way to measure before turning a budget on.
 
 ## Log events
 
-`bash_spill`, `bash_skip_persisted`, `bash_error`, `mcp_trim`, `mcp_skip` (with `reason`), `mcp_would_trim`, `mcp_error`, and from the self-check `trim_honored`, `trim_not_honored`, `trim_check_unresolved`. `health-dashboard` sums them under *Output Budgets* and raises `bash_trim_not_honored`.
+`bash_spill`, `bash_would_trim`, `bash_skip_persisted`, `bash_error`, `mcp_trim`, `mcp_skip` (with `reason`), `mcp_would_trim`, `mcp_error`, `read_would_trim`, `image_would_shrink`, and from the self-check `trim_honored`, `trim_not_honored`, `trim_check_unresolved`. `health-dashboard` sums them under *Output Budgets* and raises `bash_trim_not_honored`.
 
 ## Relation to context-guard, and the self-check
 

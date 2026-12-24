@@ -5,6 +5,8 @@
 #   ./update.sh --check      # check if update available (exit 0 = up to date, 1 = outdated)
 #   ./update.sh --dry-run    # show what would change without modifying anything
 #
+# The /ctxGuard skill is refreshed only when install.sh put it there and it was not edited since.
+#
 # One-liner (always gets the latest updater before running):
 #   curl -fsSL https://raw.githubusercontent.com/dimcher/claude-ctx-guard/master/update.sh | bash
 
@@ -39,6 +41,8 @@ SETTINGS_FILE="$HOME/.claude/settings.json"
 STATE_DIR="$HOME/.claude/context-guard"
 HOOK_MANIFEST="$STATE_DIR/installed-hooks.sha256"
 DASHBOARD_MANIFEST="$STATE_DIR/installed-dashboard.sha256"
+SKILL_DIR="$HOME/.claude/skills/ctxGuard"
+SKILL_MANIFEST="$STATE_DIR/installed-skill.sha256"
 CLONE_DIR=$(mktemp -d)/claude-ctx-guard-update
 is_windows && CLONE_DIR=$(mixed_path "$CLONE_DIR")
 CHECK_ONLY=false
@@ -53,6 +57,7 @@ for arg in "$@"; do
   case "$arg" in
     --check)   CHECK_ONLY=true ;;
     --dry-run) DRY_RUN=true ;;
+    *)         warn "Unknown argument: $arg (ignored; use --check or --dry-run)" ;;
   esac
 done
 
@@ -88,10 +93,43 @@ clone_release "$CLONE_DIR" 2>/dev/null || {
   echo -e "${RED}[FAIL]${NC} Could not fetch repository" >&2; exit 1
 }
 
-HOOK_NAMES=(idle-compact context-guard context-guard-filter ctxwarn bash-budget output-budget calibrate-thresholds health-dashboard context-base ctx-status)
+run_release_updater() {
+  local status=0
+  info "This release has no scripts/hooks.list, so its own update.sh does the update"
+  bash "$CLONE_DIR/update.sh" "$@" || status=$?
+  exit "$status"
+}
+
+[ -f "$CLONE_DIR/scripts/hooks.list" ] || run_release_updater "$@"
+
+HOOK_NAMES=()
+SHARED_MODULES=()
+HOOK_TOOLS=()
 OUTDATED=0; UPDATED=0; NEW=0; LEGACY_WIRED=false
 
+add_listed_name() {
+  case "$1" in
+    module) SHARED_MODULES+=("$2") ;;
+    hook) HOOK_NAMES+=("$2") ;;
+    tool) HOOK_TOOLS+=("$2") ;;
+  esac
+}
+
+load_hook_lists() {
+  local kind name
+  while read -r kind name _; do
+    add_listed_name "$kind" "$name"
+  done < "$CLONE_DIR/scripts/hooks.list"
+}
+
+load_hook_lists
+
+will_write() {
+  ! $CHECK_ONLY && ! $DRY_RUN
+}
+
 python3_works() {
+  ! is_macos_python_stub python3 || return 1
   python3 -c '' >/dev/null 2>&1
 }
 
@@ -168,16 +206,16 @@ matches_manifest() {
   [ -n "$recorded" ] && [ "$(file_sha "$HOOKS_DIR/$1")" = "$recorded" ]
 }
 
-manifest_complete() {
-  local name
-  [ -f "$HOOK_MANIFEST" ] || return 1
-  for name in "${HOOK_NAMES[@]}"; do
-    [ -n "$(manifest_sha "$name")" ] || return 1
-  done
+manifest_present() {
+  [ -s "$HOOK_MANIFEST" ]
+}
+
+in_manifest() {
+  [ -n "$(manifest_sha "$1")" ]
 }
 
 legacy_install_wired() {
-  ! manifest_complete && [ -f "$SETTINGS_FILE" ] && grep -qF "$HOOKS_DIR/context-guard" "$SETTINGS_FILE"
+  ! manifest_present && [ -f "$SETTINGS_FILE" ] && grep -qF "$HOOKS_DIR/context-guard" "$SETTINGS_FILE"
 }
 
 links_into_brew_hooks() {
@@ -216,11 +254,20 @@ record_when_current() {
 }
 
 skip_foreign_hook() {
-  warn "$1: $HOOKS_DIR/$1 exists and is not ours; left as is"
+  if in_manifest "$1"; then
+    warn "$1: $HOOKS_DIR/$1 was changed since it was installed; left as is"
+  else
+    warn "$1: $HOOKS_DIR/$1 exists and is not ours; left as is, and its settings.json entry is not changed"
+  fi
 }
 
 sync_module() {
   local name=$1
+  [ -f "$CLONE_DIR/hooks/$name" ] || return 0
+  if links_into_brew_hooks "$name"; then
+    skip_brew_hook "$name"
+    return 0
+  fi
   if ! hook_may_be_replaced "$name"; then
     skip_foreign_hook "$name"
     return 0
@@ -263,13 +310,69 @@ sync_core_hook() {
 
 detect_legacy_install
 
-for module in ctx_guard_config.py ctx_guard_settings.py ctx_guard_trim_check.py ctx_guard_compact_points.py ctx_guard_log.py; do
+for module in ${SHARED_MODULES[@]+"${SHARED_MODULES[@]}"}; do
   sync_module "$module"
 done
 
-for hook in "${HOOK_NAMES[@]}" claude-ctx-guard-config; do
+for hook in ${HOOK_NAMES[@]+"${HOOK_NAMES[@]}"} ${HOOK_TOOLS[@]+"${HOOK_TOOLS[@]}"}; do
   sync_core_hook "$hook"
 done
+
+skill_recorded_sha() {
+  [ -f "$SKILL_MANIFEST" ] || return 0
+  awk '$2 == "SKILL.md" {print $1}' "$SKILL_MANIFEST"
+}
+
+record_skill() {
+  printf '%s  %s\n' "$(file_sha "$SKILL_DIR/SKILL.md")" SKILL.md > "$SKILL_MANIFEST"
+}
+
+skill_sha_was_shipped() {
+  local list="$CLONE_DIR/scripts/shipped-skills.sha256"
+  [ -f "$list" ] || return 1
+  awk -v sha="$1" '$1 == sha { found = 1 } END { exit !found }' "$list"
+}
+
+skill_blob_in_clone_history() {
+  local blob
+  [ -e "$CLONE_DIR/.git" ] || return 1
+  blob=$(git hash-object "$1" 2>/dev/null) || return 1
+  git -C "$CLONE_DIR" log --all --raw --no-abbrev --format= -- skills/ctxGuard/SKILL.md 2>/dev/null \
+    | awk -v blob="$blob" '$4 == blob { found = 1 } END { exit !found }'
+}
+
+skill_is_a_shipped_copy() {
+  local target="$SKILL_DIR/SKILL.md" recorded
+  recorded=$(skill_recorded_sha)
+  [ -n "$recorded" ] && [ "$(file_sha "$target")" = "$recorded" ] && return 0
+  skill_sha_was_shipped "$(file_sha "$target")" || skill_blob_in_clone_history "$target"
+}
+
+skill_left_alone() {
+  local target="$SKILL_DIR/SKILL.md"
+  [ -f "$target" ] && [ ! -L "$target" ] || return 0
+  skill_is_a_shipped_copy && return 1
+  if [ -n "$(skill_recorded_sha)" ]; then
+    warn "skill: $target was changed since it was installed; left as is"
+  else
+    warn "skill: $target is not ours; left as is"
+  fi
+}
+
+sync_skill() {
+  local remote="$CLONE_DIR/skills/ctxGuard/SKILL.md" target="$SKILL_DIR/SKILL.md"
+  [ -f "$remote" ] || return 0
+  skill_left_alone && return 0
+  cmp -s "$remote" "$target" && return 0
+  warn "skill: outdated"
+  OUTDATED=$((OUTDATED + 1))
+  will_write || return 0
+  cp "$remote" "$target"
+  record_skill
+  ok "skill: updated"; UPDATED=$((UPDATED + 1))
+}
+
+sync_skill
 
 dashboard_manifest_sha() {
   [ -f "$DASHBOARD_MANIFEST" ] || return 0
@@ -312,27 +415,48 @@ sync_dashboard_file() {
   fi
 }
 
-dashboard_server_pids() {
-  pgrep -f -- "$DASHBOARD_DIR/server.py --port" 2>/dev/null || true
-  pgrep -f -- "$HOME/.claude/scripts/bin/ctx-guard-dashboard --dir " 2>/dev/null || true
+escape_ere() {
+  printf '%s' "$1" | sed 's/[][\\.^$*+?(){}|]/\\&/g'
+}
+
+tray_recorded_app() {
+  local manifest="$STATE_DIR/installed-tray.sha256"
+  [ -f "$manifest" ] && head -n 1 "$manifest" | sed 's/^[^ ]*  //'
+}
+
+tray_running_pattern() {
+  local app apps="" recorded
+  recorded=$(tray_recorded_app || true)
+  for app in "$recorded" "$HOME/Applications/CtxGuard.app" "/Applications/CtxGuard.app"; do
+    [ -n "$app" ] || continue
+    apps="${apps:+$apps|}$(escape_ere "$app")"
+  done
+  printf '^(%s)/Contents/MacOS/ctx-guard-desktop' "$apps"
 }
 
 tray_is_running() {
-  pgrep -x ctx-guard-desktop >/dev/null 2>&1
+  if command -v dashboard_on_windows >/dev/null 2>&1 && dashboard_on_windows; then
+    MSYS_NO_PATHCONV=1 tasklist /NH /FO CSV 2>/dev/null | grep -qi '"CtxGuard.exe"'
+    return $?
+  fi
+  pgrep -f "$(tray_running_pattern)" >/dev/null 2>&1
 }
 
 restart_dashboard_server() {
-  local pids
   $DASHBOARD_SERVER_UPDATED || return 0
-  is_windows && return 0
-  pids=$(dashboard_server_pids)
-  [ -n "$pids" ] || return 0
-  kill $pids 2>/dev/null || true
+  load_dashboard_restart || return 0
+  dashboard_stop_for_upgrade
   if tray_is_running; then
-    ok "dashboard server: stopped the old copy; the tray starts the new one within 2 minutes"
+    dashboard_finish_restart true
   else
-    ok "dashboard server: stopped the old copy; run 'ctx-guard dashboard' to start the new one"
+    dashboard_finish_restart false
   fi
+}
+
+load_dashboard_restart() {
+  declare -f dashboard_stop_for_upgrade >/dev/null && return 0
+  [ -f "$CLONE_DIR/scripts/dashboard-restart.sh" ] || return 1
+  source "$CLONE_DIR/scripts/dashboard-restart.sh"
 }
 
 for file in "${DASHBOARD_FILES[@]}"; do
@@ -357,6 +481,58 @@ fi
 PYTHON_CANDIDATES=(python3.14 python3.13 python3.12 python3.11 python3.10 python3)
 is_windows && PYTHON_CANDIDATES+=(python)
 
+MACOS_PYTHON_STUB="${CTX_GUARD_MACOS_PYTHON_STUB:-/usr/bin/python3}"
+
+resolve_link() {
+  local path=$1 target hops=0 dir
+  while [ -L "$path" ] && [ "$hops" -lt 40 ]; do
+    target=$(readlink "$path") || break
+    case "$target" in
+      /*) path=$target ;;
+      *) path="${path%/*}/$target" ;;
+    esac
+    hops=$((hops + 1))
+  done
+  case "$path" in
+    */*) dir=$(cd -P "${path%/*}" 2>/dev/null && pwd -P) || { printf '%s\n' "$path"; return 0; } ;;
+    *) printf '%s\n' "$path"; return 0 ;;
+  esac
+  printf '%s/%s\n' "${dir%/}" "${path##*/}"
+}
+
+developer_tools_missing() {
+  command -v xcode-select >/dev/null 2>&1 || return 1
+  local dir
+  dir=$(xcode-select -p 2>/dev/null) || return 0
+  [ -d "$dir" ] || return 0
+  return 1
+}
+
+is_macos_python_stub() {
+  local resolved
+  resolved=$(command -v "$1" 2>/dev/null) || return 1
+  [ "$(resolve_link "$resolved")" = "$(resolve_link "$MACOS_PYTHON_STUB")" ] || return 1
+  developer_tools_missing
+}
+
+# The hooks need Python 3.10 or newer (Path.write_text takes newline= from 3.10 on).
+# An older candidate is skipped here instead of failing later at run time.
+python_new_enough() {
+  "$1" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' >/dev/null 2>&1
+}
+
+# Machines that installed Python without "Add python.exe to PATH" have only the
+# py launcher; py -3 picks the newest Python 3 the launcher knows about.
+windows_py_launcher() {
+  is_windows || return 1
+  command -v py >/dev/null 2>&1 || return 1
+  py -3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' >/dev/null 2>&1 || return 1
+  local path
+  path=$(py -3 -c 'import sys; print(getattr(sys, "_base_executable", "") or sys.executable)' 2>/dev/null) || return 1
+  [ -n "$path" ] || return 1
+  mixed_path "$path"
+}
+
 real_interpreter() {
   local path
   path=$("$1" -c 'import sys; print(getattr(sys, "_base_executable", "") or sys.executable)' 2>/dev/null) || return 1
@@ -367,21 +543,24 @@ real_interpreter() {
 recorded_python() {
   local recorded
   recorded=$(head -n 1 "$HOME/.claude/context-guard/python" 2>/dev/null) || return 1
-  [ -n "$recorded" ] && [ -x "$recorded" ] && echo "$recorded"
+  [ -n "$recorded" ] && [ -x "$recorded" ] && ! is_macos_python_stub "$recorded" && echo "$recorded"
 }
 
 newest_python() {
   local candidate path
   for candidate in "${PYTHON_CANDIDATES[@]}"; do
     command -v "$candidate" >/dev/null 2>&1 || continue
+    ! is_macos_python_stub "$candidate" || continue
+    python_new_enough "$candidate" || continue
     path=$(real_interpreter "$candidate") || continue
     [ -x "$path" ] && { echo "$path"; return 0; }
   done
-  return 1
+  windows_py_launcher
 }
 
 choose_python() {
   if [ -n "${CTX_GUARD_PYTHON:-}" ]; then
+    python_new_enough "$CTX_GUARD_PYTHON" || return 1
     real_interpreter "$CTX_GUARD_PYTHON"
   else
     recorded_python || newest_python
@@ -414,7 +593,7 @@ settings_tool() {
 UPDATE_PYTHON=$(choose_python) || UPDATE_PYTHON=""
 
 compiled_only() {
-  [ -z "$UPDATE_PYTHON" ] && [ -z "${CTX_GUARD_PYTHON:-}" ] && ! is_windows
+  [ -z "$UPDATE_PYTHON" ] && [ -z "${CTX_GUARD_PYTHON:-}" ]
 }
 
 record_python() {
@@ -430,6 +609,18 @@ report_rewire() {
   esac
 }
 
+hook_left_alone() {
+  [ -e "$HOOKS_DIR/$1" ] && ! links_into_brew_hooks "$1" && ! hook_may_be_replaced "$1"
+}
+
+kept_hook_names() {
+  local hook kept=""
+  for hook in ${HOOK_NAMES[@]+"${HOOK_NAMES[@]}"}; do
+    hook_left_alone "$hook" && kept="$kept $hook"
+  done
+  printf '%s' "${kept# }"
+}
+
 rewire_settings() {
   local status=0
   if [ -z "$UPDATE_PYTHON" ] && ! compiled_only; then
@@ -442,7 +633,7 @@ rewire_settings() {
     return 0
   fi
   backup_settings_for_old_helper
-  settings_tool "$UPDATE_PYTHON" "$HOOKS_DIR/ctx_guard_settings.py" "$SETTINGS_FILE" "$HOOKS_DIR" "$UPDATE_PYTHON" || status=$?
+  CTX_GUARD_KEEP_HOOKS=$(kept_hook_names) settings_tool "$UPDATE_PYTHON" "$HOOKS_DIR/ctx_guard_settings.py" "$SETTINGS_FILE" "$HOOKS_DIR" "$UPDATE_PYTHON" || status=$?
   report_rewire "$status"
 }
 
@@ -454,12 +645,32 @@ missing_compiled_hooks() {
   echo "${missing[*]:-}"
 }
 
+gh_source_hint() {
+  if is_windows; then
+    echo "winget install GitHub.cli"
+  else
+    echo "brew install gh, or your package manager"
+  fi
+}
+
+python_source_hint() {
+  if is_windows; then
+    echo "https://www.python.org/downloads/windows/, ticking \"Add python.exe to PATH\""
+  else
+    echo "brew install python3, or your package manager"
+  fi
+}
+
+compiled_fix_choices() {
+  echo "sign in to GitHub with gh auth login so the prebuilt hooks can be checked (get gh with: $(gh_source_hint)), install Python 3 ($(python_source_hint)), or install Rust (https://rustup.rs). CTX_GUARD_ALLOW_UNVERIFIED=1 uses the prebuilt hooks without the check"
+}
+
 require_compiled_hooks() {
   local missing
   compiled_only || return 0
   missing=$(missing_compiled_hooks)
   [ -n "$missing" ] || return 0
-  echo -e "${RED}[FAIL]${NC} Python 3 was not found and these compiled hooks could not be installed: $missing. settings.json was left as is. Install Python 3 or Rust (https://rustup.rs), then run update.sh again" >&2
+  echo -e "${RED}[FAIL]${NC} Python 3 was not found and these compiled hooks could not be installed: $missing. settings.json was left as is. Do one of these, then run update.sh again: $(compiled_fix_choices)" >&2
   exit 1
 }
 
@@ -473,7 +684,11 @@ load_rust_helpers() {
 
 refresh_rust_binaries() {
   load_rust_helpers || return 0
-  rust_cargo_available || info "cargo not found, so only prebuilt hooks can be installed; otherwise the Python hooks run"
+  if rust_cargo_too_old; then
+    warn "$(rust_old_cargo_note); only prebuilt hooks can be installed, otherwise the Python hooks run"
+  elif ! rust_cargo_available; then
+    info "cargo not found, so only prebuilt hooks can be installed; otherwise the Python hooks run"
+  fi
   local dashboard_before
   dashboard_before=$(compiled_dashboard_sha)
   rust_refresh_binaries

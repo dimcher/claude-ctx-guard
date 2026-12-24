@@ -8,7 +8,8 @@ bash-budget's after-the-call trim is not known to work on this Claude Code versi
 ctx_guard_trim_check). Wrapping rewrites the command, which auto mode sometimes refuses, so
 subagent Bash calls (payload has agent_id) are never wrapped.
 SessionStart (source compact): names the biggest tool results from before the compact.
-Set CONTEXT_GUARD=off to disable. Fails open on any error.
+Env: CONTEXT_GUARD_READ=off|log|trim (default trim; log records what it would cut without cutting
+it, and off leaves Read alone). Set CONTEXT_GUARD=off to disable. Fails open on any error.
 """
 
 import json
@@ -20,6 +21,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
+import ctx_guard_hook
 import ctx_guard_log
 
 BASH_BUDGET = 8000
@@ -31,13 +33,13 @@ STATE_DIR = os.path.expanduser("~/.claude/context-guard")
 SPILL_DIR = os.path.join(STATE_DIR, "spill")
 LOG_PATH = os.path.join(STATE_DIR, "log.jsonl")
 SHRINK = os.path.expanduser("~/.claude/scripts/bin/shrink")
-SPILL_KEEP_SECONDS = 3 * 24 * 3600
 TRANSCRIPT_TAIL = 400
 TOP_RESULTS = 5
 FILTER = os.path.expanduser("~/.claude/scripts/hooks/context-guard-filter")
 EXE_SUFFIX = ".exe" if os.name == "nt" else ""
 FILTER_BIN = os.path.expanduser(f"~/.claude/scripts/bin/context-guard-filter{EXE_SUFFIX}")
-WAIT_TICKS = 100
+WAIT_TICKS, WAIT_SECONDS = 100, 5
+FILTER_BUDGET, FILTER_HEAD, FILTER_TAIL = 8000, 3000, 2000
 
 
 def log_event(kind, detail):
@@ -57,27 +59,9 @@ def is_main_thread(payload):
     return not payload.get("agent_id")
 
 
-def remove_if_old(path, cutoff):
-    try:
-        if os.path.getmtime(path) < cutoff:
-            os.remove(path)
-    except OSError:
-        pass
-
-
-def prune_spill():
-    cutoff = time.time() - SPILL_KEEP_SECONDS
-    try:
-        names = os.listdir(SPILL_DIR)
-    except OSError:
-        return
-    for name in names:
-        remove_if_old(os.path.join(SPILL_DIR, name), cutoff)
-
-
 def spill_path():
     os.makedirs(SPILL_DIR, exist_ok=True)
-    prune_spill()
+    ctx_guard_hook.prune_spill(SPILL_DIR)
     return os.path.join(SPILL_DIR, f"bash-{int(time.time() * 1000)}-{os.getpid()}.txt")
 
 
@@ -106,17 +90,56 @@ def filter_launch(spill, marker):
     return f"{shlex.quote(shell_path(sys.executable))} -I {shlex.quote(shell_path(FILTER))} {spill} {marker}"
 
 
+def char_start_function(spill):
+    """Shell function that moves a byte position in the spill file back to the start of its UTF-8 character."""
+    return (
+        "__cg_start() { __cg_s=$1; for __cg_k in 1 2 3; do "
+        f"__cg_b=$(($(tail -c +$__cg_s {spill} | head -c 1 | od -An -tu1))) || break; "
+        "if [ $__cg_b -ge 128 ] && [ $__cg_b -lt 192 ]; then __cg_s=$((__cg_s - 1)); else break; fi; done; }"
+    )
+
+
+def wait_function(marker):
+    """Shell function that waits for the filter's last print. The clock ends it too, as many short sleeps
+    take longer than they say; SECONDS can have a fraction in zsh."""
+    now = "__cg_now=${SECONDS-0}; __cg_now=${__cg_now%.*}; "
+    return (
+        f"__cg_until() {{ __cg_i=0; {now}__cg_from=$__cg_now; "
+        f"while [ ! -e {marker} ] && [ $__cg_i -lt {WAIT_TICKS} ] && [ $((__cg_now - __cg_from)) -lt {WAIT_SECONDS} ]; "
+        f"do sleep 0.05; __cg_i=$((__cg_i + 1)); {now}done; }}"
+    )
+
+
+def late_output(spill, claim):
+    """Shell functions for a background process that keeps the stream open: the filter cannot finish, so the
+    shell prints what the filter still holds back, from the spill file, and no more than the size it measured.
+    Only the side that creates the claim file prints the rest, so it is never shown twice."""
+    return (
+        f"__cg_rest() {{ tail -c +$__cg_s {spill} | head -c $((__cg_n - __cg_s + 1)) || :; }}\n"
+        f"__cg_late() {{ [ -f {spill} ] || return 0; "
+        f"if ! (set -C; : > {claim}) 2>/dev/null && [ -e {claim} ]; then __cg_until; return 0; fi; "
+        f"__cg_n=$(($(wc -c < {spill}))); "
+        f"if [ $__cg_n -gt {FILTER_BUDGET} ]; then "
+        f"printf '\\n\\n[context-guard: %s bytes of output so far, and a background process still holds the stream. Showing the first {FILTER_HEAD} and last {FILTER_TAIL}. Full output: %s. Grep it or read only the part you need.]\\n\\n' \"$__cg_n\" {spill}; "
+        f"__cg_start $((__cg_n - {FILTER_TAIL} + 1)); __cg_rest; return 0; fi; "
+        f"if [ $__cg_n -gt {FILTER_HEAD} ]; then __cg_start {FILTER_HEAD + 1}; __cg_rest; fi; "
+        f"printf '\\n[context-guard: a background process still holds the stream. Its later output goes to %s.]\\n' {spill}; }}"
+    )
+
+
 def bash_wrapper(command, path):
     path = shell_path(path)
-    spill, marker = shlex.quote(path), shlex.quote(path + ".done")
+    spill, marker, claim = (shlex.quote(path + suffix) for suffix in ("", ".done", ".claim"))
     wait = (
-        "__cg_wait() { __cg_ec=$?; [ -n \"$__cg_done\" ] && return $__cg_ec; __cg_done=1; "
-        "exec 1>&8 2>&9 7>&-; __cg_i=0; "
-        f"while [ ! -e {marker} ] && [ $__cg_i -lt {WAIT_TICKS} ]; do sleep 0.05; __cg_i=$((__cg_i + 1)); done; "
-        f"rm -f {marker}; return $__cg_ec; }}"
+        "__cg_wait() { __cg_ec=$?; [ -n \"${__cg_done-}\" ] && return $__cg_ec; __cg_done=1; "
+        "exec 1>&8 2>&9 7>&-; __cg_until; [ -e " + marker + " ] || __cg_late; "
+        f"if [ -e {marker} ]; then rm -f {marker} {claim}; fi; return $__cg_ec; }}"
     )
     stream = f"{filter_launch(spill, marker)} || {{ cat; : > {marker}; }}"
-    return f"__cg_f={spill}\nexec 8>&1 9>&2\nexec 7> >({stream})\n{wait}\ntrap __cg_wait EXIT\ntrap '__cg_wait; exit 143' TERM HUP INT\n{{\n{command}\n}} >&7 2>&1\n__cg_wait"
+    functions = "\n".join(
+        [char_start_function(spill), wait_function(marker), late_output(spill, claim), wait]
+    )
+    return f"__cg_f={spill}\nexec 8>&1 9>&2\nexec 7> >({stream})\n{functions}\ntrap __cg_wait EXIT\ntrap '__cg_wait; exit 143' TERM HUP INT\n{{\n{command}\n}} >&7 2>&1\n__cg_wait"
 
 
 def bash_wrap_mode():
@@ -166,8 +189,17 @@ def shrink_image(path):
     return small if result.returncode == 0 and os.path.isfile(small) else None
 
 
-def guard_image(tool_input, path, size):
+def read_mode():
+    """CONTEXT_GUARD_READ=off|log|trim; anything else counts as trim."""
+    value = os.environ.get("CONTEXT_GUARD_READ", "trim").strip().lower()
+    return value if value in ("off", "log", "trim") else "trim"
+
+
+def guard_image(tool_input, path, size, mode):
     if "-small" in os.path.basename(path) or size <= IMAGE_BUDGET:
+        return None
+    if mode == "log":
+        log_event("image_would_shrink", {"path": path, "bytes": size})
         return None
     small = shrink_image(path)
     if not small:
@@ -178,12 +210,15 @@ def guard_image(tool_input, path, size):
     return pre_tool_output(updated_input={**tool_input, "file_path": small}, note=note)
 
 
-def guard_text_read(payload, tool_input, path, size):
+def guard_text_read(payload, tool_input, path, size, mode):
     if not is_main_thread(payload) or size <= READ_BUDGET:
         return None
     if tool_input.get("limit") or tool_input.get("offset") or tool_input.get("pages"):
         return None
     if path.lower().endswith((".pdf", ".ipynb")):
+        return None
+    if mode == "log":
+        log_event("read_would_trim", {"path": path, "bytes": size, "lines": READ_LINES})
         return None
     log_event("read", {"path": path, "bytes": size})
     note = f"context-guard: {path} is {size} bytes, so only the first {READ_LINES} lines were read. Use offset/limit or Grep for the rest, or hand the whole file to a subagent."
@@ -191,12 +226,15 @@ def guard_text_read(payload, tool_input, path, size):
 
 
 def guard_read(payload):
+    mode = read_mode()
+    if mode == "off":
+        return None
     tool_input = dict(payload.get("tool_input") or {})
     path = tool_input.get("file_path", "")
     size = file_size(path)
     if path.lower().endswith(IMAGE_EXTS):
-        return guard_image(tool_input, path, size)
-    return guard_text_read(payload, tool_input, path, size)
+        return guard_image(tool_input, path, size, mode)
+    return guard_text_read(payload, tool_input, path, size, mode)
 
 
 PRE_TOOL_GUARDS = {"Bash": guard_bash, "Read": guard_read}
@@ -252,14 +290,21 @@ def content_size(content):
     return block_size(content)
 
 
+def content_blocks(line):
+    """The object blocks of a transcript line's message content; anything else on the line gives none."""
+    try:
+        entry = json.loads(line)
+    except ValueError:
+        return []
+    message = entry.get("message") if isinstance(entry, dict) else None
+    blocks = message.get("content") if isinstance(message, dict) else None
+    return [block for block in blocks if isinstance(block, dict)] if isinstance(blocks, list) else []
+
+
 def tool_uses_and_results(lines):
     uses, results = {}, []
     for line in lines:
-        try:
-            blocks = json.loads(line).get("message", {}).get("content")
-        except ValueError:
-            continue
-        for block in blocks if isinstance(blocks, list) else []:
+        for block in content_blocks(line):
             if block.get("type") == "tool_use":
                 uses[block.get("id")] = block
             elif block.get("type") == "tool_result":
@@ -346,7 +391,7 @@ def without_lone_surrogates(value):
 
 def main():
     os.umask(0o077)
-    if os.environ.get("CONTEXT_GUARD") == "off":
+    if ctx_guard_hook.context_guard_off():
         return
     try:
         result = decide(without_lone_surrogates(json.loads(sys.stdin.buffer.read().decode("utf-8"))))

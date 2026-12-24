@@ -2,6 +2,17 @@
 
 Each micro-service in claude-ctx-guard explained on its own page, with its role, mechanics and the invariants it protects.
 
+## Guides
+
+- [getting-started.md](getting-started.md): install, first check and daily use, with screenshots
+- [install.md](install.md): install options, manual setup, Without Python, Windows, upgrading
+- [how-it-works.md](how-it-works.md): architecture, the three layers, measured savings, safety design
+- [configuration.md](configuration.md): config file, presets, environment variables
+- [observability.md](observability.md): logs, health check, dashboard, menu bar app, commands
+- [development.md](development.md): tests, versioning, releasing, repo layout
+
+## Components
+
 | Component | Hook event | Page |
 |---|---|---|
 | `context-guard` | PreToolUse (Bash\|Read) | [context-guard.md](context-guard.md) — the bouncer: caps Reads and images before they enter context (Bash wrap only where the after-call trim is not known to work) |

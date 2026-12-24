@@ -65,7 +65,8 @@ fn decide(value: &Value, mode: Mode) -> Result<Option<String>, String> {
         return Ok(None);
     };
     let size = text.len() as u64;
-    if size <= config::budget_bytes() {
+    let budget = config::budget_bytes();
+    if size <= budget {
         return Ok(None);
     }
     if let Some(reason) = skip_reason(payload, &tool_name) {
@@ -77,14 +78,15 @@ fn decide(value: &Value, mode: Mode) -> Result<Option<String>, String> {
         return Ok(None);
     }
     if mode == Mode::Log {
+        let (head_bytes, tail_bytes) = config::shown_bytes(budget);
         log_event(
             HOOK,
             "mcp_would_trim",
-            json!({ "tool": tool_name, "bytes": size }),
+            json!({ "tool": tool_name, "bytes": size, "bytes_shown": head_bytes.saturating_add(tail_bytes) }),
         );
         return Ok(None);
     }
-    trim(&tool_name, &text, size).map(Some)
+    trim(&tool_name, &text, size, budget).map(Some)
 }
 
 fn skip_reason(payload: &Value, tool_name: &str) -> Option<&'static str> {
@@ -100,9 +102,8 @@ fn skip_reason(payload: &Value, tool_name: &str) -> Option<&'static str> {
     None
 }
 
-fn trim(tool_name: &str, result: &str, size: u64) -> Result<String, String> {
-    let head_bytes = config::head_bytes();
-    let tail_bytes = config::tail_bytes();
+fn trim(tool_name: &str, result: &str, size: u64, budget: u64) -> Result<String, String> {
+    let (head_bytes, tail_bytes) = config::shown_bytes(budget);
     let path = spill::write(tool_name, result)?;
     let bytes_shown = head_bytes.saturating_add(tail_bytes);
     log_event(

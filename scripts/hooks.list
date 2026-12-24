@@ -1,0 +1,29 @@
+# What install.sh and update.sh copy into ~/.claude/scripts/hooks: one "<kind> <name>" per line.
+#   module  a shared Python module, mode 644. A module missing from hooks/ is skipped.
+#   hook    a hook or report script, mode 755.
+#   tool    a helper kept with the hooks, mode 755 (Homebrew puts the compiled build in bin/).
+# Formula/claude-ctx-guard.rb keeps the same names; tests/test_hook_list.py checks they match.
+module ctx_guard_config.py
+module ctx_guard_settings.py
+module ctx_guard_trim_check.py
+module ctx_guard_compact_points.py
+module ctx_guard_log.py
+module ctx_guard_hook.py
+module ctx_guard_transcript.py
+module ctx_guard_recall.py
+module ctx_guard_recall_scan.py
+module ctx_guard_recall_vectors.py
+module ctx_guard_redact.py
+hook idle-compact
+hook context-guard
+hook context-guard-filter
+hook ctxwarn
+hook bash-budget
+hook output-budget
+hook calibrate-thresholds
+hook health-dashboard
+hook context-base
+hook ctx-status
+hook session-snapshot
+hook recall
+tool claude-ctx-guard-config

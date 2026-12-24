@@ -1,5 +1,4 @@
-import { test } from 'vite-plus/test';
-import assert from 'node:assert/strict';
+import { expect, test } from 'vite-plus/test';
 import { liveStatusText, openSessionCount } from '../src/liveStatus';
 
 function timeline(statuses: Record<string, string>, pointsPerSession: Record<string, number>): TimelineData {
@@ -10,7 +9,7 @@ function timeline(statuses: Record<string, string>, pointsPerSession: Record<str
     token_timeline: [],
     compact_events: [],
     session_status: statuses,
-    session_trajectories: trajectories as unknown as TimelineData['session_trajectories'],
+    session_trajectories: trajectories,
     minute_activity: {},
     hourly_activity: {},
   };
@@ -18,21 +17,23 @@ function timeline(statuses: Record<string, string>, pointsPerSession: Record<str
 
 test('counts only sessions that have token points', () => {
   const data = timeline({ a: 'idle', b: 'working', c: 'idle' }, { a: 2, b: 1, c: 0 });
-  assert.equal(openSessionCount(data), 2);
+  expect(openSessionCount(data)).toBe(2);
 });
 
 test('a session with no status is not counted', () => {
-  assert.equal(openSessionCount(timeline({}, { a: 3 })), 0);
+  expect(openSessionCount(timeline({}, { a: 3 }))).toBe(0);
 });
 
 test('status text shows the count and the time', () => {
-  assert.equal(
-    liveStatusText(timeline({ a: 'idle', b: 'idle' }, { a: 1, b: 1 }), '14:06'),
-    'Live · 2 sessions · 14:06',
-  );
-  assert.equal(liveStatusText(timeline({ a: 'idle' }, { a: 1 }), '14:06'), 'Live · 1 session · 14:06');
+  expect(liveStatusText(timeline({ a: 'idle', b: 'idle' }, { a: 1, b: 1 }), '14:06')).toBe('Live · 2 sessions · 14:06');
+  expect(liveStatusText(timeline({ a: 'idle' }, { a: 1 }), '14:06')).toBe('Live · 1 session · 14:06');
 });
 
 test('no data yet shows only the time', () => {
-  assert.equal(liveStatusText(null, '14:06'), 'Live · 14:06');
+  expect(liveStatusText(null, '14:06')).toBe('Live · 14:06');
+});
+
+test('a closed session is listed but not counted as open', () => {
+  const data = timeline({ a: 'idle', b: 'closed', c: 'active' }, { a: 1, b: 4, c: 1 });
+  expect(openSessionCount(data)).toBe(2);
 });

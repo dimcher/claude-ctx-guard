@@ -236,10 +236,18 @@ def last_line_if_crashed(stderr):
 
 class ParityCase(unittest.TestCase):
     def same(self, run):
-        python = run.side("python")
-        rust = run.side("rust")
+        python = self.comparable(run.side("python"))
+        rust = self.comparable(run.side("rust"))
         self.assertEqual(rust, python)
         return python
+
+    def comparable(self, side):
+        return side
+
+
+def without_delayed_browser(log):
+    lines = log.splitlines(keepends=True)
+    return "".join(line for line in lines if not line.startswith("browser ["))
 
 
 class FakeDashboard:
@@ -276,8 +284,13 @@ class FakeDashboard:
         self.server.server_close()
 
 
+def dashboard_at(layout, folder, text=PYTHON_SERVER):
+    layout.script(folder / "index.html", "<html></html>\n", mode=0o644)
+    layout.script(folder / "server.py", text, mode=0o644)
+
+
 def with_app_server(layout, text=PYTHON_SERVER):
-    layout.script(layout.app / "dashboard" / "server.py", text, mode=0o644)
+    dashboard_at(layout, layout.app / "dashboard", text)
 
 
 def compose(*steps):
@@ -366,6 +379,51 @@ class TestHookSubcommands(ParityCase):
 
         result = self.same(Run(["config", "show"], setup, stdin="line one\nline two\n"))
         self.assertTrue(result["stdout"].startswith("line one\nline two\ndone"), result)
+
+    def test_status_sends_the_request_and_prints_the_message(self):
+        body = (
+            'case "$(/bin/cat)" in *--verbose*) echo \'{"systemMessage": "verbose view"}\';; '
+            '*) echo \'{"systemMessage": "plain view"}\';; esac'
+        )
+
+        def setup(layout):
+            default_setup(layout)
+            layout.hook(layout.home_hooks(), "ctx-status", body)
+
+        cases = ((["status"], "plain view\n"), (["status", "--verbose"], "verbose view\n"))
+        for args, expected in cases:
+            with self.subTest(args=args):
+                result = self.same(Run(args, setup, stdin="typed by the user\n"))
+                self.assertEqual((result["rc"], result["stdout"]), (0, expected))
+
+    def test_status_prints_other_output_as_it_is(self):
+        for printed in ('{"other": 1}', "[1]", "not json", '{"systemMessage": 5}'):
+            with self.subTest(printed=printed):
+
+                def setup(layout, printed=printed):
+                    default_setup(layout)
+                    body = f"/bin/cat > /dev/null; echo '{printed}'"
+                    layout.hook(layout.home_hooks(), "ctx-status", body)
+
+                result = self.same(Run(["status"], setup))
+                self.assertEqual(result["stdout"], printed + "\n")
+
+    def test_status_killed_by_a_signal_exits_128_plus_the_signal(self):
+        def setup(layout):
+            default_setup(layout)
+            body = "/bin/cat > /dev/null; echo partial; kill -9 $$"
+            layout.hook(layout.home_hooks(), "ctx-status", body)
+
+        result = self.same(Run(["status"], setup))
+        self.assertEqual((result["rc"], result["stdout"]), (137, "partial\n"))
+
+    def test_status_with_no_output_prints_nothing(self):
+        def setup(layout):
+            default_setup(layout)
+            layout.hook(layout.home_hooks(), "ctx-status", "/bin/cat > /dev/null")
+
+        result = self.same(Run(["status"], setup))
+        self.assertEqual((result["rc"], result["stdout"]), (0, ""))
 
     def test_hook_without_a_shebang_cannot_be_executed(self):
         for body in (b"echo hi\n", b""):
@@ -508,6 +566,17 @@ class TestCompactSession(ParityCase):
 @skip_without(BINARY)
 @skip_on_windows(SHELL_STUBS)
 class TestDashboard(ParityCase):
+    """The browser opens 1.5 s in; with a server that exits at once, its line depends on load."""
+
+    def comparable(self, side):
+        return {**side, "log": without_delayed_browser(side["log"])}
+
+    def test_an_unknown_word_prints_usage_and_exits_2(self):
+        for word in ("bogus", "STOP", "start-now"):
+            with self.subTest(word=word):
+                args = ["dashboard", word, "--port", str(free_port())]
+                self.same(Run(args, compose(default_setup, with_app_server)))
+
     def test_bad_port(self):
         for port in ("abc", "1.5", "", "0x10", "1__2"):
             with self.subTest(port=port):
@@ -540,13 +609,13 @@ class TestDashboard(ParityCase):
     def test_server_found_in_other_places(self):
         def brew_server(layout):
             layout.with_brew()
-            layout.script(layout.brew_libexec() / "dashboard" / "server.py", PYTHON_SERVER, 0o644)
+            dashboard_at(layout, layout.brew_libexec() / "dashboard")
 
         def home_server(layout):
-            layout.script(layout.home / ".claude/scripts/dashboard/server.py", PYTHON_SERVER, 0o644)
+            dashboard_at(layout, layout.home / ".claude/scripts/dashboard")
 
         def beside_server(layout):
-            layout.script(layout.app / "bin" / "dashboard" / "server.py", PYTHON_SERVER, 0o644)
+            dashboard_at(layout, layout.app / "bin" / "dashboard")
 
         for place in (brew_server, home_server, beside_server):
             with self.subTest(place=place.__name__):
@@ -580,8 +649,24 @@ class TestDashboard(ParityCase):
         result = self.same(Run(["dashboard", "--port", str(free_port())], setup))
         self.assertEqual(result["rc"], 5)
 
+    def test_another_service_on_the_port(self):
+        bodies = ((200, b'{"hooks": {}}'), (200, b"not json"), (200, b'["log_entries", "hooks"]'))
+        for status, body in bodies + ((500, b'{"log_entries": 1, "hooks": 1}'),):
+            with self.subTest(status=status, body=body), FakeDashboard(status, body) as fake:
+                setup = compose(default_setup, with_app_server)
+                self.same(Run(["dashboard", "--port", str(fake.port)], setup))
+
+    def test_no_dashboard_case_reaches_port_8765(self):
+        for args in ([], ["dashboard"], ["dashboard", "--port"], ["dashboard", "x", "--port"]):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                Run(args)
+
+
+@skip_without(BINARY)
+@skip_on_windows(SHELL_STUBS)
+class TestDashboardBrowser(ParityCase):
     def test_browser_opens_once_the_server_is_up(self):
-        server = "import time\nprint('up', flush=True)\ntime.sleep(2.5)\n"
+        server = "import time\nprint('up', flush=True)\ntime.sleep(4)\n"
         setup = compose(default_setup, lambda layout: with_app_server(layout, server))
         result = self.same(Run(["dashboard", "--port", str(free_port())], setup))
         self.assertIn("browser [http://localhost:", result["log"])
@@ -594,18 +679,6 @@ class TestDashboard(ParityCase):
                 result = self.same(Run(["dashboard", "--port", str(fake.port)], setup, env=env))
                 self.assertIn("already running", result["stdout"])
                 self.assertTrue(result["log"].endswith(f"browser [http://localhost:{fake.port}]\n"))
-
-    def test_another_service_on_the_port(self):
-        bodies = ((200, b'{"hooks": {}}'), (200, b"not json"), (200, b'["log_entries", "hooks"]'))
-        for status, body in bodies + ((500, b'{"log_entries": 1, "hooks": 1}'),):
-            with self.subTest(status=status, body=body), FakeDashboard(status, body) as fake:
-                setup = compose(default_setup, with_app_server)
-                self.same(Run(["dashboard", "--port", str(fake.port)], setup))
-
-    def test_no_dashboard_case_reaches_port_8765(self):
-        for args in ([], ["dashboard"], ["dashboard", "--port"], ["dashboard", "x", "--port"]):
-            with self.subTest(args=args), self.assertRaises(ValueError):
-                Run(args)
 
 
 PLIST = "<plist>tray</plist>\n"
@@ -657,6 +730,22 @@ class TestTray(ParityCase):
                     layout.stub("pkill", pkill)
 
                 self.same(Run(["tray", "stop"], setup))
+
+    def test_stop_kills_only_the_apps_of_this_home(self):
+        def setup(layout):
+            default_setup(layout)
+            state = layout.home / ".claude" / "context-guard"
+            state.mkdir(parents=True)
+            (state / "installed-tray.sha256").write_text("abc123  /opt/My.Apps/CtxGuard.app\n")
+
+        result = self.same(Run(["tray", "stop"], setup))
+        self.assertIn("pkill [-f] [^(/opt/My\\.Apps/CtxGuard\\.app|", result["log"])
+        self.assertIn("|/Applications/CtxGuard\\.app)/Contents/MacOS/", result["log"])
+        self.assertNotIn("[-x]", result["log"])
+
+    def test_uninstall_kills_only_the_apps_of_this_home(self):
+        result = self.same(Run(["tray", "uninstall"]))
+        self.assertIn("pkill [-f] [^(<ROOT>/home/Applications/CtxGuard\\.app|", result["log"])
 
     def test_stop_without_pkill(self):
         self.same(Run(["tray", "stop"], lambda layout: layout.stub("pgrep")))
@@ -872,9 +961,9 @@ class TestCompiledToolsFirst(unittest.TestCase):
         return self.layout.hook(self.layout.home_bin(), "ctx-status", body)
 
     def test_compiled_tool_runs_first(self):
-        self.compiled("echo compiled $*; exit 3")
+        self.compiled("/bin/cat > /dev/null; echo compiled; exit 3")
         result = self.rust("status", "--verbose")
-        self.assertEqual((result.returncode, result.stdout), (3, "compiled --verbose\n"))
+        self.assertEqual((result.returncode, result.stdout), (3, "compiled\n"))
 
     def test_a_compiled_tool_that_cannot_start_falls_back(self):
         for body in ("exit 126", "exit 127"):
@@ -892,7 +981,7 @@ class TestCompiledToolsFirst(unittest.TestCase):
         self.compiled("echo compiled; exit 127")
         self.layout.hook(self.layout.home_hooks(), "ctx-status", 'echo "off=$CTX_GUARD_COMPILED"')
         result = self.rust("status")
-        self.assertEqual(result.stdout, "compiled\noff=off\n")
+        self.assertEqual(result.stdout, "off=off\n")
 
     def test_a_hook_without_a_compiled_twin_keeps_the_callers_switch(self):
         self.layout.hook(
@@ -911,7 +1000,28 @@ class TestCompiledToolsFirst(unittest.TestCase):
         result = self.rust(
             "status", extra={"PATH": f"{self.layout.home_bin()}:{self.layout.stubs}"}
         )
-        self.assertEqual((result.returncode, result.stdout), (2, "compiled\npython-hook\n"))
+        self.assertEqual((result.returncode, result.stdout), (2, "python-hook\n"))
+
+    def compiled_idle_compact(self, body):
+        return self.layout.hook(self.layout.home_bin(), "idle-compact", body)
+
+    def test_compact_session_runs_the_compiled_idle_compact_first(self):
+        self.layout.script(self.layout.home_hooks() / "idle-compact", IDLE_COMPACT_STUB, 0o644)
+        self.compiled_idle_compact('echo "compiled $*"; exit 0')
+        result = self.rust("compact-session", "s7")
+        self.assertEqual((result.returncode, result.stdout), (0, "compiled --compact-session s7\n"))
+
+    def test_compact_session_keeps_the_script_when_switched_off(self):
+        self.layout.script(self.layout.home_hooks() / "idle-compact", IDLE_COMPACT_STUB, 0o644)
+        self.compiled_idle_compact("echo compiled; exit 0")
+        extra = {"CTX_GUARD_COMPILED": "off", "REPLY": "py"}
+        result = self.rust("compact-session", "s7", extra=extra)
+        self.assertEqual(result.stdout, "args ['--compact-session', 's7']\npy\n")
+
+    def test_compact_session_uses_the_compiled_binary_without_the_script(self):
+        self.compiled_idle_compact("echo Busy; exit 1")
+        result = self.rust("compact-session", "s7")
+        self.assertEqual((result.returncode, result.stdout), (1, "Busy\n"))
 
     def test_a_python_hook_without_python_says_so(self):
         hook = self.layout.home_hooks() / "ctx-status"

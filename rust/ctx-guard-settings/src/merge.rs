@@ -1,4 +1,4 @@
-use crate::command::{build_entry, Spec, HOOK_SPECS, READ_ONLY_MATCHER};
+use crate::command::{build_entry, can_run, Spec, HOOK_SPECS, READ_ONLY_MATCHER};
 use crate::ours::{is_ours, our_script_name};
 use crate::shlex::is_py_space;
 use crate::surrogates::Surrogates;
@@ -92,12 +92,17 @@ fn without_our_hooks(entries: Vec<Value>, wiring: &Wiring) -> Vec<Value> {
 }
 
 /// Groups the specs per event, so two specs on one event (PostToolUse) do not remove each other.
-fn specs_by_event() -> Vec<(&'static str, Vec<&'static Spec>)> {
+/// An event with nothing runnable stays listed with no specs, so our old entries there are removed.
+fn specs_by_event(python: &str) -> Vec<(&'static str, Vec<&'static Spec>)> {
     let mut grouped: Vec<(&'static str, Vec<&'static Spec>)> = Vec::new();
-    for spec in &HOOK_SPECS {
-        match grouped.iter_mut().find(|(event, _)| *event == spec.event) {
-            Some((_, specs)) => specs.push(spec),
-            None => grouped.push((spec.event, vec![spec])),
+    for spec in HOOK_SPECS.iter() {
+        if !grouped.iter().any(|(event, _)| *event == spec.event) {
+            grouped.push((spec.event, Vec::new()));
+        }
+        if can_run(spec, python) {
+            if let Some((_, specs)) = grouped.iter_mut().find(|(event, _)| *event == spec.event) {
+                specs.push(spec);
+            }
         }
     }
     grouped
@@ -148,8 +153,13 @@ fn merge_event(
             return;
         }
     };
+    let had_entries = !existing.is_empty();
     let merged = merged_entries(existing, specs, wiring, wrap_off);
-    set(hooks, event, Value::List(merged));
+    if !merged.is_empty() {
+        set(hooks, event, Value::List(merged));
+    } else if had_entries {
+        hooks.retain(|(key, _)| key != event);
+    }
 }
 
 fn hooks_section<'v>(
@@ -176,7 +186,7 @@ pub fn merge_hooks(settings: &mut Value, wiring: &Wiring) {
     let Some(hooks) = hooks_section(pairs, wiring) else {
         return;
     };
-    for (event, specs) in specs_by_event() {
+    for (event, specs) in specs_by_event(wiring.python) {
         merge_event(hooks, event, &specs, wiring, wrap_off);
     }
 }
@@ -207,6 +217,9 @@ pub fn remove_hooks(settings: &mut Value, wiring: &Wiring) {
         } else {
             hooks.remove(index);
         }
+    }
+    if hooks.is_empty() {
+        pairs.retain(|(key, _)| key != "hooks");
     }
 }
 
@@ -245,7 +258,8 @@ mod tests {
                 "PostToolUse",
                 "SessionStart",
                 "UserPromptSubmit",
-                "Notification"
+                "Notification",
+                "Stop"
             ]
         );
     }

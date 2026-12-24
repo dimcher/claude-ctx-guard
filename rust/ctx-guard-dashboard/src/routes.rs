@@ -1,5 +1,6 @@
 use crate::config::{config_view, update_config, validate_updates};
 use crate::http::{Reply, Request};
+use crate::info::info_value;
 use crate::jsonl::{options, parse_line, validate_path, LOG_LINE_DEPTH, SURROGATE_BASE};
 use crate::live::Store;
 use crate::output::{compact, indented};
@@ -13,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-const ALLOWED_PATHS: [&str; 9] = [
+const ALLOWED_PATHS: [&str; 10] = [
     "/",
     "/index.html",
     "/main.js",
@@ -22,6 +23,7 @@ const ALLOWED_PATHS: [&str; 9] = [
     "/api/timeline",
     "/api/live",
     "/api/config",
+    "/api/info",
     "/api/about",
 ];
 
@@ -35,12 +37,14 @@ const SECURITY_HEADERS: [(&str, &str); 4] = [
     ),
 ];
 
+const MAX_BODY_BYTES: i64 = 64 * 1024;
 const SSE_INTERVAL: Duration = Duration::from_secs(5);
 
 /// What every request handler shares.
 pub struct App {
     pub port: u16,
     pub dashboard_dir: PathBuf,
+    pub started_at: f64,
     pub store: Mutex<Store>,
     pub shutdown: &'static AtomicBool,
     /// `~/.claude/scripts/VERSION`, rewritten by install.sh and update.sh.
@@ -85,6 +89,7 @@ fn phrase(code: u16) -> &'static str {
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        413 => "Content Too Large",
         415 => "Unsupported Media Type",
         _ => "Internal Server Error",
     }
@@ -173,6 +178,12 @@ impl<W: Write> Handler<'_, W> {
         reply.end_headers()?;
         reply.body(content.as_bytes())?;
         Ok(())
+    }
+
+    fn serve_info(&mut self) -> Handled {
+        let state_dir = self.app.store().state_dir().to_path_buf();
+        let info = info_value(self.app.port, self.app.started_at, &state_dir);
+        self.serve_json(&info)
     }
 
     fn serve_dashboard(&mut self) -> Handled {
@@ -301,8 +312,13 @@ impl<W: Write> Handler<'_, W> {
     }
 
     fn serve_config_get(&mut self) -> Handled {
-        if std::fs::read(self.module_path()).is_err() {
-            return Err(Stop::Crash);
+        let module = self.module_path();
+        if let Err(error) = std::fs::read(&module) {
+            let message = format!(
+                "Failed to load config module: {}",
+                crt_error(&error, &module)
+            );
+            return self.send_error(500, &message);
         }
         let view = { config_view(self.app.store().paths())? };
         self.serve_json(&view)
@@ -331,6 +347,7 @@ impl<W: Write> Handler<'_, W> {
                 self.serve_json(&timeline)
             }
             "/api/config" => self.serve_config_get(),
+            "/api/info" => self.serve_info(),
             "/api/about" => self.serve_about(),
             _ => self.serve_sse(days),
         }
@@ -438,6 +455,9 @@ impl<W: Write> Handler<'_, W> {
         };
         if length.is_negative() || length.is_zero() {
             return self.send_error(400, "Empty request body");
+        }
+        if length > crate::bigint::BigInt::from_i64(MAX_BODY_BYTES) {
+            return self.send_error(413, "Request body too large");
         }
         let length = length.to_i64().ok_or(Stop::Crash)? as usize;
         let data = match read_body(reader, length)? {

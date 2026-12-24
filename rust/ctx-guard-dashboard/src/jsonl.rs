@@ -1,3 +1,4 @@
+use crate::num::Num;
 use crate::Crash;
 use ctx_guard_common::pyjson::{
     parse_with, ParseError, ParseOptions, Value, PY_INT_MAX_STR_DIGITS,
@@ -136,6 +137,23 @@ pub fn options(max_depth: usize, reject_constants: bool) -> ParseOptions {
     }
 }
 
+const YEAR_3000: f64 = 32_503_680_000.0;
+const NAME_FIELDS: [&str; 3] = ["hook", "result", "session_id"];
+
+/// False for a number no clock wrote: NaN, negative, or milliseconds, which no date can show.
+fn has_real_time(row: &Value) -> bool {
+    let known = row.get("ts").and_then(Num::of);
+    known.is_none_or(|ts| ts.ge(&Num::small(0)) && ts.lt(&Num::Float(YEAR_3000)))
+}
+
+/// One damaged log line must not take the whole dashboard down, so it is left out like a line that is not JSON.
+fn is_usable_row(row: &Value) -> bool {
+    let has_names = !NAME_FIELDS
+        .iter()
+        .any(|name| matches!(row.get(name), Some(Value::List(_) | Value::Dict(_))));
+    matches!(row, Value::Dict(_)) && has_real_time(row) && has_names
+}
+
 fn parse_records(raw: &[u8]) -> Result<Vec<Value>, Crash> {
     let mut records = Vec::new();
     for line in split_lines(raw) {
@@ -143,7 +161,7 @@ fn parse_records(raw: &[u8]) -> Result<Vec<Value>, Crash> {
         if line.is_empty() {
             continue;
         }
-        if let Some(record) = parse_line(line, LOG_LINE_DEPTH)? {
+        if let Some(record) = parse_line(line, LOG_LINE_DEPTH)?.filter(is_usable_row) {
             records.push(record);
         }
     }

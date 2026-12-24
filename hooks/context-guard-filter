@@ -5,7 +5,8 @@ Usage: context-guard-filter <spill-file> <done-marker>
 The first HEAD bytes pass through live. If the total stays under BUDGET the rest is printed
 at the end and the spill file is removed. Otherwise the middle is replaced by a note, the
 error-looking lines from it, and the last TAIL bytes. The done marker is written last so the
-shell can wait for the final print before it exits.
+shell can wait for the final print before it exits. A marker that is already there means the shell
+stopped waiting and printed the held back part itself, so nothing more is printed.
 """
 
 import os
@@ -134,6 +135,11 @@ class Capped:
         self.out.write(bytes(self.tail))
         return True
 
+    def release(self):
+        """Print everything still held back: without a spill file nothing may be hidden."""
+        self.out.write(self.held + bytes(self.pending) + bytes(self.tail))
+        self.out.flush()
+
     def note(self, spill):
         text = f"\n\n[context-guard: {self.total} bytes of output. Showing the first {HEAD} and last {TAIL}. Full output: {spill}. Grep it or read only the part you need.]\n"
         if self.hits:
@@ -148,7 +154,12 @@ def copy_stream(capped, spill_handle):
         data = stdin.read1(CHUNK)
         if not data:
             return
-        spill_handle.write(data)
+        try:
+            spill_handle.write(data)
+        except OSError:
+            capped.feed(data)
+            capped.release()
+            raise
         capped.feed(data)
 
 
@@ -157,15 +168,35 @@ def touch(path):
         pass
 
 
+def print_rest(capped, spill):
+    is_spill_needed = capped.finish(spill)
+    sys.stdout.buffer.flush()
+    if not is_spill_needed:
+        os.remove(spill)
+
+
+def claim_last_print(claim):
+    """False when the shell got tired of waiting and prints the rest itself."""
+    try:
+        with open(claim, "x"):
+            return True
+    except FileExistsError:
+        return False
+    except OSError:
+        return True
+
+
 def main():
     spill, marker = sys.argv[1], sys.argv[2]
+    claim = spill + ".claim"
     capped = Capped(sys.stdout.buffer)
+    with open(spill, "wb", buffering=0) as spill_handle:
+        copy_stream(capped, spill_handle)
+    if not claim_last_print(claim):
+        os.remove(claim)
+        return
     try:
-        with open(spill, "wb") as spill_handle:
-            copy_stream(capped, spill_handle)
-        if not capped.finish(spill):
-            os.remove(spill)
-        sys.stdout.buffer.flush()
+        print_rest(capped, spill)
     finally:
         touch(marker)
 

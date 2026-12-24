@@ -19,7 +19,11 @@ class IsolatedHome:
 
     def __init__(self):
         self.home = tempfile.mkdtemp()
-        self.patcher = patch.dict(os.environ, {"HOME": self.home})
+        env = {"HOME": self.home}
+        if os.name == "nt":
+            # expanduser reads USERPROFILE on Windows, not HOME.
+            env["USERPROFILE"] = self.home
+        self.patcher = patch.dict(os.environ, env)
 
     def start(self):
         self.patcher.start()

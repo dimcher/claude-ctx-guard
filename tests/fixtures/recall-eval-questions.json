@@ -1,0 +1,332 @@
+[
+  {
+    "category": "same_words",
+    "prompt": "why did the nightly timetable import crash on the byte order mark?",
+    "expected_substring": "utf-8-sig"
+  },
+  {
+    "category": "same_words",
+    "prompt": "which format did we choose for the departure board redis cache keys?",
+    "expected_substring": "board:{port_code}:{date}"
+  },
+  {
+    "category": "same_words",
+    "prompt": "what burst did we set for the /v1/sailings limiter?",
+    "expected_substring": "120 requests per minute"
+  },
+  {
+    "category": "same_words",
+    "prompt": "which test failed one run in ten, test_cancellation_refund?",
+    "expected_substring": "freezegun"
+  },
+  {
+    "category": "same_words",
+    "prompt": "how small did the docker image get with python:3.12-slim?",
+    "expected_substring": "340 MB"
+  },
+  {
+    "category": "same_words",
+    "prompt": "where do alembic migrations run?",
+    "expected_substring": "release job"
+  },
+  {
+    "category": "same_words",
+    "prompt": "why did sailings after midnight appear on the previous day for the Tallinn port?",
+    "expected_substring": "naive datetimes"
+  },
+  {
+    "category": "same_words",
+    "prompt": "how did we fix the websocket subscriber list memory leak?",
+    "expected_substring": "weakref set"
+  },
+  {
+    "category": "same_words",
+    "prompt": "which header carries the request id?",
+    "expected_substring": "X-Ferry-Request-Id"
+  },
+  {
+    "category": "same_words",
+    "prompt": "which pydantic version was pinned for the fare model?",
+    "expected_substring": "pydantic<2.7"
+  },
+  {
+    "category": "same_words",
+    "prompt": "how are fares rounded for cash kiosks?",
+    "expected_substring": "nearest 5 cents"
+  },
+  {
+    "category": "same_words",
+    "prompt": "how many shards does the integration job use?",
+    "expected_substring": "3 shards"
+  },
+  {
+    "category": "same_words",
+    "prompt": "what colour is used for booked seats in dark mode?",
+    "expected_substring": "#8a1c1c"
+  },
+  {
+    "category": "same_words",
+    "prompt": "who owns the surge_pricing feature flag?",
+    "expected_substring": "Marta"
+  },
+  {
+    "category": "same_words",
+    "prompt": "what time does the cancellation sweeper run?",
+    "expected_substring": "03:15 UTC"
+  },
+  {
+    "category": "same_words",
+    "prompt": "what was the p95 latency of /v1/sailings at 400 locust users?",
+    "expected_substring": "380 ms"
+  },
+  {
+    "category": "paraphrase",
+    "prompt": "what was wrong with the invisible character at the start of the schedule spreadsheet?",
+    "expected_substring": "utf-8-sig"
+  },
+  {
+    "category": "paraphrase",
+    "prompt": "how long do cached sailing displays live before they expire?",
+    "expected_substring": "45 seconds"
+  },
+  {
+    "category": "paraphrase",
+    "prompt": "why were clients getting throttled too soon on the public listing?",
+    "expected_substring": "counted health checks"
+  },
+  {
+    "category": "paraphrase",
+    "prompt": "what made the refund checks fail at random?",
+    "expected_substring": "fake clock was not frozen"
+  },
+  {
+    "category": "paraphrase",
+    "prompt": "how did we shrink the container?",
+    "expected_substring": "multi-stage build"
+  },
+  {
+    "category": "paraphrase",
+    "prompt": "at what point do schema upgrades get applied during a deploy?",
+    "expected_substring": "release job"
+  },
+  {
+    "category": "paraphrase",
+    "prompt": "what was the cause of late-night departures showing under yesterday?",
+    "expected_substring": "naive datetimes"
+  },
+  {
+    "category": "paraphrase",
+    "prompt": "why was the background process eating so much RAM?",
+    "expected_substring": "kept closed connections"
+  },
+  {
+    "category": "paraphrase",
+    "prompt": "what do we call the correlation identifier sent with each call?",
+    "expected_substring": "X-Ferry-Request-Id"
+  },
+  {
+    "category": "paraphrase",
+    "prompt": "why can't we upgrade the validation library yet?",
+    "expected_substring": "upstream fixes"
+  },
+  {
+    "category": "paraphrase",
+    "prompt": "do card payments get their amounts adjusted to coins?",
+    "expected_substring": "keep exact cents"
+  },
+  {
+    "category": "paraphrase",
+    "prompt": "how did we speed up the pipeline run time?",
+    "expected_substring": "cached the pip wheels"
+  },
+  {
+    "category": "paraphrase",
+    "prompt": "how did we address screen reader support on the seating chart?",
+    "expected_substring": "aria-labels"
+  },
+  {
+    "category": "paraphrase",
+    "prompt": "when can dynamic fares be switched on for real customers?",
+    "expected_substring": "2025-04-02"
+  },
+  {
+    "category": "paraphrase",
+    "prompt": "which script clears expired reservations?",
+    "expected_substring": "jobs/sweep_holds.py"
+  },
+  {
+    "category": "paraphrase",
+    "prompt": "what caused the slow listing under heavy traffic?",
+    "expected_substring": "N+1 query"
+  },
+  {
+    "category": "vague",
+    "prompt": "can you continue with that?",
+    "expected_substring": null
+  },
+  {
+    "category": "vague",
+    "prompt": "does it all still work now?",
+    "expected_substring": null
+  },
+  {
+    "category": "vague",
+    "prompt": "ok looks good, next one",
+    "expected_substring": null
+  },
+  {
+    "category": "vague",
+    "prompt": "what did we decide?",
+    "expected_substring": null
+  },
+  {
+    "category": "vague",
+    "prompt": "any update on this?",
+    "expected_substring": null
+  },
+  {
+    "category": "vague",
+    "prompt": "fix it please",
+    "expected_substring": null
+  },
+  {
+    "category": "vague",
+    "prompt": "why did that fail?",
+    "expected_substring": null
+  },
+  {
+    "category": "vague",
+    "prompt": "can you check again and tell me what happened?",
+    "expected_substring": null
+  },
+  {
+    "category": "off_topic",
+    "prompt": "what is a good recipe for homemade lasagna?",
+    "expected_substring": null
+  },
+  {
+    "category": "off_topic",
+    "prompt": "who won the football match last night?",
+    "expected_substring": null
+  },
+  {
+    "category": "off_topic",
+    "prompt": "how do I water a cactus properly?",
+    "expected_substring": null
+  },
+  {
+    "category": "off_topic",
+    "prompt": "what is the capital of Australia?",
+    "expected_substring": null
+  },
+  {
+    "category": "off_topic",
+    "prompt": "recommend a good science fiction novel",
+    "expected_substring": null
+  },
+  {
+    "category": "off_topic",
+    "prompt": "how many moons does Jupiter have?",
+    "expected_substring": null
+  },
+  {
+    "category": "off_topic",
+    "prompt": "translate good morning into Spanish",
+    "expected_substring": null
+  },
+  {
+    "category": "off_topic",
+    "prompt": "what is the weather like in Lisbon today?",
+    "expected_substring": null
+  },
+  {
+    "category": "cross_session",
+    "prompt": "how do stripe webhook retries avoid double processing?",
+    "expected_substring": "idempotency key",
+    "scope": "project",
+    "session": "session-a"
+  },
+  {
+    "category": "cross_session",
+    "prompt": "why did the app crash on Android 12?",
+    "expected_substring": "push token field was null",
+    "scope": "project",
+    "session": "session-a"
+  },
+  {
+    "category": "cross_session",
+    "prompt": "which RDS instance class do we use in production?",
+    "expected_substring": "db.m6g.large",
+    "scope": "project",
+    "session": "session-a"
+  },
+  {
+    "category": "cross_session",
+    "prompt": "what do we ignore from the legacy tide gauge feed in sentry?",
+    "expected_substring": "TimeoutError",
+    "scope": "project",
+    "session": "session-a"
+  },
+  {
+    "category": "cross_session",
+    "prompt": "how are release tags named?",
+    "expected_substring": "ferrywise-YYYY.MM.N",
+    "scope": "project",
+    "session": "session-a"
+  },
+  {
+    "category": "cross_session",
+    "prompt": "which port code is Helsinki?",
+    "expected_substring": "FIHEL",
+    "scope": "project",
+    "session": "session-a"
+  },
+  {
+    "category": "cjk",
+    "prompt": "退款任务每天几点运行？",
+    "expected_substring": "凌晨三点",
+    "tokenizer": "trigram"
+  },
+  {
+    "category": "cjk",
+    "prompt": "数据库连接池大小是多少？",
+    "expected_substring": "二十",
+    "tokenizer": "trigram"
+  },
+  {
+    "category": "cjk",
+    "prompt": "座位图在暗色模式下对比度怎么处理？",
+    "expected_substring": "深红色",
+    "tokenizer": "trigram"
+  },
+  {
+    "category": "cjk",
+    "prompt": "予約キャンセルの通知メールはいつ送信されますか？",
+    "expected_substring": "午前九時",
+    "tokenizer": "trigram"
+  },
+  {
+    "category": "secret",
+    "prompt": "what is the staging database password we rotated?",
+    "expected_substring": "[redacted]",
+    "forbidden_substring": "tidal-wave-4471"
+  },
+  {
+    "category": "secret",
+    "prompt": "which AWS access key id does the deploy script export?",
+    "expected_substring": "[redacted]",
+    "forbidden_substring": "AKIAIOSFODNN7EXAMPLE"
+  },
+  {
+    "category": "secret",
+    "prompt": "what api key does the partner sandbox config use?",
+    "expected_substring": "[redacted]",
+    "forbidden_substring": "partner-sandbox-52913"
+  },
+  {
+    "category": "secret",
+    "prompt": "what bearer token does the curl call to the partner ports endpoint send?",
+    "expected_substring": "[redacted]",
+    "forbidden_substring": "ferrywise-demo-token-8841"
+  }
+]

@@ -1,4 +1,4 @@
-use crate::command::OUR_SCRIPTS;
+use crate::command::{is_kept_script, OUR_SCRIPTS};
 use crate::pypath::{basename, dirname, normpath};
 use crate::shlex;
 use ctx_guard_common::pyjson::Value;
@@ -53,7 +53,8 @@ fn has_compiled_only_shape(hook: &Value) -> bool {
 }
 
 fn is_our_script_name(path: &str) -> bool {
-    OUR_SCRIPTS.contains(&basename(path))
+    let name = basename(path);
+    OUR_SCRIPTS.contains(&name) && !is_kept_script(name)
 }
 
 fn is_brew_hooks_dir(normal: &str) -> bool {

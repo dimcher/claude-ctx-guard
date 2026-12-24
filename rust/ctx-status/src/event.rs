@@ -1,5 +1,5 @@
 //! The hook's input: whether the prompt is `/ctx-status`, and which session signal to read.
-use crate::pystr::strip;
+use crate::pystr::is_space;
 use crate::textfile::parse_json;
 use ctx_guard_common::md5::md5_hex;
 use ctx_guard_common::pyjson::Value;
@@ -17,14 +17,17 @@ pub struct Request {
 pub fn parse_request(input: &[u8]) -> Option<Request> {
     let text = std::str::from_utf8(input).ok()?;
     let event = parse_json(text).ok()??;
-    let prompt = strip(prompt_text(&event)?);
-    if !prompt.starts_with(COMMAND) {
-        return None;
-    }
+    let words = command_words(prompt_text(&event)?)?;
     Some(Request {
-        verbose: prompt.contains(VERBOSE_FLAG),
+        verbose: words.contains(&VERBOSE_FLAG),
         key: session_key(&event),
     })
+}
+
+/// The words after `/ctx-status` when the prompt is that command; `/ctx-statusfoo` is not.
+fn command_words(prompt: &str) -> Option<Vec<&str>> {
+    let mut words = prompt.split(is_space).filter(|word| !word.is_empty());
+    (words.next()? == COMMAND).then(|| words.collect())
 }
 
 /// Python runs `str()` on the prompt, and only a string can start with `/`.
@@ -77,13 +80,25 @@ mod tests {
     }
 
     #[test]
-    fn verbose_flag_is_found_anywhere_in_the_prompt() {
+    fn a_longer_word_is_not_the_command() {
+        assert!(request(r#"{"prompt": "/ctx-statusfoo"}"#).is_none());
+        assert!(request(r#"{"prompt": "/ctx-status-x --verbose"}"#).is_none());
+        assert!(request(r#"{"prompt": "/ctx-status\u3000now"}"#).is_some());
+    }
+
+    #[test]
+    fn verbose_flag_is_a_word_after_the_command() {
         assert!(
             request(r#"{"prompt": "/ctx-status --verbose"}"#)
                 .unwrap()
                 .verbose
         );
         assert!(!request(r#"{"prompt": "/ctx-status"}"#).unwrap().verbose);
+        assert!(
+            !request(r#"{"prompt": "/ctx-status x--verbose"}"#)
+                .unwrap()
+                .verbose
+        );
     }
 
     #[test]

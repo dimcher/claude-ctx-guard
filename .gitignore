@@ -7,3 +7,6 @@ dashboard/node_modules/
 tests/playwright/node_modules/
 tests/playwright/test-results/
 tests/playwright/playwright-report/
+
+# Files a run wrote to a literal ~ folder instead of the home folder
+/~/

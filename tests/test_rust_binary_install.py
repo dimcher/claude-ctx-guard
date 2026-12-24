@@ -183,6 +183,15 @@ class BinaryInstallCase(BinaryInstallHarness):
         assert self.manifest_names() == sorted(BINARIES)
         assert self.leftovers() == []
 
+    def test_uninstall_removes_a_binary_placed_by_an_install_that_was_stopped(self):
+        stop_after_first = (
+            'mv() { command mv "$@"; case "${@: -1}" in "$BIN_DIR"/*) exit 0 ;; esac; }\n'
+        )
+        self.run_helpers(stop_after_first + "rust_refresh_binaries\n")
+        assert len(self.installed()) == 1
+        self.uninstall()
+        assert self.installed() == []
+
     def test_install_moves_a_foreign_file_aside_instead_of_overwriting_it(self):
         self.bin_dir.mkdir(parents=True)
         (self.bin_dir / "bash-budget").write_text("someone else's tool\n")
@@ -295,8 +304,9 @@ class TestIdleCompactSmoke(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.root, ignore_errors=True)
 
-    def passes(self, body, env=None):
-        candidate = self.root / "idle-compact"
+    def passes(self, body, env=None, folder="."):
+        (self.root / folder).mkdir(exist_ok=True)
+        candidate = self.root / folder / "idle-compact"
         candidate.write_text(body)
         candidate.chmod(0o755)
         script = f'source "{HELPERS}"\nrust_smoke_test idle-compact "{candidate}"\n'
@@ -312,6 +322,9 @@ class TestIdleCompactSmoke(unittest.TestCase):
 
     def test_a_binary_that_logs_a_skip_passes(self):
         assert self.passes(SKIPPING_IDLE_COMPACT)
+
+    def test_a_binary_in_a_folder_with_a_space_passes(self):
+        assert self.passes(SKIPPING_IDLE_COMPACT, folder="John Smith")
 
     def test_a_binary_that_exits_0_without_logging_fails(self):
         assert not self.passes(fake_binary("bash-budget", "new"))
@@ -493,6 +506,19 @@ class TestPrebuiltBinaries(BinaryInstallHarness):
         self.env = {"FAKE_GH_AUTH": "0", "FAKE_GH_VERIFY": "1"}
         out = self.refresh()
         assert "provenance check" in out
+        assert "Not building from source" in out
+        assert self.installed() == []
+
+    def test_a_rejected_release_builds_from_source_only_when_opted_in(self):
+        self.publish()
+        self.env = {
+            "FAKE_GH_AUTH": "0",
+            "FAKE_GH_VERIFY": "1",
+            "CTX_GUARD_ALLOW_SOURCE_FALLBACK": "1",
+        }
+        out = self.refresh()
+        assert "provenance check" in out
+        assert "building the hooks from source instead" in out
         assert set(self.versions().values()) == {"new"}
 
     def test_a_passed_provenance_check_keeps_the_archive(self):
@@ -599,6 +625,35 @@ class TestPlatformBinaries(unittest.TestCase):
             for binary in WINDOWS_BINARIES:
                 with self.subTest(system=system, binary=binary):
                     assert self.runs_here(system, binary)
+
+
+class TestCargoVersion(unittest.TestCase):
+    """A cargo older than the workspace rust-version cannot even read the manifests, so it
+    counts as no cargo and the installer says to update it instead of failing every build."""
+
+    def cargo_check(self, cargo_version, call="rust_cargo_available"):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        (root / "Cargo.toml").write_text('[workspace.package]\nrust-version = "1.89"\n')
+        (root / "cargo").write_text(f'#!/bin/sh\necho "cargo {cargo_version} (abc 2024-01-01)"\n')
+        (root / "cargo").chmod(0o755)
+        script = f'export PATH="{root}:$PATH"\nCLONE_DIR="{root}"\nsource "{HELPERS}"\n{call}\n'
+        return subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+
+    def test_an_older_cargo_is_not_used(self):
+        for version in ("1.60.0", "1.88.9", "0.99.0"):
+            with self.subTest(version=version):
+                assert self.cargo_check(version).returncode != 0
+
+    def test_the_required_or_a_newer_cargo_is_used(self):
+        for version in ("1.89.0", "1.90.1", "2.0.0"):
+            with self.subTest(version=version):
+                assert self.cargo_check(version).returncode == 0
+
+    def test_the_note_names_both_versions_and_the_fix(self):
+        note = self.cargo_check("1.60.0", "rust_old_cargo_note").stdout
+        assert "cargo 1.60.0 is older than Rust 1.89" in note
+        assert "rustup update" in note
 
 
 class TestContentKey(unittest.TestCase):

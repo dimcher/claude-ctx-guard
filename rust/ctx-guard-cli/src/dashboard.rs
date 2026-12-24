@@ -1,4 +1,5 @@
 use crate::browser;
+use crate::control::{run_action, ACTIONS};
 use crate::hooks::{brew_prefix, compiled_tool};
 use crate::http;
 use crate::paths::{abspath, dirname, expand_home, is_file, join, realpath};
@@ -14,7 +15,7 @@ const DEFAULT_PORT: i64 = 8765;
 const BROWSER_DELAY: Duration = Duration::from_millis(1500);
 
 /// The `--port N` loop: the last valid `--port` wins; a bad number stops with an error.
-fn parse_port(args: &[String]) -> PyInt {
+pub(crate) fn parse_port(args: &[String]) -> PyInt {
     let mut port = PyInt::from_i64(DEFAULT_PORT);
     let mut i = 0;
     while i < args.len() {
@@ -52,12 +53,19 @@ fn server_candidates(cli_file: &str) -> Vec<String> {
     candidates
 }
 
-fn find_server(cli_file: &str) -> String {
-    let found = server_candidates(cli_file).into_iter().find(|c| is_file(c));
-    match found {
+/// The first candidate whose folder holds `index.html`: the compiled server needs only
+/// the folder, so `server.py` itself may be missing.
+fn first_dashboard_server(candidates: Vec<String>) -> Option<String> {
+    candidates
+        .into_iter()
+        .find(|c| is_file(&join(&[&dirname(c), "index.html"])))
+}
+
+pub(crate) fn find_server(cli_file: &str) -> String {
+    match first_dashboard_server(server_candidates(cli_file)) {
         Some(path) => abspath(&path),
         None => {
-            warn("Error: dashboard/server.py not found.");
+            warn("Error: dashboard/index.html not found.");
             warn("Searched: repo dashboard/, Homebrew libexec/dashboard/, ~/.claude/scripts/dashboard/");
             exit(1)
         }
@@ -82,7 +90,7 @@ fn json_body(bytes: &[u8]) -> Option<Value> {
 }
 
 /// Whether our dashboard already answers on this port.
-fn ours_is_running(port: &str) -> bool {
+pub(crate) fn ours_is_running(port: &str) -> bool {
     let Ok(port) = port.parse::<i64>() else {
         return false;
     };
@@ -95,12 +103,16 @@ fn ours_is_running(port: &str) -> bool {
         .is_some_and(|data| contains(&data, "log_entries") && contains(&data, "hooks"))
 }
 
-fn python_server(server: &str, port: &str) -> Option<Vec<String>> {
+pub(crate) fn python_server(server: &str, port: &str) -> Option<Vec<String>> {
     let python = preferred_python()?;
+    if !is_file(server) {
+        warn("Error: dashboard/server.py not found.");
+        exit(1)
+    }
     Some(vec![python, server.into(), "--port".into(), port.into()])
 }
 
-fn compiled_server(server: &str, port: &str) -> Option<Vec<String>> {
+pub(crate) fn compiled_server(server: &str, port: &str) -> Option<Vec<String>> {
     let binary = compiled_tool("ctx-guard-dashboard")?;
     Some(vec![
         binary,
@@ -111,7 +123,7 @@ fn compiled_server(server: &str, port: &str) -> Option<Vec<String>> {
     ])
 }
 
-fn no_python(server: &str) -> ! {
+pub(crate) fn no_python(server: &str) -> ! {
     warn(&format!(
         "Error: {server} needs Python 3, and python3 was not found."
     ));
@@ -148,8 +160,19 @@ fn open_browser_later(url: String) {
     });
 }
 
+fn reject_unknown_action(args: &[String]) {
+    if args.first().is_some_and(|first| !first.starts_with('-')) {
+        warn("Usage: ctx-guard dashboard [start|stop|restart|status] [--port N]");
+        exit(2)
+    }
+}
+
 /// `cmd_dashboard`: start the web dashboard and open it, or open the one already running.
 pub fn dashboard(args: &[String], cli_file: &str) -> ! {
+    if let Some(action) = args.first().filter(|a| ACTIONS.contains(&a.as_str())) {
+        run_action(action, &parse_port(&args[1..]).to_string(), cli_file)
+    }
+    reject_unknown_action(args);
     let port = parse_port(args).to_string();
     let server = find_server(cli_file);
     let url = format!("http://localhost:{port}");
@@ -177,8 +200,50 @@ pub fn dashboard(args: &[String], cli_file: &str) -> ! {
 
 #[cfg(test)]
 mod tests {
-    use super::{contains, json_body};
+    use super::{contains, first_dashboard_server, json_body};
     use ctx_guard_common::pyjson::Value;
+    use std::path::{Path, PathBuf};
+
+    fn dashboard_folder(name: &str, files: &[&str]) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ctxguard-dash-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for file in files {
+            std::fs::write(dir.join(file), "").unwrap();
+        }
+        dir
+    }
+
+    fn server_in(dir: &Path) -> String {
+        dir.join("server.py").to_string_lossy().to_string()
+    }
+
+    #[test]
+    fn the_dashboard_is_found_by_index_html_in_search_order() {
+        let without = dashboard_folder("order-a", &["server.py"]);
+        let with = dashboard_folder("order-b", &["index.html", "server.py"]);
+        let later = dashboard_folder("order-c", &["index.html"]);
+        let found = first_dashboard_server(vec![
+            server_in(&without),
+            server_in(&with),
+            server_in(&later),
+        ]);
+        assert_eq!(found, Some(server_in(&with)));
+    }
+
+    #[test]
+    fn a_folder_with_index_html_and_no_server_py_is_found() {
+        let dir = dashboard_folder("no-py", &["index.html"]);
+        assert_eq!(
+            first_dashboard_server(vec![server_in(&dir)]),
+            Some(server_in(&dir))
+        );
+    }
+
+    #[test]
+    fn a_folder_with_only_server_py_is_not_a_dashboard() {
+        let dir = dashboard_folder("only-py", &["server.py"]);
+        assert_eq!(first_dashboard_server(vec![server_in(&dir)]), None);
+    }
 
     #[test]
     fn checks_membership_like_python_in() {

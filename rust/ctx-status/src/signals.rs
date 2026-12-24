@@ -1,5 +1,5 @@
 //! The context signal ctxwarn writes: tokens, compactions, growth rate and when it was written.
-use crate::pynum::{max_zero, num_of, Num, Py, Stop};
+use crate::pynum::{max_zero, num_of, Num, Py};
 use crate::textfile::parse_json;
 use ctx_guard_common::pyjson::Value;
 use ctx_guard_common::state_dir;
@@ -17,11 +17,11 @@ fn signals_dir() -> PathBuf {
     state_dir().join("signals")
 }
 
+/// The shared file holds whichever session wrote last, so it is read only when the event names no session.
 fn signal_path(key: Option<&str>) -> PathBuf {
-    let session = key.map(|k| signals_dir().join("sessions").join(format!("{k}.json")));
-    match session {
-        Some(path) if path.is_file() => path,
-        _ => signals_dir().join("ctxwarn.json"),
+    match key {
+        Some(key) => signals_dir().join("sessions").join(format!("{key}.json")),
+        None => signals_dir().join("ctxwarn.json"),
     }
 }
 
@@ -33,10 +33,7 @@ pub fn read_signals(key: Option<&str>) -> Py<Option<Signals>> {
     let Ok(text) = String::from_utf8(bytes) else {
         return Ok(None);
     };
-    match parse_json(&text)? {
-        Some(data) => signals_of(&data).map(Some),
-        None => Ok(None),
-    }
+    Ok(parse_json(&text)?.as_ref().and_then(signals_of))
 }
 
 fn field(data: &Value, key: &str) -> Value {
@@ -45,21 +42,22 @@ fn field(data: &Value, key: &str) -> Value {
         .unwrap_or(Value::Int("0".to_string()))
 }
 
-fn signals_of(data: &Value) -> Py<Signals> {
+/// A missing growth, or one that is not an object, reads as a rate of 0.
+fn growth_rate(data: &Value) -> Value {
+    match data.get("growth") {
+        Some(growth @ Value::Dict(_)) => field(growth, "rate_per_turn"),
+        _ => Value::Int("0".to_string()),
+    }
+}
+
+fn signals_of(data: &Value) -> Option<Signals> {
     let Value::Dict(_) = data else {
-        return Err(Stop);
+        return None;
     };
-    let growth = data
-        .get("growth")
-        .cloned()
-        .unwrap_or(Value::Dict(Vec::new()));
-    let Value::Dict(_) = growth else {
-        return Err(Stop);
-    };
-    Ok(Signals {
+    Some(Signals {
         tokens: field(data, "tokens"),
         compactions: field(data, "compactions"),
-        rate: field(&growth, "rate_per_turn"),
+        rate: growth_rate(data),
         ts: field(data, "ts"),
     })
 }
@@ -75,9 +73,10 @@ pub fn staleness(ts: Option<&Value>, now: f64) -> Py<Option<Num>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pynum::Stop;
     use ctx_guard_common::pyjson::parse;
 
-    fn signals(json: &str) -> Py<Signals> {
+    fn signals(json: &str) -> Option<Signals> {
         signals_of(&parse(json).ok().unwrap())
     }
 
@@ -88,9 +87,21 @@ mod tests {
     }
 
     #[test]
-    fn non_object_data_or_growth_stops() {
-        assert!(signals("[]").is_err());
-        assert!(signals(r#"{"growth": null}"#).is_err());
+    fn non_object_data_is_no_data() {
+        assert!(signals("[]").is_none());
+        assert!(signals("null").is_none());
+    }
+
+    #[test]
+    fn non_object_growth_is_a_zero_rate() {
+        let read = signals(r#"{"tokens": 5, "growth": null}"#).unwrap();
+        assert!(!read.rate.truthy() && read.tokens.truthy());
+    }
+
+    #[test]
+    fn a_session_reads_only_its_own_file() {
+        assert!(signal_path(Some("abc")).ends_with("sessions/abc.json"));
+        assert!(signal_path(None).ends_with("ctxwarn.json"));
     }
 
     #[test]

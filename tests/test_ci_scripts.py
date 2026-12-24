@@ -43,9 +43,9 @@ def load_run_tests():
     return module
 
 
-def touches(repo, base, head="HEAD"):
+def touches(repo, base, head="HEAD", script="touches-compiled.sh"):
     result = subprocess.run(
-        [str(SCRIPTS / "touches-compiled.sh"), base, head],
+        [str(SCRIPTS / script), base, head],
         cwd=repo.path,
         capture_output=True,
         text=True,
@@ -81,6 +81,37 @@ class TestTouchesCompiled(unittest.TestCase):
         for base in ("", "0000000000000000000000000000000000000000", "deadbeef"):
             with self.subTest(base=base):
                 assert touches(self.repo, base) == "compiled=true"
+
+
+class TestTouchesInstaller(unittest.TestCase):
+    def setUp(self):
+        self.repo = Repo(self)
+        self.first = self.repo.commit("README.md", "docs\n")
+
+    def touches(self, base):
+        return touches(self.repo, base, script="touches-installer.sh")
+
+    def test_a_docs_change_skips_the_macos_tests(self):
+        self.repo.commit("docs/a.md", "more docs\n")
+        assert self.touches(self.first) == "installer=false"
+
+    def test_installer_updater_bin_hook_list_and_formula_changes_run_them(self):
+        for path in (
+            "install.sh",
+            "update.sh",
+            "bin/ctx-guard",
+            "scripts/hooks.list",
+            "Formula/claude-ctx-guard.rb",
+        ):
+            with self.subTest(path=path):
+                base = self.repo.git("rev-parse", "HEAD")
+                self.repo.commit(path, f"{path} changed\n")
+                assert self.touches(base) == "installer=true"
+
+    def test_an_unknown_base_runs_them(self):
+        for base in ("", "0000000000000000000000000000000000000000", "deadbeef"):
+            with self.subTest(base=base):
+                assert self.touches(base) == "installer=true"
 
 
 FAKE_GH = """#!/bin/sh
@@ -325,6 +356,10 @@ class TestWorkflowSafety(unittest.TestCase):
                 if re.search(r"uses:\s*\S+@[0-9a-f]{40}", line):
                     assert re.search(r"@[0-9a-f]{40} # v\d+(\.\d+)*$", line), (workflow.name, line)
 
+    def test_macos_jobs_ask_for_a_fixed_runner_version(self):
+        for workflow in sorted(WORKFLOWS.glob("*.yml")):
+            assert "macos-latest" not in workflow.read_text(), workflow.name
+
     def test_the_release_plan_runs_only_on_master(self):
         plan = (
             workflow_text("auto-release.yml").split("  plan:\n", 1)[1].split("\n    runs-on", 1)[0]
@@ -340,6 +375,48 @@ class TestWorkflowSafety(unittest.TestCase):
         assert (
             '--target "$GITHUB_SHA"' in workflow_text("auto-release.yml").split("DRAFT=$(jq", 1)[1]
         )
+
+
+def found_archives_script():
+    """The shell of the attest job's "See which builds produced an archive" step."""
+    step = workflow_text("auto-release.yml").split("        id: found\n        run: |\n", 1)[1]
+    lines = step.split("\n\n", 1)[0].splitlines()
+    return "\n".join(line[10:] for line in lines)
+
+
+def run_found_archives(archives):
+    """Run that step in a folder holding `archives` and return its GITHUB_OUTPUT text."""
+    with tempfile.TemporaryDirectory() as temp:
+        dist = Path(temp) / "dist"
+        dist.mkdir()
+        for name in archives:
+            (dist / name).write_text("x")
+        output = Path(temp) / "output"
+        env = {**os.environ, "KEY": "abc", "GITHUB_OUTPUT": str(output)}
+        subprocess.run(["bash", "-e", "-c", found_archives_script()], cwd=temp, env=env, check=True)
+        return output.read_text()
+
+
+class TestReleaseUploadsWhatWasBuilt(unittest.TestCase):
+    def test_a_missing_tray_zip_still_uploads_the_hook_archives(self):
+        output = run_found_archives(["ctx-guard-bin-abc-linux-x86_64.tar.gz"])
+        assert "any=true" in output
+        assert "dist/ctx-guard-bin-abc-linux-x86_64.tar.gz" in output
+        assert "tray-macos.zip" not in output
+
+    def test_every_archive_is_listed_when_all_were_built(self):
+        output = run_found_archives(["ctx-guard-bin-abc-macos.tar.gz", "ctx-guard-tray-macos.zip"])
+        assert "dist/ctx-guard-bin-abc-macos.tar.gz\ndist/ctx-guard-tray-macos.zip\n" in output
+
+    def test_nothing_built_means_nothing_to_upload(self):
+        assert "any=false" in run_found_archives([])
+
+    def test_upload_and_provenance_use_the_found_list(self):
+        attest = (
+            workflow_text("auto-release.yml").split("  attest:\n", 1)[1].split("\n  publish:", 1)[0]
+        )
+        assert "subject-path: ${{ steps.found.outputs.files }}" in attest
+        assert 'gh release upload "$TAG" "${files[@]}"' in attest
 
 
 def bin_scripts_installed_by_install_sh():
@@ -395,6 +472,8 @@ class TestInstallerScripts(unittest.TestCase):
                 "install.sh",
                 "update.sh",
                 "release.sh",
+                "bin/claude-roomy",
+                "scripts/touches-installer.sh",
             ],
             cwd=ROOT,
             capture_output=True,
@@ -405,7 +484,7 @@ class TestInstallerScripts(unittest.TestCase):
     def test_every_rm_rf_on_the_tray_app_guards_against_empty_variables(self):
         text = (ROOT / "install.sh").read_text()
         section = text[
-            text.index("# ─── Tray app (macOS only)") : text.index("# ─── Merge settings.json")
+            text.index("# ─── Tray app (macOS)") : text.index("# ─── Merge settings.json")
         ]
         lines = [line for line in section.splitlines() if "rm -rf" in line]
         assert lines

@@ -12,6 +12,7 @@ use std::path::PathBuf;
 
 const STATE_KEEP_SECONDS: f64 = 24.0 * 3600.0;
 const PENDING_GRACE_SECONDS: f64 = 120.0;
+const RECENT_COMPACT_SECONDS: f64 = 3600.0;
 pub const CONFIRM_KEY: &str = "_confirm";
 const MISS_LIMIT: i64 = 3;
 const STALE_MISS_SECONDS: f64 = 24.0 * 3600.0;
@@ -112,9 +113,45 @@ pub fn already_handled(entry: Option<&Value>, mtime: f64) -> bool {
     now_secs() - ts < entry_lifetime(entry) + PENDING_GRACE_SECONDS
 }
 
-pub fn record_idle(session_id: &str, status: &str, mtime: f64, wait: Option<i64>) -> R<()> {
+/// The compacts sent to this session in the last hour, as a list of `{"ts": time}`.
+fn recent_compacts(entry: Option<&Value>) -> Vec<Value> {
+    let cutoff = now_secs() - RECENT_COMPACT_SECONDS;
+    entry
+        .and_then(|entry| entry.get("compacts"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|compact| {
+            compact
+                .get("ts")
+                .and_then(Value::as_f64)
+                .is_some_and(|ts| ts >= cutoff)
+        })
+        .cloned()
+        .collect()
+}
+
+fn with_compacts(mut entry: Value, mut compacts: Vec<Value>, compacted: bool) -> Value {
+    if compacted {
+        compacts.push(json!({"ts": entry["ts"]}));
+    }
+    if !compacts.is_empty() {
+        entry["compacts"] = Value::Array(compacts);
+    }
+    entry
+}
+
+fn record_idle(
+    session_id: &str,
+    status: &str,
+    mtime: f64,
+    wait: Option<i64>,
+    compacted: bool,
+) -> R<()> {
     let mut state = fresh_entries(load_state());
-    state.insert(session_id.to_string(), idle_entry(status, mtime, wait));
+    let compacts = recent_compacts(state.get(session_id));
+    let entry = with_compacts(idle_entry(status, mtime, wait), compacts, compacted);
+    state.insert(session_id.to_string(), entry);
     save_state(&state)
 }
 
@@ -124,13 +161,13 @@ pub fn claim_idle(session_id: &str, mtime: f64, path: &str) -> R<bool> {
         if already_handled(load_state().get(session_id), mtime) {
             return Ok(false);
         }
-        record_idle(session_id, "pending", mtime, Some(wait))?;
+        record_idle(session_id, "pending", mtime, Some(wait), false)?;
         Ok(true)
     })
 }
 
-pub fn finish_idle(session_id: &str, mtime: f64, status: &str) -> R<()> {
-    locked(|| record_idle(session_id, status, mtime, None))
+pub fn finish_idle(session_id: &str, mtime: f64, status: &str, compacted: bool) -> R<()> {
+    locked(|| record_idle(session_id, status, mtime, None, compacted))
 }
 
 fn without_confirm(state: State) -> State {
@@ -222,22 +259,18 @@ pub fn reset_misses() -> R<()> {
     locked(|| save_state(&without_confirm(fresh_entries(load_state()))))
 }
 
-fn recent_compact_count(state: &State) -> i64 {
-    let cutoff = now_secs() - 3600.0;
-    state
-        .values()
-        .filter(|entry| entry.get("status").and_then(Value::as_str) == Some("done"))
-        .filter(|entry| entry_ts(entry).is_some_and(|ts| ts >= cutoff))
-        .count() as i64
+/// How many compacts this session got in the last hour. Other sessions and skipped attempts do not count.
+fn recent_compact_count(state: &State, session_id: &str) -> i64 {
+    recent_compacts(state.get(session_id)).len() as i64
 }
 
-/// Backs off after recent compacts; a wait chosen to land before the cache expires is not scaled.
-pub fn scaled_wait_seconds(state: &State, path: Option<&str>) -> R<i64> {
+/// Backs off after recent compacts of the same session; a wait chosen to land before the cache expires is not scaled.
+pub fn scaled_wait_seconds(state: &State, path: Option<&str>, session_id: &str) -> R<i64> {
     let (seconds, follows_cache) = session_wait_seconds(path)?;
     if follows_cache {
         return Ok(seconds);
     }
-    Ok(seconds * (1 + MAX_WAIT_MULTIPLIER.min(recent_compact_count(state))))
+    Ok(seconds * (1 + MAX_WAIT_MULTIPLIER.min(recent_compact_count(state, session_id))))
 }
 
 #[cfg(test)]
@@ -282,12 +315,22 @@ mod tests {
     }
 
     #[test]
-    fn recent_compact_count_counts_only_recent_done() {
+    fn recent_compact_count_ignores_other_sessions_and_skipped_attempts() {
         let mut state = State::new();
-        state.insert("a".into(), idle_entry("done", 1.0, None));
-        state.insert("b".into(), idle_entry("pending", 1.0, None));
-        state.insert("c".into(), json!({"status": "done", "ts": 1.0}));
-        assert_eq!(recent_compact_count(&state), 1);
+        let compacted = with_compacts(idle_entry("done", 1.0, None), Vec::new(), true);
+        state.insert("compacted".into(), compacted);
+        state.insert("skipped".into(), idle_entry("done", 1.0, None));
+        assert_eq!(recent_compact_count(&state, "compacted"), 1);
+        assert_eq!(recent_compact_count(&state, "skipped"), 0);
+        assert_eq!(recent_compact_count(&state, "unknown"), 0);
+    }
+
+    #[test]
+    fn recent_compacts_drops_old_and_malformed() {
+        let now = now_secs();
+        let entry = json!({"compacts": [{"ts": now}, {"ts": now - 7200.0}, {"ts": "x"}, 5]});
+        assert_eq!(recent_compacts(Some(&entry)), vec![json!({"ts": now})]);
+        assert!(recent_compacts(Some(&json!({"compacts": "x"}))).is_empty());
     }
 
     #[test]
@@ -330,7 +373,7 @@ mod tests {
         let entry = idle_entry(SHADOW_STATUS, 5.5, None);
         assert!(already_handled(Some(&entry), 5.5));
         assert_eq!(
-            recent_compact_count(&[("s".to_string(), entry)].into_iter().collect()),
+            recent_compact_count(&[("s".to_string(), entry)].into_iter().collect(), "s"),
             0
         );
     }

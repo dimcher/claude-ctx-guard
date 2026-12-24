@@ -394,17 +394,29 @@ class TestCooldownScaling(unittest.TestCase):
 
         now = time.time()
         state_with_compacts = {
-            "session1": {"status": "done", "ts": now - 100},
-            "session2": {"status": "done", "ts": now - 200},
+            "s1": {
+                "status": "pending",
+                "ts": now,
+                "compacts": [{"ts": now - 200}, {"ts": now - 100}],
+            },
         }
-        wait_scaled = self.mod.scaled_wait_seconds(state_with_compacts)
+        wait_scaled = self.mod.scaled_wait_seconds(state_with_compacts, session_id="s1")
         # 1 + min(MAX_WAIT_MULTIPLIER, 2) = 3x
         assert wait_scaled == self.mod.WAIT_SECONDS * 3
 
     def test_recent_compact_count_expires(self):
-        old_time = time.time() - 7200  # 2 hours ago
-        state = {"old_session": {"status": "done", "ts": old_time}}
-        assert self.mod.recent_compact_count(state) == 0
+        now = time.time()
+        state = {"s1": {"status": "done", "ts": now, "compacts": [{"ts": now - 7200}]}}
+        assert self.mod.recent_compact_count(state, "s1") == 0
+
+    def test_compacts_of_another_session_do_not_lengthen_the_wait(self):
+        now = time.time()
+        state = {"other": {"status": "done", "ts": now, "compacts": [{"ts": now}]}}
+        assert self.mod.scaled_wait_seconds(state, session_id="s1") == self.mod.WAIT_SECONDS
+
+    def test_malformed_compacts_are_ignored(self):
+        for compacts in ("x", None, [5, {"ts": "x"}, {}]):
+            assert self.mod.recent_compact_count({"s1": {"compacts": compacts}}, "s1") == 0
 
 
 if __name__ == "__main__":
@@ -1119,8 +1131,24 @@ class TestIdleCompactShadow(IdleCompactWorkerCase):
             self.mod.compact_when_idle("s1", self.path, 1.0, "/dev/ttys9", self.kwargs, 0, None)
         entry = self.state()["s1"]
         assert entry["status"] == "shadow"
-        assert self.mod.recent_compact_count(self.state()) == 0
+        assert self.mod.recent_compact_count(self.state(), "s1") == 0
         assert self.mod.already_handled(entry, 1.0)
+
+    def finish_with(self, result):
+        with patch.object(self.mod, "attempt_if_still_there", return_value=(result, {})):
+            self.mod.compact_when_idle("s1", self.path, 1.0, "/dev/ttys9", self.kwargs, 0, None)
+
+    def test_a_skipped_attempt_does_not_count_as_a_recent_compact(self):
+        self.finish_with("screen-not-safe")
+        assert self.state()["s1"]["status"] == "done"
+        assert self.mod.recent_compact_count(self.state(), "s1") == 0
+
+    def test_a_sent_compact_still_counts_after_the_next_idle_claim(self):
+        with patch.object(self.mod, "confirm_sent"):
+            self.finish_with("sent")
+        assert self.mod.claim_idle("s1", 2.0, self.path)
+        assert self.state()["s1"]["status"] == "pending"
+        assert self.mod.recent_compact_count(self.state(), "s1") == 1
 
     def test_shadow_log_line_has_the_fields_of_a_sent_line(self):
         with (
@@ -2049,16 +2077,25 @@ class TestContextGuardPruneSpill(unittest.TestCase):
                 real_remove(path)
             real_remove(path)
 
-        with (
-            patch.object(self.mod, "SPILL_DIR", self.tmpdir),
-            patch.object(self.mod.os, "remove", racing_remove),
-        ):
-            self.mod.prune_spill()
+        with patch.object(self.mod.ctx_guard_hook.os, "remove", racing_remove):
+            self.mod.ctx_guard_hook.prune_spill(self.tmpdir)
         assert not os.path.exists(kept)
 
     def test_a_missing_spill_folder_is_not_an_error(self):
-        with patch.object(self.mod, "SPILL_DIR", os.path.join(self.tmpdir, "nope")):
-            self.mod.prune_spill()
+        self.mod.ctx_guard_hook.prune_spill(os.path.join(self.tmpdir, "nope"))
+
+    def test_fresh_spill_files_are_kept(self):
+        fresh = os.path.join(self.tmpdir, "fresh")
+        Path(fresh).write_text("x")
+        old = self.old_file("old")
+        self.mod.ctx_guard_hook.prune_spill(self.tmpdir)
+        assert os.path.exists(fresh) and not os.path.exists(old)
+
+    def test_every_budget_hook_uses_the_shared_prune(self):
+        for name in ("context-guard", "bash-budget", "output-budget"):
+            text = (HOOKS_DIR / name).read_text()
+            assert "ctx_guard_hook.prune_spill(" in text, name
+            assert "def prune_spill" not in text, name
 
 
 class TestContextGuardPdfCase(unittest.TestCase):
@@ -2129,7 +2166,8 @@ def slow_load():
 check.load_state = slow_load
 transcript = sys.argv[2] + "/transcript.jsonl"
 for index in range(3):
-    check.record_trim(transcript, "spill-" + sys.argv[3] + str(index), "", "")
+    name = sys.argv[3] + str(index)
+    check.record_trim(transcript, "toolu-" + name, "spill-" + name, "", "")
 """
 
 
@@ -2175,7 +2213,7 @@ class TestPresets(unittest.TestCase):
 
     def test_every_preset_sets_every_field(self):
         for name, preset in self.mod.PRESETS.items():
-            assert set(preset) == set(self.mod.DEFAULTS), name
+            assert set(preset) == set(self.mod.TUNING_KEYS), name
 
     def test_no_two_presets_share_the_same_values(self):
         values = [tuple(sorted(p.items())) for p in self.mod.PRESETS.values()]

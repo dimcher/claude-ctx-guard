@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """PostToolUse hook for Bash: keeps long command output out of the context without rewriting the command.
 
-Over BUDGET characters, the output Claude sees becomes the first HEAD characters, up to MAX_HITS
-error-looking lines from the hidden middle, and the last TAIL characters, with the full output saved
-to a spill file. Output at or over BASH_MAX_OUTPUT_LENGTH (default 30000) is left alone: Claude Code
+Over BUDGET characters, the output Claude sees becomes a head, up to MAX_HITS error-looking lines
+from the hidden middle, and a tail, with the full output saved to a spill file. The two streams share
+one HEAD+TAIL view: the smaller keeps up to half of it, the larger gets the rest. Output at or over BASH_MAX_OUTPUT_LENGTH (default 30000) is left alone: Claude Code
 already saves that to a file and shows a preview.
 
 This takes over from the PreToolUse Bash wrapper in context-guard. Rewriting the command made auto
@@ -11,7 +11,8 @@ mode refuse some calls ("a hook changed this call's input"); trimming after the 
 the command does. Each trim is recorded with ctx_guard_trim_check, so a Claude Code version that
 ignores the trimmed output is noticed and context-guard turns its wrapper back on.
 
-Env: BASH_BUDGET=off|log|trim (default trim; log only records the response shape).
+Env: BASH_BUDGET=off|log|trim (default trim; log records the response shape and, over the budget,
+what would be kept, without spilling or trimming anything).
 CONTEXT_GUARD=off turns this hook off too. Fails open on any error.
 """
 import json
@@ -22,26 +23,23 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
+import ctx_guard_hook
 import ctx_guard_log
 
 
-def env_int(name, default):
-    try:
-        return int(os.environ.get(name, ""))
-    except ValueError:
-        return default
-
-
 BUDGET = 8000
-HARNESS_LIMIT = env_int("BASH_MAX_OUTPUT_LENGTH", 30000)
+HARNESS_LIMIT = ctx_guard_hook.env_int("BASH_MAX_OUTPUT_LENGTH", 30000)
 HEAD = 3000
 TAIL = 2000
+VIEW_CHARS = HEAD + TAIL
 MAX_HITS = 20
 HIT_LINE_CHARS = 300
+LINES_AFTER_HIT = 2
+MAX_LINES_AFTER = 10
+AFTER_LINE_CHARS = 200
 STATE_DIR = os.path.expanduser("~/.claude/context-guard")
 SPILL_DIR = os.path.join(STATE_DIR, "spill")
 LOG_PATH = os.path.join(STATE_DIR, "log.jsonl")
-SPILL_KEEP_SECONDS = 3 * 24 * 3600
 ALERT = re.compile(r"(?i)\b(error|errors|fail|failed|failure|exception|traceback|fatal|denied|panic|not found|warning)\b")
 STREAMS = ("stdout", "stderr")
 
@@ -65,22 +63,11 @@ def total_size(response):
     return sum(len(stream_text(response, name)) for name in STREAMS)
 
 
-def prune_spill():
-    cutoff = time.time() - SPILL_KEEP_SECONDS
-    for name in os.listdir(SPILL_DIR):
-        path = os.path.join(SPILL_DIR, name)
-        try:
-            if os.path.getmtime(path) < cutoff:
-                os.remove(path)
-        except OSError:
-            continue
-
-
 def write_spill(response):
     os.makedirs(SPILL_DIR, exist_ok=True)
-    prune_spill()
+    ctx_guard_hook.prune_spill(SPILL_DIR)
     path = os.path.join(SPILL_DIR, f"bash-{int(time.time() * 1000)}-{os.getpid()}.txt")
-    with open(path, "w", encoding="utf-8") as handle:
+    with open(path, "w", encoding="utf-8", newline="") as handle:
         for name in STREAMS:
             text = stream_text(response, name)
             if text:
@@ -88,33 +75,78 @@ def write_spill(response):
     return path
 
 
+class ErrorScan:
+    """Error-looking lines, each with up to LINES_AFTER_HIT non-blank lines after it."""
+
+    def __init__(self):
+        self.rows, self.hits, self.after_left, self.following = [], 0, MAX_LINES_AFTER, 0
+
+    def add(self, line):
+        """Take one middle line; False once a hit past MAX_HITS ends the scan."""
+        if ALERT.search(line):
+            return self.add_hit(line)
+        if self.following and self.after_left and line.strip():
+            self.add_after(line)
+        else:
+            self.following = 0
+        return True
+
+    def add_hit(self, line):
+        if self.hits == MAX_HITS:
+            return False
+        self.hits += 1
+        self.following = LINES_AFTER_HIT
+        self.rows.append(f"- {line.strip()[:HIT_LINE_CHARS]}")
+        return True
+
+    def add_after(self, line):
+        self.following -= 1
+        self.after_left -= 1
+        self.rows.append(f"  {line.strip()[:AFTER_LINE_CHARS]}")
+
+
 def error_lines(middle):
-    hits = [line.strip()[:HIT_LINE_CHARS] for line in middle.split("\n") if ALERT.search(line)]
-    return hits[:MAX_HITS]
+    scan = ErrorScan()
+    for line in middle.split("\n"):
+        if not scan.add(line):
+            break
+    return scan.rows
 
 
-def head_cut(text):
-    newline = text.rfind("\n", HEAD // 2, HEAD)
-    return newline + 1 if newline >= 0 else HEAD
+def head_cut(text, head):
+    newline = text.rfind("\n", head // 2, head)
+    return newline + 1 if newline >= 0 else head
 
 
-def tail_cut(text):
-    start = len(text) - TAIL
-    newline = text.find("\n", start, start + TAIL // 2)
+def tail_cut(text, tail):
+    start = len(text) - tail
+    newline = text.find("\n", start, start + tail // 2)
     return newline + 1 if newline >= 0 else start
 
 
-def capped_view(text, name, path):
-    if len(text) <= HEAD + TAIL:
+def view_allowance(size, other):
+    """Characters of the view one stream may keep: the smaller stream keeps up to half, the larger gets the rest."""
+    small_share = min(size, other, VIEW_CHARS // 2)
+    return small_share if size <= other else VIEW_CHARS - small_share
+
+
+def capped_view(text, name, path, allowance=VIEW_CHARS):
+    if len(text) <= allowance:
         return text
-    head_end, tail_start = head_cut(text), tail_cut(text)
+    head = allowance * HEAD // VIEW_CHARS
+    head_end, tail_start = head_cut(text, head), tail_cut(text, allowance - head)
     note = (f"\n[bash-budget: {name} was {len(text)} characters. Showing the first {head_end} and last {len(text) - tail_start}. "
             f"Full output: {path}. Grep it or read only the part you need.]\n")
     hits = error_lines(text[head_end:tail_start])
     if hits:
-        note += f"[bash-budget: error-looking lines from the hidden middle, first {MAX_HITS} at most:]\n"
-        note += "".join(f"- {hit}\n" for hit in hits)
+        note += (f"[bash-budget: error-looking lines from the hidden middle, "
+                 f"first {MAX_HITS} at most, each with up to {LINES_AFTER_HIT} lines after it:]\n")
+        note += "".join(f"{row}\n" for row in hits)
     return text[:head_end] + note + "\n" + text[tail_start:]
+
+
+def other_stream(name):
+    return STREAMS[1] if name == STREAMS[0] else STREAMS[0]
 
 
 def trimmed_response(response, path):
@@ -122,8 +154,25 @@ def trimmed_response(response, path):
     for name in STREAMS:
         text = stream_text(response, name)
         if text:
-            updated[name] = capped_view(text, name, path)
+            allowance = view_allowance(len(text), len(stream_text(response, other_stream(name))))
+            updated[name] = capped_view(text, name, path, allowance)
     return updated
+
+
+# A spill name of the same shape as a real one, so the note a real trim would add has a
+# comparable length without writing a spill file in log mode.
+WATCH_SPILL = "bash-0000000000000-00000.txt"
+
+
+def would_keep(response):
+    """Characters the two streams would keep after a trim, measured with the placeholder spill name."""
+    total = 0
+    for name in STREAMS:
+        text = stream_text(response, name)
+        if text:
+            allowance = view_allowance(len(text), len(stream_text(response, other_stream(name))))
+            total += len(capped_view(text, name, WATCH_SPILL, allowance))
+    return total
 
 
 def post_tool_output(updated):
@@ -134,12 +183,22 @@ def largest_stream(response):
     return max(STREAMS, key=lambda name: len(stream_text(response, name)))
 
 
-def note_trim(transcript, path, response, updated):
-    """Record the trim for the self-check; a failure here never blocks the trim itself."""
+def note_trim(payload, path, response, updated):
+    """Record the trim for the self-check; a failure here never blocks the trim itself.
+
+    A subagent's hooks get the parent's transcript, where its results never appear, so it is not recorded."""
+    if payload.get("agent_id"):
+        return
     try:
         import ctx_guard_trim_check
         name = largest_stream(response)
-        ctx_guard_trim_check.record_trim(transcript, path, stream_text(response, name), stream_text(updated, name))
+        ctx_guard_trim_check.record_trim(
+            payload.get("transcript_path"),
+            payload.get("tool_use_id"),
+            path,
+            stream_text(response, name),
+            stream_text(updated, name),
+        )
     except Exception as error:
         log_event("bash_error", {"error": f"trim check: {str(error)[:180]}"})
 
@@ -151,23 +210,26 @@ def decide(payload, log_only):
     size = total_size(response)
     if log_only:
         log_event("bash_shape", {"bytes": size, "shape": response_shape(response)})
+        if size > BUDGET:
+            if size >= HARNESS_LIMIT:
+                log_event("bash_skip_persisted", {"bytes": size})
+            else:
+                log_event("bash_would_trim", {"bytes": size, "bytes_kept": would_keep(response)})
         return None
     if size <= BUDGET:
         return None
     if size >= HARNESS_LIMIT:
         log_event("bash_skip_persisted", {"bytes": size})
         return None
-    if not any(len(stream_text(response, name)) > HEAD + TAIL for name in STREAMS):
-        return None
     path = write_spill(response)
     log_event("bash_spill", {"bytes": size})
     updated = trimmed_response(response, path)
-    note_trim(payload.get("transcript_path"), path, response, updated)
+    note_trim(payload, path, response, updated)
     return post_tool_output(updated)
 
 
 def mode():
-    if os.environ.get("CONTEXT_GUARD", "").strip().lower() == "off":
+    if ctx_guard_hook.context_guard_off():
         return "off"
     value = os.environ.get("BASH_BUDGET", "trim").strip().lower()
     return value if value in ("off", "log", "trim") else "trim"

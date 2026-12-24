@@ -16,7 +16,7 @@ BUNDLE_ID = "com.dimcher.ctx-guard"
 
 
 def tray_section():
-    start = INSTALL.index("# ─── Tray app (macOS only)")
+    start = INSTALL.index("# ─── Tray app (macOS)")
     end = INSTALL.index("# ─── Merge settings.json")
     return INSTALL[start:end]
 
@@ -39,6 +39,12 @@ sleep() { :; }
 
 PORTABLE_DITTO = """
 ditto() { cp -R "$1" "$2"; }
+"""
+
+PORTABLE_BUNDLE_ID = r"""
+[ -x /usr/libexec/PlistBuddy ] || tray_bundle_id() {
+    sed -n 's:.*<key>CFBundleIdentifier</key><string>\([^<]*\)</string>.*:\1:p' "$1/Contents/Info.plist" 2>/dev/null
+}
 """
 
 
@@ -89,6 +95,7 @@ class TrayHome(unittest.TestCase):
                 STUBS,
                 ditto,
                 tray_section(),
+                PORTABLE_BUNDLE_ID,
                 f'TRAY_SYSTEM_APPS="{self.system_apps}"',
                 f'TRAY_USER_APPS="{self.user_apps}"',
                 *calls,
@@ -133,6 +140,56 @@ class TestOwnership(TrayHome):
         self.assertNotEqual(code, 0)
 
 
+class TestStopApp(TrayHome):
+    def pkill_calls(self):
+        return self.calls.read_text() if self.calls.exists() else ""
+
+    def test_an_app_under_this_home_is_stopped(self):
+        app = make_app(self.system_apps)
+        code, out = self.run_tray(f'tray_stop_app "{app}"')
+        self.assertEqual(code, 0, out)
+        self.assertIn("pkill -f", self.pkill_calls())
+
+    def test_an_app_outside_this_home_that_is_not_ours_is_left_running(self):
+        outside = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, outside, True)
+        app = make_app(outside)
+        code, out = self.run_tray(f'tray_stop_app "{app}"')
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("pkill", self.pkill_calls())
+
+    def test_an_app_outside_this_home_that_this_home_installed_is_stopped(self):
+        outside = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, outside, True)
+        source = make_app(self.build)
+        code, out = self.run_tray(f'tray_place "{source}" "{outside}"')
+        self.assertEqual(code, 0, out)
+        code, out = self.run_tray(f'tray_stop_app "{outside / "CtxGuard.app"}"')
+        self.assertEqual(code, 0, out)
+        self.assertIn("pkill -f", self.pkill_calls())
+
+
+class TestEscapeEre(TrayHome):
+    def matches(self, path, other):
+        code, out = self.run_tray(
+            f'pattern="^$(escape_ere "{path}")"',
+            f'printf "%s" "{path}/x" | grep -Eq "$pattern"',
+            f'if printf "%s" "{other}/x" | grep -Eq "$pattern"; then echo OTHER; fi',
+        )
+        return code, out
+
+    def test_a_path_with_regex_characters_matches_only_itself(self):
+        code, out = self.matches("/Apps/a b+(1)[x].app", "/Apps/a  b(1)x.app")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("OTHER", out)
+
+    def test_the_stop_pattern_escapes_the_path(self):
+        app = make_app(self.home / "Odd +(x) [y] dir")
+        code, out = self.run_tray(f'tray_stop_app "{app}"')
+        self.assertEqual(code, 0, out)
+        self.assertIn(r"Odd \+\(x\) \[y\] dir", self.calls.read_text())
+
+
 class TestPlacing(TrayHome):
     def test_an_older_copy_of_ours_is_replaced(self):
         self.install_ours()
@@ -143,17 +200,81 @@ class TestPlacing(TrayHome):
         self.assertIn("echo new", binary.read_text())
         self.assertFalse((self.state / ".stale").exists())
 
-    def test_an_app_that_is_not_ours_is_moved_aside_not_deleted(self):
-        foreign = make_app(self.system_apps, payload=b"someone else's build")
-        source = make_app(self.build)
+    def assert_left_alone(self, binary_bytes):
+        source = make_app(self.home / "fresh")
+        code, out = self.run_tray(f'tray_place "{source}" "{self.system_apps}"')
+        self.assertNotEqual(code, 0)
+        self.assertEqual(out.count("was not installed by this installer"), 1)
+        self.assertIn("Remove that app by hand", out)
+        binary = self.installed() / "Contents" / "MacOS" / "ctx-guard-desktop"
+        self.assertEqual(binary.read_bytes(), binary_bytes)
+        self.assertFalse((self.state / ".stale").exists())
+        self.assertNotIn("pkill", self.run_log())
+
+    def test_an_app_with_another_bundle_id_is_left_alone(self):
+        make_app(self.system_apps, bundle_id="com.example.other", payload=b"someone else's build")
+        self.assert_left_alone(b"someone else's build")
+        self.assertFalse(self.manifest.exists())
+
+    def test_an_app_edited_after_install_is_left_alone(self):
+        installed = self.install_ours()
+        binary = installed / "Contents" / "MacOS" / "ctx-guard-desktop"
+        binary.write_bytes(b"edited by hand")
+        self.assert_left_alone(b"edited by hand")
+
+    def test_a_refused_install_starts_the_existing_agent_again(self):
+        make_app(self.system_apps, bundle_id="com.example.other")
+        self.plist.parent.mkdir(parents=True)
+        self.plist.write_text("<plist/>")
+        source = make_app(self.home / "fresh")
+        code, out = self.run_tray(
+            "stop_old_dashboard_server() { :; }", f'tray_install_from "{source}"'
+        )
+        self.assertEqual(code, 0, out)
+        log = self.run_log()
+        self.assertLess(log.index("launchctl bootout"), log.index("launchctl bootstrap"))
+        self.assertNotIn("Installed", out)
+
+    def test_an_unrecorded_app_outside_this_home_is_left_alone_and_not_stopped(self):
+        outside = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, outside, True)
+        make_app(outside, payload=b"another user's build")
+        self.plist.parent.mkdir(parents=True)
+        self.plist.write_text("<plist/>")
+        source = make_app(self.home / "fresh")
+        code, out = self.run_tray(
+            "stop_old_dashboard_server() { :; }",
+            f'TRAY_SYSTEM_APPS="{outside}"',
+            f'tray_install_from "{source}"',
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("Remove that app by hand", out)
+        binary = outside / "CtxGuard.app" / "Contents" / "MacOS" / "ctx-guard-desktop"
+        self.assertEqual(binary.read_bytes(), b"another user's build")
+        log = self.run_log()
+        self.assertNotIn("pkill", log)
+        self.assertLess(log.index("launchctl bootout"), log.index("launchctl bootstrap"))
+
+    def test_an_unrecorded_app_in_the_user_folder_is_stopped_then_replaced(self):
+        make_app(self.user_apps, payload=b"#!/bin/sh\necho old\n")
+        source = make_app(self.home / "fresh", payload=b"#!/bin/sh\necho new\n")
+        code, out = self.run_tray(f'tray_place "{source}" "{self.user_apps}"')
+        self.assertEqual(code, 0, out)
+        self.assertIn("pkill -f", self.run_log())
+        binary = self.user_apps / "CtxGuard.app" / "Contents" / "MacOS" / "ctx-guard-desktop"
+        self.assertIn("echo new", binary.read_text())
+
+    def test_an_older_install_without_a_manifest_is_replaced(self):
+        make_app(self.system_apps, payload=b"#!/bin/sh\necho old\n")
+        source = make_app(self.build, payload=b"#!/bin/sh\necho new\n")
         code, out = self.run_tray(f'tray_place "{source}" "{self.system_apps}"')
         self.assertEqual(code, 0, out)
-        self.assertIn("was not installed by this installer", out)
-        aside = list((self.state / ".stale").iterdir())
-        self.assertEqual(len(aside), 1)
-        kept = aside[0] / "Contents" / "MacOS" / "ctx-guard-desktop"
-        self.assertEqual(kept.read_bytes(), b"someone else's build")
-        self.assertTrue(foreign.exists())
+        binary = self.installed() / "Contents" / "MacOS" / "ctx-guard-desktop"
+        self.assertIn("echo new", binary.read_text())
+        self.assertTrue(self.manifest.exists())
+
+    def run_log(self):
+        return self.calls.read_text() if self.calls.exists() else ""
 
     def test_delete_refuses_a_path_that_is_not_the_app(self):
         target = self.home / "precious"
@@ -187,14 +308,14 @@ class TestInstallDir(TrayHome):
         code, out = self.run_tray("tray_pick_install_dir")
         self.assertEqual((code, out.strip()), (0, str(self.system_apps)))
 
-    @unittest.skipIf(os.geteuid() == 0, "root can write anywhere")
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root can write anywhere")
     def test_a_read_only_system_folder_falls_back_to_the_user_folder(self):
         self.system_apps.chmod(0o555)
         self.addCleanup(self.system_apps.chmod, 0o755)
         code, out = self.run_tray("tray_pick_install_dir")
         self.assertEqual((code, out.strip()), (0, str(self.user_apps)))
 
-    @unittest.skipIf(os.geteuid() == 0, "root can write anywhere")
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root can write anywhere")
     def test_a_recorded_folder_that_is_no_longer_writable_is_not_reused(self):
         self.install_ours()
         self.system_apps.chmod(0o555)
@@ -218,7 +339,7 @@ class TestLaunchAgent(TrayHome):
         text = self.plist.read_text()
         self.assertIn(f"<string>{app}/Contents/MacOS/ctx-guard-desktop</string>", text)
         self.assertIn(str(self.home / "Library" / "Logs" / "ctx-guard-tray.log"), text)
-        self.assertNotIn("/tmp/", text)
+        self.assertNotIn("/tmp/", text.replace(str(self.home), ""))
 
     def test_paths_with_sed_and_xml_characters_are_written_literally(self):
         app = self.home / "A&B #1 <x>" / "CtxGuard.app"

@@ -76,12 +76,6 @@ fn shape_of(value: &Value) -> serde_json::Value {
     }
 }
 
-fn has_long_stream(response: &Value) -> bool {
-    STREAMS
-        .iter()
-        .any(|name| char_count(stream_text(response, name)) > view::HEAD + view::TAIL)
-}
-
 fn decide(value: &Value, limit: i128, log_only: bool) -> Result<Option<String>, String> {
     let payload = payload::require_dict(value)?;
     let Some(response) = payload::bash_response(payload).filter(|_| payload::is_bash_call(payload))
@@ -95,6 +89,17 @@ fn decide(value: &Value, limit: i128, log_only: bool) -> Result<Option<String>, 
             "bash_shape",
             json!({ "bytes": size, "shape": response_shape(response) }),
         );
+        if size > BUDGET {
+            if (size as i128) >= limit {
+                log_event(HOOK, "bash_skip_persisted", json!({ "bytes": size }));
+            } else {
+                log_event(
+                    HOOK,
+                    "bash_would_trim",
+                    json!({ "bytes": size, "bytes_kept": would_keep(response) }),
+                );
+            }
+        }
         return Ok(None);
     }
     if size <= BUDGET {
@@ -104,9 +109,6 @@ fn decide(value: &Value, limit: i128, log_only: bool) -> Result<Option<String>, 
         log_event(HOOK, "bash_skip_persisted", json!({ "bytes": size }));
         return Ok(None);
     }
-    if !has_long_stream(response) {
-        return Ok(None);
-    }
     trim(payload, response, size).map(Some)
 }
 
@@ -114,7 +116,7 @@ fn trim(payload: &Value, response: &Value, size: usize) -> Result<String, String
     let path = spill::write(response)?;
     log_event(HOOK, "bash_spill", json!({ "bytes": size }));
     let updated = trimmed_response(response, &path);
-    note_trim(payload::transcript_path(payload), &path, response, &updated);
+    note_trim(payload, &path, response, &updated);
     Ok(post_tool_output(&updated))
 }
 
@@ -133,9 +135,42 @@ fn trimmed_response(response: &Value, path: &str) -> Value {
 fn trimmed_pair(response: &Value, (key, value): &(String, Value), path: &str) -> (String, Value) {
     let text = stream_text(response, key);
     if STREAMS.contains(&key.as_str()) && !text.is_empty() {
-        return (key.clone(), Value::Str(view::capped_view(text, key, path)));
+        let other = char_count(stream_text(response, other_stream(key)));
+        let allowance = view::view_allowance(char_count(text), other);
+        return (
+            key.clone(),
+            Value::Str(view::capped_view(text, key, path, allowance)),
+        );
     }
     (key.clone(), value.clone())
+}
+
+fn other_stream(name: &str) -> &'static str {
+    if name == STREAMS[0] {
+        STREAMS[1]
+    } else {
+        STREAMS[0]
+    }
+}
+
+/// A spill name of the same shape as a real one, so the note a real trim would add has a
+/// comparable length without writing a spill file in log mode. Mirrors hooks/bash-budget.
+const WATCH_SPILL: &str = "bash-0000000000000-00000.txt";
+
+/// Characters the two streams would keep after a trim, measured with the placeholder spill name.
+fn would_keep(response: &Value) -> usize {
+    let mut total = 0;
+    for name in STREAMS {
+        let text = stream_text(response, name);
+        if !text.is_empty() {
+            let other = char_count(stream_text(response, other_stream(name)));
+            let allowance = view::view_allowance(char_count(text), other);
+            total += view::capped_view(text, name, WATCH_SPILL, allowance)
+                .chars()
+                .count();
+        }
+    }
+    total
 }
 
 /// The first stream wins a tie, like Python's `max` over ("stdout", "stderr").
@@ -151,13 +186,21 @@ fn largest_stream(response: &Value) -> &'static str {
     }
 }
 
-fn note_trim(transcript: Option<&str>, path: &str, response: &Value, updated: &Value) {
-    let Some(transcript) = transcript else {
+/// A subagent's hooks get the parent's transcript, where its results never appear, so it is not recorded.
+fn note_trim(payload: &Value, path: &str, response: &Value, updated: &Value) {
+    let Some(transcript) = payload::transcript_path(payload) else {
         return;
     };
+    let Some(call_id) = payload::tool_use_id(payload) else {
+        return;
+    };
+    if payload::is_subagent(payload) {
+        return;
+    }
     let name = largest_stream(response);
     record_trim(
         transcript,
+        call_id,
         path,
         stream_text(response, name),
         stream_text(updated, name),

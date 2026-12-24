@@ -8,7 +8,8 @@ Results that carry images or other non-text blocks are left alone.
 
 Env: OUTPUT_BUDGET=off|log|trim (default trim; log only records what it would cut),
 OUTPUT_BUDGET_BYTES (20000), OUTPUT_BUDGET_HEAD (6000), OUTPUT_BUDGET_TAIL (2000),
-OUTPUT_BUDGET_EXEMPT (comma-separated tool-name prefixes that are never cut).
+OUTPUT_BUDGET_EXEMPT (comma-separated tool-name prefixes that are never cut). When HEAD plus TAIL
+is over BYTES, both are scaled down so the part shown fits in BYTES.
 CONTEXT_GUARD=off turns this hook off too. Fails open on any error.
 """
 import json
@@ -19,12 +20,12 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
+import ctx_guard_hook
 import ctx_guard_log
 
 STATE_DIR = os.path.expanduser("~/.claude/context-guard")
 SPILL_DIR = os.path.join(STATE_DIR, "spill")
 LOG_PATH = os.path.join(STATE_DIR, "log.jsonl")
-SPILL_KEEP_SECONDS = 3 * 24 * 3600
 DEFAULT_BUDGET = 20000
 DEFAULT_HEAD = 6000
 DEFAULT_TAIL = 2000
@@ -32,15 +33,12 @@ MODES = ("off", "log", "trim")
 
 
 def env_int(name, default):
-    try:
-        value = int(os.environ.get(name, ""))
-    except ValueError:
-        return default
-    return value if value > 0 else default
+    value = ctx_guard_hook.ascii_int(os.environ.get(name, ""))
+    return value if value is not None and value > 0 else default
 
 
 def mode():
-    if os.environ.get("CONTEXT_GUARD", "").strip().lower() == "off":
+    if ctx_guard_hook.context_guard_off():
         return "off"
     value = os.environ.get("OUTPUT_BUDGET", "trim").strip().lower()
     return value if value in MODES else "trim"
@@ -52,6 +50,15 @@ def tail_budget():
     if raw == "0":
         return 0
     return env_int("OUTPUT_BUDGET_TAIL", DEFAULT_TAIL)
+
+
+def shown_bytes(budget):
+    """OUTPUT_BUDGET_HEAD and OUTPUT_BUDGET_TAIL, scaled down together when they would show more than the budget."""
+    head, tail = env_int("OUTPUT_BUDGET_HEAD", DEFAULT_HEAD), tail_budget()
+    if head + tail <= budget:
+        return head, tail
+    scaled_head = budget * head // (head + tail)
+    return scaled_head, budget - scaled_head
 
 
 def exempt_prefixes():
@@ -89,17 +96,6 @@ def response_text(response):
     return None
 
 
-def prune_spill():
-    cutoff = time.time() - SPILL_KEEP_SECONDS
-    for name in os.listdir(SPILL_DIR):
-        path = os.path.join(SPILL_DIR, name)
-        try:
-            if os.path.getmtime(path) < cutoff:
-                os.remove(path)
-        except OSError:
-            continue
-
-
 def safe_name(tool_name):
     kept = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in tool_name)
     return kept[-60:] or "tool"
@@ -107,9 +103,9 @@ def safe_name(tool_name):
 
 def write_spill(tool_name, text):
     os.makedirs(SPILL_DIR, exist_ok=True)
-    prune_spill()
+    ctx_guard_hook.prune_spill(SPILL_DIR)
     path = os.path.join(SPILL_DIR, f"mcp-{int(time.time() * 1000)}-{os.getpid()}-{safe_name(tool_name)}.txt")
-    with open(path, "w", encoding="utf-8") as handle:
+    with open(path, "w", encoding="utf-8", newline="") as handle:
         handle.write(text)
     return path
 
@@ -171,17 +167,18 @@ def decide(payload, current_mode):
     if text is None:
         return None
     size = len(text.encode("utf-8"))
-    if size <= env_int("OUTPUT_BUDGET_BYTES", DEFAULT_BUDGET):
+    budget = env_int("OUTPUT_BUDGET_BYTES", DEFAULT_BUDGET)
+    if size <= budget:
         return None
     reason = skip_reason(payload, tool_name)
     if reason:
         log_event("mcp_skip", {"tool": tool_name, "bytes": size, "reason": reason})
         return None
     if current_mode == "log":
-        log_event("mcp_would_trim", {"tool": tool_name, "bytes": size})
+        head_bytes, tail_bytes = shown_bytes(budget)
+        log_event("mcp_would_trim", {"tool": tool_name, "bytes": size, "bytes_shown": head_bytes + tail_bytes})
         return None
-    head_bytes = env_int("OUTPUT_BUDGET_HEAD", DEFAULT_HEAD)
-    tail_bytes = tail_budget()
+    head_bytes, tail_bytes = shown_bytes(budget)
     path = write_spill(tool_name, text)
     log_event("mcp_trim", {"tool": tool_name, "bytes": size, "bytes_shown": head_bytes + tail_bytes})
     return post_tool_output(short_version(text, size, path, head_bytes, tail_bytes))

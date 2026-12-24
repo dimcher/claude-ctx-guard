@@ -33,6 +33,7 @@ TRIM_CHECK_PATH = os.path.join(STATE_DIR, "trim-check.json")
 COMPACT_POINTS_PATH = os.path.join(STATE_DIR, "compact-points.json")
 BIN_DIR = os.path.expanduser("~/.claude/scripts/bin")
 SETTINGS_PATH = os.path.expanduser("~/.claude/settings.json")
+PROMPT_SUGGESTION_ENV = "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION"
 RUST_KEY_PATH = os.path.join(STATE_DIR, "rust-binaries.key")
 DEFAULT_DAYS = 7
 RAPID_COMPACT_SECONDS = 600
@@ -46,10 +47,18 @@ NON_WORKER_RESULTS = frozenset((
 TOP_BUSY_MATCHES = 3
 
 
+YEAR_3000 = 32503680000
+
+
 def in_window(record, cutoff):
-    """True for a dict whose ts is a real number at or after the cutoff. A bool, a string or null never is."""
+    """True for a dict whose ts is a real number at or after the cutoff. A bool, a string, null or milliseconds never is."""
     ts = record.get("ts") if isinstance(record, dict) else None
-    return isinstance(ts, (int, float)) and not isinstance(ts, bool) and ts >= cutoff
+    return isinstance(ts, (int, float)) and not isinstance(ts, bool) and cutoff <= ts < YEAR_3000
+
+
+def has_plain_names(record):
+    """False for a damaged line whose hook or result is a list or an object, which cannot be counted by name."""
+    return not any(isinstance(record.get(name), (list, dict)) for name in ("hook", "result"))
 
 
 def load_log_entries(days):
@@ -64,7 +73,7 @@ def load_log_entries(days):
                     continue
                 try:
                     entry = json.loads(line)
-                    if in_window(entry, cutoff):
+                    if in_window(entry, cutoff) and has_plain_names(entry):
                         entries.append(entry)
                 except ValueError:
                     continue
@@ -291,12 +300,46 @@ def compute_session_summary():
     }
 
 
-def settings_env():
+def read_settings():
     try:
-        env = load_settings(SETTINGS_PATH).get("env")
+        return load_settings(SETTINGS_PATH)
     except UnreadableSettings:
         return {}
+
+
+def settings_env():
+    env = read_settings().get("env")
     return env if isinstance(env, dict) else {}
+
+
+def prompt_suggestions_off():
+    """Off when settings.json sets promptSuggestionEnabled to false, or the env var is "false".
+    settings.json's env wins over the shell, as for CTX_GUARD_COMPILED."""
+    if read_settings().get("promptSuggestionEnabled") is False:
+        return True
+    env = settings_env()
+    if PROMPT_SUGGESTION_ENV in env:
+        return str(env[PROMPT_SUGGESTION_ENV]) == "false"
+    return os.environ.get(PROMPT_SUGGESTION_ENV) == "false"
+
+
+def is_prompt_refusal(entry):
+    return (
+        entry.get("hook") == "idle-compact"
+        and entry.get("result") == "screen-not-safe"
+        and entry.get("failed_check") == "prompt-not-empty"
+    )
+
+
+def prompt_suggestion_anomalies(entries, suggestions_off):
+    refusals = sum(1 for entry in entries if is_prompt_refusal(entry))
+    if not refusals or suggestions_off:
+        return []
+    return [{
+        "type": "prompt_suggestions_on",
+        "count": refusals,
+        "description": f"{refusals} compacts were refused because the prompt was not empty, and prompt suggestions are not turned off. A grey suggestion reads as typed text to the screen check. Turn them off in /config, or set promptSuggestionEnabled to false in settings.json.",
+    }]
 
 
 def compiled_switch():
@@ -470,6 +513,8 @@ def generate_report(days):
     staleness = check_signal_staleness()
     anomalies = detect_anomalies(entries)
     sessions = compute_session_summary()
+
+    anomalies += prompt_suggestion_anomalies(entries, prompt_suggestions_off())
 
     report = {
         "period": f"last {days} days",

@@ -1,5 +1,6 @@
 //! Tunables read from the environment and the shared config, with the Python hook's defaults.
 use ctx_guard_common::config::resolve;
+use ctx_guard_common::pyint::py_strip;
 use std::env;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -19,9 +20,10 @@ pub struct Settings {
     pub state_dir: PathBuf,
 }
 
-/// Python's `int(text)`: surrounding whitespace, a sign and single underscores between digits are fine.
+/// Python's `int(text)` for ASCII text: surrounding whitespace, a sign and single underscores
+/// between digits are fine.
 pub fn parse_python_int(text: &str) -> Option<i64> {
-    let trimmed = text.trim();
+    let trimmed = py_strip(text);
     let digits = trimmed.strip_prefix(['+', '-']).unwrap_or(trimmed);
     let well_formed = !digits.starts_with('_') && !digits.ends_with('_') && !digits.contains("__");
     if !well_formed || !digits.chars().all(|c| c.is_ascii_digit() || c == '_') {
@@ -37,11 +39,23 @@ fn env_int(key: &str, default: i64) -> i64 {
         .unwrap_or(default)
 }
 
-fn configured_threshold() -> f64 {
+fn warn_tokens_from_env() -> Option<i64> {
+    env::var("CTXWARN_TOKENS")
+        .ok()
+        .and_then(|raw| parse_python_int(&raw))
+        .filter(|tokens| *tokens > 0)
+}
+
+fn shared_threshold() -> f64 {
     match resolve("idle_compact_tokens") {
         Some((value, _)) if value.as_f64() != 0.0 => value.as_f64(),
-        _ => env_int("CTXWARN_TOKENS", DEFAULT_TOKENS) as f64,
+        _ => DEFAULT_TOKENS as f64,
     }
+}
+
+/// CTXWARN_TOKENS first, so the warning can sit apart from idle-compact; else idle-compact's own threshold.
+fn configured_threshold() -> f64 {
+    warn_tokens_from_env().map_or_else(shared_threshold, |tokens| tokens as f64)
 }
 
 fn state_dir() -> PathBuf {
@@ -70,8 +84,12 @@ impl Settings {
     }
 }
 
+/// idle_compact_ceiling from the shared config chain, the same value idle-compact uses.
 pub fn growth_ceiling() -> i64 {
-    env_int("IDLE_COMPACT_CEILING", DEFAULT_CEILING)
+    match resolve("idle_compact_ceiling") {
+        Some((value, _)) if value.as_f64() != 0.0 => value.as_f64() as i64,
+        _ => DEFAULT_CEILING,
+    }
 }
 
 pub struct Budget {

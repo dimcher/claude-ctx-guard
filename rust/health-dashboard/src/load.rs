@@ -4,18 +4,26 @@ use ctx_guard_common::pyobj::strip;
 use ctx_guard_common::pytext::{lines_with_ends, loads, read_text, translate_newlines, Text};
 use std::path::Path;
 
-/// True for a dict whose ts is a real number at or after the cutoff. A bool, a string or null
-/// never is.
+const YEAR_3000: f64 = 32_503_680_000.0;
+
+/// True for a dict whose ts is a real number at or after the cutoff. A bool, a string, null or
+/// milliseconds never is.
 pub fn in_window(record: &Value, cutoff: f64) -> bool {
     match record {
         Value::Dict(_) => match record.get("ts") {
-            Some(ts @ (Value::Int(_) | Value::Float(_))) => {
-                Num::of(ts).is_some_and(|ts| ts.ge(&Num::Float(cutoff)))
-            }
+            Some(ts @ (Value::Int(_) | Value::Float(_))) => Num::of(ts)
+                .is_some_and(|ts| ts.ge(&Num::Float(cutoff)) && ts.lt(&Num::Float(YEAR_3000))),
             _ => false,
         },
         _ => false,
     }
+}
+
+/// False for a damaged line whose hook or result is a list or an object, which cannot be counted by name.
+fn has_plain_names(record: &Value) -> bool {
+    !["hook", "result"]
+        .iter()
+        .any(|name| matches!(record.get(name), Some(Value::List(_) | Value::Dict(_))))
 }
 
 /// The lines of a text file Python reads with `for line in open(path)`: none when `open`
@@ -37,7 +45,7 @@ pub fn log_entries(path: &Path, cutoff: f64) -> Result<Vec<Value>, Crash> {
             continue;
         }
         if let Some(entry) = loads(line)? {
-            if in_window(&entry, cutoff) {
+            if in_window(&entry, cutoff) && has_plain_names(&entry) {
                 entries.push(entry);
             }
         }
@@ -87,20 +95,25 @@ pub fn rust_key(path: &Path) -> Result<Option<String>, Crash> {
 }
 
 /// `load_settings(path).get("env")` as a dict; any `UnreadableSettings` reads as `{}`.
-pub fn settings_env(path: &Path) -> Result<Vec<(String, Value)>, Crash> {
+/// settings.json as a dict; empty when it is missing, unreadable or not an object.
+pub fn settings(path: &Path) -> Result<Value, Crash> {
     if !path.exists() {
-        return Ok(Vec::new());
+        return Ok(Value::Dict(Vec::new()));
     }
     let text = match read_text(path) {
         Text::Read(text) => text,
-        Text::Unreadable | Text::NotUtf8 => return Ok(Vec::new()),
+        Text::Unreadable | Text::NotUtf8 => return Ok(Value::Dict(Vec::new())),
     };
     match loads(&text)? {
-        Some(settings @ Value::Dict(_)) => match settings.get("env") {
-            Some(Value::Dict(env)) => Ok(env.clone()),
-            _ => Ok(Vec::new()),
-        },
-        _ => Ok(Vec::new()),
+        Some(settings @ Value::Dict(_)) => Ok(settings),
+        _ => Ok(Value::Dict(Vec::new())),
+    }
+}
+
+pub fn settings_env(settings: &Value) -> Vec<(String, Value)> {
+    match settings.get("env") {
+        Some(Value::Dict(env)) => env.clone(),
+        _ => Vec::new(),
     }
 }
 

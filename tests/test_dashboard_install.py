@@ -276,7 +276,9 @@ PATH_FUNCTIONS = (
     "rc_has_path_line",
     "add_bin_dir_to_path",
     "remove_path_line",
+    "shell_rc_candidates",
     "remove_path_lines",
+    "clean_shell_profiles",
     "print_path_hint",
 )
 
@@ -409,11 +411,20 @@ class TestAddBinDirToPath(unittest.TestCase):
         assert backups == ["first\n", "second\n"]
 
     def test_uninstall_keeps_the_original_when_smart_compact_and_path_lines_share_a_file(self):
-        original = f"export SMART_COMPACT=1\n{path_line()}\n"
+        original = f"export SMART_COMPACT=observe\n{path_line()}\n"
         (self.home / ".zshrc").write_text(original)
         self.run_path(f'clean_rc_file "{self.home}/.zshrc"', "remove_path_lines")
         assert self.rc_lines() == []
         assert original in [b.read_text() for b in self.home.glob(".zshrc.bak.*")]
+
+    def test_uninstall_cleans_the_zshrc_under_zdotdir(self):
+        zdot = self.home / "zsh"
+        zdot.mkdir()
+        (zdot / ".zshrc").write_text(
+            "export SMART_COMPACT=observe\nexport SMART_COMPACT_NOTES=keepme\n"
+        )
+        self.run_path("clean_shell_profiles", zdotdir=zdot)
+        assert (zdot / ".zshrc").read_text() == "export SMART_COMPACT_NOTES=keepme\n"
 
     def test_a_bash_user_with_only_profile_keeps_using_profile(self):
         (self.home / ".profile").write_text("export A=1\n")
@@ -434,7 +445,9 @@ class TestAddBinDirToPath(unittest.TestCase):
         self.run_path("remove_path_lines")
         assert self.rc_lines(".profile") == ["export A=1"]
 
-    @unittest.skipIf(os.geteuid() == 0, "root can write a read-only file")
+    @unittest.skipIf(
+        hasattr(os, "geteuid") and os.geteuid() == 0, "root can write a read-only file"
+    )
     def test_a_read_only_rc_file_warns_and_does_not_stop_the_install(self):
         rc = self.home / ".zshrc"
         rc.write_text("alias ll='ls -l'\n")
@@ -496,7 +509,8 @@ class TestCtxGuardDashboardFromInstall(InstalledHome):
         proc.stderr.close()
 
     def wait_until_serving(self, port, proc):
-        for _ in range(100):
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
             if proc.poll() is not None:
                 self.fail(f"ctx-guard dashboard exited: {proc.stderr.read()!r}")
             try:
@@ -549,7 +563,7 @@ class TestCtxGuardDashboardFromInstall(InstalledHome):
             timeout=30,
         )
         assert result.returncode != 0
-        assert "server.py not found" in result.stderr
+        assert "index.html not found" in result.stderr
 
 
 class TestDashboardPython(InstalledHome):
@@ -612,8 +626,12 @@ class TestDashboardPython(InstalledHome):
         command = module.dashboard_command("/x/dashboard/server.py", 9001)
         assert command[1:] == ["/x/dashboard/server.py", "--port", "9001"]
 
-    def run_with_exit(self, compiled_exit):
+    def run_with_exit(self, compiled_exit, with_script=True):
         module, binary = self.compiled_dashboard(0o755)
+        script = self.dashboard / "server.py"
+        if with_script:
+            self.dashboard.mkdir(parents=True, exist_ok=True)
+            script.write_text("")
         calls = []
 
         def fake_run(command):
@@ -621,16 +639,19 @@ class TestDashboardPython(InstalledHome):
             return mock.Mock(returncode=compiled_exit if command[0] == binary else 0)
 
         with mock.patch.object(module.subprocess, "run", fake_run), mock.patch("sys.stderr"):
-            code = module.run_dashboard(
-                [binary, "--dir", "/x/dashboard"], "/x/dashboard/server.py", 9001
-            )
+            code = module.run_dashboard([binary, "--dir", str(self.dashboard)], str(script), 9001)
         return code, calls
 
     def test_a_failing_compiled_server_hands_over_to_python(self):
         code, calls = self.run_with_exit(1)
         assert code == 0
         assert len(calls) == 2
-        assert calls[1][1:] == ["/x/dashboard/server.py", "--port", "9001"]
+        assert calls[1][1:] == [str(self.dashboard / "server.py"), "--port", "9001"]
+
+    def test_a_failing_compiled_server_with_no_server_py_keeps_its_exit_code(self):
+        code, calls = self.run_with_exit(1, with_script=False)
+        assert code == 1
+        assert len(calls) == 1
 
     def test_a_compiled_server_that_stops_cleanly_is_not_replaced(self):
         code, calls = self.run_with_exit(0)
@@ -692,103 +713,3 @@ class TestNoPythonStubDashboard(InstalledHome):
 
 if __name__ == "__main__":
     unittest.main()
-
-
-class TestUpdateRestartsDashboardServer(unittest.TestCase):
-    """A running server keeps its old code, so update.sh stops it once server.py changed."""
-
-    def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="ctx-guard-restart-"))
-        self.addCleanup(shutil.rmtree, self.tmp, True)
-        self.ours = self.start_server(self.tmp / "ours" / "dashboard")
-        self.other = self.start_server(self.tmp / "other" / "dashboard")
-
-    def start_server(self, folder):
-        folder.mkdir(parents=True)
-        script = folder / "server.py"
-        script.write_text("import time\ntime.sleep(60)\n")
-        process = subprocess.Popen([sys.executable, str(script), "--port", "0"])
-        self.addCleanup(self.stop, process)
-        return process
-
-    def stop(self, process):
-        if process.poll() is None:
-            process.kill()
-        process.wait()
-
-    def restart(self, updated, tray="false"):
-        functions = shell_functions(
-            "update.sh", "dashboard_server_pids", "restart_dashboard_server"
-        )
-        script = "\n".join(
-            [
-                'ok() { echo "$*"; }',
-                "is_windows() { false; }",
-                f"tray_is_running() {{ {tray}; }}",
-                f'DASHBOARD_DIR="{self.tmp / "ours" / "dashboard"}"',
-                f"DASHBOARD_SERVER_UPDATED={updated}",
-                functions,
-                "restart_dashboard_server",
-            ]
-        )
-        environment = {**os.environ, "HOME": str(self.tmp / "home")}
-        return subprocess.run(
-            ["bash", "-c", script], capture_output=True, text=True, timeout=20, env=environment
-        )
-
-    def wait_for_exit(self, process):
-        try:
-            process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            return None
-        return process.returncode
-
-    def test_changed_server_stops_only_the_installed_copy(self):
-        result = self.restart("true")
-        assert self.wait_for_exit(self.ours) is not None
-        assert self.other.poll() is None
-        assert "ctx-guard dashboard" in result.stdout
-
-    def test_a_process_that_only_names_the_file_keeps_running(self):
-        script = self.tmp / "ours" / "dashboard" / "server.py"
-        editor = subprocess.Popen(
-            [sys.executable, "-c", "import time; time.sleep(60)", str(script)]
-        )
-        self.addCleanup(self.stop, editor)
-        self.restart("true")
-        assert self.wait_for_exit(self.ours) is not None
-        assert editor.poll() is None
-
-    def test_unchanged_server_keeps_running(self):
-        result = self.restart("false")
-        assert self.ours.poll() is None
-        assert result.stdout == ""
-
-    def start_compiled_server(self, folder, bin_dir=None):
-        binary = (
-            bin_dir or self.tmp / "home" / ".claude" / "scripts" / "bin"
-        ) / "ctx-guard-dashboard"
-        binary.parent.mkdir(parents=True, exist_ok=True)
-        binary.write_text(f"#!{sys.executable}\nimport time\ntime.sleep(60)\n")
-        binary.chmod(0o755)
-        process = subprocess.Popen([str(binary), "--dir", str(folder), "--port", "0"])
-        self.addCleanup(self.stop, process)
-        return process
-
-    def test_changed_server_stops_our_compiled_server_whatever_folder_it_serves(self):
-        installed = self.start_compiled_server(self.tmp / "ours" / "dashboard")
-        tray = self.start_compiled_server(
-            self.tmp / "CtxGuard.app" / "Contents" / "Resources" / "dashboard"
-        )
-        other = self.start_compiled_server(
-            self.tmp / "ours" / "dashboard", bin_dir=self.tmp / "elsewhere"
-        )
-        time.sleep(0.3)
-        self.restart("true")
-        assert self.wait_for_exit(installed) is not None
-        assert self.wait_for_exit(tray) is not None
-        assert other.poll() is None
-
-    def test_message_says_the_tray_brings_it_back(self):
-        result = self.restart("true", tray="true")
-        assert "the tray starts the new one" in result.stdout

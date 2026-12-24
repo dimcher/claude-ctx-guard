@@ -10,6 +10,7 @@
 use ctx_guard_common::compact_points;
 use ctx_guard_common::crash::guard;
 use ctx_guard_common::decode_ignoring_errors;
+use ctx_guard_common::hookenv::{context_guard_off, prune_spill, SPILL_KEEP_SECONDS};
 use ctx_guard_common::pyjson::{dumps, from_serde};
 use ctx_guard_common::trim_check::wrapper_needed;
 use ctx_guard_common::{is_truthy, parse_lenient};
@@ -29,10 +30,13 @@ const READ_BUDGET: u64 = 60000;
 const READ_LINES: usize = 500;
 const IMAGE_BUDGET: u64 = 250000;
 const IMAGE_EXTS: [&str; 5] = [".png", ".jpg", ".jpeg", ".gif", ".webp"];
-const SPILL_KEEP_SECONDS: f64 = 3.0 * 24.0 * 3600.0;
 const TRANSCRIPT_TAIL: usize = 400;
 const TOP_RESULTS: usize = 5;
 const WAIT_TICKS: u32 = 100;
+const WAIT_SECONDS: u32 = 5;
+const FILTER_BUDGET: u32 = 8000;
+const FILTER_HEAD: u32 = 3000;
+const FILTER_TAIL: u32 = 2000;
 
 #[cfg(unix)]
 fn home_path(rel: &str) -> PathBuf {
@@ -70,13 +74,6 @@ fn shrink_cmd() -> PathBuf {
     home_path(".claude/scripts/bin/shrink")
 }
 
-fn now_secs() -> f64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs_f64())
-        .unwrap_or(0.0)
-}
-
 fn now_millis() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -104,28 +101,9 @@ fn is_main_thread(payload: &Value) -> bool {
     !payload.get("agent_id").is_some_and(is_truthy)
 }
 
-fn prune_spill() {
-    let cutoff = now_secs() - SPILL_KEEP_SECONDS;
-    if let Ok(entries) = fs::read_dir(spill_dir()) {
-        for entry in entries.flatten() {
-            if let Ok(meta) = entry.metadata() {
-                let mtime = meta
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                    .map(|d| d.as_secs_f64())
-                    .unwrap_or(f64::INFINITY);
-                if mtime < cutoff {
-                    let _ = fs::remove_file(entry.path());
-                }
-            }
-        }
-    }
-}
-
 fn spill_path() -> PathBuf {
     let _ = fs::create_dir_all(spill_dir());
-    prune_spill();
+    prune_spill(&spill_dir(), SPILL_KEEP_SECONDS);
     spill_dir().join(format!("bash-{}-{}.txt", now_millis(), std::process::id()))
 }
 
@@ -195,52 +173,143 @@ fn recorded_python() -> Option<PathBuf> {
     is_executable_file(&path).then_some(path)
 }
 
-fn python_command() -> String {
-    recorded_python().map_or_else(
-        || "python3".to_string(),
-        |path| shell_quote(&shell_path(&path.to_string_lossy())),
-    )
+fn macos_stub_path() -> PathBuf {
+    env::var_os("CTX_GUARD_MACOS_PYTHON_STUB")
+        .filter(|path| !path.is_empty())
+        .map_or_else(|| PathBuf::from("/usr/bin/python3"), PathBuf::from)
 }
 
-fn filter_launch(spill: &str, marker: &str) -> String {
+fn is_macos_python_stub(path: &Path) -> bool {
+    cfg!(target_os = "macos") && is_stub_given(path, &macos_stub_path(), "/usr/bin/xcode-select")
+}
+
+fn is_stub_given(path: &Path, stub: &Path, xcode_select: &str) -> bool {
+    path == stub
+        && !Command::new(xcode_select)
+            .arg("-p")
+            .output()
+            .is_ok_and(|out| out.status.success())
+}
+
+fn python3_on_path() -> Option<PathBuf> {
+    python3_in(&env::var_os("PATH")?)
+}
+
+fn python3_in(paths: &std::ffi::OsStr) -> Option<PathBuf> {
+    env::split_paths(paths)
+        .map(|dir| dir.join("python3"))
+        .find(|path| is_executable_file(path) && !is_macos_python_stub(path))
+}
+
+fn python_command() -> Option<String> {
+    if let Some(path) = recorded_python().filter(|path| !is_macos_python_stub(path)) {
+        return Some(shell_quote(&shell_path(&path.to_string_lossy())));
+    }
+    if cfg!(target_os = "macos") && python3_on_path().is_none() {
+        return None;
+    }
+    Some("python3".to_string())
+}
+
+fn filter_launch(spill: &str, marker: &str) -> Option<String> {
     if is_executable_file(&filter_bin()) {
-        return format!(
+        return Some(format!(
             "{} {} {}",
             shell_quote(&shell_path(&filter_bin().to_string_lossy())),
             spill,
             marker
-        );
+        ));
     }
-    format!(
+    Some(format!(
         "{} -I {} {} {}",
-        python_command(),
+        python_command()?,
         shell_quote(&shell_path(&filter_hook().to_string_lossy())),
         spill,
         marker
+    ))
+}
+
+/// Shell function that moves a byte position in the spill file back to the start of its UTF-8 character.
+fn char_start_function(spill: &str) -> String {
+    format!(
+        concat!(
+            "__cg_start() {{ __cg_s=$1; for __cg_k in 1 2 3; do ",
+            "__cg_b=$(($(tail -c +$__cg_s {spill} | head -c 1 | od -An -tu1))) || break; ",
+            "if [ $__cg_b -ge 128 ] && [ $__cg_b -lt 192 ]; then __cg_s=$((__cg_s - 1)); else break; fi; done; }}"
+        ),
+        spill = spill
     )
 }
 
-fn bash_wrapper(command: &str, path: &Path) -> String {
+/// Shell function that waits for the filter's last print. The clock ends it too, as many short sleeps
+/// take longer than they say; SECONDS can have a fraction in zsh.
+fn wait_function(marker: &str) -> String {
+    format!(
+        concat!(
+            "__cg_until() {{ __cg_i=0; {now}__cg_from=$__cg_now; ",
+            "while [ ! -e {marker} ] && [ $__cg_i -lt {ticks} ] && [ $((__cg_now - __cg_from)) -lt {seconds} ]; ",
+            "do sleep 0.05; __cg_i=$((__cg_i + 1)); {now}done; }}"
+        ),
+        now = "__cg_now=${SECONDS-0}; __cg_now=${__cg_now%.*}; ",
+        marker = marker,
+        ticks = WAIT_TICKS,
+        seconds = WAIT_SECONDS
+    )
+}
+
+/// Shell functions for a background process that keeps the stream open: the filter cannot finish, so the
+/// shell prints what the filter still holds back, from the spill file, and no more than the size it measured.
+/// Only the side that creates the claim file prints the rest, so it is never shown twice.
+fn late_output(spill: &str, claim: &str) -> String {
+    format!(
+        concat!(
+            "__cg_rest() {{ tail -c +$__cg_s {spill} | head -c $((__cg_n - __cg_s + 1)) || :; }}\n",
+            "__cg_late() {{ [ -f {spill} ] || return 0; ",
+            "if ! (set -C; : > {claim}) 2>/dev/null && [ -e {claim} ]; then __cg_until; return 0; fi; ",
+            "__cg_n=$(($(wc -c < {spill}))); ",
+            "if [ $__cg_n -gt {budget} ]; then ",
+            "printf '\\n\\n[context-guard: %s bytes of output so far, and a background process still holds the stream. Showing the first {head} and last {tail}. Full output: %s. Grep it or read only the part you need.]\\n\\n' \"$__cg_n\" {spill}; ",
+            "__cg_start $((__cg_n - {tail} + 1)); __cg_rest; return 0; fi; ",
+            "if [ $__cg_n -gt {head} ]; then __cg_start {after_head}; __cg_rest; fi; ",
+            "printf '\\n[context-guard: a background process still holds the stream. Its later output goes to %s.]\\n' {spill}; }}"
+        ),
+        spill = spill,
+        claim = claim,
+        budget = FILTER_BUDGET,
+        head = FILTER_HEAD,
+        tail = FILTER_TAIL,
+        after_head = FILTER_HEAD + 1
+    )
+}
+
+fn bash_wrapper(command: &str, path: &Path) -> Option<String> {
     let path = shell_path(&path.to_string_lossy());
     let spill = shell_quote(&path);
     let marker = shell_quote(&format!("{}.done", path));
+    let claim = shell_quote(&format!("{}.claim", path));
     let wait = format!(
         concat!(
-            "__cg_wait() {{ __cg_ec=$?; [ -n \"$__cg_done\" ] && return $__cg_ec; __cg_done=1; ",
-            "exec 1>&8 2>&9 7>&-; __cg_i=0; ",
-            "while [ ! -e {marker} ] && [ $__cg_i -lt {ticks} ]; do sleep 0.05; __cg_i=$((__cg_i + 1)); done; ",
-            "rm -f {marker}; return $__cg_ec; }}"
+            "__cg_wait() {{ __cg_ec=$?; [ -n \"${{__cg_done-}}\" ] && return $__cg_ec; __cg_done=1; ",
+            "exec 1>&8 2>&9 7>&-; __cg_until; [ -e {marker} ] || __cg_late; ",
+            "if [ -e {marker} ]; then rm -f {marker} {claim}; fi; return $__cg_ec; }}"
         ),
         marker = marker,
-        ticks = WAIT_TICKS
+        claim = claim
     );
     let stream = format!(
         "{} || {{ cat; : > {marker}; }}",
-        filter_launch(&spill, &marker)
+        filter_launch(&spill, &marker)?
     );
-    format!(
-        "__cg_f={spill}\nexec 8>&1 9>&2\nexec 7> >({stream})\n{wait}\ntrap __cg_wait EXIT\ntrap '__cg_wait; exit 143' TERM HUP INT\n{{\n{command}\n}} >&7 2>&1\n__cg_wait"
-    )
+    let functions = [
+        char_start_function(&spill),
+        wait_function(&marker),
+        late_output(&spill, &claim),
+        wait,
+    ]
+    .join("\n");
+    Some(format!(
+        "__cg_f={spill}\nexec 8>&1 9>&2\nexec 7> >({stream})\n{functions}\ntrap __cg_wait EXIT\ntrap '__cg_wait; exit 143' TERM HUP INT\n{{\n{command}\n}} >&7 2>&1\n__cg_wait"
+    ))
 }
 
 fn bash_wrap_mode() -> String {
@@ -282,7 +351,7 @@ fn guard_bash(payload: &Value, re: &Regex) -> Option<Value> {
     let command = tool_input.get("command")?.as_str()?;
     let path = spill_path();
     let mut updated = tool_input.clone();
-    updated.insert("command".into(), json!(bash_wrapper(command, &path)));
+    updated.insert("command".into(), json!(bash_wrapper(command, &path)?));
     Some(pre_tool_output(Some(&Value::Object(updated)), None))
 }
 
@@ -301,12 +370,33 @@ fn shrink_image(path: &str) -> Option<String> {
     Path::new(&small).is_file().then_some(small)
 }
 
-fn guard_image(tool_input: &Map<String, Value>, path: &str, size: u64) -> Option<Value> {
+/// CONTEXT_GUARD_READ=off|log|trim; anything else counts as trim. Mirrors hooks/context-guard.
+fn read_mode() -> &'static str {
+    let value = env::var("CONTEXT_GUARD_READ")
+        .map(|value| ctx_guard_common::pyint::py_strip(&value).to_ascii_lowercase())
+        .unwrap_or_else(|_| "trim".to_string());
+    match value.as_str() {
+        "off" => "off",
+        "log" => "log",
+        _ => "trim",
+    }
+}
+
+fn guard_image(
+    tool_input: &Map<String, Value>,
+    path: &str,
+    size: u64,
+    mode: &str,
+) -> Option<Value> {
     let base = Path::new(path)
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     if base.contains("-small") || size <= IMAGE_BUDGET {
+        return None;
+    }
+    if mode == "log" {
+        log_event("image_would_shrink", json!({ "path": path, "bytes": size }));
         return None;
     }
     let Some(small) = shrink_image(path) else {
@@ -333,6 +423,7 @@ fn guard_text_read(
     tool_input: &Map<String, Value>,
     path: &str,
     size: u64,
+    mode: &str,
 ) -> Option<Value> {
     if !is_main_thread(payload) || size <= READ_BUDGET {
         return None;
@@ -342,6 +433,13 @@ fn guard_text_read(
     }
     if path.to_ascii_lowercase().ends_with(".pdf") || path.to_ascii_lowercase().ends_with(".ipynb")
     {
+        return None;
+    }
+    if mode == "log" {
+        log_event(
+            "read_would_trim",
+            json!({ "path": path, "bytes": size, "lines": READ_LINES }),
+        );
         return None;
     }
     log_event("read", json!({ "path": path, "bytes": size }));
@@ -364,11 +462,15 @@ fn guard_read(payload: &Value) -> Option<Value> {
         .and_then(Value::as_str)
         .unwrap_or("");
     let size = file_size(path);
+    let mode = read_mode();
+    if mode == "off" {
+        return None;
+    }
     let lower = path.to_ascii_lowercase();
     if IMAGE_EXTS.iter().any(|e| lower.ends_with(e)) {
-        return guard_image(&tool_input, path, size);
+        return guard_image(&tool_input, path, size, mode);
     }
-    guard_text_read(payload, &tool_input, path, size)
+    guard_text_read(payload, &tool_input, path, size, mode)
 }
 
 const TAIL_BLOCK_BYTES: u64 = 65536;
@@ -567,7 +669,7 @@ fn owner_only_umask() {}
 
 fn run_hook() {
     owner_only_umask();
-    if env::var("CONTEXT_GUARD").as_deref() == Ok("off") {
+    if context_guard_off() {
         return;
     }
     let re = exec_word_re();
@@ -661,9 +763,36 @@ mod tests {
         env::set_var("HOME", &home);
         let bin = write_file(&bin_dir, "context-guard-filter", b"#!/bin/sh\ncat\n");
         fs::set_permissions(&bin, fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(filter_launch("S", "M").starts_with("python3 -I "));
+        assert!(filter_launch("S", "M").unwrap().starts_with("python3 -I "));
         fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(filter_launch("S", "M").starts_with(&bin.to_string_lossy().into_owned()));
+        assert!(filter_launch("S", "M")
+            .unwrap()
+            .starts_with(&bin.to_string_lossy().into_owned()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_stub_rule_needs_the_stub_path_and_a_failing_xcode_select() {
+        let stub = Path::new("/usr/bin/python3");
+        assert!(is_stub_given(stub, stub, "/usr/bin/false"));
+        assert!(!is_stub_given(stub, stub, "/usr/bin/true"));
+        assert!(!is_stub_given(
+            Path::new("/opt/py/python3"),
+            stub,
+            "/usr/bin/false"
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn python3_is_found_only_where_an_executable_one_exists() {
+        use std::os::unix::fs::PermissionsExt;
+        let empty = scratch("empty-path");
+        assert!(python3_in(empty.as_os_str()).is_none());
+        let with_python = scratch("python-path");
+        let python = write_file(&with_python, "python3", b"#!/bin/sh\n");
+        fs::set_permissions(&python, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(python3_in(with_python.as_os_str()), Some(python));
     }
 
     #[cfg(windows)]
@@ -673,11 +802,20 @@ mod tests {
         let bin_dir = home.join(".claude/scripts/bin");
         fs::create_dir_all(&bin_dir).unwrap();
         env::set_var("USERPROFILE", &home);
-        assert!(filter_launch("S", "M").starts_with("python3 -I "));
+        // Windows CI has no `python3` on PATH (only `python` via the `py` launcher),
+        // so put a fake one there to make the fallback deterministic.
+        let python_dir = scratch("python3-path");
+        write_file(&python_dir, "python3", b"");
+        let original_path = env::var_os("PATH").unwrap_or_default();
+        let mut path = env::split_paths(&original_path).collect::<Vec<_>>();
+        path.insert(0, python_dir);
+        env::set_var("PATH", env::join_paths(path).unwrap());
+        assert!(filter_launch("S", "M").unwrap().starts_with("python3 -I "));
         write_file(&bin_dir, "context-guard-filter.exe", b"");
-        let launch = filter_launch("S", "M");
+        let launch = filter_launch("S", "M").unwrap();
         assert!(launch.contains("/.claude/scripts/bin/context-guard-filter.exe"));
         assert!(!launch.contains('\\'));
+        env::set_var("PATH", original_path);
     }
 
     #[cfg(windows)]

@@ -10,8 +10,8 @@ the worker watches the transcript for the compact boundary for IDLE_COMPACT_CONF
 misses in a row pause the hook for 24 hours. Fails open on any error. Does nothing on Windows, which has no iTerm2.
 """
 import contextlib
-import datetime
 import glob
+import itertools
 import json
 import math
 import os
@@ -27,6 +27,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 import ctx_guard_log
+import ctx_guard_transcript
 
 try:
     from ctx_guard_config import resolve as _cfg_resolve
@@ -119,17 +120,19 @@ def effective_ceiling(threshold, ceiling):
     A learned or window compact point never lowers it: a trigger measured on short sessions must not
     collapse the safety net of long ones. The result is max(configured, threshold + margin), so idle-compact
     can lose the race to Claude Code's own compact when the configured ceiling is above that point."""
-    raised = max(ceiling, threshold + CEILING_MARGIN_TOKENS)
+    return max(ceiling, threshold + CEILING_MARGIN_TOKENS)
+
+
+def log_unused_trigger(threshold, ceiling, raised):
+    """With IDLE_COMPACT_DEBUG set, log a compact point that would have lowered the ceiling."""
     trigger = autocompact_trigger()
     if trigger is None:
-        return raised
-    capped = min(raised, trigger - CEILING_MARGIN_TOKENS)
-    result = max(raised, capped)
+        return
+    capped = trigger - CEILING_MARGIN_TOKENS
     if capped < raised and os.environ.get("IDLE_COMPACT_DEBUG"):
         log({"result": "ceiling-floor-applied", "trigger": trigger,
-             "capped_would_be": capped, "floor_value": result,
+             "capped_would_be": capped, "floor_value": raised,
              "threshold": threshold, "configured_ceiling": ceiling})
-    return result
 
 
 def get_ceiling_with_source():
@@ -201,6 +204,7 @@ STATE_PATH = os.path.join(STATE_DIR, "idle-compact.json")
 LOG_PATH = os.path.join(STATE_DIR, "log.jsonl")
 LOCK_PATH = os.path.join(STATE_DIR, "idle-compact.lock")
 STATE_KEEP_SECONDS = 24 * 3600
+RECENT_COMPACT_SECONDS = 3600
 CONFIRM_SECONDS = 300
 SHADOW_STATUS = "shadow"
 STALE_MISS_SECONDS = 24 * 3600
@@ -216,7 +220,8 @@ DIALOG_MARKERS = ("Esc to cancel", "Do you want", "Enter to select", "Enter to c
 BUSY_PATTERN = re.compile(r"esc to interrupt|\d+ (agents?|shells?|tasks?|monitors?)\b|↓ to manage|^\s*◯ \S", re.M)
 AGENT_VIEW_PILL = re.compile(r"←\s*\d+ agents?\b")
 PROMPT_CHAR = "❯"
-PROMPT_HINT = re.compile(r'❯ Try "[^"]*"')
+BOX_EDGE_CHAR = "─"
+PROMPT_HINT = re.compile(r'❯[ \u00a0](?:Try "[^"]*"|Message @[^\s…]+…)')
 
 
 def read_tail_lines(path, tail_bytes=TAIL_BYTES):
@@ -242,23 +247,8 @@ def is_compact_marker(entry):
     return entry.get("type") == "system" and entry.get("subtype") == "compact_boundary"
 
 
-def usage_total(entry):
-    message = entry.get("message") or {}
-    usage = message.get("usage")
-    if not usage or entry.get("isSidechain") or message.get("model") == "<synthetic>":
-        return None
-    total = (
-        usage.get("input_tokens", 0)
-        + usage.get("cache_creation_input_tokens", 0)
-        + usage.get("cache_read_input_tokens", 0)
-    )
-    return total or None
-
-
-def cache_creation(entry):
-    usage = (entry.get("message") or {}).get("usage") or {}
-    creation = usage.get("cache_creation")
-    return creation if isinstance(creation, dict) else {}
+usage_total = ctx_guard_transcript.usage_total
+cache_hit_ratio = ctx_guard_transcript.cache_hit_ratio
 
 
 def uses_long_cache(path):
@@ -270,28 +260,13 @@ def uses_long_cache(path):
             continue
         if is_compact_marker(entry):
             break
-        creation = cache_creation(entry)
-        long_writes += creation.get("ephemeral_1h_input_tokens", 0) or 0
-        short_writes += creation.get("ephemeral_5m_input_tokens", 0) or 0
+        long_count, short_count = ctx_guard_transcript.cache_creation_counts(entry)
+        long_writes += long_count
+        short_writes += short_count
         seen += 1
         if seen >= CACHE_TTL_SCAN_USAGES:
             break
     return long_writes > 0 and short_writes == 0
-
-
-def cache_hit_ratio(entry):
-    message = entry.get("message") or {}
-    usage = message.get("usage")
-    if not usage or entry.get("isSidechain") or message.get("model") == "<synthetic>":
-        return 0.0
-    total = (
-        usage.get("input_tokens", 0)
-        + usage.get("cache_creation_input_tokens", 0)
-        + usage.get("cache_read_input_tokens", 0)
-    )
-    if not total:
-        return 0.0
-    return usage.get("cache_read_input_tokens", 0) / total
 
 
 def context_tokens(path):
@@ -437,8 +412,7 @@ def gain_is_too_small(path, tokens, ceiling=None):
     # scale so min_gain represents a consistent fraction of the session's working set.
     if base > 0:
         scaled = max(min_gain, int(base * 0.15))
-        # Cap at 2x default to avoid runaway thresholds for very large sessions
-        min_gain = min(scaled, DEFAULT_MIN_GAIN * 2)
+        min_gain = min(scaled, max(min_gain, DEFAULT_MIN_GAIN * 2))
     # Near-ceiling bypass: when tokens reach 90% of ceiling, compact regardless of gain
     if ceiling is not None and ceiling > 0 and tokens >= ceiling * 0.9:
         return False
@@ -540,8 +514,14 @@ def fresh_entries(state):
     return {
         key: value
         for key, value in state.items()
-        if key == CONFIRM_KEY or (isinstance(value, dict) and value.get("ts", 0) >= cutoff)
+        if key == CONFIRM_KEY or entry_time(value) >= cutoff
     }
+
+
+def entry_time(value):
+    """When a state entry was written, or 0 for one that is not an entry or holds no number."""
+    written = value.get("ts") if isinstance(value, dict) else None
+    return written if isinstance(written, (int, float)) and not isinstance(written, bool) else 0
 
 
 def idle_entry(status, mtime, wait=None):
@@ -572,9 +552,27 @@ def claim_wait_seconds(path):
     return seconds if follows_cache else seconds * (1 + MAX_WAIT_MULTIPLIER)
 
 
-def record_idle(session_id, status, mtime, wait=None):
+def is_recent_compact(compact, cutoff):
+    ts = compact.get("ts") if isinstance(compact, dict) else None
+    return isinstance(ts, (int, float)) and not isinstance(ts, bool) and ts >= cutoff
+
+
+def recent_compacts(entry):
+    """The compacts sent to this session in the last hour, as a list of {"ts": time}."""
+    compacts = entry.get("compacts") if isinstance(entry, dict) else None
+    if not isinstance(compacts, list):
+        return []
+    cutoff = time.time() - RECENT_COMPACT_SECONDS
+    return [compact for compact in compacts if is_recent_compact(compact, cutoff)]
+
+
+def record_idle(session_id, status, mtime, wait=None, compacted=False):
     state = fresh_entries(load_state())
-    state[session_id] = idle_entry(status, mtime, wait)
+    entry = idle_entry(status, mtime, wait)
+    compacts = recent_compacts(state.get(session_id)) + ([{"ts": entry["ts"]}] if compacted else [])
+    if compacts:
+        entry["compacts"] = compacts
+    state[session_id] = entry
     save_state(state)
 
 
@@ -587,21 +585,17 @@ def claim_idle(session_id, mtime, path=None):
         return True
 
 
-def recent_compact_count(state):
-    """Count compacts in the last hour to scale cooldown."""
-    cutoff = time.time() - 3600
-    return sum(
-        1 for entry in state.values()
-        if isinstance(entry, dict) and entry.get("status") == "done" and entry.get("ts", 0) >= cutoff
-    )
+def recent_compact_count(state, session_id):
+    """How many compacts this session got in the last hour. Other sessions and skipped attempts do not count."""
+    return len(recent_compacts(state.get(session_id)))
 
 
-def scaled_wait_seconds(state, path=None):
-    """Backs off after recent compacts. A wait chosen to land before the cache expires is not scaled."""
+def scaled_wait_seconds(state, path=None, session_id=None):
+    """Backs off after recent compacts of the same session. A wait chosen to land before the cache expires is not scaled."""
     seconds, follows_cache = session_wait_seconds(path)
     if follows_cache:
         return seconds
-    multiplier = 1 + min(MAX_WAIT_MULTIPLIER, recent_compact_count(state))
+    multiplier = 1 + min(MAX_WAIT_MULTIPLIER, recent_compact_count(state, session_id))
     return seconds * multiplier
 
 
@@ -676,9 +670,9 @@ def reset_misses():
         save_state(state)
 
 
-def finish_idle(session_id, mtime, status="done"):
+def finish_idle(session_id, mtime, status="done", compacted=False):
     with locked():
-        record_idle(session_id, status, mtime)
+        record_idle(session_id, status, mtime, compacted=compacted)
 
 
 def process_info(pid):
@@ -688,6 +682,124 @@ def process_info(pid):
     if len(out) < 2:
         return None, None
     return int(out[0]), out[1]
+
+
+ITERM_EXECUTABLE_SUFFIX = ".app/Contents/MacOS/iTerm2"
+PROCESS_WALK_LIMIT = 64
+PS_TIMEOUT_SECONDS = 5
+LOGGED_BUNDLE_ROUTES = ("single", "probe", "unresolved")
+ITERM_PROBE_SCRIPT = '''
+on run argv
+  set ttyName to item 1 of argv
+  set appPath to item 2 of argv
+  if application appPath is not running then return "no"
+  using terms from application "iTerm2"
+    tell application appPath
+      repeat with w in windows
+        repeat with t in tabs of w
+          repeat with s in sessions of t
+            if tty of s is ttyName then return "yes"
+          end repeat
+        end repeat
+      end repeat
+    end tell
+  end using terms from
+  return "no"
+end run
+'''
+
+
+def run_ps(args):
+    """The stdout of one ps call, bounded in time; undecodable bytes become replacement characters."""
+    return subprocess.run(
+        ["ps", *args], capture_output=True, text=True, errors="replace", timeout=PS_TIMEOUT_SECONDS
+    ).stdout
+
+
+def process_table():
+    """Every process as pid -> (ppid, tty, executable path), from one ps call."""
+    return parse_process_table(run_ps(["-axo", "pid=,ppid=,tty=,comm="]))
+
+
+def parse_process_table(out):
+    return dict(filter(None, map(process_row, out.splitlines())))
+
+
+def process_row(line):
+    parts = line.split(None, 3)
+    if len(parts) < 4 or not (parts[0].isdigit() and parts[1].isdigit()):
+        return None
+    return int(parts[0]), (int(parts[1]), parts[2], parts[3].strip())
+
+
+def iterm_bundle(executable):
+    """The .app bundle path when executable is an iTerm2 main binary, else None."""
+    if not executable.endswith(ITERM_EXECUTABLE_SUFFIX):
+        return None
+    return executable[: -len("/Contents/MacOS/iTerm2")]
+
+
+def bundle_above(pid, table):
+    seen = set()
+    while pid in table and pid > 1 and pid not in seen and len(seen) < PROCESS_WALK_LIMIT:
+        seen.add(pid)
+        parent, _, executable = table[pid]
+        bundle = iterm_bundle(executable)
+        if bundle:
+            return bundle
+        pid = parent
+    return None
+
+
+def bundle_for_tty(table, tty):
+    name = tty.removeprefix("/dev/")
+    on_tty = sorted(pid for pid, (_, row_tty, _) in table.items() if row_tty == name)
+    return next(filter(None, (bundle_above(pid, table) for pid in on_tty)), None)
+
+
+def running_bundles(table):
+    return sorted({bundle for _, _, executable in table.values() if (bundle := iterm_bundle(executable))})
+
+
+def bundle_has_tty(bundle, tty):
+    """A read-only AppleScript lookup: does this iTerm2 copy have a session on tty."""
+    try:
+        result = subprocess.run(
+            ["osascript", "-e", ITERM_PROBE_SCRIPT, tty, bundle],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=PS_TIMEOUT_SECONDS,
+        )
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+    return result.stdout.strip() == "yes"
+
+
+def locate_bundle(tty, table):
+    """The bundle path and how it was found: walk, single, probe, unresolved or none."""
+    walked = bundle_for_tty(table, tty)
+    if walked:
+        return walked, "walk"
+    bundles = running_bundles(table)
+    if not bundles:
+        return "", "none"
+    if len(bundles) == 1:
+        return bundles[0], "single"
+    probed = next((bundle for bundle in bundles if bundle_has_tty(bundle, tty)), None)
+    return (probed, "probe") if probed else ("", "unresolved")
+
+
+def iterm_app_path(tty):
+    """The iTerm2 bundle that owns tty: the parent walk, else the only running copy, else a probe of each; "" when none."""
+    try:
+        table = process_table()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return ""
+    path, route = locate_bundle(tty, table)
+    if route in LOGGED_BUNDLE_ROUTES:
+        log({"result": "iterm-bundle", "via": route, "app": path})
+    return path
 
 
 def find_terminal():
@@ -714,8 +826,11 @@ on run argv
   set ttyName to item 1 of argv
   set action to item 2 of argv
   set expectedPath to item 3 of argv
-  if application "iTerm2" is not running then return "no-iterm"
-  tell application "iTerm2"
+  set appPath to item 4 of argv
+  if appPath is "" then set appPath to "iTerm2"
+  if application appPath is not running then return "no-iterm"
+  using terms from application "iTerm2"
+  tell application appPath
     repeat with w in windows
       repeat with t in tabs of w
         repeat with s in sessions of t
@@ -738,6 +853,7 @@ on run argv
     end repeat
     return "no-match"
   end tell
+  end using terms from
 end run
 
 on readExpected(expectedPath)
@@ -769,14 +885,18 @@ def expected_screen_file(action, expected):
 def run_iterm(tty, action, expected=""):
     """Runs one iTerm2 action (read, check or send) for the session on tty.
 
-    The tty goes in as argv, never into the script text. The expected screen goes in through a temporary
+    The tty and the path of the iTerm2 app that owns it go in as argv, never into the script text. The expected screen goes in through a temporary
     file whose path is argv, because a long scrollback would overflow the argument limit. check and send
     compare the live screen with expected in the same AppleScript call, so a key pressed after the screen
     was judged safe makes send return screen-changed instead of appending /compact to the user's prompt.
     """
+    app_path = iterm_app_path(tty)
     with expected_screen_file(action, expected) as path:
         result = subprocess.run(
-            ["osascript", "-e", ITERM_SCRIPT, tty, action, path], capture_output=True, text=True, timeout=10
+            ["osascript", "-e", ITERM_SCRIPT, tty, action, path, app_path],
+            capture_output=True,
+            text=True,
+            timeout=10,
         )
     return strip_osascript_newline(result.stdout)
 
@@ -798,12 +918,27 @@ def has_dialog(lines):
 
 
 def prompt_is_empty(lines):
-    prompts = [line.strip() for line in lines if line.strip().startswith(PROMPT_CHAR)]
-    return bool(prompts) and shows_no_typed_text(prompts[-1])
+    rows = [row for row, line in enumerate(lines) if line.strip().startswith(PROMPT_CHAR)]
+    return bool(rows) and shows_no_typed_text(lines[rows[-1]].strip()) and fills_its_box(lines, rows[-1])
+
+
+def is_box_edge(line):
+    """Typed text is indented, so only the input box itself draws a line from the first column."""
+    return line.startswith(BOX_EDGE_CHAR)
+
+
+def fills_its_box(lines, row):
+    """True when the prompt on this row is all the input box holds. A draft of several lines can end in a line that
+    looks like an empty prompt. A screen with no edge below the prompt has no box to check."""
+    below = list(itertools.takewhile(lambda line: not is_box_edge(line), lines[row + 1:]))
+    if row + 1 + len(below) == len(lines):
+        return True
+    return row > 0 and is_box_edge(lines[row - 1]) and not any(line.strip() for line in below)
 
 
 def shows_no_typed_text(prompt):
-    """A fresh empty prompt shows a grey hint like 'Try "how does <filepath> work?"', which is not typed text."""
+    """An empty prompt shows a grey hint, 'Try "how does <filepath> work?"' or, with an agent selected,
+    'Message @<agent>…'; neither is typed text."""
     return prompt == PROMPT_CHAR or bool(PROMPT_HINT.fullmatch(prompt))
 
 
@@ -966,9 +1101,9 @@ def start_offset(path, offset):
     return os.path.getsize(path) if offset is None else offset
 
 
-def wait_for_idle(watch, mtime):
+def wait_for_idle(watch, mtime, session_id):
     with locked():
-        wait = scaled_wait_seconds(load_state(), watch.path)
+        wait = scaled_wait_seconds(load_state(), watch.path, session_id)
     log_cache_wait_candidate(watch.path, wait)
     deadline = mtime + wait
     while time.time() < deadline:
@@ -996,8 +1131,13 @@ def attempt_compact(tty):
     return "screen-not-safe", details
 
 
-def attempt_if_still_there(tty, owner):
-    if session_left_terminal(tty, owner):
+def session_is_gone(session_id, tty, owner):
+    """True when the terminal lost the session: its process left, or /clear or /resume put another session in its place."""
+    return session_left_terminal(tty, owner) or session_has_ended(session_id)
+
+
+def attempt_if_still_there(session_id, tty, owner):
+    if session_is_gone(session_id, tty, owner):
         return "session-gone", {"owner_pid": owner}
     until = active_pause()
     if until is not None:
@@ -1007,14 +1147,15 @@ def attempt_if_still_there(tty, owner):
 
 def compact_when_idle(session_id, path, mtime, tty, outcome_kwargs=None, offset=None, owner=None):
     watch = IdleWatch(path, start_offset(path, offset), mtime)
-    if not wait_for_idle(watch, mtime):
+    if not wait_for_idle(watch, mtime, session_id):
         log({"result": "activity-during-wait", "tty": tty, **safe_watch_details(watch)})
         _record_worker_outcome(path, outcome_kwargs, compacted=False,
                                decision="activity-during-wait")
         return
-    result, details = attempt_if_still_there(tty, owner)
+    result, details = attempt_if_still_there(session_id, tty, owner)
     WORKER_COMPACT_SENT["done"] = result == "sent"
-    finish_idle(session_id, mtime, SHADOW_STATUS if result == "would-send" else "done")
+    finish_idle(session_id, mtime, SHADOW_STATUS if result == "would-send" else "done",
+                compacted=result == "sent")
     log({"result": result, "tty": tty, "session_id": session_id, **details, **safe_watch_details(watch)})
     if result == "sent":
         confirm_sent(session_id, path, tty, outcome_kwargs, watch, owner)
@@ -1290,9 +1431,8 @@ def measure_regret(path, session_id):
         try:
             with open(SESSION_OUTCOMES_PATH) as f:
                 for line in f:
-                    try:
-                        r = json.loads(line)
-                    except ValueError:
+                    r = parse_entry(line)
+                    if r is None:
                         continue
                     if (r.get("decision") == "sent"
                             and isinstance(r.get("tokens"), (int, float))
@@ -1354,7 +1494,9 @@ def stamp_calibrate_attempt():
 def is_new_outcome(line, cutoff):
     if not line.strip():
         return False
-    record = json.loads(line)
+    record = parse_entry(line)
+    if record is None:
+        return False
     return record.get("ts", 0) > cutoff and record.get("source") not in SNAPSHOT_SOURCES
 
 
@@ -1363,10 +1505,24 @@ def count_records_since(cutoff):
         return sum(1 for line in f if is_new_outcome(line, cutoff))
 
 
-def spawn_calibrate():
+def compiled_calibrate():
+    if os.environ.get("CTX_GUARD_COMPILED") == "off":
+        return None
+    path = os.path.expanduser("~/.claude/scripts/bin/calibrate-thresholds")
+    return path if os.path.isfile(path) and os.access(path, os.X_OK) else None
+
+
+def calibrate_argv():
+    compiled = compiled_calibrate()
+    if compiled:
+        return [compiled]
     script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "calibrate-thresholds")
+    return [sys.executable, script]
+
+
+def spawn_calibrate():
     subprocess.Popen(
-        [sys.executable, script],
+        calibrate_argv(),
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL, start_new_session=True)
 
@@ -1439,8 +1595,9 @@ def run(payload):
     tokens = context_tokens(path) if path else 0
     measure_regret(path, payload.get("session_id"))
     threshold, threshold_source = _resolve_threshold_with_source()
-    ceiling, _ceiling_source = _resolve_ceiling_with_source()
-    ceiling = effective_ceiling(threshold, ceiling)
+    configured_ceiling, _ceiling_source = _resolve_ceiling_with_source()
+    ceiling = effective_ceiling(threshold, configured_ceiling)
+    log_unused_trigger(threshold, configured_ceiling, ceiling)
     outcome_kwargs = {
         "threshold": threshold,
         "ceiling": ceiling,
@@ -1449,7 +1606,7 @@ def run(payload):
         "session_id": payload.get("session_id"),
         "tokens": tokens,
     }
-    if needs_compact(payload):
+    if needs_compact(payload) and not session_has_ended(payload.get("session_id")):
         log({"result": "needs-compact", "tokens": tokens})
         if paused_after_misses(outcome_kwargs):
             return
@@ -1501,9 +1658,10 @@ PANEL_REPLIES = {
     "no-iterm": "iTerm2 is not running",
     "no-match": "Could not find this session's iTerm2 tab",
     "screen-changed": "The screen changed, so nothing was typed. Try again",
-    "prompt-not-empty": "Not sent: there is text in the prompt",
+    "prompt-not-empty": "Not sent: the prompt shows text or a suggestion (turn off prompt suggestions in /config)",
     "dialog": "Not sent: a question or dialog is open",
     "background-work": "Not sent: the session is still working",
+    "send-failed": "Could not type /compact into the terminal",
 }
 
 
@@ -1523,7 +1681,8 @@ START_MATCH_SECONDS = 120
 def session_files(session_id):
     """Claude Code keeps ~/.claude/sessions/<pid>.json for each running session; a crash can leave a stale one."""
     paths = glob.glob(os.path.join(CLAUDE_SESSIONS_DIR, "*.json"))
-    return [data for data in map(read_session_file, paths) if data and data.get("sessionId") == session_id]
+    files = [data for data in map(read_session_file, paths) if data]
+    return [data for data in files if mentions_session(data, session_id)]
 
 
 def elapsed_seconds(etime):
@@ -1536,14 +1695,12 @@ def elapsed_seconds(etime):
 
 
 def process_facts(pid):
-    out = subprocess.run(
-        ["ps", "-o", "tty=,etime=,comm=", "-p", str(pid)], capture_output=True, text=True
-    ).stdout.split(None, 2)
-    if len(out) < 3:
-        return None
     try:
+        out = run_ps(["-o", "tty=,etime=,comm=", "-p", str(pid)]).split(None, 2)
+        if len(out) < 3:
+            return None
         started = time.time() - elapsed_seconds(out[1])
-    except ValueError:
+    except (OSError, ValueError, subprocess.SubprocessError):
         return None
     return {"tty": out[0], "started": started, "command": os.path.basename(out[2].strip())}
 
@@ -1563,6 +1720,104 @@ def live_terminal(data):
     pid = data.get("pid")
     facts = process_facts(pid) if isinstance(pid, int) and pid > 1 else None
     return "/dev/" + facts["tty"] if facts and is_same_claude(data, facts) else None
+
+
+def mentions_session(data, session_id):
+    former = data.get("formerNames")
+    entries = former if isinstance(former, list) else []
+    return data.get("sessionId") == session_id or any(
+        isinstance(entry, dict) and entry.get("sessionId") == session_id for entry in entries
+    )
+
+
+def is_current_session(data, session_id):
+    return data.get("sessionId") == session_id
+
+
+def is_live_session(data):
+    pid = data.get("pid")
+    facts = process_facts(pid) if isinstance(pid, int) and pid > 1 else None
+    return bool(facts and is_same_claude(data, facts))
+
+
+def live_files_mentioning(session_id):
+    paths = glob.glob(os.path.join(CLAUDE_SESSIONS_DIR, "*.json"))
+    files = [data for data in map(read_session_file, paths) if data and mentions_session(data, session_id)]
+    return [data for data in files if is_live_session(data)]
+
+
+ENDED_PATH = os.path.join(STATE_DIR, "ended-sessions.json")
+ENDED_KEEP_SECONDS = 24 * 3600
+
+
+def load_ended(now):
+    """The saved ended ids seen within 24 hours, as id -> seconds; a missing or bad file gives none."""
+    try:
+        with open(ENDED_PATH) as handle:
+            saved = json.load(handle)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(saved, dict):
+        return {}
+    numbers = {
+        key: int(seen)
+        for key, seen in saved.items()
+        if isinstance(seen, (int, float)) and not isinstance(seen, bool) and math.isfinite(seen)
+    }
+    return {key: seen for key, seen in numbers.items() if now - seen <= ENDED_KEEP_SECONDS}
+
+
+def save_ended(ended):
+    """Writes the store through a temp file of its own, so two writers never share one half-written file."""
+    temp_path = None
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        descriptor, temp_path = tempfile.mkstemp(dir=STATE_DIR, prefix=".ended-sessions-")
+        with os.fdopen(descriptor, "w") as handle:
+            json.dump(ended, handle, sort_keys=True)
+        os.replace(temp_path, ENDED_PATH)
+    except OSError:
+        if temp_path:
+            with contextlib.suppress(OSError):
+                os.unlink(temp_path)
+
+
+def update_ended(add=(), forget=()):
+    """Adds and drops ids in the saved ended list, writing only when something changed."""
+    now = time.time()
+    ended = load_ended(now)
+    before = dict(ended)
+    for session_id in add:
+        ended.setdefault(session_id, int(now))
+    for session_id in forget:
+        ended.pop(session_id, None)
+    if ended != before:
+        save_ended(ended)
+    return ended
+
+
+def judge_ended(live, session_id):
+    if any(is_current_session(data, session_id) for data in live):
+        update_ended(forget=[session_id])
+        return False
+    if not live:
+        return session_id in load_ended(time.time())
+    update_ended(add=[session_id])
+    return True
+
+
+def session_has_ended(session_id):
+    """True when a live Claude process lists this id among its former ones and no live process uses it now,
+    or the id was saved as ended earlier.
+
+    Fails open: an unreadable sessions directory or a failing ps means the session is treated as live."""
+    if not isinstance(session_id, str) or not session_id:
+        return False
+    try:
+        live = live_files_mentioning(session_id)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+    return judge_ended(live, session_id)
 
 
 def session_terminals(session_id):
@@ -1590,8 +1845,71 @@ def compact_in(tty, terminals):
         return "iterm-timeout", {}
 
 
+def windows_terminal_handle(pid):
+    """The main window handle of the terminal hosting the Claude process, or None."""
+    script = (
+        "$p = Get-CimInstance Win32_Process -Filter \"ProcessId=" + str(pid) + "\"; "
+        "while ($p) { "
+        " $proc = Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue; "
+        " if ($proc -and $proc.MainWindowHandle -ne 0) { $proc.MainWindowHandle; break } "
+        " $p = Get-CimInstance Win32_Process -Filter \"ProcessId=$($p.ParentProcessId)\" "
+        "}"
+    )
+    try:
+        out = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+            capture_output=True, text=True, timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out.returncode != 0:
+        return None
+    for line in out.stdout.splitlines():
+        line = line.strip()
+        if line.isdigit():
+            return int(line)
+    return None
+
+
+def windows_send_compact(handle):
+    """Bring the terminal window forward and type /compact into it."""
+    script = (
+        "Add-Type -Namespace W -Name L -MemberDefinition "
+        "'[DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(IntPtr h);'; "
+        "[W.L]::SetForegroundWindow([IntPtr]" + str(handle) + ") | Out-Null; "
+        "Start-Sleep -Milliseconds 300; "
+        "Add-Type -AssemblyName System.Windows.Forms; "
+        "[System.Windows.Forms.SendKeys]::SendWait('/compact'); "
+        "[System.Windows.Forms.SendKeys]::SendWait('{ENTER}')"
+    )
+    try:
+        out = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+            capture_output=True, text=True, timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return out.returncode == 0
+
+
+def windows_compact_session(session_id):
+    """The panel's per-session Compact button on Windows: type /compact into the session's terminal."""
+    files = session_files(session_id)
+    pid = files[0].get("pid") if files else None
+    if not isinstance(pid, int) or pid <= 1:
+        return "no-terminal"
+    handle = windows_terminal_handle(pid)
+    if not handle:
+        return "no-terminal"
+    return "sent" if windows_send_compact(handle) else "send-failed"
+
+
 def compact_session_now(session_id):
     """The panel's per-session Compact button: same screen checks as the idle path, but no wait and no pause."""
+    if os.name == "nt":
+        result = windows_compact_session(session_id)
+        log({"result": "panel-compact", "outcome": result, "session_id": session_id})
+        return result
     terminals = session_terminals(session_id)
     tty = terminals[0] if len(terminals) == 1 else None
     result, details = compact_in(tty, terminals)
