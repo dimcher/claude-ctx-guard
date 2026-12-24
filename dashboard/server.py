@@ -1953,6 +1953,24 @@ def _remove_pid_file(expected_pid: int) -> None:
         pass
 
 
+def _pid_gone(pid: int) -> bool:
+    """True when `pid` no longer runs. A terminated child stays a zombie
+    until reaped, so `os.kill(pid, 0)` alone never reports it gone."""
+    try:
+        reaped, _ = os.waitpid(pid, os.WNOHANG)
+    except ChildProcessError:
+        pass  # not our child; fall through to the existence probe
+    except OSError:
+        return True
+    else:
+        return reaped == pid
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return True
+    return False
+
+
 def _terminate_pid(pid: int) -> bool:
     """SIGTERM, then SIGKILL after 3s; True when the process is gone."""
     try:
@@ -1961,9 +1979,7 @@ def _terminate_pid(pid: int) -> bool:
         return True  # already gone
     for _ in range(30):
         time.sleep(0.1)
-        try:
-            os.kill(pid, 0)
-        except OSError:
+        if _pid_gone(pid):
             return True
     try:
         os.kill(pid, signal.SIGKILL)
@@ -1971,9 +1987,7 @@ def _terminate_pid(pid: int) -> bool:
         return True
     for _ in range(10):
         time.sleep(0.1)
-        try:
-            os.kill(pid, 0)
-        except OSError:
+        if _pid_gone(pid):
             return True
     return False
 
