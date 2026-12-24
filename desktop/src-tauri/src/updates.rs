@@ -56,6 +56,11 @@ fn parse_version(text: &str) -> Option<(u64, u64, u64)> {
 }
 
 fn is_newer(latest: &str, current: &str) -> bool {
+    // Only stable releases are announced: a pre-release tag (v0.4.0-beta.1) is
+    // not an update the user should be told about yet.
+    if latest.contains('-') {
+        return false;
+    }
     match (parse_version(latest), parse_version(current)) {
         (Some(latest), Some(current)) => latest > current,
         _ => false,
@@ -127,16 +132,21 @@ fn notify(app: &AppHandle<Wry>, tag: &str) {
 }
 
 async fn check(app: &AppHandle<Wry>) {
-    let Some(current) = current_version() else {
-        // No version file (dev build): nothing to compare, and any stale item goes.
-        set_available(None);
-        crate::tray::refresh_menu(app);
-        return;
-    };
     let Some((tag, _url)) = latest_release().await else {
         return;
     };
-    if !is_newer(&tag, &current) {
+    let newer = match current_version() {
+        // No version file (dev build): nothing to compare, and any stale item goes.
+        None => {
+            set_available(None);
+            crate::tray::refresh_menu(app);
+            return;
+        }
+        // A version file that does not parse (e.g. a bare commit hash from an
+        // untagged clone) cannot be compared, so announce the latest release.
+        Some(current) => parse_version(&current).is_none() || is_newer(&tag, &current),
+    };
+    if !newer {
         // Already up to date: drop a stale item left by an earlier check.
         if available().is_some() {
             set_available(None);
@@ -191,6 +201,12 @@ mod tests {
         assert_eq!(parse_version("v0.3.0"), Some((0, 3, 0)));
         assert_eq!(parse_version("0.3.0"), Some((0, 3, 0)));
         assert_eq!(parse_version("v0.3.0-beta.1"), Some((0, 3, 0)));
+    }
+
+    #[test]
+    fn pre_releases_are_not_announced() {
+        assert!(!is_newer("v0.4.0-beta.1", "v0.3.0"));
+        assert!(is_newer("v0.4.0", "v0.3.0"));
     }
 
     #[test]

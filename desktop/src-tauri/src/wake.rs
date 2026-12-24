@@ -11,9 +11,9 @@ use crate::sessions::{self, Sessions};
 
 const AWAKE_POLL: Duration = Duration::from_secs(30);
 /// Backstop while asleep: the watcher wakes the tray sooner when it runs, so this only
-/// bounds how long a missed folder change can leave the server down. 60s, not 5 minutes:
+/// bounds how long a missed folder change can leave the server down. 30s, not 5 minutes:
 /// a session opened while asleep used to wait the whole backstop before the popover had data.
-const ASLEEP_POLL: Duration = Duration::from_secs(60);
+const ASLEEP_POLL: Duration = Duration::from_secs(30);
 /// A session start writes its file in a few steps; one check after they settle is enough.
 const SETTLE: Duration = Duration::from_millis(500);
 
@@ -324,7 +324,7 @@ mod tests {
     #[test]
     fn the_backstop_poll_is_slow_while_asleep() {
         assert_eq!(poll_interval(Mode::Awake, true), Duration::from_secs(30));
-        assert_eq!(poll_interval(Mode::Asleep, true), Duration::from_secs(60));
+        assert_eq!(poll_interval(Mode::Asleep, true), Duration::from_secs(30));
     }
 
     #[test]

@@ -1762,7 +1762,7 @@ class TestSessionFileLiveness(StateDirTestCase):
             assert run.call_args.args[0][0] == "powershell"
         else:
             assert run.call_args.args[0] == ["ps", "-A", "-o", "pid=,etime=,comm="]
-        assert run.call_args.kwargs["timeout"] == 5
+        assert run.call_args.kwargs["timeout"] == 10
         assert run.call_args.kwargs["errors"] == "replace"
 
     def test_the_process_table_is_taken_after_the_files_are_read(self):

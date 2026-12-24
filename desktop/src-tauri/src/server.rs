@@ -20,7 +20,8 @@ static COMPILED_FAILED: AtomicBool = AtomicBool::new(false);
 /// 15s with 3 failures restarts a dead server within ~45s, not ~90s.
 const POLL_INTERVAL_SECS: u64 = 15;
 /// Number of consecutive failed health checks before restarting the server.
-const MAX_CONSECUTIVE_FAILURES: u32 = 3;
+/// Two at 15s restarts a dead server within ~30s.
+const MAX_CONSECUTIVE_FAILURES: u32 = 2;
 /// Number of dashboard stderr lines kept to explain a failed start.
 const STDERR_TAIL_LINES: usize = 10;
 /// Interpreter names tried newest first, before the system `python3`.
@@ -538,7 +539,7 @@ async fn start_with(program: &str, script: &str) -> Result<(), String> {
     log::info!("Dashboard server started (PID {:?})", pid);
 
     for attempt in 1..=10 {
-        sleep(Duration::from_secs(1)).await;
+        sleep(Duration::from_millis(500)).await;
         if let Some(status) = server_exit_status().await {
             let reason = format!("exited immediately ({})", status);
             return Err(start_failure_message(program, script, &reason, &tail));
