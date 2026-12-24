@@ -1922,8 +1922,7 @@
 		}
 		setAboutValue("about-installed", formatEpoch(about.installed_at));
 		setAboutValue("about-updated", formatEpoch(about.last_updated));
-		const server = about.server || {};
-		setAboutValue("about-server", "up " + formatDuration(server.uptime_seconds) + " (since " + formatEpoch(server.started_at) + ")");
+		setAboutValue("about-server", "up " + formatDuration(about.server.uptime_seconds) + " (since " + formatEpoch(about.server.started_at) + ")");
 		setAboutValue("about-state-dir", about.state_dir || "~/.claude/context-guard");
 		const footerVersion = document.getElementById("footer-version");
 		if (footerVersion && about.version) footerVersion.textContent = " " + about.version;
