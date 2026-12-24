@@ -128,12 +128,20 @@ fn notify(app: &AppHandle<Wry>, tag: &str) {
 
 async fn check(app: &AppHandle<Wry>) {
     let Some(current) = current_version() else {
+        // No version file (dev build): nothing to compare, and any stale item goes.
+        set_available(None);
+        crate::tray::refresh_menu(app);
         return;
     };
     let Some((tag, _url)) = latest_release().await else {
         return;
     };
     if !is_newer(&tag, &current) {
+        // Already up to date: drop a stale item left by an earlier check.
+        if available().is_some() {
+            set_available(None);
+            crate::tray::refresh_menu(app);
+        }
         return;
     }
     let first_time = !already_notified(&tag);

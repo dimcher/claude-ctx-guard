@@ -539,22 +539,29 @@ def _windows_table_output() -> subprocess.CompletedProcess | None:
     Windows has no `ps` unless Git Bash is installed, and the autostart entry's PATH
     may not include it, so the old ps-only table came back empty and no session was
     ever marked closed. Win32_Process.CreationDate gives the start time directly.
+    The elapsed value is formatted with the invariant culture: on a decimal-comma
+    locale PowerShell would otherwise print "123,45" and the whole table would fail.
     """
     script = (
         "Get-CimInstance Win32_Process | ForEach-Object { "
         "try { $elapsed = ((Get-Date) - $_.CreationDate).TotalSeconds } catch { continue }; "
-        'if ($elapsed -ge 0) { "$($_.ProcessId) $elapsed $($_.Name)" } }'
+        "if ($elapsed -ge 0) { "
+        '"$($_.ProcessId) $($elapsed.ToString(\'F3\', [System.Globalization.CultureInfo]::InvariantCulture)) $($_.Name)" } }'
     )
-    try:
-        return subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
-            capture_output=True,
-            text=True,
-            errors="replace",
-            timeout=SESSION_PS_TIMEOUT_SECONDS,
-        )
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return None
+    for program in ("powershell", "pwsh"):
+        try:
+            done = subprocess.run(
+                [program, "-NoProfile", "-NonInteractive", "-Command", script],
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=SESSION_PS_TIMEOUT_SECONDS,
+            )
+        except (OSError, ValueError, subprocess.SubprocessError):
+            continue
+        if done.returncode == 0:
+            return done
+    return None
 
 
 def _parse_windows_table(output: str, now: float) -> ProcessTable | None:

@@ -363,8 +363,8 @@ dashboard_finish_restart() {
     fi
     if [ "$1" = true ] && ! $DASHBOARD_WAS_RUNNING; then
         # Fresh install: nothing was running, so the tray's wake loop would wait for a
-        # session before starting the server. Start it now; the tray stops it again
-        # if no session is open, or reuses it if one is.
+        # session before starting the server. Start it now; the tray reuses it when
+        # a session opens, and it keeps answering if none does.
         dashboard_start_in_background
         return 0
     fi

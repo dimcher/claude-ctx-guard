@@ -257,7 +257,9 @@
  }
 
  function canCompact(session, state) {
-  return compactSupported && !session.closed && (state.cls === 'danger' || state.cls === 'warn');
+  // A working session compacts on its own when it goes idle, so the button is
+  // only for idle sessions over their threshold.
+  return compactSupported && session.idle && !session.closed && (state.cls === 'danger' || state.cls === 'warn');
  }
 
  function footHtml(session, state, marker, now) {

@@ -517,9 +517,10 @@ pub async fn restart_dashboard_on_purpose() -> Result<(), String> {
     start_dashboard_on_purpose().await
 }
 
-/// Spawn `program` for `script` and wait up to ten seconds for it to answer.
+/// Spawn `program` for `script` and wait for up to ten attempts for it to answer.
 /// Ten, not five: a cold Python start on Windows (first run, Defender scan) can take
 /// longer than five seconds, and giving up early left the popover on "Server down".
+/// Each attempt sleeps 1s then health-checks (up to 3s), so the worst case is ~40s.
 async fn start_with(program: &str, script: &str) -> Result<(), String> {
     log::info!("Starting dashboard server: {} {}", program, script);
 
