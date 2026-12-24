@@ -124,6 +124,23 @@ interface SettingsData {
   message?: string;
 }
 
+interface AboutServerInfo {
+  started_at: number;
+  uptime_seconds: number;
+}
+
+interface AboutData {
+  version: string | null;
+  repository: string;
+  changelog_url?: string;
+  release_url?: string;
+  installed_at: number | null;
+  last_updated: number | null;
+  state_dir: string;
+  server: AboutServerInfo;
+  generated_at: number;
+}
+
 interface ChartColors {
   text: string;
   grid: string;

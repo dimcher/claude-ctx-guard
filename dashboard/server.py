@@ -4,6 +4,7 @@
 Usage:
     python3 dashboard/server.py              # serves on http://localhost:8765
     python3 dashboard/server.py --port 9000  # custom port
+    python3 dashboard/server.py --no-recover # never touch a port conflict's owner
 
 Endpoints:
     GET /                → dashboard HTML (inline, no external deps except Chart.js CDN)
@@ -11,7 +12,14 @@ Endpoints:
     GET /api/timeline    → per-event timeline data for charts
     GET /api/info        → server identity, version, uptime and data files
     GET /api/live        → Server-Sent Events stream (updates every 5s)
+    GET /api/health      → identity check: {"status":"ok","server":"ctx-guard-dashboard"}
+    GET /api/about       → version, install/update dates, server uptime, project links
     The three data endpoints accept ?days=N to limit every section to the last N days.
+
+Port conflicts:
+    When the port is already taken, the server probes it: a healthy ctx-guard
+    dashboard is reused (never killed), a stale one is SIGTERM'd (then SIGKILL'd)
+    and the bind retried once. Anything else leaves a clear error and exit 2.
 
 Security:
     - Binds to 127.0.0.1 only (no external access)
@@ -25,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import errno
 import glob
 import json
 import math
@@ -37,6 +46,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.request
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer  # noqa: F401 — re-exported for tests
 from pathlib import Path
@@ -47,9 +57,15 @@ from urllib.parse import parse_qs, urlsplit
 STATE_DIR = Path.home() / ".claude" / "context-guard"
 LOG_FILE = STATE_DIR / "log.jsonl"
 OUTCOMES_FILE = STATE_DIR / "session-outcomes.jsonl"
+PID_FILE = STATE_DIR / "dashboard.pid"
 PROJECTS_DIR = Path.home() / ".claude" / "projects"
 DASHBOARD_HTML = Path(__file__).resolve().parent / "index.html"
 DASHBOARD_DIST = DASHBOARD_HTML.parent / "dist"
+VERSION_FILE = Path.home() / ".claude" / "scripts" / "VERSION"
+REPO_URL = "https://github.com/dimcher/claude-ctx-guard"
+
+# Set once at import: the wall-clock time this server process started.
+SERVER_START_EPOCH = time.time()
 
 STARTED_AT = time.time()
 VERSION_EDGE = " \t\r\x0b\x0c"
@@ -1165,6 +1181,73 @@ def compute_stats(log_entries: list[dict], outcomes: list[dict]) -> dict:
     return compute_dashboard_data(log_entries, outcomes)["stats"]
 
 
+def _file_mtime_epoch(path: Path) -> float | None:
+    """Last-modified time of a file as epoch seconds, or None when unreadable."""
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return None
+
+
+def _first_logged_ts(path: Path) -> float | None:
+    """The ts of the first well-formed log line, read without loading the whole file."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    record = json.loads(line)
+                except (json.JSONDecodeError, ValueError):
+                    continue
+                ts = record.get("ts") if isinstance(record, dict) else None
+                if isinstance(ts, (int, float)) and not isinstance(ts, bool):
+                    return float(ts)
+                return None
+    except OSError:
+        pass
+    return None
+
+
+def compute_about() -> dict:
+    """Install and release facts for the dashboard's About tab.
+
+    Everything here is local: no GitHub calls. The dates are best-effort
+    approximations from the files install.sh and update.sh leave behind:
+    the VERSION file is rewritten on every install and update, and the first
+    log line marks when ctx-guard first ran on this machine.
+    """
+    version = None
+    try:
+        text = VERSION_FILE.read_text(encoding="utf-8", errors="replace").strip()
+        version = text or None
+    except OSError:
+        pass
+
+    installed_at = _first_logged_ts(LOG_FILE)
+    if installed_at is None:
+        installed_at = _file_mtime_epoch(STATE_DIR)
+
+    now = time.time()
+    about = {
+        "version": version,
+        "repository": REPO_URL,
+        "changelog_url": REPO_URL + "/blob/main/CHANGELOG.md",
+        "installed_at": installed_at,
+        "last_updated": _file_mtime_epoch(VERSION_FILE),
+        "state_dir": str(STATE_DIR),
+        "server": {
+            "started_at": SERVER_START_EPOCH,
+            "uptime_seconds": round(now - SERVER_START_EPOCH, 1),
+        },
+        "generated_at": now,
+    }
+    if version:
+        about["release_url"] = f"{REPO_URL}/releases/tag/{version}"
+    return about
+
+
 CONFIG_MODULE_PATH = Path(__file__).resolve().parent.parent / "hooks" / "ctx_guard_config.py"
 CHART_LINE_KEYS = {"threshold": "idle_compact_tokens", "ceiling": "idle_compact_ceiling"}
 
@@ -1499,7 +1582,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             "/api/timeline",
             "/api/live",
             "/api/config",
+            "/api/health",
             "/api/info",
+            "/api/about",
         }
     )
 
@@ -1574,8 +1659,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._serve_json(live_dashboard_data(*load_window(days))["timeline"])
         elif path == "/api/config":
             self._serve_config_get()
+        elif path == "/api/health":
+            self._serve_json({"status": "ok", "server": "ctx-guard-dashboard"})
         elif path == "/api/info":
             self._serve_json(info_payload(self.server.server_address[1]))
+        elif path == "/api/about":
+            self._serve_json(compute_about())
         elif path == "/api/live":
             self._serve_sse(days)
 
@@ -1804,7 +1893,152 @@ def request_shutdown(server: HTTPServer) -> None:
     threading.Thread(target=server.shutdown, daemon=True).start()
 
 
-def main():
+# ── Port-conflict recovery ────────────────────────────────────────────────────
+
+HEALTH_PATH = "/api/health"
+PROBE_TIMEOUT_SECONDS = 2
+
+
+def probe_dashboard(port: int) -> bool:
+    """True when a ctx-guard dashboard server answers on the port.
+
+    Any error (nothing listening, non-JSON, foreign server) means False.
+    """
+    try:
+        with urllib.request.urlopen(
+            f"http://127.0.0.1:{port}{HEALTH_PATH}", timeout=PROBE_TIMEOUT_SECONDS
+        ) as resp:
+            data = json.loads(resp.read())
+        return isinstance(data, dict) and data.get("server") == "ctx-guard-dashboard"
+    except Exception:
+        return False
+
+
+def _port_owner_pid(port: int) -> int | None:
+    """PID listening on the port, per lsof; None when it cannot be determined."""
+    try:
+        out = subprocess.run(
+            ["lsof", "-nP", f"-tiTCP:{port}", "-sTCP:LISTEN"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    first = out.stdout.splitlines()[0].strip() if out.stdout.strip() else ""
+    return int(first) if first.isdigit() else None
+
+
+def _read_pid_file() -> int | None:
+    try:
+        raw = PID_FILE.read_text().strip()
+    except OSError:
+        return None
+    return int(raw) if raw.isdigit() else None
+
+
+def _write_pid_file(pid: int) -> None:
+    try:
+        PID_FILE.write_text(str(pid))
+    except OSError:
+        pass
+
+
+def _remove_pid_file(expected_pid: int) -> None:
+    """Remove the PID file only when it still holds our PID."""
+    try:
+        if PID_FILE.read_text().strip() == str(expected_pid):
+            PID_FILE.unlink()
+    except OSError:
+        pass
+
+
+def _pid_gone(pid: int) -> bool:
+    """True when `pid` no longer runs. A terminated child stays a zombie
+    until reaped, so `os.kill(pid, 0)` alone never reports it gone."""
+    try:
+        reaped, _ = os.waitpid(pid, os.WNOHANG)
+    except ChildProcessError:
+        pass  # not our child; fall through to the existence probe
+    except OSError:
+        return True
+    else:
+        return reaped == pid
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return True
+    return False
+
+
+def _terminate_pid(pid: int) -> bool:
+    """SIGTERM, then SIGKILL after 3s; True when the process is gone."""
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        return True  # already gone
+    for _ in range(30):
+        time.sleep(0.1)
+        if _pid_gone(pid):
+            return True
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except OSError:
+        return True
+    for _ in range(10):
+        time.sleep(0.1)
+        if _pid_gone(pid):
+            return True
+    return False
+
+
+def recover_port(port: int) -> bool:
+    """Try to free `port` from a process that should not hold it.
+
+    Returns True when the follow-up bind is worth retrying. A healthy ctx-guard
+    dashboard on the port is reused, never killed.
+    """
+    if probe_dashboard(port):
+        print(f"Note: another ctx-guard dashboard is already serving on port {port}.")
+        return False
+    pid = _port_owner_pid(port)
+    if pid is None:
+        # Owner unknown; let the bind itself decide (succeeds or fails clearly).
+        return True
+    recorded = _read_pid_file()
+    if recorded is not None and recorded != pid:
+        print(f"Note: port {port} is held by PID {pid}, not the recorded {recorded}.")
+    if not _terminate_pid(pid):
+        print(f"Error: could not terminate PID {pid} holding port {port}.")
+        return False
+    time.sleep(0.2)
+    return True
+
+
+def _make_server(port: int, recover: bool = True) -> QuietHTTPServer | None:
+    """Bind `port`, reclaiming it from a stale dashboard server when needed."""
+    owner: int | None = None
+    for attempt in range(2):
+        try:
+            return QuietHTTPServer(("127.0.0.1", port), DashboardHandler)
+        except OSError as e:
+            if e.errno != errno.EADDRINUSE:
+                raise
+            if recover and attempt == 0 and recover_port(port):
+                continue
+            owner = _port_owner_pid(port) or owner
+            break
+    hint = f" (owner PID {owner})" if owner else ""
+    print(
+        f"Error: port {port} is already in use{hint} and could not be reclaimed."
+        f" If it is a stale dashboard server, run: kill {owner or '<PID>'}"
+        " — or start with --port <other>.",
+        file=sys.stderr,
+    )
+    return None
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser(description="ctx-guard dashboard server")
     parser.add_argument(
         "--port",
@@ -1812,13 +2046,20 @@ def main():
         default=DEFAULT_PORT,
         help=f"Port to listen on (default: {DEFAULT_PORT})",
     )
-    args = parser.parse_args()
+    parser.add_argument(
+        "--no-recover",
+        action="store_true",
+        help="never terminate another process holding the port",
+    )
+    args = parser.parse_args(argv)
 
     if not MIN_PORT <= args.port <= MAX_PORT:
         print(f"Error: port must be between {MIN_PORT} and {MAX_PORT}", file=sys.stderr)
         sys.exit(1)
 
-    server = QuietHTTPServer(("127.0.0.1", args.port), DashboardHandler)
+    server = _make_server(args.port, recover=not args.no_recover)
+    if server is None:
+        sys.exit(2)
 
     def shutdown_handler(signum, frame):
         print("\nShutting down...")
@@ -1826,6 +2067,7 @@ def main():
 
     signal.signal(signal.SIGTERM, shutdown_handler)
     signal.signal(signal.SIGINT, shutdown_handler)
+    _write_pid_file(os.getpid())
 
     print(f"Dashboard: http://127.0.0.1:{args.port}")
     print(f"API:       http://127.0.0.1:{args.port}/api/stats")
@@ -1838,6 +2080,7 @@ def main():
         pass
     finally:
         server.server_close()
+        _remove_pid_file(os.getpid())
         print("Server stopped.")
 
 
