@@ -114,6 +114,8 @@ fn make_app(port: u16, dir: PathBuf) -> &'static App {
         dashboard_dir: dir,
         store: Mutex::new(store),
         shutdown: &SHUTDOWN,
+        version_file: home.join(".claude").join("scripts").join("VERSION"),
+        started_epoch: ctx_guard_common::now_secs(),
     }))
 }
 

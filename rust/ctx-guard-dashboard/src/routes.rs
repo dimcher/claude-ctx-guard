@@ -1,6 +1,6 @@
 use crate::config::{config_view, update_config, validate_updates};
 use crate::http::{Reply, Request};
-use crate::jsonl::{options, validate_path, SURROGATE_BASE};
+use crate::jsonl::{options, parse_line, validate_path, LOG_LINE_DEPTH, SURROGATE_BASE};
 use crate::live::Store;
 use crate::output::{compact, indented};
 use crate::pytext::{crt_error, py_int, py_strip};
@@ -11,9 +11,9 @@ use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
-const ALLOWED_PATHS: [&str; 8] = [
+const ALLOWED_PATHS: [&str; 9] = [
     "/",
     "/index.html",
     "/main.js",
@@ -22,6 +22,7 @@ const ALLOWED_PATHS: [&str; 8] = [
     "/api/timeline",
     "/api/live",
     "/api/config",
+    "/api/about",
 ];
 
 const SECURITY_HEADERS: [(&str, &str); 4] = [
@@ -42,6 +43,10 @@ pub struct App {
     pub dashboard_dir: PathBuf,
     pub store: Mutex<Store>,
     pub shutdown: &'static AtomicBool,
+    /// `~/.claude/scripts/VERSION`, rewritten by install.sh and update.sh.
+    pub version_file: PathBuf,
+    /// Wall-clock epoch seconds when this server process started.
+    pub started_epoch: f64,
 }
 
 /// Why a handler stopped early: the connection closes either way.
@@ -236,6 +241,65 @@ impl<W: Write> Handler<'_, W> {
         }
     }
 
+    /// `compute_about()` of dashboard/server.py: local install and release facts.
+    fn serve_about(&mut self) -> Handled {
+        let version_file = self.app.version_file.clone();
+        let state_dir = {
+            let store = self.app.store();
+            store.paths().dir.clone()
+        };
+        let started_epoch = self.app.started_epoch;
+        let version = std::fs::read_to_string(&version_file)
+            .ok()
+            .map(|text| text.trim().to_string())
+            .filter(|text| !text.is_empty());
+        let last_updated = mtime_epoch(&version_file);
+        let mut installed_at = first_logged_ts(&state_dir.join("log.jsonl"));
+        if installed_at.is_none() {
+            installed_at = mtime_epoch(&state_dir);
+        }
+        let now = ctx_guard_common::now_secs();
+        let uptime = ((now - started_epoch) * 10.0).round() / 10.0;
+
+        let mut pairs: Vec<(String, Value)> = vec![
+            (
+                "version".to_string(),
+                match &version {
+                    Some(text) => Value::Str(text.clone()),
+                    None => Value::Null,
+                },
+            ),
+            (
+                "repository".to_string(),
+                Value::Str("https://github.com/dimcher/claude-ctx-guard".to_string()),
+            ),
+            (
+                "changelog_url".to_string(),
+                Value::Str(
+                    "https://github.com/dimcher/claude-ctx-guard/blob/main/CHANGELOG.md".to_string(),
+                ),
+            ),
+            ("installed_at".to_string(), epoch_value(installed_at)),
+            ("last_updated".to_string(), epoch_value(last_updated)),
+            ("state_dir".to_string(), Value::Str(state_dir.to_string_lossy().into_owned())),
+            (
+                "server".to_string(),
+                Value::Dict(vec![
+                    ("started_at".to_string(), Value::Float(started_epoch)),
+                    ("uptime_seconds".to_string(), Value::Float(uptime)),
+                ]),
+            ),
+            ("generated_at".to_string(), Value::Float(now)),
+        ];
+        if let Some(text) = &version {
+            pairs.push((
+                "release_url".to_string(),
+                Value::Str(format!("https://github.com/dimcher/claude-ctx-guard/releases/tag/{text}")),
+            ));
+        }
+        self.serve_json(&Value::Dict(pairs))
+    }
+
     fn serve_config_get(&mut self) -> Handled {
         if std::fs::read(self.module_path()).is_err() {
             return Err(Stop::Crash);
@@ -267,6 +331,7 @@ impl<W: Write> Handler<'_, W> {
                 self.serve_json(&timeline)
             }
             "/api/config" => self.serve_config_get(),
+            "/api/about" => self.serve_about(),
             _ => self.serve_sse(days),
         }
     }
@@ -275,6 +340,46 @@ impl<W: Write> Handler<'_, W> {
 fn security<W: Write>(reply: &mut Reply<W>) {
     for (name, value) in SECURITY_HEADERS {
         reply.header(name, value);
+    }
+}
+
+/// `path.stat().st_mtime` as epoch seconds; `None` where Python's OSError lands.
+fn mtime_epoch(path: &Path) -> Option<f64> {
+    std::fs::metadata(path)
+        .ok()
+        .and_then(|meta| meta.modified().ok())
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|since| since.as_secs_f64())
+}
+
+/// An epoch as the JSON number Python would send: float, or `null`.
+fn epoch_value(epoch: Option<f64>) -> Value {
+    match epoch {
+        Some(seconds) => Value::Float(seconds),
+        None => Value::Null,
+    }
+}
+
+/// The `ts` of the first well-formed log line, read without loading the whole
+/// file; `None` when the file is missing, the first line is unusable, or the
+/// line holds no numeric ts (Python's `isinstance(ts, (int, float))`).
+fn first_logged_ts(log_path: &Path) -> Option<f64> {
+    let file = std::fs::File::open(log_path).ok()?;
+    let mut reader = std::io::BufReader::new(file);
+    let mut line = String::new();
+    // Log lines are small; the cap only stops a pathological single line.
+    if reader.by_ref().take(1 << 20).read_line(&mut line).is_err() {
+        return None;
+    }
+    let parsed = parse_line(line.as_bytes(), LOG_LINE_DEPTH).ok().flatten()?;
+    let ts = match &parsed {
+        Value::Dict(_) => parsed.get("ts"),
+        _ => None,
+    }?;
+    match ts {
+        Value::Float(number) => Some(*number),
+        Value::Int(digits) => digits.parse::<f64>().ok(),
+        _ => None, // bool, str, containers: not isinstance(ts, (int, float))
     }
 }
 

@@ -635,6 +635,11 @@ class TestDashboardServer(unittest.TestCase):
         assert "compact_events" in data
         assert "hourly_activity" in data
 
+    def test_health_endpoint_identifies_server(self):
+        status, _, body = self._get("/api/health")
+        assert status == 200
+        assert json.loads(body) == {"status": "ok", "server": "ctx-guard-dashboard"}
+
     def test_stats_api_has_cors_header(self):
         """CORS header is set only for localhost origins (not wildcard *)."""
         conn = HTTPConnection("127.0.0.1", self.port, timeout=5)
@@ -1355,3 +1360,192 @@ class TestTranscriptCompactions(StateDirTestCase):
     def test_internal_keys_stay_out_of_the_api(self):
         data = server.live_dashboard_data([], self.outcomes())
         assert set(data) == {"stats", "timeline"}
+
+
+class TestAboutEndpoint(unittest.TestCase):
+    """GET /api/about: install and release facts for the About tab."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        state_dir = Path(self._tmp.name).resolve()
+        version_file = state_dir / "scripts" / "VERSION"
+        version_file.parent.mkdir(parents=True)
+        for name, value in {
+            "STATE_DIR": state_dir,
+            "LOG_FILE": state_dir / "log.jsonl",
+            "OUTCOMES_FILE": state_dir / "session-outcomes.jsonl",
+            "VERSION_FILE": version_file,
+        }.items():
+            patcher = mock.patch.object(server, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.state_dir = state_dir
+        self.version_file = version_file
+        self.server = server.QuietHTTPServer(("127.0.0.1", 0), server.DashboardHandler)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+
+    def _get_about(self):
+        conn = HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn.request("GET", "/api/about")
+        resp = conn.getresponse()
+        body = resp.read()
+        conn.close()
+        return resp.status, json.loads(body)
+
+    def test_about_reports_version_and_install_dates(self):
+        self.version_file.write_text("v1.2.3\n")
+        now = time.time()
+        (self.state_dir / "log.jsonl").write_text(
+            json.dumps({"ts": now - 100, "hook": "idle-compact", "result": "sent"}) + "\n"
+        )
+        status, data = self._get_about()
+        assert status == 200
+        assert data["version"] == "v1.2.3"
+        assert data["release_url"].endswith("/releases/tag/v1.2.3")
+        assert data["repository"] == server.REPO_URL
+        assert abs(data["installed_at"] - (now - 100)) < 1
+        assert abs(data["last_updated"] - self.version_file.stat().st_mtime) < 1
+        assert data["state_dir"] == str(self.state_dir)
+        assert data["server"]["uptime_seconds"] >= 0
+        assert data["generated_at"] >= now
+
+    def test_skips_malformed_first_log_line(self):
+        now = time.time()
+        (self.state_dir / "log.jsonl").write_text(
+            "not json at all\n"
+            + "\n"
+            + json.dumps({"ts": now - 50, "hook": "idle-compact", "result": "sent"})
+            + "\n"
+        )
+        _, data = self._get_about()
+        assert abs(data["installed_at"] - (now - 50)) < 1
+
+    def test_falls_back_to_state_dir_when_no_log(self):
+        _, data = self._get_about()
+        assert data["version"] is None
+        assert "release_url" not in data
+        assert abs(data["installed_at"] - self.state_dir.stat().st_mtime) < 1
+
+    def test_non_numeric_ts_counts_as_no_log(self):
+        (self.state_dir / "log.jsonl").write_text(
+            json.dumps({"ts": "yesterday", "hook": "idle-compact"}) + "\n"
+        )
+        _, data = self._get_about()
+        assert abs(data["installed_at"] - self.state_dir.stat().st_mtime) < 1
+
+    def test_about_is_an_allowed_path(self):
+        assert "/api/about" in server.DashboardHandler.ALLOWED_PATHS
+
+
+class TestPortRecovery(unittest.TestCase):
+    """Port-conflict recovery: identity probe, termination, PID file, reclaim flow."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        pid_file = Path(self._tmp.name) / "dashboard.pid"
+        patcher = mock.patch.object(server, "PID_FILE", pid_file)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.pid_file = pid_file
+
+    def test_probe_dashboard_true_for_our_server(self):
+        httpd = server.QuietHTTPServer(("127.0.0.1", 0), server.DashboardHandler)
+        port = httpd.server_address[1]
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        assert server.probe_dashboard(port) is True
+
+    def test_probe_dashboard_false_for_foreign_server(self):
+        class ForeignHandler(server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = b'{"status": "ok", "server": "something-else"}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        httpd = server.QuietHTTPServer(("127.0.0.1", 0), ForeignHandler)
+        port = httpd.server_address[1]
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        assert server.probe_dashboard(port) is False
+
+    def test_probe_dashboard_false_when_nothing_listens(self):
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        assert server.probe_dashboard(port) is False
+
+    def test_terminate_pid_signels_and_detects_death(self):
+        pid = os.fork()
+        if pid == 0:
+            time.sleep(30)
+            os._exit(0)
+        try:
+            assert server._terminate_pid(pid) is True
+        finally:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+            os.waitpid(pid, 0)
+
+    def test_recover_port_kills_stale_server_and_frees_port(self):
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+
+        pid = os.fork()
+        if pid == 0:
+            holder = socket.socket()
+            holder.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            holder.bind(("127.0.0.1", port))
+            holder.listen(1)
+            time.sleep(30)
+            os._exit(0)
+
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+                    break
+            except OSError:
+                time.sleep(0.1)
+
+        self.pid_file.write_text(str(pid))
+        with (
+            mock.patch.object(server, "_port_owner_pid", return_value=pid),
+            mock.patch.object(server, "probe_dashboard", return_value=False),
+            mock.patch.object(server.time, "sleep"),
+        ):
+            assert server.recover_port(port) is True
+
+        httpd = server.QuietHTTPServer(("127.0.0.1", port), server.DashboardHandler)
+        httpd.server_close()
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+        os.waitpid(pid, 0)
+
+    def test_pid_file_roundtrip(self):
+        server._write_pid_file(4242)
+        assert server._read_pid_file() == 4242
+
+    def test_remove_pid_file_leaves_other_pid(self):
+        self.pid_file.write_text("9999")
+        server._remove_pid_file(1234)
+        assert self.pid_file.read_text() == "9999"
+        server._write_pid_file(1234)
+        server._remove_pid_file(1234)
+        assert not self.pid_file.exists()
