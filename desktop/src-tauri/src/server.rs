@@ -17,7 +17,8 @@ static SERVER_PROCESS: once_cell::sync::Lazy<Arc<Mutex<Option<Child>>>> =
 static COMPILED_FAILED: AtomicBool = AtomicBool::new(false);
 
 /// Interval for periodic health checks while the tray is awake (seconds).
-const POLL_INTERVAL_SECS: u64 = 30;
+/// 15s with 3 failures restarts a dead server within ~45s, not ~90s.
+const POLL_INTERVAL_SECS: u64 = 15;
 /// Number of consecutive failed health checks before restarting the server.
 const MAX_CONSECUTIVE_FAILURES: u32 = 3;
 /// Number of dashboard stderr lines kept to explain a failed start.
@@ -516,7 +517,9 @@ pub async fn restart_dashboard_on_purpose() -> Result<(), String> {
     start_dashboard_on_purpose().await
 }
 
-/// Spawn `program` for `script` and wait up to five seconds for it to answer.
+/// Spawn `program` for `script` and wait up to ten seconds for it to answer.
+/// Ten, not five: a cold Python start on Windows (first run, Defender scan) can take
+/// longer than five seconds, and giving up early left the popover on "Server down".
 async fn start_with(program: &str, script: &str) -> Result<(), String> {
     log::info!("Starting dashboard server: {} {}", program, script);
 
@@ -533,7 +536,7 @@ async fn start_with(program: &str, script: &str) -> Result<(), String> {
 
     log::info!("Dashboard server started (PID {:?})", pid);
 
-    for attempt in 1..=5 {
+    for attempt in 1..=10 {
         sleep(Duration::from_secs(1)).await;
         if let Some(status) = server_exit_status().await {
             let reason = format!("exited immediately ({})", status);
@@ -543,13 +546,13 @@ async fn start_with(program: &str, script: &str) -> Result<(), String> {
             log::info!("Dashboard server is healthy (attempt {})", attempt);
             return Ok(());
         }
-        log::debug!("Health check attempt {}/5 failed, retrying…", attempt);
+        log::debug!("Health check attempt {}/10 failed, retrying…", attempt);
     }
 
     Err(start_failure_message(
         program,
         script,
-        "did not become healthy after 5 checks",
+        "did not become healthy after 10 checks",
         &tail,
     ))
 }
