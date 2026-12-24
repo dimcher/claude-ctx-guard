@@ -257,7 +257,7 @@
  }
 
  function canCompact(session, state) {
-  return compactSupported && !session.closed && session.idle && (state.cls === 'danger' || state.cls === 'warn');
+  return compactSupported && !session.closed && (state.cls === 'danger' || state.cls === 'warn');
  }
 
  function footHtml(session, state, marker, now) {
