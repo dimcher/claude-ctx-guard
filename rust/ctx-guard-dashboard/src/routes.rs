@@ -287,12 +287,16 @@ impl<W: Write> Handler<'_, W> {
             (
                 "changelog_url".to_string(),
                 Value::Str(
-                    "https://github.com/dimcher/claude-ctx-guard/blob/main/CHANGELOG.md".to_string(),
+                    "https://github.com/dimcher/claude-ctx-guard/blob/main/CHANGELOG.md"
+                        .to_string(),
                 ),
             ),
             ("installed_at".to_string(), epoch_value(installed_at)),
             ("last_updated".to_string(), epoch_value(last_updated)),
-            ("state_dir".to_string(), Value::Str(state_dir.to_string_lossy().into_owned())),
+            (
+                "state_dir".to_string(),
+                Value::Str(state_dir.to_string_lossy().into_owned()),
+            ),
             (
                 "server".to_string(),
                 Value::Dict(vec![
@@ -305,7 +309,9 @@ impl<W: Write> Handler<'_, W> {
         if let Some(text) = &version {
             pairs.push((
                 "release_url".to_string(),
-                Value::Str(format!("https://github.com/dimcher/claude-ctx-guard/releases/tag/{text}")),
+                Value::Str(format!(
+                    "https://github.com/dimcher/claude-ctx-guard/releases/tag/{text}"
+                )),
             ));
         }
         self.serve_json(&Value::Dict(pairs))
