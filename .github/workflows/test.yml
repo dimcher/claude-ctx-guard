@@ -7,6 +7,9 @@ on:
     branches: [master]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   rust:
     runs-on: ubuntu-latest
@@ -85,6 +88,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       compiled: ${{ steps.diff.outputs.compiled }}
+      installer: ${{ steps.installer.outputs.installer }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -96,11 +100,17 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: scripts/touches-compiled.sh "$BASE" HEAD >> "$GITHUB_OUTPUT"
 
+      - id: installer
+        name: Does it touch the installer, the updater or bin/?
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: scripts/touches-installer.sh "$BASE" HEAD >> "$GITHUB_OUTPUT"
+
   package:
     name: Pack prebuilt hooks (macOS)
     needs: changes
     if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.compiled == 'true'
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -117,6 +127,7 @@ jobs:
 
   test:
     name: Python ${{ matrix.python-version }} on ${{ matrix.os }}
+    needs: changes
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -124,7 +135,7 @@ jobs:
       matrix:
         os: [ubuntu-latest]
         python-version: ["3.10", "3.11", "3.12", "3.13"]
-        include: ${{ fromJSON(github.event_name == 'pull_request' && '[]' || '[{"os":"macos-latest","python-version":"3.12"}]') }}
+        include: ${{ fromJSON((github.event_name != 'pull_request' || needs.changes.outputs.installer == 'true') && '[{"os":"macos-15","python-version":"3.12"}]' || '[]') }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -134,43 +145,29 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
-      - name: Run unit tests
-        run: python3 -m unittest tests.test_hooks -v
+      - name: Run every test module
+        run: python3 scripts/run-tests.py --all
 
-      - name: Run integration tests
-        run: python3 -m unittest tests.test_integration -v
-
-      - name: Run install settings tests
-        run: python3 -m unittest tests.test_install_settings -v
-
-      - name: Run budget, self-check and compact-point tests
-        run: python3 -m unittest tests.test_budgets -v
-
-      - name: Run context-base tests
-        run: python3 -m unittest tests.test_context_base -v
-
-      - name: Run hook process tests
-        run: python3 -m unittest tests.test_entry_points -v
-
-      - name: Run compiled-hook install tests
-        run: python3 -m unittest tests.test_rust_binary_install -v
-
-      - name: Run release version tests
-        run: python3 -m unittest tests.test_release_version -v
-
-      - name: Run CI helper script tests
-        run: python3 -m unittest tests.test_ci_scripts -v
-
-      - name: Validate workflow YAML and bash syntax
+      - name: Validate workflow YAML and shell syntax
         run: |
           python3 -m pip install --quiet pyyaml
           python3 -c "import yaml; [yaml.safe_load(open(f)) for f in ('.github/workflows/auto-release.yml', '.github/workflows/test.yml', '.github/workflows/nightly.yml', '.github/dependabot.yml')]"
-          for f in scripts/next-version.sh scripts/rust-binaries.sh scripts/rust-key.sh scripts/package-prebuilt.sh scripts/package-prebuilt-linux.sh scripts/package-prebuilt-windows.sh scripts/touches-compiled.sh scripts/report-fuzz-failure.sh scripts/open-or-comment-issue.sh install.sh update.sh; do bash -n "$f"; done
-          echo 'YAML and bash syntax OK'
+          for f in scripts/*.sh install.sh update.sh release.sh bin/claude-roomy; do bash -n "$f"; done
+          sh -n bin/ctx-guard-no-python
+          if command -v zsh >/dev/null; then zsh -n bin/shrink; fi
+          echo 'YAML and shell syntax OK'
+
+      - name: Shellcheck the installer and helper scripts
+        if: runner.os == 'Linux'
+        run: |
+          shellcheck -S warning -e SC1091 install.sh update.sh release.sh bin/claude-roomy bin/ctx-guard-no-python $(ls scripts/*.sh | grep -v rust-binaries.sh)
+          shellcheck -S warning -s bash scripts/rust-binaries.sh
   windows:
     name: Install and run the hooks on Windows (Git Bash)
     runs-on: windows-latest
     timeout-minutes: 40
+    env:
+      CTX_GUARD_NO_TRAY: "1"
     defaults:
       run:
         shell: bash
@@ -213,6 +210,47 @@ jobs:
           test "$(head -n 1 "$bin")" = "#!/usr/bin/env python"
           HOME="$SMOKE_HOME" USERPROFILE="$(cygpath -w "$SMOKE_HOME")" "$bin" help
 
+      - name: Installing again without --no-path puts the bin folder on the Windows user PATH
+        run: |
+          HOME="$SMOKE_HOME" USERPROFILE="$(cygpath -w "$SMOKE_HOME")" \
+            CTX_GUARD_REEXEC=1 CTX_GUARD_CLONE_DIR="$GITHUB_WORKSPACE" bash install.sh
+          bin="$(cygpath -w "$SMOKE_HOME/.claude/scripts/bin")"
+          user_path=$(powershell.exe -NoProfile -c "[Environment]::GetEnvironmentVariable('Path','User')" | tr -d '\r')
+          case ";$user_path;" in
+            *";$bin;"*) ;;
+            *) echo "the user PATH lacks $bin: $user_path"; exit 1 ;;
+          esac
+          test -f "$SMOKE_HOME/.claude/context-guard/windows-user-path"
+          test -f "$SMOKE_HOME/.claude/scripts/bin/ctx-guard.cmd"
+
+      - name: ctx-guard runs by name from PowerShell 7
+        shell: pwsh
+        run: |
+          $env:Path = [Environment]::GetEnvironmentVariable('Path', 'User') + ';' + $env:Path
+          $env:USERPROFILE = $env:SMOKE_HOME -replace '/', '\'
+          $found = (Get-Command ctx-guard).Source
+          if ($found -notlike '*\ctx-guard.cmd') { throw "ctx-guard resolved to $found" }
+          ctx-guard help
+          if ($LASTEXITCODE -ne 0) { throw "ctx-guard help exited $LASTEXITCODE" }
+
+      - name: ctx-guard runs by name from Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $env:Path = [Environment]::GetEnvironmentVariable('Path', 'User') + ';' + $env:Path
+          $env:USERPROFILE = $env:SMOKE_HOME -replace '/', '\'
+          $found = (Get-Command ctx-guard).Source
+          if ($found -notlike '*\ctx-guard.cmd') { throw "ctx-guard resolved to $found" }
+          ctx-guard help
+          if ($LASTEXITCODE -ne 0) { throw "ctx-guard help exited $LASTEXITCODE" }
+
+      - name: ctx-guard runs by name from CMD
+        shell: cmd
+        run: |
+          set "USERPROFILE=%SMOKE_HOME:/=\%"
+          set "PATH=%SMOKE_HOME:/=\%\.claude\scripts\bin;%PATH%"
+          call ctx-guard help
+          if errorlevel 1 exit /b 1
+
       - name: update.sh puts back a missing hook without wiring anything twice
         env:
           CTX_GUARD_REF: ${{ github.head_ref || github.ref_name }}
@@ -232,6 +270,275 @@ jobs:
           test -f "$SMOKE_HOME/.claude/settings.json"
           if grep -q "/.claude/scripts/hooks/" "$SMOKE_HOME/.claude/settings.json"; then exit 1; fi
           test ! -e "$SMOKE_HOME/.claude/scripts/hooks/ctxwarn"
+          test ! -e "$SMOKE_HOME/.claude/scripts/bin/ctx-guard.cmd"
+          bin="$(cygpath -w "$SMOKE_HOME/.claude/scripts/bin")"
+          user_path=$(powershell.exe -NoProfile -c "[Environment]::GetEnvironmentVariable('Path','User')" | tr -d '\r')
+          case ";$user_path;" in
+            *";$bin;"*) echo "uninstall left $bin on the user PATH: $user_path"; exit 1 ;;
+          esac
+
+  windows-tray:
+    name: Tray app builds, starts and uninstalls on Windows
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Tray app tests
+        working-directory: desktop/src-tauri
+        run: cargo test --locked
+
+      - name: Install from this checkout with a build of the tray app
+        run: |
+          home="$(cygpath -m "$RUNNER_TEMP")/home"
+          local_data="$(cygpath -m "$RUNNER_TEMP")/local"
+          mkdir -p "$home" "$local_data"
+          echo "SMOKE_HOME=$home" >> "$GITHUB_ENV"
+          echo "SMOKE_LOCAL=$local_data" >> "$GITHUB_ENV"
+          export RUSTUP_HOME="${RUSTUP_HOME:-$USERPROFILE\\.rustup}" CARGO_HOME="${CARGO_HOME:-$USERPROFILE\\.cargo}"
+          HOME="$home" USERPROFILE="$(cygpath -w "$home")" LOCALAPPDATA="$(cygpath -w "$local_data")" \
+            CTX_GUARD_NO_PATH=1 CTX_GUARD_REEXEC=1 CTX_GUARD_CLONE_DIR="$GITHUB_WORKSPACE" bash install.sh
+
+      - name: The tray app is installed and set to start at login
+        run: |
+          test -f "$SMOKE_LOCAL/Programs/CtxGuard/CtxGuard.exe"
+          MSYS2_ARG_CONV_EXCL='*' reg query 'HKCU\Software\Microsoft\Windows\CurrentVersion\Run' /v CtxGuard
+          grep -q "CtxGuard.exe" "$SMOKE_HOME/.claude/context-guard/installed-tray.sha256"
+
+      - name: A stand-in Claude Code session wakes the tray app
+        shell: pwsh
+        run: |
+          $stand_in = Start-Process -FilePath ping -ArgumentList '-n', '3600', '127.0.0.1' -WindowStyle Hidden -PassThru
+          $started = [DateTimeOffset]::new($stand_in.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds()
+          $sessions = Join-Path $env:SMOKE_HOME '.claude/sessions'
+          New-Item -ItemType Directory -Force $sessions | Out-Null
+          $session = '{"pid":' + $stand_in.Id + ',"sessionId":"ci-smoke","startedAt":' + $started + ',"kind":"interactive","status":"idle"}'
+          Set-Content -NoNewline -Encoding ascii -Path (Join-Path $sessions "$($stand_in.Id).json") -Value $session
+
+      - name: The tray app serves the dashboard
+        run: |
+          for _ in $(seq 1 60); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8765/api/stats || true)
+            [ "$code" = 200 ] && exit 0
+            sleep 1
+          done
+          echo "dashboard did not answer on port 8765"
+          exit 1
+
+      - name: A second launch hands over to the running app and exits
+        run: |
+          exe="$SMOKE_LOCAL/Programs/CtxGuard/CtxGuard.exe"
+          "$exe" &
+          second=$!
+          for _ in $(seq 1 20); do
+            kill -0 "$second" 2>/dev/null || exit 0
+            sleep 1
+          done
+          echo "the second launch kept running"
+          exit 1
+
+      - name: ctx-guard tray status sees the running app
+        run: |
+          HOME="$SMOKE_HOME" USERPROFILE="$(cygpath -w "$SMOKE_HOME")" LOCALAPPDATA="$(cygpath -w "$SMOKE_LOCAL")" \
+            python "$SMOKE_HOME/.claude/scripts/bin/ctx-guard" tray status | tee status.txt
+          grep -q "tray app is running" status.txt
+
+      - name: ctx-guard tray stop ends the app
+        run: |
+          HOME="$SMOKE_HOME" USERPROFILE="$(cygpath -w "$SMOKE_HOME")" LOCALAPPDATA="$(cygpath -w "$SMOKE_LOCAL")" \
+            python "$SMOKE_HOME/.claude/scripts/bin/ctx-guard" tray stop
+          sleep 3
+          ! tasklist //FI "IMAGENAME eq CtxGuard.exe" | grep -qi CtxGuard.exe
+
+      - name: Uninstall removes the app and the start at login entry
+        run: |
+          HOME="$SMOKE_HOME" USERPROFILE="$(cygpath -w "$SMOKE_HOME")" LOCALAPPDATA="$(cygpath -w "$SMOKE_LOCAL")" \
+            CTX_GUARD_REEXEC=1 CTX_GUARD_CLONE_DIR="$GITHUB_WORKSPACE" bash install.sh --uninstall
+          test ! -e "$SMOKE_LOCAL/Programs/CtxGuard/CtxGuard.exe"
+          ! MSYS2_ARG_CONV_EXCL='*' reg query 'HKCU\Software\Microsoft\Windows\CurrentVersion\Run' /v CtxGuard
+
+  windows-powershell:
+    name: Install from Windows PowerShell with install.ps1
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      CTX_GUARD_NO_WINGET: "1"
+      CTX_GUARD_NO_TRAY: "1"
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: The GitHub sign-in offer stays out of uninstall, CI and opted-out runs
+        run: |
+          $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD 'install.ps1'), [ref]$null, [ref]$null)
+          $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false) |
+            ForEach-Object { . ([scriptblock]::Create($_.Extent.Text)) }
+          if (Test-WantsGitHubSignIn @()) { throw 'the offer ran under CI' }
+          $env:CI = ''; $env:GITHUB_ACTIONS = ''
+          if (Test-WantsGitHubSignIn @('--uninstall')) { throw 'the offer ran on uninstall' }
+          $env:CTX_GUARD_NO_GH = '1'
+          if (Test-WantsGitHubSignIn @()) { throw 'CTX_GUARD_NO_GH=1 did not skip the offer' }
+          $env:CTX_GUARD_NO_GH = ''
+          $env:CTX_GUARD_ALLOW_UNVERIFIED = '1'
+          if (Test-WantsGitHubSignIn @()) { throw 'CTX_GUARD_ALLOW_UNVERIFIED=1 did not skip the offer' }
+          $gh = Find-GitHubCli
+          if (-not $gh) { throw 'gh on the runner was not found' }
+          $before = $env:Path
+          Add-ToProcessPath 'C:\ctx-guard-test\gh.exe'
+          Add-ToProcessPath 'C:\ctx-guard-test\gh.exe'
+          if ((($env:Path -split ';') -eq 'C:\ctx-guard-test').Count -ne 1) { throw 'the gh folder was not added once' }
+          $env:Path = $before
+
+      - name: The GitHub CLI offer installs gh with winget and signs in when the user says yes
+        run: .\tests\windows\gh-offer.ps1
+
+      - name: irm | iex inside a caller's script does not end that script
+        run: .\tests\windows\iex-exit-in-caller.ps1
+
+      - name: irm | iex style run installs into USERPROFILE
+        run: |
+          $home_dir = Join-Path $env:RUNNER_TEMP 'home'
+          New-Item -ItemType Directory -Force -Path $home_dir | Out-Null
+          Add-Content -Path $env:GITHUB_ENV -Value "SMOKE_HOME=$home_dir" -Encoding ascii
+          $env:USERPROFILE = $home_dir
+          $env:CTX_GUARD_INSTALL_URL = 'file:///' + ((Join-Path $env:GITHUB_WORKSPACE 'install.sh') -replace '\\', '/')
+          $env:CTX_GUARD_INSTALL_ARGS = '--non-interactive'
+          $env:CTX_GUARD_REEXEC = '1'
+          $env:CTX_GUARD_CLONE_DIR = $env:GITHUB_WORKSPACE -replace '\\', '/'
+          $env:CTX_GUARD_NO_PATH = '1'
+          Get-Content -Raw install.ps1 | Invoke-Expression
+          if ($LASTEXITCODE -ne 0) { throw "install.ps1 exited $LASTEXITCODE" }
+          if (-not (Test-Path (Join-Path $home_dir '.claude\settings.json'))) { throw 'settings.json was not written' }
+          if (-not (Test-Path (Join-Path $home_dir '.claude\scripts\hooks\ctxwarn'))) { throw 'ctxwarn was not installed' }
+
+      - name: Run as a file, arguments reach install.sh and the exit code comes back
+        run: |
+          $env:USERPROFILE = $env:SMOKE_HOME
+          $env:CTX_GUARD_INSTALL_URL = 'file:///' + ((Join-Path $env:GITHUB_WORKSPACE 'install.sh') -replace '\\', '/')
+          $env:CTX_GUARD_REEXEC = '1'
+          $env:CTX_GUARD_CLONE_DIR = $env:GITHUB_WORKSPACE -replace '\\', '/'
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 --uninstall
+          if ($LASTEXITCODE -ne 0) { throw "install.ps1 --uninstall exited $LASTEXITCODE" }
+          if (Test-Path (Join-Path $env:SMOKE_HOME '.claude\scripts\hooks\ctxwarn')) { throw 'uninstall left ctxwarn behind' }
+          $env:CTX_GUARD_INSTALL_URL = 'file:///nonexistent/install.sh'
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
+          if ($LASTEXITCODE -eq 0) { throw 'a missing install.sh did not fail' }
+          $ErrorActionPreference = 'Continue'
+          $failed = powershell -NoProfile -ExecutionPolicy Bypass -c "Get-Content -Raw install.ps1 | iex" 2>&1 | Out-String
+          $ErrorActionPreference = 'Stop'
+          if ($LASTEXITCODE -eq 0) { throw 'a failed irm | iex style install exited 0' }
+          if ($failed -notmatch 'ctx-guard install failed') { throw "a failed irm | iex style install did not say so: $failed" }
+          $global:LASTEXITCODE = 0
+
+      - name: The one-line command works from CMD
+        shell: cmd
+        run: |
+          set "USERPROFILE=%SMOKE_HOME%"
+          set "CTX_GUARD_INSTALL_URL=file:///%GITHUB_WORKSPACE:\=/%/install.sh"
+          set "CTX_GUARD_INSTALL_ARGS=--non-interactive"
+          set "CTX_GUARD_REEXEC=1"
+          set "CTX_GUARD_CLONE_DIR=%GITHUB_WORKSPACE:\=/%"
+          set "CTX_GUARD_NO_PATH=1"
+          powershell -ExecutionPolicy Bypass -c "Get-Content -Raw install.ps1 | iex; exit $LASTEXITCODE"
+          if errorlevel 1 exit /b 1
+          if not exist "%SMOKE_HOME%\.claude\scripts\hooks\ctxwarn" exit /b 1
+
+  windows-no-python:
+    name: Install and run the hooks on Windows with no Python (Git Bash)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CTX_GUARD_NO_TRAY: "1"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up the Python that only the smoke script uses
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Hide every Python the installer looks for behind broken stubs
+        run: |
+          echo "SMOKE_PYTHON=$(cygpath -m "$pythonLocation")/python.exe" >> "$GITHUB_ENV"
+          echo "RUSTUP_HOME=${RUSTUP_HOME:-$(cygpath -m "$USERPROFILE")/.rustup}" >> "$GITHUB_ENV"
+          echo "CARGO_HOME=${CARGO_HOME:-$(cygpath -m "$USERPROFILE")/.cargo}" >> "$GITHUB_ENV"
+          stub="$RUNNER_TEMP/stub"
+          mkdir -p "$stub"
+          for name in python python3 python3.10 python3.11 python3.12 python3.13 python3.14 py; do
+            printf '#!/bin/sh\necho "Python was not found" >&2\nexit 9009\n' > "$stub/$name"
+            chmod 755 "$stub/$name"
+          done
+          cygpath -w "$stub" >> "$GITHUB_PATH"
+
+      - name: Install from this checkout with no Python
+        run: |
+          if python -c '' || python3 -c ''; then echo "a working Python is still first on PATH"; exit 1; fi
+          home="$(cygpath -m "$RUNNER_TEMP")/home"
+          mkdir -p "$home"
+          echo "SMOKE_HOME=$home" >> "$GITHUB_ENV"
+          HOME="$home" USERPROFILE="$(cygpath -w "$home")" CTX_GUARD_NO_PATH=1 \
+            CTX_GUARD_REEXEC=1 CTX_GUARD_CLONE_DIR="$GITHUB_WORKSPACE" bash install.sh --non-interactive
+          test "$(cat "$home/.claude/context-guard/python")" = ""
+          if grep -q "/.claude/scripts/hooks/" "$home/.claude/settings.json"; then
+            echo "a hook is still wired to a Python script"; exit 1
+          fi
+          test -f "$home/.claude/scripts/bin/ctxwarn.exe"
+
+      - name: Run every installed hook through bash the way Claude Code does
+        run: |
+          HOME="$SMOKE_HOME" USERPROFILE="$(cygpath -w "$SMOKE_HOME")" SMOKE_BASH="$(cygpath -m "$(command -v bash)")" \
+            "$SMOKE_PYTHON" scripts/hook-smoke.py "$SMOKE_HOME/.claude/settings.json"
+
+      - name: The ctx-guard command runs the compiled CLI
+        run: |
+          HOME="$SMOKE_HOME" USERPROFILE="$(cygpath -w "$SMOKE_HOME")" "$SMOKE_HOME/.claude/scripts/bin/ctx-guard" help
+
+      - name: ctx-guard.cmd runs the compiled CLI from CMD
+        shell: cmd
+        run: |
+          set "USERPROFILE=%SMOKE_HOME:/=\%"
+          call "%SMOKE_HOME:/=\%\.claude\scripts\bin\ctx-guard.cmd" help
+          if errorlevel 1 exit /b 1
+          findstr /c:"python" "%SMOKE_HOME:/=\%\.claude\scripts\bin\ctx-guard.cmd" && exit /b 1
+          exit /b 0
+
+      - name: update.sh keeps the compiled-only wiring
+        env:
+          CTX_GUARD_REF: ${{ github.head_ref || github.ref_name }}
+        run: |
+          export HOME="$(cygpath -u "$SMOKE_HOME")" USERPROFILE="$(cygpath -w "$SMOKE_HOME")"
+          bash update.sh
+          bash update.sh --check
+          if grep -q "/.claude/scripts/hooks/" "$SMOKE_HOME/.claude/settings.json"; then exit 1; fi
+          SMOKE_BASH="$(cygpath -m "$(command -v bash)")" \
+            "$SMOKE_PYTHON" scripts/hook-smoke.py "$SMOKE_HOME/.claude/settings.json"
+
+      - name: Uninstall leaves no hook entries or binaries behind
+        run: |
+          HOME="$SMOKE_HOME" USERPROFILE="$(cygpath -w "$SMOKE_HOME")" \
+            CTX_GUARD_REEXEC=1 CTX_GUARD_CLONE_DIR="$GITHUB_WORKSPACE" bash install.sh --uninstall
+          test -f "$SMOKE_HOME/.claude/settings.json"
+          if grep -q "/.claude/scripts/bin/" "$SMOKE_HOME/.claude/settings.json"; then exit 1; fi
+          test ! -e "$SMOKE_HOME/.claude/scripts/bin/ctxwarn.exe"
 
   lint:
     name: Lint (Rust + Python + Dashboard TS)
@@ -263,7 +570,7 @@ jobs:
         run: ruff format --check hooks/ scripts/ tests/ dashboard/server.py
 
       - name: Set up Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
 
@@ -277,7 +584,7 @@ jobs:
 
       - name: Dashboard bundle is up to date
         run: |
-          if ! git diff --exit-code --stat -- dashboard/dist; then
+          if ! git diff --exit-code --stat -- dashboard/dist || [ -n "$(git status --porcelain -- dashboard/dist)" ]; then
             echo "::error::dashboard/dist does not match src/. Run 'npm run build' in dashboard/ and commit dist/, or commit the dashboard-dist artifact of this run."
             exit 1
           fi

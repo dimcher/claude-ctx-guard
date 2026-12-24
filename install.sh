@@ -4,11 +4,12 @@
 #   curl -fsSL https://raw.githubusercontent.com/dimcher/claude-ctx-guard/master/install.sh | bash
 #   ./install.sh                    # interactive (asks which features to enable)
 #   ./install.sh --non-interactive  # defaults: hooks only
-#   ./install.sh --verify           # run test suite against installed copy
+#   ./install.sh --verify           # check the installed copy and run the test suite
+#   ./install.sh --with-skill       # also install the /ctxGuard skill
 #   ./install.sh --uninstall        # remove hooks and hook config; state is moved aside
 #   ./install.sh --uninstall --purge  # same, and delete the state directory
 #   ./install.sh --no-path          # do not add ~/.claude/scripts/bin to PATH in the shell rc file
-#   ./install.sh --no-tray          # do not install the CtxGuard menu bar app (macOS)
+#   ./install.sh --no-tray          # do not install the CtxGuard tray app (macOS menu bar, Windows notification area)
 
 set -euo pipefail
 
@@ -38,9 +39,10 @@ HOOKS_DIR="$HOME/.claude/scripts/hooks"
 BIN_DIR="$HOME/.claude/scripts/bin"
 DASHBOARD_DIR="$HOME/.claude/scripts/dashboard"
 DASHBOARD_FILES=(server.py index.html dist/main.js dist/main.js.map)
-CORE_HOOKS=(idle-compact context-guard context-guard-filter ctxwarn bash-budget output-budget calibrate-thresholds health-dashboard context-base ctx-status)
+CORE_HOOKS=()
+SHARED_MODULES=()
+HOOK_TOOLS=()
 BIN_SCRIPTS=(shrink claude-roomy ctx-guard)
-SHARED_FILES=(ctx_guard_config.py ctx_guard_settings.py ctx_guard_trim_check.py ctx_guard_compact_points.py ctx_guard_log.py claude-ctx-guard-config)
 PYTHON_BIN=""
 COMPILED_ONLY=false
 STATE_DIR="$HOME/.claude/context-guard"
@@ -48,7 +50,13 @@ SIGNALS_DIR="$STATE_DIR/signals"
 SETTINGS_FILE="$HOME/.claude/settings.json"
 HOOK_MANIFEST="$STATE_DIR/installed-hooks.sha256"
 DASHBOARD_MANIFEST="$STATE_DIR/installed-dashboard.sha256"
-SMART_COMPACT_LINE='^[[:space:]]*(export[[:space:]]+)?SMART_COMPACT[A-Za-z0-9_]*([[:space:]]*=|[[:space:]]*$)'
+SKILL_DIR="$HOME/.claude/skills/ctxGuard"
+SKILL_MANIFEST="$STATE_DIR/installed-skill.sha256"
+CREATED_DIRS_FILE="$STATE_DIR/created-dirs"
+WINDOWS_PATH_RECORD="$STATE_DIR/windows-user-path"
+CMD_SHIM="$BIN_DIR/ctx-guard.cmd"
+SMART_COMPACT_LINE='^[[:space:]]*export[[:space:]]+SMART_COMPACT=observe[[:space:]]*$'
+VERIFY_ERRORS=0
 CLONE_FETCHED=false
 LEGACY_WIRED=false
 LAUNCHD_PLIST="$HOME/Library/LaunchAgents/com.claude.mlx-signal-collector.plist"
@@ -143,7 +151,7 @@ preflight() {
 
     if is_windows; then
         ok "Windows (Git Bash) detected"
-    elif command -v python3 >/dev/null 2>&1; then
+    elif command -v python3 >/dev/null 2>&1 && ! is_macos_python_stub python3; then
         ok "Python 3 found: $(python3 --version)"
     fi
     resolve_python
@@ -173,6 +181,7 @@ ADD_PATH=true
 WITH_TRAY=true
 [ "${CTX_GUARD_NO_PATH:-}" = 1 ] && ADD_PATH=false
 PATH_RC=""
+WINDOWS_PATH_ON=false
 PATH_LINE='if [ -d "$HOME/.claude/scripts/bin" ]; then export PATH="$HOME/.claude/scripts/bin:$PATH"; fi'
 
 parse_args() {
@@ -245,6 +254,58 @@ PYTHON_CANDIDATES=(python3.14 python3.13 python3.12 python3.11 python3.10 python
 
 is_windows && PYTHON_CANDIDATES+=(python)
 
+MACOS_PYTHON_STUB="${CTX_GUARD_MACOS_PYTHON_STUB:-/usr/bin/python3}"
+
+resolve_link() {
+    local path=$1 target hops=0 dir
+    while [ -L "$path" ] && [ "$hops" -lt 40 ]; do
+      target=$(readlink "$path") || break
+      case "$target" in
+        /*) path=$target ;;
+        *) path="${path%/*}/$target" ;;
+      esac
+      hops=$((hops + 1))
+    done
+    case "$path" in
+      */*) dir=$(cd -P "${path%/*}" 2>/dev/null && pwd -P) || { printf '%s\n' "$path"; return 0; } ;;
+      *) printf '%s\n' "$path"; return 0 ;;
+    esac
+    printf '%s/%s\n' "${dir%/}" "${path##*/}"
+}
+
+developer_tools_missing() {
+    command -v xcode-select >/dev/null 2>&1 || return 1
+    local dir
+    dir=$(xcode-select -p 2>/dev/null) || return 0
+    [ -d "$dir" ] || return 0
+    return 1
+}
+
+is_macos_python_stub() {
+    local resolved
+    resolved=$(command -v "$1" 2>/dev/null) || return 1
+    [ "$(resolve_link "$resolved")" = "$(resolve_link "$MACOS_PYTHON_STUB")" ] || return 1
+    developer_tools_missing
+}
+
+# The hooks need Python 3.10 or newer (Path.write_text takes newline= from 3.10 on).
+# An older candidate is skipped here instead of failing later at run time.
+python_new_enough() {
+    "$1" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' >/dev/null 2>&1
+}
+
+# Machines that installed Python without "Add python.exe to PATH" have only the
+# py launcher; py -3 picks the newest Python 3 the launcher knows about.
+windows_py_launcher() {
+    is_windows || return 1
+    command -v py >/dev/null 2>&1 || return 1
+    py -3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' >/dev/null 2>&1 || return 1
+    local path
+    path=$(py -3 -c 'import sys; print(getattr(sys, "_base_executable", "") or sys.executable)' 2>/dev/null) || return 1
+    [ -n "$path" ] || return 1
+    mixed_path "$path"
+}
+
 windows_path() {
     if is_windows && command -v cygpath >/dev/null 2>&1; then
         cygpath -w "$1"
@@ -264,10 +325,12 @@ newest_python() {
     local candidate path
     for candidate in "${PYTHON_CANDIDATES[@]}"; do
         command -v "$candidate" >/dev/null 2>&1 || continue
+        ! is_macos_python_stub "$candidate" || continue
+        python_new_enough "$candidate" || continue
         path=$(real_interpreter "$candidate") || continue
         [ -x "$path" ] && { echo "$path"; return 0; }
     done
-    return 1
+    windows_py_launcher
 }
 
 python_install_hint() {
@@ -275,7 +338,7 @@ python_install_hint() {
 }
 
 compiled_only_allowed() {
-    [ -z "${CTX_GUARD_PYTHON:-}" ] && ! is_windows
+    [ -z "${CTX_GUARD_PYTHON:-}" ]
 }
 
 use_compiled_only() {
@@ -287,6 +350,8 @@ use_compiled_only() {
 
 resolve_python() {
     if [ -n "${CTX_GUARD_PYTHON:-}" ]; then
+        python_new_enough "$CTX_GUARD_PYTHON" \
+            || fail "CTX_GUARD_PYTHON ($CTX_GUARD_PYTHON) is not a usable Python 3.10 or newer$(python_install_hint)"
         PYTHON_BIN=$(real_interpreter "$CTX_GUARD_PYTHON") || PYTHON_BIN=""
     else
         PYTHON_BIN=$(newest_python) || PYTHON_BIN=""
@@ -351,16 +416,12 @@ hook_is_ours() {
     [ -f "$HOOKS_DIR/$1" ] && { matches_manifest "$1" || matches_clone "$1" || links_into_brew_hooks "$1"; }
 }
 
-manifest_complete() {
-    local name
-    [ -f "$HOOK_MANIFEST" ] || return 1
-    for name in "${CORE_HOOKS[@]}"; do
-        [ -n "$(manifest_sha "$name")" ] || return 1
-    done
+manifest_present() {
+    [ -s "$HOOK_MANIFEST" ]
 }
 
 legacy_install_wired() {
-    ! manifest_complete && [ -f "$SETTINGS_FILE" ] && grep -qF "$HOOKS_DIR/context-guard" "$SETTINGS_FILE"
+    ! manifest_present && [ -f "$SETTINGS_FILE" ] && grep -qF "$HOOKS_DIR/context-guard" "$SETTINGS_FILE"
 }
 
 detect_legacy_install() {
@@ -377,6 +438,18 @@ looks_like_old_mlx_collector() {
     grep -qE 'claude-ctx-guard|ctx_guard|context-guard' "$1" 2>/dev/null
 }
 
+hook_left_alone() {
+    { [ -e "$HOOKS_DIR/$1" ] || [ -L "$HOOKS_DIR/$1" ]; } && ! hook_is_replaceable "$1"
+}
+
+kept_hook_names() {
+    local name kept=""
+    for name in $(owned_scripts); do
+        hook_left_alone "$name" && kept="$kept $name"
+    done
+    printf '%s' "${kept# }"
+}
+
 remove_owned_file() {
     local name="$1"
     [ -e "$HOOKS_DIR/$name" ] || [ -L "$HOOKS_DIR/$name" ] || return 0
@@ -386,6 +459,53 @@ remove_owned_file() {
     else
         warn "$HOOKS_DIR/$name is not what we installed; left as is"
     fi
+}
+
+hook_list_file() {
+    local candidate
+    for candidate in "$CLONE_DIR/scripts/hooks.list" "$(dirname "$0")/scripts/hooks.list"; do
+        if [ -f "$candidate" ]; then
+            echo "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
+add_listed_name() {
+    case "$1" in
+        module) SHARED_MODULES+=("$2") ;;
+        hook) CORE_HOOKS+=("$2") ;;
+        tool) HOOK_TOOLS+=("$2") ;;
+    esac
+}
+
+load_hook_lists() {
+    local list kind name
+    list=$(hook_list_file) || return 1
+    CORE_HOOKS=()
+    SHARED_MODULES=()
+    HOOK_TOOLS=()
+    while read -r kind name _; do
+        add_listed_name "$kind" "$name"
+    done < "$list"
+}
+
+require_hook_lists() {
+    load_hook_lists || fail "scripts/hooks.list was not found in $CLONE_DIR"
+}
+
+listed_names() {
+    printf '%s\n' ${SHARED_MODULES[@]+"${SHARED_MODULES[@]}"} ${CORE_HOOKS[@]+"${CORE_HOOKS[@]}"} ${HOOK_TOOLS[@]+"${HOOK_TOOLS[@]}"}
+}
+
+manifest_names() {
+    [ -f "$HOOK_MANIFEST" ] || return 0
+    awk 'NF >= 2 {print $2}' "$HOOK_MANIFEST"
+}
+
+owned_names() {
+    { listed_names; manifest_names; } | awk 'NF && !seen[$0]++'
 }
 
 # ─── Uninstall ────────────────────────────────────────────────────────
@@ -417,7 +537,12 @@ settings_module() {
 recorded_python() {
     local recorded
     recorded=$(head -n 1 "$STATE_DIR/python" 2>/dev/null) || return 1
-    [ -n "$recorded" ] && [ -x "$recorded" ] && echo "$recorded"
+    [ -n "$recorded" ] && [ -x "$recorded" ] && ! is_macos_python_stub "$recorded" && echo "$recorded"
+}
+
+real_python3() {
+    ! is_macos_python_stub python3 || return 1
+    command -v python3
 }
 
 uninstall_python() {
@@ -438,28 +563,42 @@ report_settings_removal() {
 
 remove_settings_entries() {
     local module python_bin status=0
-    python_bin=$(uninstall_python) || python_bin=$(command -v python3) || python_bin=""
+    python_bin=$(uninstall_python) || python_bin=$(real_python3) || python_bin=""
     module=$(settings_module) || { module=""; python_bin=""; }
-    settings_tool "$python_bin" "$module" --remove "$SETTINGS_FILE" "$HOOKS_DIR" || status=$?
+    CTX_GUARD_KEEP_HOOKS=$(kept_hook_names) settings_tool "$python_bin" "$module" --remove "$SETTINGS_FILE" "$HOOKS_DIR" || status=$?
     report_settings_removal "$status"
 }
 
-remove_shared_files() {
-    local file hook
-    for file in "${SHARED_FILES[@]}"; do
-        remove_owned_file "$file"
-    done
+owned_modules() {
+    owned_names | grep '\.py$' || true
+}
+
+owned_scripts() {
+    owned_names | grep -v '\.py$' || true
+}
+
+remove_hook_caches() {
+    local hook
     rm -f "$HOOKS_DIR"/__pycache__/ctx_guard_*.pyc
-    for hook in "${CORE_HOOKS[@]}" mlx-signal-collector; do
+    for hook in $(owned_scripts) mlx-signal-collector; do
         rm -f "$HOOKS_DIR/__pycache__/${hook}"cpython-*.pyc
     done
     rmdir "$HOOKS_DIR/__pycache__" 2>/dev/null || true
+}
+
+remove_shared_files() {
+    local file
+    for file in $(owned_modules); do
+        remove_owned_file "$file"
+    done
+    remove_hook_caches
     rm -rf "$HOOKS_DIR/.ctxwarn-state"
 }
 
 remove_hook_scripts() {
     local hook
-    for hook in "${CORE_HOOKS[@]}"; do
+    [ -n "$(owned_names)" ] || warn "No hook list or install record found, so hook scripts in $HOOKS_DIR were left in place"
+    for hook in $(owned_scripts); do
         remove_owned_file "$hook"
     done
 }
@@ -485,6 +624,13 @@ remove_bin_scripts() {
             ok "Removed $script"
         fi
     done
+    remove_windows_shim
+}
+
+remove_windows_shim() {
+    [ -f "$CMD_SHIM" ] && grep -q "claude-ctx-guard" "$CMD_SHIM" || return 0
+    rm "$CMD_SHIM"
+    ok "Removed ctx-guard.cmd"
 }
 
 latest_release_tag() {
@@ -539,6 +685,12 @@ retire_state_dir() {
     backup="$STATE_DIR.removed-$(date +%Y%m%d%H%M%S)"
     mv "$STATE_DIR" "$backup"
     ok "Moved state directory (config, logs, learned data) to $backup; delete it by hand or use --purge"
+    note_recall_index "$backup"
+}
+
+note_recall_index() {
+    [ -f "$1/recall.db" ] || return 0
+    info "Recall's index (recall.db) is kept in $1; delete that folder to remove it"
 }
 
 backup_file() {
@@ -638,32 +790,203 @@ remove_path_line() {
     ok "Removed the ctx-guard PATH line from $rc (backup saved next to it)"
 }
 
+shell_rc_candidates() {
+    printf '%s\n' "${ZDOTDIR:-$HOME}/.zshrc" "$HOME/.zshrc" "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile" \
+        | awk '!seen[$0]++'
+}
+
 remove_path_lines() {
     local rc
-    for rc in "${ZDOTDIR:-$HOME}/.zshrc" "$HOME/.zshrc" "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
+    while IFS= read -r rc; do
         remove_path_line "$rc"
-    done
+    done < <(shell_rc_candidates)
+}
+
+windows_user_path() {
+    local script="$CLONE_DIR/scripts/windows-user-path.ps1"
+    [ -f "$script" ] && command -v powershell.exe >/dev/null 2>&1 || return 1
+    powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$(windows_path "$script")" \
+        -Action "$1" -Dir "$(windows_path "$BIN_DIR")" 2>/dev/null | tr -d '\r'
+}
+
+add_bin_dir_to_windows_path() {
+    is_windows && $ADD_PATH || return 0
+    local result
+    result=$(windows_user_path Add) || result=""
+    case "$result" in
+        added)
+            mkdir -p "$STATE_DIR"
+            windows_path "$BIN_DIR" > "$WINDOWS_PATH_RECORD"
+            WINDOWS_PATH_ON=true
+            ok "Added $(windows_path "$BIN_DIR") to your Windows user PATH"
+            ;;
+        present) WINDOWS_PATH_ON=true ;;
+        *) warn "Could not add $(windows_path "$BIN_DIR") to your Windows user PATH; in CMD and PowerShell run ctx-guard by its full path" ;;
+    esac
+}
+
+remove_bin_dir_from_windows_path() {
+    is_windows && [ -f "$WINDOWS_PATH_RECORD" ] || return 0
+    local result
+    result=$(windows_user_path Remove) || result=""
+    case "$result" in
+        removed) ok "Removed $(windows_path "$BIN_DIR") from your Windows user PATH" ;;
+        absent) ;;
+        *)
+            warn "Could not remove $(windows_path "$BIN_DIR") from your Windows user PATH; remove it in Environment Variables (search the Start menu for \"environment\")"
+            return 0
+            ;;
+    esac
+    rm -f "$WINDOWS_PATH_RECORD"
 }
 
 clean_shell_profiles() {
     local rc
-    for rc in "$HOME/.zshrc" "$HOME/.bashrc" "$HOME/.bash_profile"; do
+    while IFS= read -r rc; do
         clean_rc_file "$rc"
+    done < <(shell_rc_candidates)
+}
+
+skill_recorded_sha() {
+    [ -f "$SKILL_MANIFEST" ] || return 0
+    awk '$2 == "SKILL.md" {print $1}' "$SKILL_MANIFEST"
+}
+
+skill_links_into_brew() {
+    local target
+    target=$(readlink "$SKILL_DIR/SKILL.md" 2>/dev/null) || return 1
+    case "$target" in
+        */claude-ctx-guard/*libexec/skills/ctxGuard/SKILL.md) return 0 ;;
+    esac
+    return 1
+}
+
+skill_matches_record() {
+    local recorded
+    recorded=$(skill_recorded_sha)
+    [ -n "$recorded" ] && [ -f "$SKILL_DIR/SKILL.md" ] && [ "$(file_sha "$SKILL_DIR/SKILL.md")" = "$recorded" ]
+}
+
+shipped_skill_list() {
+    local candidate
+    for candidate in "$CLONE_DIR/scripts/shipped-skills.sha256" "$(dirname "$0")/scripts/shipped-skills.sha256"; do
+        if [ -f "$candidate" ]; then
+            echo "$candidate"
+            return 0
+        fi
     done
+    return 1
+}
+
+skill_sha_was_shipped() {
+    local list
+    list=$(shipped_skill_list) || return 1
+    awk -v sha="$1" '$1 == sha { found = 1 } END { exit !found }' "$list"
+}
+
+skill_blob_in_clone_history() {
+    local blob
+    [ -e "$CLONE_DIR/.git" ] || return 1
+    blob=$(git hash-object "$1" 2>/dev/null) || return 1
+    git -C "$CLONE_DIR" log --all --raw --no-abbrev --format= -- skills/ctxGuard/SKILL.md 2>/dev/null \
+        | awk -v blob="$blob" '$4 == blob { found = 1 } END { exit !found }'
+}
+
+skill_matches_shipped_version() {
+    local target="$SKILL_DIR/SKILL.md"
+    [ -f "$target" ] && [ ! -L "$target" ] || return 1
+    cmp -s "$CLONE_DIR/skills/ctxGuard/SKILL.md" "$target" && return 0
+    skill_sha_was_shipped "$(file_sha "$target")" || skill_blob_in_clone_history "$target"
+}
+
+skill_is_ours() {
+    skill_matches_record || skill_links_into_brew || skill_matches_shipped_version
+}
+
+record_skill() {
+    mkdir -p "$STATE_DIR"
+    printf '%s  %s\n' "$(file_sha "$SKILL_DIR/SKILL.md")" SKILL.md > "$SKILL_MANIFEST"
+}
+
+newest_skill_backup() {
+    local backup newest=""
+    for backup in "$SKILL_DIR"/SKILL.md.bak.*; do
+        [ -f "$backup" ] && newest="$backup"
+    done
+    printf '%s' "$newest"
+}
+
+restore_skill_backup() {
+    local backup
+    backup=$(newest_skill_backup)
+    [ -n "$backup" ] || return 0
+    mv "$backup" "$SKILL_DIR/SKILL.md"
+    ok "Put back the SKILL.md that was there before install ($backup)"
 }
 
 remove_skill() {
-    local skill_dir="$HOME/.claude/skills/ctxGuard"
-    if [ -d "$skill_dir" ]; then
-        rm -rf "$skill_dir"
-        ok "Removed /ctxGuard skill ($skill_dir)"
+    local target="$SKILL_DIR/SKILL.md"
+    [ -e "$target" ] || [ -L "$target" ] || return 0
+    if skill_is_ours; then
+        rm -f "$target"
+        ok "Removed /ctxGuard skill ($SKILL_DIR)"
+        restore_skill_backup
+        rmdir "$SKILL_DIR" 2>/dev/null || true
+    else
+        warn "$target is not the copy we installed (or was changed since); left as is"
     fi
+}
+
+record_created_dir() {
+    [ -d "$1" ] && return 0
+    mkdir -p "$STATE_DIR"
+    printf '%s\n' "$1" >> "$CREATED_DIRS_FILE"
+}
+
+record_created_dirs() {
+    local dir
+    for dir in "$HOME/.claude/scripts" "$HOOKS_DIR" "$BIN_DIR" "$HOME/.claude/skills" "$SKILL_DIR"; do
+        record_created_dir "$dir"
+    done
+}
+
+created_dirs_deepest_first() {
+    [ -f "$CREATED_DIRS_FILE" ] || return 0
+    awk 'NF && !seen[$0]++ { print length($0) "\t" $0 }' "$CREATED_DIRS_FILE" | sort -rn | cut -f2-
+}
+
+remove_created_dir() {
+    case "$1" in
+        "$HOME/.claude/"*) ;;
+        *) return 0 ;;
+    esac
+    if rmdir "$1" 2>/dev/null; then
+        ok "Removed empty directory $1"
+    fi
+}
+
+remove_created_dirs() {
+    local dir
+    while IFS= read -r dir; do
+        remove_created_dir "$dir"
+    done < <(created_dirs_deepest_first)
+}
+
+stop_running_helpers() {
+    if ! load_dashboard_restart; then
+        warn "Could not check for a running dashboard server or idle-compact worker, so none was stopped. Stop them by hand: ctx-guard dashboard stop, and end any process running idle-compact --worker."
+        return 0
+    fi
+    dashboard_stop_for_uninstall
+    idle_compact_stop_workers
 }
 
 do_uninstall() {
     info "Uninstalling claude-ctx-guard..."
     detect_legacy_install
     fetch_uninstall_clone
+    stop_running_helpers
+    load_hook_lists || true
     remove_hook_scripts
     remove_bin_scripts
     remove_dashboard_files
@@ -675,8 +998,10 @@ do_uninstall() {
     remove_old_mlx
     remove_shared_files
     remove_tray_app
-    retire_state_dir
     remove_skill
+    remove_created_dirs
+    remove_bin_dir_from_windows_path
+    retire_state_dir
     clean_shell_profiles
     remove_path_lines
     remove_clone_root
@@ -724,34 +1049,46 @@ clone_repo() {
 
 # ─── Install hooks ────────────────────────────────────────────────────
 
-install_hook_file() {
+place_hook_file() {
     local name="$1" mode="$2" target="$HOOKS_DIR/$1"
-    if [ -e "$target" ] && ! hook_is_replaceable "$name"; then
-        warn "$target exists and is not ours; left as is"
-        return 0
-    fi
     [ -L "$target" ] && rm -f "$target"
     cp "$CLONE_DIR/hooks/$name" "$target"
     chmod "$mode" "$target"
     record_hook "$name"
 }
 
+install_hook_file() {
+    local name="$1" mode="$2" target="$HOOKS_DIR/$1"
+    if [ ! -f "$CLONE_DIR/hooks/$name" ]; then
+        info "$name is listed but not in this release; skipped"
+        return 0
+    fi
+    if [ ! -e "$target" ] || hook_is_replaceable "$name"; then
+        place_hook_file "$name" "$mode"
+    else
+        warn "$target exists and is not ours; left as is, and its settings.json entry is not changed"
+    fi
+}
+
+install_listed_files() {
+    local mode="$1" name
+    shift
+    for name in "$@"; do
+        install_hook_file "$name" "$mode"
+    done
+}
+
 install_hooks() {
     info "Installing hook scripts..."
     mkdir -p "$HOOKS_DIR"
-    local module hook
-    for module in ctx_guard_config.py ctx_guard_settings.py ctx_guard_trim_check.py ctx_guard_compact_points.py ctx_guard_log.py; do
-        install_hook_file "$module" 644
-    done
-    for hook in "${CORE_HOOKS[@]}"; do
-        install_hook_file "$hook" 755
-    done
-    install_hook_file claude-ctx-guard-config 755
+    install_listed_files 644 ${SHARED_MODULES[@]+"${SHARED_MODULES[@]}"}
+    install_listed_files 755 ${CORE_HOOKS[@]+"${CORE_HOOKS[@]}"} ${HOOK_TOOLS[@]+"${HOOK_TOOLS[@]}"}
     ok "Core hooks installed"
     install_bin_scripts
 }
 
 python3_works() {
+    ! is_macos_python_stub python3 || return 1
     python3 -c '' >/dev/null 2>&1
 }
 
@@ -761,6 +1098,29 @@ use_windows_shebang() {
     { echo '#!/usr/bin/env python'; tail -n +2 "$1"; } > "$1.tmp"
     mv "$1.tmp" "$1"
     chmod 755 "$1"
+}
+
+# ctx-guard.cmd lets CMD and PowerShell, which cannot run the extensionless ctx-guard script, find it
+# through PATHEXT. It runs the Python found at install time, or ctx-guard-cli.exe once that Python is gone.
+windows_shim_text() {
+    printf '@echo off\r\n'
+    printf 'rem claude-ctx-guard: lets CMD and PowerShell run ctx-guard. Written by install.sh.\r\n'
+    if ! $COMPILED_ONLY && [ -n "$PYTHON_BIN" ]; then
+        printf 'if not exist "%s" goto compiled\r\n' "$(windows_path "$PYTHON_BIN")"
+        printf '"%s" "%%~dp0ctx-guard" %%*\r\n' "$(windows_path "$PYTHON_BIN")"
+        printf 'exit /b\r\n'
+        printf ':compiled\r\n'
+    fi
+    printf '"%%~dp0ctx-guard-cli.exe" %%*\r\n'
+}
+
+install_windows_shim() {
+    is_windows || return 0
+    if [ -f "$CMD_SHIM" ] && ! grep -q "claude-ctx-guard" "$CMD_SHIM"; then
+        warn "$CMD_SHIM exists and is not ours; left as is"
+        return 0
+    fi
+    windows_shim_text > "$CMD_SHIM"
 }
 
 bin_script_source() {
@@ -783,6 +1143,7 @@ install_bin_scripts() {
         chmod 755 "$BIN_DIR/$script"
         use_windows_shebang "$BIN_DIR/$script"
     done
+    install_windows_shim
     ok "Helper scripts installed to $BIN_DIR (shrink, claude-roomy, ctx-guard)"
     install_dashboard_files
 }
@@ -853,7 +1214,7 @@ install_dashboard_files() {
 # ─── Optional compiled Rust hooks ─────────────────────────────────────
 
 rust_python() {
-    if $COMPILED_ONLY; then echo ""; else echo "${PYTHON_BIN:-python3}"; fi
+    if $COMPILED_ONLY; then echo ""; else echo "${PYTHON_BIN:-}"; fi
 }
 
 load_rust_helpers() {
@@ -871,8 +1232,44 @@ missing_compiled_hooks() {
     echo "${missing[*]:-}"
 }
 
+python_source_hint() {
+    if is_windows; then
+        echo "https://www.python.org/downloads/windows/, ticking \"Add python.exe to PATH\""
+    else
+        echo "brew install python3, or your package manager"
+    fi
+}
+
+gh_source_hint() {
+    if is_windows; then
+        echo "winget install GitHub.cli"
+    else
+        echo "brew install gh, or your package manager"
+    fi
+}
+
+compiled_fix_choices() {
+    echo "sign in to GitHub with gh auth login so the prebuilt hooks can be checked (get gh with: $(gh_source_hint)), install Python 3 ($(python_source_hint)), or install Rust (https://rustup.rs). CTX_GUARD_ALLOW_UNVERIFIED=1 uses the prebuilt hooks without the check"
+}
+
 no_python_hint() {
-    echo "Python 3 was not found, so the hooks can only run compiled. $1. Install Python 3 (brew install python3, or your package manager) or Rust (https://rustup.rs), then run the installer again"
+    echo "Python 3 was not found, so the hooks can only run compiled. $1. Do one of these, then run the installer again: $(compiled_fix_choices)"
+}
+
+rust_source_hint() {
+    if is_windows; then
+        echo "https://rustup.rs"
+    else
+        echo "brew install rust"
+    fi
+}
+
+note_cargo_state() {
+    if rust_cargo_too_old; then
+        warn "$(rust_old_cargo_note); without a prebuilt release the Python hooks run"
+    elif ! rust_cargo_available; then
+        info "cargo not found — without a prebuilt release the Python hooks run. Install with: $(rust_source_hint)"
+    fi
 }
 
 require_compiled_hooks() {
@@ -890,7 +1287,7 @@ install_rust_filter() {
         return 0
     fi
     info "Installing compiled hooks (${RUST_BINARIES[*]}): prebuilt from the release, else built with cargo..."
-    rust_cargo_available || info "cargo not found — without a prebuilt release the Python hooks run. Install with: brew install rust"
+    note_cargo_state
     rust_refresh_binaries
     require_compiled_hooks
 }
@@ -923,10 +1320,16 @@ remove_compiled_hooks() {
 
 # ─── Create state directories ────────────────────────────────────────
 
+skill_needs_backup() {
+    local target="$SKILL_DIR/SKILL.md"
+    [ -e "$target" ] || [ -L "$target" ] || return 1
+    cmp -s "$1" "$target" && return 1
+    ! skill_is_ours
+}
+
 install_skill() {
     local skill_src="$CLONE_DIR/skills/ctxGuard/SKILL.md"
-    local skill_dir="$HOME/.claude/skills/ctxGuard"
-    local skill_target="$skill_dir/SKILL.md"
+    local skill_target="$SKILL_DIR/SKILL.md"
 
     if [ ! -f "$skill_src" ]; then
         warn "Skill file not found at $skill_src — skipping /ctxGuard skill installation"
@@ -934,14 +1337,19 @@ install_skill() {
     fi
 
     info "Installing /ctxGuard skill..."
-    mkdir -p "$skill_dir"
+    mkdir -p "$SKILL_DIR"
 
+    if skill_needs_backup "$skill_src"; then
+        backup_file "$skill_target" || fail "Could not back up $skill_target"
+        warn "$skill_target was not our copy; saved it next to the new one as SKILL.md.bak.*"
+    fi
     if [ -L "$skill_target" ] || [ -f "$skill_target" ]; then
         rm -f "$skill_target"
     fi
 
     cp "$skill_src" "$skill_target"
-    ok "/ctxGuard skill installed at $skill_dir"
+    record_skill
+    ok "/ctxGuard skill installed at $SKILL_DIR"
 }
 
 create_dirs() {
@@ -950,9 +1358,11 @@ create_dirs() {
     ok "State directories ready"
 }
 
-# ─── Tray app (macOS only) ───────────────────────────────────────────
+# ─── Tray app (macOS) ────────────────────────────────────────────────
 
 TRAY_APP_NAME="CtxGuard.app"
+DASHBOARD_STOP_DONE=false
+TRAY_STARTED=false
 TRAY_LABEL="com.ctxguard.tray"
 TRAY_PLIST_NAME="$TRAY_LABEL.plist"
 TRAY_PLIST_DEST="$HOME/Library/LaunchAgents/$TRAY_PLIST_NAME"
@@ -1108,8 +1518,32 @@ tray_unload() {
     launchctl bootout "$(tray_domain)/$TRAY_LABEL" >/dev/null 2>&1 || true
 }
 
+tray_is_unrecorded_ours() {
+    local app="$1"
+    [ -f "$app/$TRAY_BINARY" ] && [ ! -L "$app" ] || return 1
+    [ -z "$(tray_recorded_path || true)" ] || return 1
+    tray_path_is_under_home "$app" || return 1
+    [ "$(tray_bundle_id "$app")" = "$TRAY_BUNDLE_ID" ]
+}
+tray_path_is_under_home() {
+    case "$1" in
+        "$HOME"/*) return 0 ;;
+    esac
+    return 1
+}
+tray_dest_is_ours() {
+    tray_is_ours "$1" || tray_is_unrecorded_ours "$1"
+}
+tray_app_is_in_this_home() {
+    tray_path_is_under_home "$1" || tray_dest_is_ours "$1"
+}
+
+escape_ere() {
+    printf '%s' "$1" | sed 's/[][\\.^$*+?(){}|]/\\&/g'
+}
 tray_stop_app() {
-    pkill -f "^$1/$TRAY_BINARY" 2>/dev/null || true
+    tray_app_is_in_this_home "$1" || return 0
+    pkill -f "^$(escape_ere "$1/$TRAY_BINARY")" 2>/dev/null || true
 }
 
 tray_delete_app() {
@@ -1119,22 +1553,15 @@ tray_delete_app() {
     esac
 }
 
-tray_move_aside() {
-    local stale="$STATE_DIR/.stale"
-    mkdir -p "$stale" || return 1
-    mv "$1" "$stale/$TRAY_APP_NAME.$(date +%Y%m%d%H%M%S)" || return 1
-    warn "$1 was not installed by this installer; moved it to $stale"
-}
-
 tray_clear_dest() {
     local dest="$1"
     [ -e "$dest" ] || [ -L "$dest" ] || return 0
-    tray_stop_app "$dest"
-    if tray_is_ours "$dest"; then
-        tray_delete_app "$dest"
-    else
-        tray_move_aside "$dest"
+    if ! tray_dest_is_ours "$dest"; then
+        warn "$dest was not installed by this installer, so it was left as is and the tray app was not installed. Remove that app by hand and run the installer again"
+        return 1
     fi
+    tray_stop_app "$dest"
+    tray_delete_app "$dest"
 }
 
 tray_clear_quarantine() {
@@ -1205,17 +1632,42 @@ tray_start() {
     tray_wait_unloaded
     tray_stop_app "$app"
     if tray_bootstrap; then
+        TRAY_STARTED=true
         ok "Tray app started; it starts again at login (log: $TRAY_LOG)"
     else
         warn "Could not register the tray app with launchd. Run: launchctl bootstrap $(tray_domain) $TRAY_PLIST_DEST"
     fi
 }
 
+load_dashboard_restart() {
+    declare -f dashboard_stop_for_upgrade >/dev/null && return 0
+    [ -f "$CLONE_DIR/scripts/dashboard-restart.sh" ] || return 1
+    source "$CLONE_DIR/scripts/dashboard-restart.sh"
+}
+
+stop_old_dashboard_server() {
+    $DASHBOARD_STOP_DONE && return 0
+    load_dashboard_restart || return 0
+    DASHBOARD_STOP_DONE=true
+    dashboard_stop_for_upgrade
+}
+
+restart_dashboard_after_install() {
+    stop_old_dashboard_server
+    declare -f dashboard_finish_restart >/dev/null || return 0
+    dashboard_finish_restart "$TRAY_STARTED"
+}
+
+tray_resume() {
+    [ -f "$TRAY_PLIST_DEST" ] && tray_bootstrap
+    return 0
+}
 tray_install_from() {
     local dir
     dir=$(tray_pick_install_dir)
     tray_unload
-    tray_place "$1" "$dir" || { warn "Could not install $TRAY_APP_NAME into $dir"; return 0; }
+    stop_old_dashboard_server
+    tray_place "$1" "$dir" || { warn "Could not install $TRAY_APP_NAME into $dir"; tray_resume; return 0; }
     ok "Installed $TRAY_APP_NAME to $dir"
     if tray_render_plist "$dir/$TRAY_APP_NAME"; then
         tray_start "$dir/$TRAY_APP_NAME"
@@ -1230,6 +1682,7 @@ tray_explain_skip() {
 }
 
 install_tray_app() {
+    is_windows && { install_windows_tray; return 0; }
     tray_supported || { info "Tray app skipped (macOS only)"; return 0; }
     tray_wanted || { info "Tray app skipped (--no-tray)"; return 0; }
     local work
@@ -1269,12 +1722,291 @@ tray_warn_unrecorded_app() {
 }
 
 remove_tray_app() {
+    is_windows && { remove_windows_tray; return 0; }
     tray_supported || return 0
     info "Removing the CtxGuard tray app..."
     tray_unload
     tray_remove_plist
     tray_warn_unrecorded_app
     tray_remove_recorded_app
+    rm -f "$TRAY_MANIFEST"
+}
+
+# ─── Tray app (Windows) ──────────────────────────────────────────────
+
+WTRAY_ASSET="ctx-guard-tray-windows.zip"
+WTRAY_EXE_NAME="CtxGuard.exe"
+WTRAY_BUILT_NAME="ctx-guard-desktop.exe"
+WTRAY_RUN_KEY='HKCU\Software\Microsoft\Windows\CurrentVersion\Run'
+WTRAY_RUN_VALUE="CtxGuard"
+WTRAY_SOURCE_EXE=""
+
+# Git Bash rewrites arguments that start with a slash (reg's /v) unless told not to.
+wtray_native() {
+    MSYS2_ARG_CONV_EXCL='*' "$@"
+}
+
+wtray_install_dir() {
+    local base="${LOCALAPPDATA:-}"
+    [ -n "$base" ] || base="$HOME/AppData/Local"
+    mixed_path "$base/Programs/CtxGuard"
+}
+
+wtray_is_ours() {
+    local exe="$1" sha
+    [ -f "$exe" ] && [ ! -L "$exe" ] || return 1
+    sha=$(tray_recorded_sha) || return 1
+    [ "$(tray_recorded_path)" = "$exe" ] && [ -n "$sha" ] && [ "$sha" = "$(file_sha "$exe")" ]
+}
+
+wtray_record() {
+    local staged
+    mkdir -p "$STATE_DIR"
+    staged=$(mktemp "$TRAY_MANIFEST.XXXXXX") || return 1
+    printf '%s  %s\n' "$(file_sha "$1")" "$1" > "$staged"
+    mv -f "$staged" "$TRAY_MANIFEST"
+}
+
+wtray_pids_script_head() {
+    cat <<'PS'
+Add-Type -Namespace W -Name L -MemberDefinition '[DllImport("kernel32.dll", CharSet=CharSet.Unicode)] public static extern uint GetLongPathName(string s, System.Text.StringBuilder b, uint n);'
+function Long($p) { $b = New-Object System.Text.StringBuilder 1024; if ([W.L]::GetLongPathName($p, $b, 1024) -gt 0) { $b.ToString() } else { $p } }
+PS
+}
+
+wtray_pids_script_tail() {
+    echo 'Get-Process -Name CtxGuard -ErrorAction SilentlyContinue | Where-Object { $_.Path -and ((Long $_.Path) -eq $t) } | ForEach-Object { $_.Id }'
+}
+
+wtray_pids_script() {
+    local quote="'"
+    wtray_pids_script_head
+    printf '$t = Long %s%s%s\n' "$quote" "${1//$quote/$quote$quote}" "$quote"
+    wtray_pids_script_tail
+}
+
+wtray_pids() {
+    wtray_native powershell -NoProfile -NonInteractive -Command - 2>/dev/null \
+        < <(wtray_pids_script "$(windows_path "$1")") | tr -d '\r' | grep -E '^[0-9]+$' || true
+}
+
+wtray_kill_tree() {
+    wtray_native taskkill /PID "$1" /T /F >/dev/null 2>&1 || true
+}
+
+wtray_stop() {
+    local pid
+    for pid in $(wtray_pids "$1"); do
+        wtray_kill_tree "$pid"
+    done
+}
+
+wtray_delete_exe() {
+    local exe="$1" tries=0
+    while [ -e "$exe" ] && [ "$tries" -lt 5 ]; do
+        rm -f -- "$exe" 2>/dev/null || sleep 1
+        tries=$((tries + 1))
+    done
+    [ ! -e "$exe" ]
+}
+
+wtray_move_aside() {
+    local stale="$STATE_DIR/.stale"
+    mkdir -p "$stale" || return 1
+    mv "$1" "$stale/$WTRAY_EXE_NAME.$(date +%Y%m%d%H%M%S)" || return 1
+    warn "$1 was not installed by this installer; moved it to $stale"
+}
+
+wtray_rename_retry() {
+    local from="$1" to="$2" tries=0
+    while [ "$tries" -lt 5 ]; do
+        mv -f -- "$from" "$to" 2>/dev/null && return 0
+        sleep 1
+        tries=$((tries + 1))
+    done
+    return 1
+}
+
+wtray_retire_old() {
+    local dest="$1" backup="$2"
+    [ -e "$dest" ] || [ -L "$dest" ] || return 0
+    wtray_stop "$dest"
+    if wtray_is_ours "$dest"; then
+        wtray_rename_retry "$dest" "$backup"
+    else
+        wtray_move_aside "$dest"
+    fi
+}
+
+wtray_restore_old() {
+    local backup="$1" dest="$2"
+    [ -e "$backup" ] || return 0
+    rm -f -- "$dest"
+    wtray_rename_retry "$backup" "$dest"
+}
+
+wtray_place() {
+    local src="$1" dir="$2" dest="$2/$WTRAY_EXE_NAME"
+    local staged="$2/.$WTRAY_EXE_NAME.new" backup="$2/.$WTRAY_EXE_NAME.old"
+    mkdir -p "$dir" || return 1
+    rm -f -- "$staged" "$backup"
+    cp "$src" "$staged" || { rm -f -- "$staged"; return 1; }
+    wtray_retire_old "$dest" "$backup" || { rm -f -- "$staged"; wtray_restore_old "$backup" "$dest"; return 1; }
+    if mv "$staged" "$dest" && wtray_record "$dest"; then
+        rm -f -- "$backup"
+        return 0
+    fi
+    rm -f -- "$staged"
+    wtray_restore_old "$backup" "$dest"
+    return 1
+}
+
+wtray_run_data() {
+    printf '"%s"' "$(windows_path "$1")"
+}
+
+wtray_lower() {
+    printf '%s' "$1" | tr '[:upper:]' '[:lower:]'
+}
+
+wtray_autostart_set() {
+    wtray_native reg add "$WTRAY_RUN_KEY" /v "$WTRAY_RUN_VALUE" /t REG_SZ /d "$(wtray_run_data "$1")" /f >/dev/null 2>&1
+}
+
+wtray_autostart_value() {
+    wtray_native reg query "$WTRAY_RUN_KEY" /v "$WTRAY_RUN_VALUE" 2>/dev/null \
+        | sed -n "s/^[[:space:]]*${WTRAY_RUN_VALUE}[[:space:]][[:space:]]*REG_[A-Z_]*[[:space:]][[:space:]]*//p" | tr -d '\r'
+}
+
+wtray_autostart_is_ours() {
+    local value
+    value=$(wtray_autostart_value)
+    [ -n "$value" ] && [ "$(wtray_lower "$value")" = "$(wtray_lower "$(wtray_run_data "$1")")" ]
+}
+
+wtray_autostart_remove() {
+    local exe
+    exe=$(tray_recorded_path || true)
+    [ -n "$exe" ] && wtray_autostart_is_ours "$exe" || return 0
+    if wtray_native reg delete "$WTRAY_RUN_KEY" /v "$WTRAY_RUN_VALUE" /f >/dev/null 2>&1; then
+        ok "Removed the tray app start at login entry"
+    fi
+}
+
+wtray_start() {
+    local exe="$1"
+    if WTRAY_TARGET=$(windows_path "$exe") powershell -NoProfile -NonInteractive -Command \
+        'Start-Process -FilePath $env:WTRAY_TARGET' >/dev/null 2>&1; then
+        TRAY_STARTED=true
+        ok "Tray app started; it starts again at login"
+        info "Windows keeps new tray icons in the ^ overflow next to the clock. Drag the CtxGuard icon onto the taskbar to keep it in view"
+    else
+        warn "Could not start the tray app. Run: $exe"
+    fi
+}
+
+wtray_extract() {
+    if command -v unzip >/dev/null 2>&1; then
+        unzip -q -o "$1" -d "$2" 2>/dev/null
+    else
+        WTRAY_ZIP=$(windows_path "$1") WTRAY_DEST=$(windows_path "$2") powershell -NoProfile -NonInteractive -Command \
+            'Expand-Archive -LiteralPath $env:WTRAY_ZIP -DestinationPath $env:WTRAY_DEST -Force' >/dev/null 2>&1
+    fi
+}
+
+wtray_is_program() {
+    [ -f "$1" ] && [ "$(head -c 2 "$1")" = "MZ" ]
+}
+
+wtray_unpack() {
+    local zip="$1" dest="$2"
+    mkdir -p "$dest"
+    wtray_extract "$zip" "$dest" || { warn "The tray app archive could not be unpacked"; return 1; }
+    if [ "$(ls -A "$dest")" != "$WTRAY_EXE_NAME" ] || ! wtray_is_program "$dest/$WTRAY_EXE_NAME"; then
+        warn "The tray app archive was rejected"
+        return 1
+    fi
+}
+
+wtray_download() {
+    local tag="$1" work="$2"
+    curl -fsSL --proto =https --max-time 300 -o "$work/$WTRAY_ASSET" \
+        "https://github.com/$TRAY_REPO/releases/download/$tag/$WTRAY_ASSET" 2>/dev/null \
+        || { info "Release $tag has no prebuilt tray app"; return 1; }
+    tray_provenance_ok "$work/$WTRAY_ASSET" || return 1
+    wtray_unpack "$work/$WTRAY_ASSET" "$work/unpacked" || return 1
+    WTRAY_SOURCE_EXE="$work/unpacked/$WTRAY_EXE_NAME"
+}
+
+wtray_cargo_build() {
+    (cd "$1" && CARGO_TARGET_DIR="$1/target" cargo build --release --locked) >"$2" 2>&1
+}
+
+wtray_build_locally() {
+    local src="$CLONE_DIR/desktop/src-tauri" log="$1/tray-build.log" exe
+    exe="$src/target/release/$WTRAY_BUILT_NAME"
+    tray_build_allowed && command -v cargo >/dev/null 2>&1 || return 1
+    with_spinner "Building the tray app with cargo (takes a few minutes)..." wtray_cargo_build "$src" "$log" \
+        || { warn "The tray app build failed; see $log"; tail -n 20 "$log" >&2; return 1; }
+    wtray_is_program "$exe" || { warn "The tray app build did not produce $WTRAY_BUILT_NAME"; return 1; }
+    WTRAY_SOURCE_EXE="$exe"
+}
+
+wtray_obtain() {
+    local work="$1" tag
+    tag=$(tray_release_tag || true)
+    if [ -n "$tag" ] && wtray_download "$tag" "$work"; then
+        return 0
+    fi
+    wtray_build_locally "$work"
+}
+
+wtray_install_from() {
+    local dir exe
+    dir=$(wtray_install_dir)
+    exe="$dir/$WTRAY_EXE_NAME"
+    wtray_place "$1" "$dir" || { warn "Could not install $WTRAY_EXE_NAME into $dir"; return 0; }
+    ok "Installed $WTRAY_EXE_NAME to $dir"
+    wtray_autostart_set "$exe" || warn "Could not register the tray app to start at login"
+    wtray_start "$exe"
+}
+
+wtray_explain_skip() {
+    warn "Tray app not installed: this release has no prebuilt Windows app and cargo is not available"
+    warn "To build it here: install Rust (rustup) with the Visual Studio C++ build tools, then run the installer again"
+}
+
+install_windows_tray() {
+    tray_wanted || { info "Tray app skipped (--no-tray)"; return 0; }
+    local work
+    work=$(mktemp -d)
+    if wtray_obtain "$work"; then
+        wtray_install_from "$WTRAY_SOURCE_EXE"
+    else
+        wtray_explain_skip
+    fi
+    rm -rf -- "${work:?}"
+}
+
+wtray_remove_recorded_exe() {
+    local exe
+    exe=$(tray_recorded_path || true)
+    [ -n "$exe" ] && [ -e "$exe" ] || return 0
+    if wtray_is_ours "$exe"; then
+        wtray_stop "$exe"
+        if wtray_delete_exe "$exe"; then
+            ok "Removed $exe"
+            rmdir "$(dirname "$exe")" 2>/dev/null || true
+        fi
+    else
+        warn "$exe changed since it was installed; left as is"
+    fi
+}
+
+remove_windows_tray() {
+    info "Removing the CtxGuard tray app..."
+    wtray_autostart_remove
+    wtray_remove_recorded_exe
     rm -f "$TRAY_MANIFEST"
 }
 
@@ -1296,7 +2028,7 @@ merge_settings() {
     mkdir -p "$(dirname "$SETTINGS_FILE")"
     backup_settings_for_old_helper
     local status=0
-    settings_tool "$PYTHON_BIN" "$HOOKS_DIR/ctx_guard_settings.py" "$SETTINGS_FILE" "$HOOKS_DIR" "$PYTHON_BIN" || status=$?
+    CTX_GUARD_KEEP_HOOKS=$(kept_hook_names) settings_tool "$PYTHON_BIN" "$HOOKS_DIR/ctx_guard_settings.py" "$SETTINGS_FILE" "$HOOKS_DIR" "$PYTHON_BIN" || status=$?
     case "$status" in
         0) ok "settings.json updated (a changed file is backed up first)" ;;
         127) fail "settings.json was not changed: neither ctx-guard-settings nor Python 3 could run. Install Python 3, then run the installer again" ;;
@@ -1328,27 +2060,36 @@ settings_has_our_events() {
         settings_names_events
         return
     fi
-    "$PYTHON_BIN" -c "
-import json
-with open('$SETTINGS_FILE') as f: s = json.load(f)
-hooks = s.get('hooks', {})
-assert 'PreToolUse' in hooks, 'Missing PreToolUse'
-assert 'PostToolUse' in hooks, 'Missing PostToolUse'
-assert 'UserPromptSubmit' in hooks, 'Missing UserPromptSubmit'
-assert 'Notification' in hooks, 'Missing Notification'
-" 2>/dev/null
+    "$PYTHON_BIN" -c '
+import json, sys
+with open(sys.argv[1]) as f:
+    hooks = json.load(f).get("hooks", {})
+missing = [e for e in ("PreToolUse", "PostToolUse", "UserPromptSubmit", "Notification") if e not in hooks]
+sys.exit(1 if missing else 0)
+' "$SETTINGS_FILE" 2>/dev/null
+}
+
+verify_failed() {
+    echo -e "${RED}[FAIL]${NC} $*"
+    VERIFY_ERRORS=$((VERIFY_ERRORS + 1))
 }
 
 smoke_test_compiled_hooks() {
-    local binary
+    local binary before=$VERIFY_ERRORS
     if ! load_rust_helpers; then
         info "No compiled hook helpers in this checkout; skipping the compiled start-up checks"
         return 0
     fi
     for binary in "${RUST_BINARIES[@]}"; do
-        rust_smoke_test "$binary" "$BIN_DIR/$(rust_file "$binary")" || fail "Compiled $binary failed its start-up check"
+        rust_smoke_test "$binary" "$BIN_DIR/$(rust_file "$binary")" || verify_failed "Compiled $binary failed its start-up check"
     done
-    ok "Compiled hooks passed their start-up checks"
+    if [ "$VERIFY_ERRORS" -eq "$before" ]; then
+        ok "Compiled hooks passed their start-up checks"
+    fi
+}
+
+hook_compiles() {
+    "$PYTHON_BIN" -c 'import sys; compile(open(sys.argv[1], "rb").read(), sys.argv[1], "exec")' "$1" 2>/dev/null
 }
 
 check_hook_syntax() {
@@ -1357,9 +2098,10 @@ check_hook_syntax() {
         info "Python 3 not found: skipping the Python syntax check of the hook scripts"
         return 0
     fi
-    for hook in "${CORE_HOOKS[@]}"; do
-        if [ -f "$HOOKS_DIR/$hook" ] && ! "$PYTHON_BIN" -m py_compile "$HOOKS_DIR/$hook" 2>/dev/null; then
-            fail "Syntax error in $hook"
+    for hook in ${CORE_HOOKS[@]+"${CORE_HOOKS[@]}"}; do
+        hook_left_alone "$hook" && continue
+        if [ -f "$HOOKS_DIR/$hook" ] && ! hook_compiles "$HOOKS_DIR/$hook"; then
+            verify_failed "Syntax error in $hook"
         fi
     done
 }
@@ -1372,6 +2114,11 @@ run_hook_checks() {
     fi
 }
 
+run_suite_without_installer_settings() {
+    env -u CTX_GUARD_REF -u CTX_GUARD_BUILD -u CTX_GUARD_CLONE_DIR -u CTX_GUARD_CLONE_ROOT -u CTX_GUARD_REEXEC \
+        -u CTX_GUARD_NO_TRAY -u CTX_GUARD_NO_PATH -u CTX_GUARD_COMPILED "$@"
+}
+
 run_test_suite() {
     if is_windows; then
         info "Test suite skipped on Windows: it targets macOS and Linux"
@@ -1379,54 +2126,53 @@ run_test_suite() {
         info "Test suite skipped: it needs Python 3"
     elif [ -d "$CLONE_DIR/tests" ]; then
         info "Running test suite..."
-        if env -u CTX_GUARD_REF "$PYTHON_BIN" -m unittest discover -s "$CLONE_DIR/tests" -v 2>&1; then
+        if run_suite_without_installer_settings "$PYTHON_BIN" -m unittest discover -s "$CLONE_DIR/tests" -v 2>&1; then
             ok "All tests passed"
         else
-            warn "Some tests failed"
+            verify_failed "Some tests failed"
         fi
     fi
 }
 
+check_hooks_executable() {
+    local hook
+    for hook in ${CORE_HOOKS[@]+"${CORE_HOOKS[@]}"}; do
+        [ -f "$CLONE_DIR/hooks/$hook" ] || continue
+        hook_left_alone "$hook" && continue
+        [ -x "$HOOKS_DIR/$hook" ] || verify_failed "Hook not executable: $HOOKS_DIR/$hook"
+    done
+}
+
+check_settings_wired() {
+    if [ ! -f "$SETTINGS_FILE" ]; then
+        verify_failed "settings.json not found"
+    elif ! settings_has_our_events; then
+        verify_failed "settings.json missing hook entries"
+    fi
+}
+
+check_state_dirs() {
+    local dir
+    for dir in "$STATE_DIR" "$SIGNALS_DIR"; do
+        [ -d "$dir" ] || verify_failed "Missing directory: $dir"
+    done
+}
+
 verify_install() {
     info "Verifying installation..."
-    local errors=0
-
-    # Check all hooks are executable
-    for hook in "${CORE_HOOKS[@]}"; do
-        if [ ! -x "$HOOKS_DIR/$hook" ]; then
-            fail "Hook not executable: $HOOKS_DIR/$hook"
-            ((errors++))
-        fi
-    done
-
+    VERIFY_ERRORS=0
+    check_hooks_executable
     check_hook_syntax
-
-    # Check settings.json has our hooks
-    if [ -f "$SETTINGS_FILE" ]; then
-        if ! settings_has_our_events; then
-            fail "settings.json missing hook entries"
-            ((errors++))
-        fi
-    else
-        fail "settings.json not found"
-        ((errors++))
-    fi
-
-    # Check state directories
-    for dir in "$STATE_DIR" "$SIGNALS_DIR"; do
-        if [ ! -d "$dir" ]; then
-            fail "Missing directory: $dir"
-            ((errors++))
-        fi
-    done
-
+    check_settings_wired
+    check_state_dirs
     run_hook_checks
-    run_test_suite
-
-    if [ $errors -eq 0 ]; then
+    if $VERIFY_ONLY; then
+        run_test_suite
+    fi
+    if [ "$VERIFY_ERRORS" -eq 0 ]; then
         ok "Installation verified successfully"
     else
-        fail "$errors verification check(s) failed"
+        fail "$VERIFY_ERRORS verification check(s) failed"
     fi
 }
 
@@ -1460,6 +2206,11 @@ bin_dir_on_path() {
 
 print_path_hint() {
     bin_dir_on_path && return 0
+    if [ -n "$PATH_RC" ] && is_windows; then
+        echo "The commands above run in Git Bash: open a new Git Bash window to use them."
+        echo ""
+        return 0
+    fi
     if [ -n "$PATH_RC" ]; then
         echo "Open a new terminal (or run: source $PATH_RC) to use ctx-guard."
         echo ""
@@ -1471,12 +2222,59 @@ print_path_hint() {
     echo ""
 }
 
+print_windows_path_hint() {
+    is_windows || return 0
+    if $WINDOWS_PATH_ON; then
+        echo "ctx-guard also runs in CMD and PowerShell: open a new window to use it there."
+    else
+        echo "In CMD and PowerShell run ctx-guard as \"$(windows_path "$CMD_SHIM")\"."
+    fi
+    echo "Web dashboard: run ctx-guard dashboard start, then open http://127.0.0.1:8765"
+    echo ""
+}
+
+print_uninstall_hint() {
+    if is_windows; then
+        echo "To uninstall, in CMD:  set CTX_GUARD_INSTALL_ARGS=--uninstall"
+        echo "               then run the same PowerShell command, then: set CTX_GUARD_INSTALL_ARGS="
+        echo '               In PowerShell use $env:CTX_GUARD_INSTALL_ARGS='"'"'--uninstall'"'"' instead of set.'
+        echo "               In Git Bash: curl -fsSL .../install.sh | bash -s -- --uninstall"
+        return 0
+    fi
+    echo "To uninstall:  curl -fsSL .../install.sh | bash -s -- --uninstall"
+}
+
 print_no_python_note() {
     $COMPILED_ONLY || return 0
     echo "Python 3 was not found: the hooks, context-base, claude-ctx-guard-config, the web dashboard and"
     echo "the ctx-guard command run as compiled binaries. A ctx-guard subcommand whose tool has no compiled"
     echo "build says it needs Python 3; install it and run the installer again to get the full set."
     echo ""
+}
+
+print_windows_compiled_hint() {
+    is_windows || return 0
+    [ ! -f "$BIN_DIR/ctx-guard-cli.exe" ] || return 0
+    echo "Compiled hooks: not installed, the Python hooks run. To get the faster compiled ones, do one of"
+    echo "these, then run the install command again: gh auth login; set CTX_GUARD_ALLOW_UNVERIFIED=1 to"
+    echo "skip the build check; or install or update Rust from https://rustup.rs (rustup update)."
+    echo ""
+}
+
+idle_compact_summary_line() {
+    if is_windows; then
+        printf '  - %-16s (%s)\n' idle-compact "off on Windows: Claude Code's own idle compaction runs"
+        return 0
+    fi
+    summary_line idle-compact "Notification auto-compaction"
+}
+
+summary_line() {
+    if hook_left_alone "$1"; then
+        printf '  - %-16s (your own copy, left as is)\n' "$1"
+    else
+        printf '  ✓ %-16s (%s)\n' "$1" "$2"
+    fi
 }
 
 print_summary() {
@@ -1487,15 +2285,17 @@ print_summary() {
     echo -e "${GREEN}Version: ${version}${NC}"
     echo ""
     echo "Installed components:"
-    echo "  ✓ context-guard    (PreToolUse Read and image capping)"
-    echo "  ✓ bash-budget      (PostToolUse Bash output capping)"
-    echo "  ✓ output-budget    (PostToolUse MCP result capping)"
-    echo "  ✓ ctxwarn          (UserPromptSubmit context warnings)"
-    echo "  ✓ ctx-status       (UserPromptSubmit /ctx-status command)"
-    echo "  ✓ idle-compact     (Notification auto-compaction)"
-    echo "  ✓ calibrate-thresholds (cross-session calibration)"
-    echo "  ✓ health-dashboard (system health reporting)"
-    echo "  ✓ context-base     (what fills the context at start and after a compact)"
+    summary_line context-guard "PreToolUse Read and image capping"
+    summary_line bash-budget "PostToolUse Bash output capping"
+    summary_line output-budget "PostToolUse MCP result capping"
+    summary_line ctxwarn "UserPromptSubmit context warnings"
+    summary_line ctx-status "UserPromptSubmit /ctx-status command"
+    idle_compact_summary_line
+    summary_line calibrate-thresholds "cross-session calibration"
+    summary_line health-dashboard "system health reporting"
+    summary_line context-base "what fills the context at start and after a compact"
+    summary_line session-snapshot "Stop token snapshots for the dashboard"
+    summary_line recall "UserPromptSubmit excerpts from before a compact, off by default"
     echo ""
     echo "State directory:  $STATE_DIR"
     echo "Settings file:    $SETTINGS_FILE"
@@ -1509,8 +2309,10 @@ print_summary() {
     echo "  ctx-guard dashboard       # open the web dashboard"
     echo ""
     print_path_hint
+    print_windows_path_hint
     print_no_python_note
-    echo "To uninstall:  curl -fsSL .../install.sh | bash -s -- --uninstall"
+    print_windows_compiled_hint
+    print_uninstall_hint
     echo "Restart Claude Code to activate hooks."
     echo ""
 }
@@ -1569,13 +2371,16 @@ main() {
 
     if $VERIFY_ONLY; then
         clone_repo
+        require_hook_lists
         verify_install
         exit 0
     fi
 
     clone_repo
+    require_hook_lists
     detect_legacy_install
     remove_old_mlx
+    record_created_dirs
     install_hooks
     install_version_file
     install_rust_filter
@@ -1584,8 +2389,10 @@ main() {
     fi
     create_dirs
     install_tray_app
+    restart_dashboard_after_install
     merge_settings
     add_bin_dir_to_path
+    add_bin_dir_to_windows_path
     verify_install
     print_summary
 

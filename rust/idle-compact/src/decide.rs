@@ -1,8 +1,10 @@
 //! The idle_prompt decision: compact or not, plus the regret score and the daily auto-calibration.
+use crate::ended::session_has_ended;
 use crate::log::log;
 use crate::lost::close_lost_outcomes;
 use crate::outcome::{from_kwargs, outcomes_path, record_session_outcome, Outcome};
 use crate::pyfmt::{io_text, round_to, truthy, type_name, R};
+use crate::rules::{gain_too_small, scaled_min_gain};
 use crate::settings::{self, effective_ceiling};
 use crate::state::{
     active_pause, claim_idle, fresh_entries, idle_entry, load_state, locked, save_state,
@@ -15,6 +17,7 @@ use crate::worker::{record_worker_outcome, spawn_worker};
 use ctx_guard_common::config::Source;
 use ctx_guard_common::{home, now_secs, parse_lenient, state_dir};
 use serde_json::{json, Map, Value};
+use std::env;
 use std::fs;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
@@ -45,32 +48,14 @@ fn session_id_of(payload: &Payload) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Fix #2 parity: Context-aware min_gain with baseline scaling and near-ceiling bypass.
-/// Scales min_gain proportionally for sessions with large baselines so the check remains
-/// meaningful regardless of session size. When tokens are near the ceiling (>= 90%),
-/// skip the gain check entirely — absolute danger overrides relative growth heuristics.
 fn gain_is_too_small(path: &str, tokens: i64, ceiling: Option<i64>) -> R<bool> {
     let base = session_base_tokens(path)?;
-    let gain = tokens - base;
-    let mut min_gain = settings::min_gain();
-    // Scale min_gain relative to session baseline: at 140k base, 40k is only 29% growth;
-    // scale so min_gain represents a consistent fraction of the session's working set.
-    if base > 0 {
-        let scaled = std::cmp::max(min_gain, (base as f64 * 0.15) as i64);
-        // Cap at 2x default to avoid runaway thresholds for very large sessions
-        min_gain = std::cmp::min(scaled, settings::DEFAULT_MIN_GAIN * 2);
-    }
-    // Near-ceiling bypass: when tokens reach 90% of ceiling, compact regardless of gain
-    if let Some(c) = ceiling {
-        if c > 0 && tokens >= (c as f64 * 0.9) as i64 {
-            return Ok(false);
-        }
-    }
-    if gain >= min_gain {
+    let min_gain = scaled_min_gain(settings::min_gain(), base);
+    if !gain_too_small(tokens, base, min_gain, ceiling) {
         return Ok(false);
     }
     log(
-        json!({"result": "skipped-low-gain", "tokens": tokens, "base": base, "gain": gain, "min_gain": min_gain}),
+        json!({"result": "skipped-low-gain", "tokens": tokens, "base": base, "gain": tokens - base, "min_gain": min_gain}),
     );
     Ok(true)
 }
@@ -111,7 +96,9 @@ fn pre_compact_tokens(session_id: &str) -> Option<Value> {
         let Some(record) = parse_lenient(line) else {
             continue;
         };
-        let record = record.as_object()?;
+        let Some(record) = record.as_object() else {
+            continue;
+        };
         if is_sent_for(record, session_id) {
             found = record.get("tokens").cloned();
         }
@@ -256,11 +243,13 @@ fn records_since(cal_at: f64) -> Option<usize> {
         .lines()
         .filter(|line| !crate::pyfmt::strip(line).is_empty())
     {
-        let record = parse_lenient(line)?;
-        let ts = record
-            .as_object()?
-            .get("ts")
-            .map_or(Some(0.0), Value::as_f64)?;
+        let Some(record) = parse_lenient(line) else {
+            continue;
+        };
+        let Some(object) = record.as_object() else {
+            continue;
+        };
+        let ts = object.get("ts").map_or(Some(0.0), Value::as_f64)?;
         if ts > cal_at && !is_snapshot_record(&record)? {
             recent += 1;
         }
@@ -282,11 +271,35 @@ fn chosen_python() -> Option<std::path::PathBuf> {
         .filter(|path| path.is_file())
 }
 
-fn spawn_calibrate() -> std::io::Result<()> {
+fn is_executable_file(path: &std::path::Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+}
+
+fn compiled_calibrate() -> Option<std::path::PathBuf> {
+    if env::var("CTX_GUARD_COMPILED").is_ok_and(|value| value == "off") {
+        return None;
+    }
+    Some(home().join(".claude/scripts/bin/calibrate-thresholds")).filter(|p| is_executable_file(p))
+}
+
+fn python_calibrate() -> std::io::Result<Command> {
     let python = chosen_python().ok_or(std::io::ErrorKind::NotFound)?;
     let mut command = Command::new(python);
+    command.arg(calibrate_script());
+    Ok(command)
+}
+
+fn calibrate_command() -> std::io::Result<Command> {
+    match compiled_calibrate() {
+        Some(binary) => Ok(Command::new(binary)),
+        None => python_calibrate(),
+    }
+}
+
+fn spawn_calibrate() -> std::io::Result<()> {
+    let mut command = calibrate_command()?;
     command
-        .arg(calibrate_script())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -437,9 +450,13 @@ pub fn run(payload: &Payload) -> R<()> {
     };
     measure_regret(path.as_deref(), session_id_of(payload).as_deref());
     let (threshold, source) = settings::threshold_with_source();
-    let ceiling = effective_ceiling(threshold, settings::ceiling());
+    let configured_ceiling = settings::ceiling();
+    let ceiling = effective_ceiling(threshold, configured_ceiling);
+    settings::log_unused_trigger(threshold, configured_ceiling, ceiling);
     let kwargs = outcome_kwargs(payload, tokens, threshold, ceiling, source);
-    if needs_compact(path.as_deref(), tokens)? {
+    if needs_compact(path.as_deref(), tokens)?
+        && !session_has_ended(session_id_of(payload).as_deref())
+    {
         handle_needed(payload, path.as_deref(), tokens, &kwargs)
     } else {
         handle_skipped(tokens, &kwargs);
@@ -486,5 +503,21 @@ mod tests {
     fn whole_numbers_keep_integer_form_in_the_log() {
         assert_eq!(pre_tokens_json(90000.0), json!(90000));
         assert_eq!(pre_tokens_json(1.5), json!(1.5));
+    }
+
+    #[test]
+    fn only_an_executable_regular_file_counts_as_a_compiled_calibrator() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("idle-compact-exec-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("tool");
+        fs::write(&file, "#!/bin/sh\n").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!is_executable_file(&file));
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(is_executable_file(&file));
+        assert!(!is_executable_file(&dir));
+        assert!(!is_executable_file(&dir.join("missing")));
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -15,7 +15,7 @@ TARGET=x86_64-pc-windows-msvc
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 WORK=$(mktemp -d)
 BIN_DIR="$WORK/bin"
-CLONE_DIR="$ROOT"
+export CLONE_DIR="$ROOT"
 info() { echo "INFO $*"; }
 ok() { echo "OK $*"; }
 warn() { echo "WARN $*" >&2; }

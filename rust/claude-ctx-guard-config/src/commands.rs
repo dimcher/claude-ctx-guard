@@ -1,12 +1,16 @@
-use crate::keys::{key_names, preset, validate, Num, PRESET_NAMES};
+use crate::keys::{key_names, preset, tuning_key_names, validate, Num, PRESET_NAMES};
 use crate::prompt::Prompt;
 use crate::resolve::resolve;
 use crate::store::{
-    config_path, get, load_config, remove, save_config, set, Dict, DUMP_DEPTH, WIZARD_DUMP_DEPTH,
+    config_path, get, load_config, load_config_to_change, remove, save_config, set, state_dir,
+    Dict, Refusal, DUMP_DEPTH, WIZARD_DUMP_DEPTH,
 };
 use crate::{say, warn, Crash, Outcome};
 use ctx_guard_common::pyint::{py_strip, PyInt};
 use ctx_guard_common::pyjson::{py_float_repr, Value};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
 
 const CYAN: &str = "\x1b[36m";
 const GREEN: &str = "\x1b[32m";
@@ -34,7 +38,7 @@ pub fn show() -> Outcome {
         .max()
         .unwrap_or(0);
     rows.sort_by(|a, b| a.0.cmp(b.0));
-    say(&format!("\n{CYAN}=== Effective Thresholds ==={NC}\n"));
+    say(&format!("\n{CYAN}=== Effective Settings ==={NC}\n"));
     for (key, found) in rows {
         let value = found.value_text();
         let tag = source_tag(found.source);
@@ -99,6 +103,43 @@ fn cross_validate(cfg: &Dict) -> Result<Vec<String>, Crash> {
     )])
 }
 
+const COMPILED_RECALL_NOTE: &str = "the compiled recall hook is keyword-only and ignores recall_vectors. For meaning search run the Python hook: export CTX_GUARD_COMPILED=off before starting Claude Code.";
+
+const VECTORS_BUDGET_NOTE: &str = "meaning search needs time to load the model. Set HOOK_TIME_BUDGET_MS to at least 1600 (default 800), for example: export HOOK_TIME_BUDGET_MS=2000";
+
+fn compiled_recall_is_wired() -> bool {
+    let name = if cfg!(windows) {
+        "recall.exe"
+    } else {
+        "recall"
+    };
+    let installed = ctx_guard_common::home_path(&format!(".claude/scripts/bin/{name}")).exists();
+    installed && std::env::var("CTX_GUARD_COMPILED").as_deref() != Ok("off")
+}
+
+fn compiled_recall_notes(key: &str, value: &Num) -> Vec<String> {
+    let turned_on = key == "recall_vectors" && matches!(value, Num::Int(n) if n.to_string() == "1");
+    if !turned_on {
+        return Vec::new();
+    }
+    let mut notes = vec![VECTORS_BUDGET_NOTE.to_string()];
+    if compiled_recall_is_wired() {
+        notes.push(COMPILED_RECALL_NOTE.to_string());
+    }
+    notes
+}
+
+/// Exit 1 with the reason when config.json is broken, so its text stays as it is.
+fn refuse(refusal: Refusal) -> Outcome {
+    match refusal {
+        Refusal::Crash(crash) => Err(crash),
+        Refusal::Unreadable(message) => {
+            warn(&format!("{RED}Error: {message}{NC}"));
+            Ok(1)
+        }
+    }
+}
+
 pub fn set_value(key: &str, raw: &str, depth: usize) -> Outcome {
     let value: Num = match validate(key, raw) {
         Ok(value) => value,
@@ -107,9 +148,14 @@ pub fn set_value(key: &str, raw: &str, depth: usize) -> Outcome {
             return Ok(1);
         }
     };
-    let mut cfg = load_config()?;
+    let mut cfg = match load_config_to_change() {
+        Ok(cfg) => cfg,
+        Err(refusal) => return refuse(refusal),
+    };
     set(&mut cfg, key, value.to_json());
-    for warning in cross_validate(&cfg)? {
+    let mut warnings = cross_validate(&cfg)?;
+    warnings.extend(compiled_recall_notes(key, &value));
+    for warning in warnings {
         say(&format!("{YELLOW}Warning: {warning}{NC}"));
     }
     save_config(&cfg, depth)?;
@@ -166,7 +212,10 @@ fn reset_key(mut cfg: Dict, key: &str) -> Outcome {
 }
 
 pub fn reset(key: Option<&str>, prompt: &mut Prompt) -> Outcome {
-    let cfg = load_config()?;
+    let cfg = match load_config_to_change() {
+        Ok(cfg) => cfg,
+        Err(refusal) => return refuse(refusal),
+    };
     match key {
         None => reset_all(&cfg, prompt),
         Some(key) => reset_key(cfg, key),
@@ -182,7 +231,10 @@ pub fn apply_preset(name: &str, depth: usize) -> Outcome {
         ));
         return Ok(1);
     };
-    let mut cfg = load_config()?;
+    let mut cfg = match load_config_to_change() {
+        Ok(cfg) => cfg,
+        Err(refusal) => return refuse(refusal),
+    };
     for (key, value) in &values {
         set(&mut cfg, key, value.to_json());
     }
@@ -197,7 +249,7 @@ pub fn apply_preset(name: &str, depth: usize) -> Outcome {
 }
 
 fn wizard_menu() -> Result<(), Crash> {
-    for (index, key) in key_names().into_iter().enumerate() {
+    for (index, key) in tuning_key_names().into_iter().enumerate() {
         let found = resolve(key)?;
         let default = crate::keys::default_value(key).map_or_else(String::new, |v| v.to_string());
         say(&format!("  {}) {key}", index + 1));
@@ -224,7 +276,7 @@ fn wizard_preset(prompt: &mut Prompt) -> Outcome {
 
 /// `int(choice) - 1` when it names one of the keys.
 fn chosen_key(choice: &str) -> Option<&'static str> {
-    let keys = key_names();
+    let keys = tuning_key_names();
     let number = PyInt::parse(choice)?;
     (1..=keys.len())
         .find(|n| number.cmp_i64(*n as i64).is_eq())
@@ -240,6 +292,50 @@ fn wizard_value(key: &str, prompt: &mut Prompt) -> Outcome {
         return Ok(0);
     }
     set_value(key, raw, WIZARD_DUMP_DEPTH)
+}
+
+const RECALL_FILES: [&str; 4] = [
+    "recall.db",
+    "recall.db-wal",
+    "recall.db-shm",
+    "recall-state",
+];
+
+fn recall_leftovers() -> Vec<PathBuf> {
+    let state = PathBuf::from(state_dir());
+    RECALL_FILES
+        .iter()
+        .map(|name| state.join(name))
+        .filter(|path| path.symlink_metadata().is_ok())
+        .collect()
+}
+
+fn remove_path(path: &Path) -> io::Result<()> {
+    let is_folder = path.symlink_metadata()?.file_type().is_dir();
+    if is_folder {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    }
+}
+
+/// `recall purge`: deletes recall's index files and its saved state folder.
+pub fn recall_purge() -> Outcome {
+    let found = recall_leftovers();
+    if found.is_empty() {
+        say(&format!("{DIM}No recall index or state to delete.{NC}"));
+        return Ok(0);
+    }
+    for path in &found {
+        if let Err(error) = remove_path(path) {
+            warn(&format!("{RED}Error: {error}{NC}"));
+            return Ok(1);
+        }
+    }
+    say(&format!(
+        "{GREEN}Deleted the recall index and its saved state.{NC}"
+    ));
+    Ok(0)
 }
 
 pub fn wizard(prompt: &mut Prompt) -> Outcome {

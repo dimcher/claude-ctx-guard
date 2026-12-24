@@ -69,6 +69,7 @@ def numbered_lines(count, tail=""):
 def bash_payload(stdout):
     return {
         "tool_name": "Bash",
+        "tool_use_id": "toolu_1",
         "tool_response": {"stdout": stdout, "stderr": "", "interrupted": False, "isImage": False},
     }
 
@@ -175,17 +176,60 @@ class TestBashBudget(unittest.TestCase):
             == ""
         )
 
+    def test_log_mode_records_what_a_trim_would_keep(self):
+        spill = Path(os.environ["HOME"]) / ".claude" / "context-guard" / "spill"
+        before = sorted(p.name for p in spill.glob("*")) if spill.exists() else []
+        raw = run_hook("bash-budget", bash_payload(numbered_lines(2500)), {"BASH_BUDGET": "log"})
+        assert raw.strip() == ""
+        events = [e for e in log_events() if e.get("event") == "bash_would_trim"]
+        assert events, "log mode should record what a trim would keep"
+        assert 0 < events[-1]["bytes_kept"] < events[-1]["bytes"]
+        after = sorted(p.name for p in spill.glob("*")) if spill.exists() else []
+        assert after == before, "log mode should not write a spill file"
+
+    def test_log_mode_at_the_harness_limit_records_the_skip(self):
+        run_hook(
+            "bash-budget",
+            bash_payload(numbered_lines(2500)),
+            {"BASH_BUDGET": "log", "BASH_MAX_OUTPUT_LENGTH": "100"},
+        )
+        events = [e for e in log_events() if e.get("event") == "bash_skip_persisted"]
+        assert events, "log mode should record the skip at the harness limit"
+
     def test_bad_input_fails_open(self):
         assert run_hook("bash-budget", {"tool_name": "Bash", "tool_response": "text"}).strip() == ""
 
-    def test_two_medium_streams_are_left_alone_without_a_spill(self):
+    def test_two_medium_streams_over_the_budget_share_one_view(self):
         before = len([e for e in log_events() if e.get("event") == "bash_spill"])
         payload = {
             "tool_name": "Bash",
             "tool_response": {"stdout": "a" * 4500, "stderr": "b" * 4500},
         }
+        updated = json.loads(run_hook("bash-budget", payload))["hookSpecificOutput"][
+            "updatedToolOutput"
+        ]
+        assert updated["stdout"].startswith("a" * 1500 + "\n[bash-budget: stdout was 4500")
+        assert updated["stdout"].endswith("]\n\n" + "a" * 1000)
+        assert updated["stderr"].startswith("b" * 1500 + "\n[bash-budget: stderr was 4500")
+        assert len([e for e in log_events() if e.get("event") == "bash_spill"]) == before + 1
+
+    def test_a_small_stream_next_to_a_big_one_is_kept_whole(self):
+        payload = {
+            "tool_name": "Bash",
+            "tool_response": {"stdout": "a" * 9000, "stderr": "b" * 300},
+        }
+        updated = json.loads(run_hook("bash-budget", payload))["hookSpecificOutput"][
+            "updatedToolOutput"
+        ]
+        assert updated["stderr"] == "b" * 300
+        assert updated["stdout"].startswith("a" * 2820 + "\n[bash-budget: stdout was 9000")
+
+    def test_two_streams_that_fit_the_budget_together_are_left_alone(self):
+        payload = {
+            "tool_name": "Bash",
+            "tool_response": {"stdout": "a" * 4000, "stderr": "b" * 3900},
+        }
         assert run_hook("bash-budget", payload).strip() == ""
-        assert len([e for e in log_events() if e.get("event") == "bash_spill"]) == before
 
 
 class TestOutputBudget(unittest.TestCase):
@@ -265,15 +309,39 @@ class TestOutputBudget(unittest.TestCase):
             run_hook(
                 "output-budget",
                 mcp_payload("y" * 3000),
-                {"OUTPUT_BUDGET_BYTES": "2000", "OUTPUT_BUDGET_HEAD": "500"},
+                {
+                    "OUTPUT_BUDGET_BYTES": "2000",
+                    "OUTPUT_BUDGET_HEAD": "500",
+                    "OUTPUT_BUDGET_TAIL": "300",
+                },
             )
         )
-        assert short.startswith("y" * 500 + "\n\n[output-budget")
+        head, rest = short.split("\n\n[output-budget", 1)
+        assert head == "y" * 500
+        assert rest.split("]\n\n", 1)[1] == "y" * 300
+
+    def test_head_and_tail_over_the_budget_are_scaled_to_fit(self):
+        short = mcp_text(
+            run_hook(
+                "output-budget",
+                mcp_payload("y" * 9000),
+                {
+                    "OUTPUT_BUDGET_BYTES": "2000",
+                    "OUTPUT_BUDGET_HEAD": "3000",
+                    "OUTPUT_BUDGET_TAIL": "1000",
+                },
+            )
+        )
+        head, rest = short.split("\n\n[output-budget", 1)
+        assert head == "y" * 1500
+        assert rest.split("]\n\n", 1)[1] == "y" * 500
 
     def test_log_mode_records_but_does_not_cut(self):
         raw = run_hook("output-budget", mcp_payload("z" * 50000), {"OUTPUT_BUDGET": "log"})
         assert raw.strip() == ""
-        assert log_events()[-1]["event"] == "mcp_would_trim"
+        events = [e for e in log_events() if e.get("event") == "mcp_would_trim"]
+        assert events[-1]["bytes"] == 50000
+        assert events[-1]["bytes_shown"] == 8000  # the default head 6000 plus tail 2000
 
     def test_off_switch_disables_it(self):
         assert (
@@ -556,7 +624,7 @@ class TestSettingsMerge(unittest.TestCase):
         subprocess.run(
             [sys.executable, str(SETTINGS_SCRIPT), "--remove", str(self.path)], check=True
         )
-        assert json.loads(self.path.read_text()).get("hooks") == {}
+        assert "hooks" not in json.loads(self.path.read_text())
 
     def test_file_mode_is_kept(self):
         self.path.write_text("{}")
@@ -704,7 +772,9 @@ class TestIdleCompactTriggerAndCache(unittest.TestCase):
         assert self.mod.context_tokens(self.transcript) == 80000
 
     def test_ceiling_follows_learned_compact_points(self):
-        points = Path(os.environ["HOME"]) / ".claude" / "context-guard" / "compact-points.json"
+        import ctx_guard_compact_points
+
+        points = Path(ctx_guard_compact_points.POINTS_PATH)
         points.parent.mkdir(parents=True, exist_ok=True)
         samples = [
             {"id": str(tokens), "tokens": tokens, "ts": 0}
@@ -712,18 +782,8 @@ class TestIdleCompactTriggerAndCache(unittest.TestCase):
         ]
         points.write_text(json.dumps({"250000": samples}))
         try:
-            # Explicitly unset CLAUDE_CODE_AUTO_COMPACT_WINDOW to prevent env leakage
-            # from the host environment overriding the learned trigger.
-            env_patch = {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "250000"}
-            if "CLAUDE_CODE_AUTO_COMPACT_WINDOW" in os.environ:
-                env_patch = {**env_patch}  # patch.dict will override existing keys
-            with patch.dict(os.environ, env_patch, clear=False):
-                # Force re-read by removing cached value if any
-                os.environ["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = "250000"
+            with patch.dict(os.environ, {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "250000"}):
                 assert self.mod.autocompact_trigger_with_source() == (205000, "learned")
-                # Fix #4: The configured ceiling (340000) is never dragged below its
-                # own value by a learned trigger. Previously this returned 185000
-                # (205000 - 20000); now the configured ceiling wins as a floor.
                 assert self.mod.effective_ceiling(150000, 340000) == 340000
             with patch.dict(os.environ, {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "300000"}):
                 assert self.mod.autocompact_trigger_with_source() == (268000, "window")
@@ -753,7 +813,7 @@ class TestIdleCompactTriggerAndCache(unittest.TestCase):
     def test_cache_timed_wait_is_not_backed_off(self):
         self.write(usage_line(150000, long_cache=4000))
         with (
-            patch.object(self.mod, "recent_compact_count", lambda _state: 5),
+            patch.object(self.mod, "recent_compact_count", lambda _state, _session: 5),
             patch.dict(os.environ, {"IDLE_COMPACT_CACHE_WAIT": "on"}),
         ):
             assert self.mod.scaled_wait_seconds({}, self.transcript) == 3000

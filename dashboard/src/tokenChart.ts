@@ -4,6 +4,8 @@ const MIN_GAP_MS = 10 * 60 * 1000;
 const GAP_FACTOR = 3;
 const LABEL_LINE_PX = 14;
 const END_LABEL_ROOM_PX = 170;
+const DROP_DOTS = [0, 5];
+const DROP_RING_PX = 8;
 const NICE_STEPS_MIN = [5, 10, 15, 30, 60, 120, 180, 360, 720, 1440, 2880, 10080];
 
 interface SeriesPoint {
@@ -84,11 +86,14 @@ function readingPoints(points: TrajectoryPoints[]): SeriesPoint[] {
   return points.map((p: TrajectoryPoints) => ({ x: p.ts * 1000, y: p.tokens, role: 'reading' as const }));
 }
 
-/** A compaction is two exact points: the size it started at and the size it left. */
+/**
+ * A compaction is two exact points: the size it started at and the size it left.
+ * The null between them keeps Chart.js from drawing the drop; the overlay draws it dotted.
+ */
 function compactionPoints(m: CompactionMarker): SeriesPoint[] {
   const top: SeriesPoint = { x: m.ts * 1000, y: m.before, marker: m, role: 'before' };
   if (m.after == null) return [top];
-  return [top, { x: m.ts * 1000 + 1, y: m.after, marker: m, role: 'after' }];
+  return [top, { x: m.ts * 1000 + 0.5, y: null }, { x: m.ts * 1000 + 1, y: m.after, marker: m, role: 'after' }];
 }
 
 function withoutRepeats(points: SeriesPoint[]): SeriesPoint[] {
@@ -275,6 +280,35 @@ function drawReferenceLine(c: ChartInstance, value: number | undefined, name: st
   ctx.restore();
 }
 
+function drawDrop(c: ChartInstance, m: CompactionMarker): void {
+  if (m.after == null) return;
+  const { ctx } = c;
+  const x = c.scales.x.getPixelForValue(m.ts * 1000);
+  ctx.beginPath();
+  ctx.moveTo(x, c.scales.y.getPixelForValue(m.before) + DROP_RING_PX);
+  ctx.lineTo(x, c.scales.y.getPixelForValue(m.after));
+  ctx.stroke();
+}
+
+/** Each compaction drop is drawn as a line of round dots, so it reads apart from the token trend. */
+function drawCompactionDrops(c: ChartInstance, series: SessionSeries[]): void {
+  const { ctx, chartArea } = c;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(chartArea.left, chartArea.top, chartArea.right - chartArea.left, chartArea.bottom - chartArea.top);
+  ctx.clip();
+  ctx.lineWidth = 2.5;
+  ctx.lineCap = 'round';
+  ctx.setLineDash(DROP_DOTS);
+  visibleSeries(c, series).forEach((s: SessionSeries) => {
+    ctx.strokeStyle = s.color;
+    s.markers.forEach((m: CompactionMarker) => {
+      drawDrop(c, m);
+    });
+  });
+  ctx.restore();
+}
+
 function latestMarker(s: SessionSeries): CompactionMarker | undefined {
   return s.markers.length ? s.markers[s.markers.length - 1] : undefined;
 }
@@ -361,6 +395,7 @@ const overlayPlugin = {
     if (!drawn) return;
     drawReferenceLine(c, drawn.stats.thresholds?.threshold, 'Threshold');
     drawReferenceLine(c, drawn.stats.thresholds?.ceiling, 'Ceiling');
+    drawCompactionDrops(c, drawn.series);
     drawLatestCompactionLabels(c, drawn.series);
     drawEndLabels(c, drawn.series);
   },

@@ -15,7 +15,7 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 TARGETS=(aarch64-apple-darwin x86_64-apple-darwin)
 WORK=$(mktemp -d)
 BIN_DIR="$WORK/bin"
-CLONE_DIR="$ROOT"
+export CLONE_DIR="$ROOT"
 info() { echo "INFO $*"; }
 ok() { echo "OK $*"; }
 warn() { echo "WARN $*" >&2; }

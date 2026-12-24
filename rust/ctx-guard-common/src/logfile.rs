@@ -29,7 +29,8 @@ fn start_of_first_whole_line(data: &[u8], start: usize) -> usize {
     }
 }
 
-fn temp_path_for(path: &Path) -> PathBuf {
+/// `.{name}.{pid}.tmp` beside `path`, the name `ctx_guard_log.temp_path_for` gives.
+pub fn temp_path_for(path: &Path) -> PathBuf {
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -37,7 +38,7 @@ fn temp_path_for(path: &Path) -> PathBuf {
     path.with_file_name(format!(".{}.{}.tmp", name, std::process::id()))
 }
 
-fn write_replacing(path: &Path, data: &[u8]) {
+pub fn write_replacing(path: &Path, data: &[u8]) {
     let temp = temp_path_for(path);
     let result = fs::write(&temp, data).and_then(|_| crate::replace_file(&temp, path));
     if result.is_err() {

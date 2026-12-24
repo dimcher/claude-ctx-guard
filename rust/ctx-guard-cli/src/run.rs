@@ -2,7 +2,7 @@ use crate::interrupt;
 #[cfg(unix)]
 use crate::paths;
 use ctx_guard_common::pyerror::{class_name, errno_text, py_repr};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -151,6 +151,21 @@ pub fn run_inherit_with(argv: &[String], env: &[(&str, &str)]) -> io::Result<End
     wait_or_interrupt(&mut child)
 }
 
+/// `subprocess.run(argv, input=text, stdout=PIPE, text=True)` with stderr shared; Ctrl+C ends it
+/// as `KeyboardInterrupt` would.
+pub fn run_fed(argv: &[String], env: &[(&str, &str)], input: &str) -> io::Result<(Ended, String)> {
+    let _guard = interrupt::catch();
+    let mut child = command(argv)?
+        .envs(env.iter().copied())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    feed_script(&mut child, Input::Script(input.to_string()));
+    let out = child.stdout.take().map(reader);
+    let ended = wait_or_interrupt(&mut child)?;
+    Ok((ended, joined(out)))
+}
+
 /// What a captured run gave back, decoded the way `text=True` decodes it.
 pub struct Captured {
     pub status: i64,
@@ -166,6 +181,7 @@ pub enum CaptureError {
 pub enum Input {
     Inherit,
     Null,
+    Script(String),
 }
 
 fn reader(mut pipe: impl Read + Send + 'static) -> thread::JoinHandle<Vec<u8>> {
@@ -203,23 +219,37 @@ fn joined(handle: Option<thread::JoinHandle<Vec<u8>>>) -> String {
     decode_text(&bytes)
 }
 
+fn stdin_for(input: &Input) -> Stdio {
+    match input {
+        Input::Inherit => Stdio::inherit(),
+        Input::Null => Stdio::null(),
+        Input::Script(_) => Stdio::piped(),
+    }
+}
+
+fn feed_script(child: &mut Child, input: Input) {
+    let (Input::Script(text), Some(mut pipe)) = (input, child.stdin.take()) else {
+        return;
+    };
+    thread::spawn(move || {
+        let _ = pipe.write_all(text.as_bytes());
+    });
+}
+
 /// `subprocess.run(argv, capture_output=True, text=True, timeout=...)`.
 pub fn run_captured(
     argv: &[String],
     input: Input,
     timeout: Duration,
 ) -> Result<Captured, CaptureError> {
-    let stdin = match input {
-        Input::Inherit => Stdio::inherit(),
-        Input::Null => Stdio::null(),
-    };
     let mut child = command(argv)
         .map_err(CaptureError::Spawn)?
-        .stdin(stdin)
+        .stdin(stdin_for(&input))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(CaptureError::Spawn)?;
+    feed_script(&mut child, input);
     let out = child.stdout.take().map(reader);
     let err = child.stderr.take().map(reader);
     let status = wait_with_timeout(&mut child, timeout).ok_or(CaptureError::Timeout)?;
@@ -248,6 +278,48 @@ pub fn start_detached(argv: &[String]) -> io::Result<()> {
         .stderr(Stdio::null())
         .spawn()
         .map(|_| ())
+}
+
+/// `subprocess.Popen(argv, stdin=DEVNULL, stdout=DEVNULL, stderr=DEVNULL)` in its own session
+/// (on Windows detached from this console): the tray app keeps running after the command exits.
+pub fn start_apart(argv: &[String]) -> io::Result<()> {
+    let mut command = command(argv)?;
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    detach(&mut command);
+    command.spawn().map(|_| ())
+}
+
+/// `subprocess.Popen(argv, stdin=DEVNULL, stdout=log, stderr=log, start_new_session=True)`.
+pub fn spawn_logged(argv: &[String], log: std::fs::File) -> io::Result<Child> {
+    let mut command = command(argv)?;
+    command
+        .stdin(Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log);
+    detach(&mut command);
+    command.spawn()
+}
+
+#[cfg(unix)]
+fn detach(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    unsafe {
+        command.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+}
+
+#[cfg(windows)]
+fn detach(command: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
 }
 
 /// `subprocess.Popen(argv).wait() == 0`, as `webbrowser`'s generic browser runs a command.

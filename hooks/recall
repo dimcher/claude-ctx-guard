@@ -1,0 +1,650 @@
+#!/usr/bin/env python3
+"""UserPromptSubmit hook: bring back excerpts of what a compact dropped.
+
+At the first prompt after a compact it indexes the transcript text from before the compact (and
+the spill files that text mentions) into a local SQLite FTS5 file. For the next few prompts it
+looks the prompt's words up in that index, for this session (and with the project scope the
+project's other sessions), and adds at most a couple of matching excerpts as extra context.
+Likely secrets are replaced with [redacted] before anything is stored. Python only, standard library only, nothing leaves the machine.
+
+Fails open: any error, a missing module or a Python without sqlite3 ends the hook with no output
+and exit 0, so a prompt is never blocked.
+"""
+
+import json
+import os
+import re
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
+try:
+    import ctx_guard_hook
+    import ctx_guard_log
+    import ctx_guard_recall
+    import ctx_guard_recall_scan as scan
+
+    MODULES_LOADED = True
+except Exception:
+    MODULES_LOADED = False
+
+HOOK = "recall"
+TRANSCRIPT_SOURCE = "transcript"
+STATE_DIR = os.path.expanduser("~/.claude/context-guard")
+STATE_PATH_DIR = os.path.join(STATE_DIR, "recall-state")
+LOG_PATH = os.path.join(STATE_DIR, "log.jsonl")
+PRUNE_STAMP = os.path.join(STATE_DIR, "recall-pruned")
+NO_FTS5_STAMP = os.path.join(STATE_DIR, "recall-no-fts5")
+NO_TRIGRAM_STAMP = os.path.join(STATE_DIR, "recall-no-trigram")
+NO_VECTORS_STAMP = os.path.join(STATE_DIR, "recall-no-vectors")
+DAY_SECONDS = 24 * 3600
+VECTOR_LOAD_SECONDS = 0.8
+STATE_MAX_AGE_SECONDS = 14 * DAY_SECONDS
+RETRY_AFTER_PROMPTS = 5
+MAX_PENDING = 20
+MAX_ATTEMPTS = 3
+SESSION_KEY_UNSAFE = re.compile(r"[^A-Za-z0-9_-]")
+SESSION_KEY_MAX_CHARS = 64
+PRIVATE_FILE = 0o600
+
+
+def log_event(event, detail):
+    row = {"ts": time.time(), "hook": HOOK, "event": event, **detail}
+    ctx_guard_log.append_line(LOG_PATH, json.dumps(row))
+
+
+def read_event():
+    """The payload as a dict with a session id and a transcript path, or None."""
+    event = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+    if not isinstance(event, dict):
+        return None
+    for key in ("session_id", "transcript_path"):
+        if not isinstance(event.get(key), str) or not event[key]:
+            return None
+    return event
+
+
+def state_file(session_id):
+    key = SESSION_KEY_UNSAFE.sub("_", session_id)[:SESSION_KEY_MAX_CHARS]
+    return os.path.join(STATE_PATH_DIR, key + ".json")
+
+
+def load_state(path):
+    """The saved state, or None when this session has none yet."""
+    try:
+        with open(path) as handle:
+            state = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    return state if isinstance(state, dict) else None
+
+
+def save_state(path, state):
+    """Write the state with owner-only access."""
+    ctx_guard_recall.make_private_dirs(os.path.dirname(path))
+    temp = ctx_guard_log.temp_path_for(path)
+    handle = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, PRIVATE_FILE)
+    with os.fdopen(handle, "w") as out:
+        json.dump(state, out)
+    ctx_guard_log.replace_file(temp, path)
+
+
+def int_field(state, key, default=0):
+    value = state.get(key, default)
+    return (
+        value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else default
+    )
+
+
+def fresh_state(transcript):
+    start = scan.first_run_start(transcript)
+    return {
+        "scan_offset": start,
+        "index_offset": start,
+        "since_compact": None,
+        "initial_scan": True,
+        "pending": [],
+        "retry_wait": 0,
+        "identity": scan.transcript_identity(transcript),
+        "redact_version": ctx_guard_recall.REDACT_VERSION,
+    }
+
+
+def identity_changed(state, transcript):
+    """True when the file is another file, has a different first line, or got shorter than what was scanned."""
+    saved = state.get("identity")
+    if not isinstance(saved, dict):
+        return os.path.getsize(transcript) < int_field(state, "scan_offset")
+    now = scan.transcript_identity(transcript)
+    if saved.get("inode") != now["inode"]:
+        return True
+    if saved.get("head") and saved.get("head") != now["head"]:
+        return True
+    return os.path.getsize(transcript) < int_field(state, "scan_offset")
+
+
+def adopt_identity(state, transcript):
+    """Keep the saved identity, filling in a first line that was empty when it was saved."""
+    saved = state.get("identity")
+    if isinstance(saved, dict) and saved.get("head"):
+        return state
+    return {**state, "identity": scan.transcript_identity(transcript)}
+
+
+def forget_quietly(session_id):
+    try:
+        with ctx_guard_recall.connected() as conn:
+            ctx_guard_recall.forget_session(conn, session_id)
+    except Exception:
+        return
+
+
+def usable_state(state, session_id, transcript):
+    """The saved state, or a new one when there is none or the transcript was rewritten."""
+    if state is None:
+        return fresh_state(transcript)
+    if state.get("redact_version") != ctx_guard_recall.REDACT_VERSION or identity_changed(
+        state, transcript
+    ):
+        forget_quietly(session_id)
+        return fresh_state(transcript)
+    return adopt_identity(state, transcript)
+
+
+def pending_list(state):
+    """The queued boundaries as [line start, line end, is new, failures]."""
+    pending = state.get("pending")
+    if not isinstance(pending, list):
+        return []
+    return [
+        [*item[:3], item[3] if len(item) > 3 else 0]
+        for item in pending
+        if isinstance(item, list) and len(item) >= 3
+    ]
+
+
+def scan_for_compacts(state, transcript, deadline):
+    """Look at the new bytes for compact boundaries and queue them. Boundaries from the first scan are old news."""
+    found, reached, complete = scan.find_boundaries(
+        transcript, int_field(state, "scan_offset"), deadline
+    )
+    is_new = not state.get("initial_scan", False)
+    pending = pending_list(state) + [[start, end, is_new, 0] for start, end in found]
+    return {
+        **state,
+        "scan_offset": reached,
+        "pending": pending[-MAX_PENDING:],
+        "initial_scan": state.get("initial_scan", False) and not complete,
+    }
+
+
+def identity_key(state):
+    """Short text naming this transcript file, so marks from a replaced file never match the new one."""
+    saved = state.get("identity")
+    if not isinstance(saved, dict):
+        return "none"
+    return f"{saved.get('inode')}-{str(saved.get('head'))[:12]}"
+
+
+def state_project(state):
+    """The project name saved in the state, or an empty text."""
+    project = state.get("project")
+    return project if isinstance(project, str) else ""
+
+
+def spill_list(state):
+    spills = state.get("spills")
+    return [path for path in spills if isinstance(path, str)] if isinstance(spills, list) else []
+
+
+def merged_spills(state, texts):
+    """The head boundary's spill files so far plus those the new text mentions, each once, up to the cap."""
+    found = spill_list(state)
+    for path in scan.spill_paths("\n".join(texts.values())):
+        if path not in found:
+            found.append(path)
+    return found[: scan.MAX_SPILL_FILES]
+
+
+def index_spill_file(conn, session_id, path, state):
+    """Index one spill file; 1 when it was added, 0 when it was already there or is gone."""
+    try:
+        body = scan.read_spill(path)
+    except OSError:
+        return 0
+    entries = ctx_guard_recall.chunk_entries(path, ctx_guard_recall.ORIGIN_SPILL, body)
+    key = f"spill:{identity_key(state)}:{path}"
+    added = ctx_guard_recall.index_once(
+        conn, session_id, key, entries, project=state_project(state)
+    )
+    return 1 if added else 0
+
+
+def index_spills(conn, session_id, paths, state, deadline):
+    """Index spill files in order until the deadline. Returns (files added, paths not yet done)."""
+    count = 0
+    remaining = list(paths)
+    while remaining and time.monotonic() < deadline:
+        count += index_spill_file(conn, session_id, remaining.pop(0), state)
+    return count, remaining
+
+
+def segment_entries(segment):
+    """The chunk entries of every origin's text in the segment, secrets replaced."""
+    parts = [
+        ctx_guard_recall.chunk_entries(TRANSCRIPT_SOURCE, origin, text)
+        for origin, text in segment.texts.items()
+    ]
+    return ctx_guard_recall.merged_entries(parts)
+
+
+def indexed_part(conn, session_id, transcript, state, line_start, deadline):
+    """Index the next step of text before line_start. Returns (new state, chunks added)."""
+    offset = int_field(state, "index_offset")
+    key = f"t:{identity_key(state)}:{offset}"
+    known = ctx_guard_recall.marked_extent(conn, session_id, key)
+    if known is not None:
+        segment = scan.segment_texts(transcript, offset, known, deadline)
+        return {**state, "index_offset": known, "spills": merged_spills(state, segment.texts)}, 0
+    segment = scan.segment_texts(transcript, offset, line_start, deadline)
+    if segment.reached <= offset:
+        return state, 0
+    entries = segment_entries(segment)
+    chunks = ctx_guard_recall.index_once(
+        conn, session_id, key, entries, extent=segment.reached, project=state_project(state)
+    )
+    return {
+        **state,
+        "index_offset": segment.reached,
+        "spills": merged_spills(state, segment.texts),
+    }, chunks
+
+
+def finished_boundary(state):
+    """The state with the head boundary done; a boundary found after the first scan opens the window."""
+    line_end, is_new = state["pending"][0][1], state["pending"][0][2]
+    opened = {"since_compact": 0} if is_new else {}
+    return {
+        **state,
+        **opened,
+        "index_offset": line_end,
+        "pending": state["pending"][1:],
+        "spills": [],
+    }
+
+
+def run_spill_stage(conn, session_id, state, deadline):
+    """Index the head boundary's spill files. Returns (new state, files added, finished)."""
+    count, remaining = index_spills(conn, session_id, spill_list(state), state, deadline)
+    state = {**state, "spills": remaining}
+    return (state, count, False) if remaining else (finished_boundary(state), count, True)
+
+
+def run_step(conn, session_id, transcript, state, deadline):
+    """One step on the head boundary: a part of its text, or its spill files. Returns (state, chunks, spills, finished)."""
+    line_start = state["pending"][0][0]
+    if int_field(state, "index_offset") < line_start:
+        state, chunks = indexed_part(conn, session_id, transcript, state, line_start, deadline)
+        return state, chunks, 0, False
+    state, spills, finished = run_spill_stage(conn, session_id, state, deadline)
+    return state, 0, spills, finished
+
+
+class Progress:
+    """What one index run did: the state it reached, counts, and the error that stopped it, if any."""
+
+    def __init__(self, state):
+        self.state = state
+        self.boundaries = 0
+        self.chunks = 0
+        self.spills = 0
+        self.redactions = 0
+        self.error = None
+
+    def any_work(self):
+        return bool(self.boundaries or self.chunks or self.spills)
+
+
+def advance(conn, session_id, transcript, progress, deadline):
+    """Do one step and fold it into progress. False when nothing moved, so the loop should stop."""
+    before = progress.state
+    state, chunks, spills, finished = run_step(conn, session_id, transcript, before, deadline)
+    progress.state = state
+    progress.chunks += chunks
+    progress.spills += spills
+    progress.boundaries += int(finished)
+    return state != before
+
+
+def run_pending(conn, session_id, transcript, state, deadline):
+    """Index pending boundaries step by step until none is left, time is up, or a step fails."""
+    progress = Progress(state)
+    before = ctx_guard_recall.redactions_total(conn)
+    try:
+        while progress.state["pending"] and time.monotonic() < deadline:
+            if not advance(conn, session_id, transcript, progress, deadline):
+                break
+    except Exception as error:
+        progress.error = error
+    progress.redactions = ctx_guard_recall.redactions_total(conn) - before
+    return progress
+
+
+def give_up_on_head(state):
+    """The state without the head boundary, which failed too often; later boundaries go on."""
+    head = state["pending"][0]
+    return {**state, "index_offset": head[1], "pending": state["pending"][1:], "spills": []}
+
+
+def after_failure(session_id, state):
+    """The state after an error: one more failure counted on the head boundary, or that boundary dropped."""
+    head = state["pending"][0] if state["pending"] else None
+    if head is None:
+        return {**state, "retry_wait": RETRY_AFTER_PROMPTS}
+    failures = head[3] + 1
+    if failures >= MAX_ATTEMPTS:
+        log_event(
+            "recall_error", {"session_id": session_id, "stage": "gave_up", "failures": failures}
+        )
+        return {**give_up_on_head(state), "retry_wait": RETRY_AFTER_PROMPTS}
+    counted = [[*head[:3], failures], *state["pending"][1:]]
+    return {**state, "pending": counted, "retry_wait": RETRY_AFTER_PROMPTS}
+
+
+def prune_quietly(conn):
+    try:
+        ctx_guard_recall.prune_cheap(conn)
+    except Exception:
+        return
+
+
+def touch_stamp(path):
+    ctx_guard_recall.make_private_dirs(os.path.dirname(path))
+    with open(path, "a"):
+        os.utime(path, None)
+    os.chmod(path, PRIVATE_FILE)
+
+
+def touch_prune_stamp():
+    touch_stamp(PRUNE_STAMP)
+
+
+def prune_due():
+    try:
+        return time.time() - os.path.getmtime(PRUNE_STAMP) >= DAY_SECONDS
+    except OSError:
+        return True
+
+
+def fts5_ready():
+    """True when SQLite has FTS5. Without it the hook logs `recall_unavailable` once, then stays quiet."""
+    if ctx_guard_recall.fts5_available():
+        clear_no_fts5_stamp()
+        return True
+    if not os.path.exists(NO_FTS5_STAMP):
+        touch_stamp(NO_FTS5_STAMP)
+        log_event("recall_unavailable", {"reason": "sqlite has no fts5"})
+    return False
+
+
+def clear_stamp(path):
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+
+
+def clear_no_fts5_stamp():
+    clear_stamp(NO_FTS5_STAMP)
+
+
+def tokenizer_for(config):
+    """The tokenizer to use. Without trigram support it is the default one, with `recall_unavailable` logged once."""
+    requested = config.get("recall_tokenizer", ctx_guard_recall.UNICODE61)
+    usable = ctx_guard_recall.usable_tokenizer(requested)
+    if usable == requested:
+        clear_stamp(NO_TRIGRAM_STAMP)
+    elif not os.path.exists(NO_TRIGRAM_STAMP):
+        touch_stamp(NO_TRIGRAM_STAMP)
+        log_event("recall_unavailable", {"reason": "sqlite has no trigram tokenizer"})
+    return usable
+
+
+def vectors_wanted(config):
+    return bool(config.get("recall_vectors"))
+
+
+def vectors_unavailable(reason):
+    """Log `recall_vectors_unavailable` the first time only; later prompts stay quiet until it works again."""
+    if not os.path.exists(NO_VECTORS_STAMP):
+        touch_stamp(NO_VECTORS_STAMP)
+        log_event("recall_vectors_unavailable", {"reason": reason})
+
+
+def load_vectors(config):
+    """The Vectors ranker for the configured model, or None when vectors cannot be used. Never raises."""
+    try:
+        import ctx_guard_recall_vectors as vectors
+
+        model = config.get("recall_vector_model") or vectors.DEFAULT_MODEL
+        reason = vectors.unavailable_reason(model)
+        if reason is None:
+            ranker = vectors.Vectors(vectors.load_embedder(model), model)
+            clear_stamp(NO_VECTORS_STAMP)
+            return ranker
+    except Exception as error:
+        reason = f"vectors could not be loaded ({type(error).__name__})"
+    vectors_unavailable(reason)
+    return None
+
+
+def room_to_load(deadline):
+    """True when the time left covers a model load, which a hook run cannot keep for the next prompt."""
+    return deadline - time.monotonic() >= VECTOR_LOAD_SECONDS
+
+
+def vectors_for(config, needed, deadline):
+    """The ranker when the setting is on, this prompt will search and the time left covers a model load.
+
+    Every prompt that gets a ranker pays one model load, as each hook run is a new process.
+    """
+    if not vectors_wanted(config) or not needed or not room_to_load(deadline):
+        return None
+    return load_vectors(config)
+
+
+def top_up_vectors(session_id, ranker, deadline, tokenizer=None):
+    """Give chunks that have no vector one, until the deadline. Any failure is logged and ignored."""
+    if ranker is None:
+        return
+    import ctx_guard_recall_vectors as vectors
+
+    try:
+        with ctx_guard_recall.connected(tokenizer=tokenizer) as conn:
+            vectors.ensure_model(conn, ranker.model)
+            added = vectors.embed_missing(conn, ranker.embedder, deadline, minimum_batches=1)
+    except Exception as error:
+        log_event(
+            "recall_error",
+            {"session_id": session_id, "stage": "vectors", "error": type(error).__name__},
+        )
+        return
+    if added:
+        log_event("recall_vectors", {"session_id": session_id, "embedded": added})
+
+
+def log_progress(session_id, progress):
+    if progress.any_work():
+        detail = {
+            "compacts": progress.boundaries,
+            "chunks": progress.chunks,
+            "spills": progress.spills,
+            "redactions": progress.redactions,
+        }
+        log_event("recall_index", {"session_id": session_id, **detail})
+        ctx_guard_hook.prune_spill(STATE_PATH_DIR, STATE_MAX_AGE_SECONDS)
+
+
+def failed_state(session_id, state, error):
+    log_event(
+        "recall_error", {"session_id": session_id, "stage": "index", "error": type(error).__name__}
+    )
+    return after_failure(session_id, state)
+
+
+def index_pending(session_id, transcript, state, deadline, tokenizer=None):
+    """Index what is pending. On failure the scan state is kept, and indexing waits a few prompts."""
+    if not state["pending"]:
+        return state
+    try:
+        with ctx_guard_recall.connected(tokenizer=tokenizer) as conn:
+            progress = run_pending(conn, session_id, transcript, state, deadline)
+            prune_quietly(conn)
+    except Exception as error:
+        return failed_state(session_id, state, error)
+    log_progress(session_id, progress)
+    if progress.error is not None:
+        return failed_state(session_id, progress.state, progress.error)
+    return progress.state
+
+
+def wait_or_index(session_id, transcript, state, deadline, tokenizer=None):
+    waiting = int_field(state, "retry_wait")
+    if waiting > 0:
+        return {**state, "retry_wait": waiting - 1}
+    return index_pending(session_id, transcript, state, deadline, tokenizer)
+
+
+def prune_daily():
+    """Prune once a day even when no compact happens, so old rows and the WAL do not pile up."""
+    if not prune_due():
+        return
+    try:
+        with ctx_guard_recall.connected() as conn:
+            ctx_guard_recall.prune(conn)
+    except Exception:
+        pass
+    finally:
+        touch_prune_stamp()
+
+
+def window_open(state, prompts):
+    since = state.get("since_compact")
+    return isinstance(since, int) and not isinstance(since, bool) and since < prompts
+
+
+def lookup(session_id, prompt, config, project=None, ranker=None):
+    """The hits for this prompt, or None when the lookup failed."""
+    tokenizer = ctx_guard_recall.usable_tokenizer(config.get("recall_tokenizer"))
+    try:
+        with ctx_guard_recall.connected(tokenizer=tokenizer) as conn:
+            limit = config["recall_max_snippets"]
+            return ctx_guard_recall.query(conn, session_id, prompt, limit, project, ranker)
+    except Exception as error:
+        log_event(
+            "recall_error",
+            {"session_id": session_id, "stage": "lookup", "error": type(error).__name__},
+        )
+        return None
+
+
+def injection_for(session_id, prompt, config, project=None, ranker=None):
+    """The additionalContext text for this prompt, or None when nothing matched."""
+    hits = lookup(session_id, prompt, config, project, ranker)
+    if hits is None:
+        return None
+    text = (
+        ctx_guard_recall.format_snippets(hits, config["recall_max_chars"], session_id)
+        if hits
+        else ""
+    )
+    if not text:
+        log_event("recall_miss", {"session_id": session_id})
+        return None
+    log_event(
+        "recall_inject",
+        {
+            "session_id": session_id,
+            "snippets": len(hits),
+            "chars": len(text),
+            "top_score": round(hits[0].score, 6),
+            "excerpts": [{"chunk": hit.rowid, "terms": hit.matched} for hit in hits],
+        },
+    )
+    return text
+
+
+def count_prompt(state):
+    """The state with this prompt counted against the window, unless indexing for a compact is still pending."""
+    if state["pending"]:
+        return state
+    return {**state, "since_compact": int_field(state, "since_compact") + 1}
+
+
+def scope_project(state, config):
+    """The project whose other sessions may be searched, or None for the session scope."""
+    if config.get("recall_scope") != "project":
+        return None
+    return state_project(state) or None
+
+
+def will_search(event, state, config):
+    """True when this prompt will run a lookup: the window is open and the prompt is text."""
+    return window_open(state, config["recall_prompts"]) and isinstance(event.get("prompt"), str)
+
+
+def lookup_in_window(event, state, config, ranker=None):
+    """Run the lookup when the window is open. Returns (text or None, state with the prompt counted)."""
+    prompt = event.get("prompt")
+    if not window_open(state, config["recall_prompts"]) or not isinstance(prompt, str):
+        return None, state
+    project = scope_project(state, config)
+    text = injection_for(event["session_id"], prompt, config, project, ranker)
+    return text, count_prompt(state)
+
+
+def respond(text):
+    output = {
+        "hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": text}
+    }
+    print(json.dumps(output))
+
+
+def recall_for_prompt(event, config, start):
+    """Runs one prompt through detect, index and lookup. Returns the text to add, or None."""
+    session_id, transcript = event["session_id"], event["transcript_path"]
+    deadline = start + ctx_guard_hook.env_int("HOOK_TIME_BUDGET_MS", 800) / 1000
+    path = state_file(session_id)
+    state = usable_state(load_state(path), session_id, transcript)
+    state = {**state, "project": ctx_guard_recall.project_of(transcript)}
+    state = scan_for_compacts(state, transcript, deadline)
+    tokenizer = tokenizer_for(config)
+    state = wait_or_index(session_id, transcript, state, deadline, tokenizer)
+    ranker = vectors_for(config, will_search(event, state, config), deadline)
+    top_up_vectors(session_id, ranker, deadline, tokenizer)
+    text, state = lookup_in_window(event, state, config, ranker)
+    save_state(path, state)
+    prune_daily()
+    return text
+
+
+def main():
+    if not MODULES_LOADED:
+        return
+    start = time.monotonic()
+    try:
+        if ctx_guard_hook.context_guard_off():
+            return
+        config = ctx_guard_recall.settings()
+        ready = config["recall_enabled"] and fts5_ready()
+        event = read_event() if ready else None
+        text = recall_for_prompt(event, config, start) if event else None
+    except Exception:
+        return
+    if text:
+        respond(text)
+
+
+if __name__ == "__main__":
+    main()

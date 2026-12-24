@@ -16,8 +16,10 @@ For a guarded Bash command the hook emits a shell snippet that:
 
 1. redirects stdout+stderr into a process substitution running the filter (Rust binary if present at `~/.claude/scripts/bin/context-guard-filter`, else `python3 -I` on the Python script);
 2. writes a **done marker** file when the filter finishes;
-3. a `trap ... EXIT` waiter polls for the marker (up to `WAIT_TICKS` × 50ms) so the tool result includes the filter's final capped print;
+3. a `trap ... EXIT` waiter polls for the marker (at most `WAIT_SECONDS`, 5 by the clock) so the tool result includes the filter's final capped print;
 4. cleans up the marker afterwards.
+
+A background process (`server &`) can keep the stream open, so the filter never finishes. After the wait the shell prints what the filter still holds back, up to the size it measured, and names the spill file where later output goes. The side that creates the `.claim` file prints the rest, so it is not shown twice.
 
 The command runs inside `{ ...; }` in the current shell, not in a pipeline, so `cd`, `export` and the exit status carry over to the next call exactly as without the wrapper (a test runs the wrapped command in bash to prove it). The only visible difference is that stderr is merged into stdout.
 
@@ -28,7 +30,7 @@ Certain commands bypass the guard (see `bash_should_skip`) — e.g. commands who
 ## Housekeeping
 
 - `prune_spill()` — old spill files are cleaned so `~/.claude/context-guard/spill` doesn't grow forever.
-- Every decision is appended to `~/.claude/context-guard/log.jsonl` (`log_event`) for the statistics you see in the README. Every hook writes through the shared `ctx_guard_log` module, which cuts the file to its newest lines once it passes 1 MB.
+- Every decision is appended to `~/.claude/context-guard/log.jsonl` (`log_event`) for the measured savings described in [how-it-works.md](how-it-works.md#what-it-saves-you-measured-not-guessed). Every hook writes through the shared `ctx_guard_log` module, which cuts the file to its newest lines once it passes 1 MB.
 - `TRANSCRIPT_TAIL` / `TOP_RESULTS` — the hook can read the session transcript tail to describe the biggest context consumers when it blocks or caps something.
 
 ## Config

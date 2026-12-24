@@ -6,7 +6,7 @@
   "scripts": {
     "build": "vp build",
     "watch": "vp build --watch",
-    "check": "vp check",
+    "check": "vp check --deny-warnings",
     "lint": "vp lint",
     "format": "vp fmt",
     "format:check": "vp fmt --check",
@@ -14,11 +14,13 @@
     "test": "vp test run"
   },
   "devDependencies": {
-    "chart.js": "^4.4.7",
     "typescript": "7.0.2",
     "vite-plus": "1.11.0"
   },
   "overrides": {
     "vite": "npm:@voidzero-dev/vite-plus-core@8.4.4000"
+  },
+  "engines": {
+    "node": "^22.18.0 || ^24.11.0 || >=26.0.0"
   }
 }

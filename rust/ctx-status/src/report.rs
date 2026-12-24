@@ -77,7 +77,7 @@ fn present(value: Option<&Value>) -> Option<&Value> {
 
 fn context_line(signals: Option<&Signals>) -> Py<String> {
     let Some(tokens) = present(signals.map(|s| &s.tokens)) else {
-        return Ok("Context: no data yet (run a prompt first)".to_string());
+        return Ok("Context: no data for this session yet (run a prompt first)".to_string());
     };
     let mut line = format!(
         "Context: {}k tokens",
@@ -246,7 +246,7 @@ mod tests {
         let none = signals(Value::Null, Value::Int("0".into()));
         assert_eq!(
             context_line(Some(&none)).unwrap(),
-            "Context: no data yet (run a prompt first)"
+            "Context: no data for this session yet (run a prompt first)"
         );
         let bad_rate = signals(Value::Int("5".into()), Value::List(vec![Value::Null]));
         assert!(context_line(Some(&bad_rate)).is_err());

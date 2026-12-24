@@ -138,6 +138,33 @@ class TestContextGuardProcess(HookProcessCase):
         updated = self.json_output(result)["hookSpecificOutput"]["updatedInput"]
         assert updated["limit"] == 500
 
+    def test_big_read_in_log_mode_passes_through(self):
+        big = self.home / "big.txt"
+        big.write_text("line of text\n" * 10000)
+        result = self.run_hook(
+            "context-guard",
+            self.payload(
+                hook_event_name="PreToolUse", tool_name="Read", tool_input={"file_path": str(big)}
+            ),
+            env={"CONTEXT_GUARD_READ": "log"},
+        )
+        assert self.json_output(result) is None
+        events = [row for row in self.log_lines() if row.get("event") == "read_would_trim"]
+        assert events and events[-1]["lines"] == 500
+
+    def test_read_guard_off_leaves_read_alone(self):
+        big = self.home / "big.txt"
+        big.write_text("line of text\n" * 10000)
+        result = self.run_hook(
+            "context-guard",
+            self.payload(
+                hook_event_name="PreToolUse", tool_name="Read", tool_input={"file_path": str(big)}
+            ),
+            env={"CONTEXT_GUARD_READ": "off"},
+        )
+        assert self.json_output(result) is None
+        assert [row for row in self.log_lines() if row.get("hook") == "context-guard"] == []
+
     def test_bash_with_wrapper_off_passes_through(self):
         result = self.run_hook(
             "context-guard",
@@ -243,10 +270,10 @@ class TestCtxStatus(HookProcessCase):
         import time as _time
 
         signals_dir = self.home / ".claude" / "context-guard" / "signals"
-        signals_dir.mkdir(parents=True, exist_ok=True)
+        (signals_dir / "sessions").mkdir(parents=True, exist_ok=True)
         import json as _json
 
-        (signals_dir / "ctxwarn.json").write_text(
+        (signals_dir / "sessions" / "entry-test.json").write_text(
             _json.dumps(
                 {
                     "tokens": 42000,
@@ -274,17 +301,17 @@ class TestCtxStatus(HookProcessCase):
         output = self.json_output(result)
         assert output is not None
         msg = output.get("systemMessage", "")
-        assert "no data yet" in msg
+        assert "no data for this session yet" in msg
         assert "no signal" in msg  # staleness reported when no signal file
 
     def test_ctx_status_verbose_shows_per_hook(self):
         import time as _time
 
         signals_dir = self.home / ".claude" / "context-guard" / "signals"
-        signals_dir.mkdir(parents=True, exist_ok=True)
+        (signals_dir / "sessions").mkdir(parents=True, exist_ok=True)
         import json as _json
 
-        (signals_dir / "ctxwarn.json").write_text(
+        (signals_dir / "sessions" / "entry-test.json").write_text(
             _json.dumps(
                 {
                     "tokens": 30000,
@@ -307,11 +334,11 @@ class TestCtxStatus(HookProcessCase):
         import time as _time
 
         signals_dir = self.home / ".claude" / "context-guard" / "signals"
-        signals_dir.mkdir(parents=True, exist_ok=True)
+        (signals_dir / "sessions").mkdir(parents=True, exist_ok=True)
         import json as _json
 
         # Signal from 10 minutes ago
-        (signals_dir / "ctxwarn.json").write_text(
+        (signals_dir / "sessions" / "entry-test.json").write_text(
             _json.dumps(
                 {
                     "tokens": 50000,

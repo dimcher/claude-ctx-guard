@@ -2,6 +2,7 @@
 """Run the test modules one process each: fast set by default, every module with --all."""
 
 import argparse
+import os
 import re
 import subprocess
 import sys
@@ -12,7 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 TESTS = ROOT / "tests"
 SLOW_PREFIXES = ("test_rust_parity_", "test_rust_crash", "test_rust_binary_install")
-MODULE_TIMEOUT_SECONDS = 900
+MODULE_TIMEOUT_SECONDS = 1800
 TIMED_OUT = 124
 INTERRUPTED = 130
 SKIPPED_COUNT = re.compile(r"^OK \(skipped=(\d+)\)$", re.MULTILINE)
@@ -40,10 +41,21 @@ def run_module(module):
     return module, code, time.monotonic() - start, output
 
 
+def child_env():
+    """Some modules import helpers that sit next to them (rust_parity), so tests/ is on the path."""
+    paths = [str(TESTS)] + [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p]
+    return {**os.environ, "PYTHONPATH": os.pathsep.join(paths)}
+
+
 def run_child(command):
     try:
         result = subprocess.run(
-            command, cwd=ROOT, capture_output=True, text=True, timeout=MODULE_TIMEOUT_SECONDS
+            command,
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            timeout=MODULE_TIMEOUT_SECONDS,
+            env=child_env(),
         )
     except subprocess.TimeoutExpired:
         return TIMED_OUT, f"timed out after {MODULE_TIMEOUT_SECONDS}s"

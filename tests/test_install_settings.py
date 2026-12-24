@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests for the settings.json merge done by install.sh and the Homebrew formula."""
 
+import hashlib
 import json
 import os
 import re
@@ -11,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).parent.parent
 HOOKS_DIR = ROOT / "hooks"
@@ -132,7 +134,17 @@ class TestInstallMergeSettings(unittest.TestCase):
         assert "/usr/bin/python3 /home/u/.claude/scripts/hooks/context-guard" not in commands
         assert "/bin/other" in commands
         assert len(our_entries(settings, "PreToolUse")) == 1
-        assert settings["hooks"]["Stop"] == old["hooks"]["Stop"]
+        assert old["hooks"]["Stop"][0] in settings["hooks"]["Stop"]
+
+    def test_wires_the_stop_snapshot_with_a_short_timeout(self):
+        settings = run_install_merge(self.home)
+        snapshot = [
+            h
+            for e in settings["hooks"]["Stop"]
+            for h in e["hooks"]
+            if h["command"].endswith("/session-snapshot")
+        ]
+        assert [h["timeout"] for h in snapshot] == [10]
 
     def test_script_takes_python_path_from_argument(self):
         settings_path = Path(self.home) / "settings.json"
@@ -205,6 +217,7 @@ class TestMergeShapes(unittest.TestCase):
         assert commands == [
             f"[ -f /h/ctxwarn ] || exit 0; {compiled_prefix('ctxwarn')}exec /usr/bin/python3 -S /h/ctxwarn",
             f"[ -f /h/ctx-status ] || exit 0; {compiled_prefix('ctx-status')}exec /usr/bin/python3 -S /h/ctx-status",
+            f"[ -f /h/recall ] || exit 0; {compiled_prefix('recall')}exec /usr/bin/python3 -S /h/recall",
         ]
 
     def test_idle_compact_starts_without_s(self):
@@ -243,6 +256,11 @@ def run_settings_removal(settings_path, hooks_dir, home):
             "warn() { echo WARN; }",
             f'HOOKS_DIR="{hooks_dir}"',
             f'SETTINGS_FILE="{settings_path}"',
+            re.search(r"^MACOS_PYTHON_STUB=.*$", INSTALL_SH.read_text(), re.M).group(0),
+            shell_function("resolve_link"),
+            shell_function("developer_tools_missing"),
+            shell_function("is_macos_python_stub"),
+            shell_function("real_python3"),
             shell_function("settings_tool"),
             shell_function("settings_module"),
             shell_function("report_settings_removal"),
@@ -369,7 +387,7 @@ class TestUninstallSettings(unittest.TestCase):
             "command": "/usr/bin/python3 /home/u/.claude/scripts/hooks/idle-compact",
         }
         result = self.run_uninstall_removal({"hooks": {"Notification": [{"hooks": [ours]}]}})
-        assert result["hooks"] == {}
+        assert "hooks" not in result
 
     def test_windows_hooks_dir_with_backslashes_is_ours(self):
         sys.path.insert(0, str(HOOKS_DIR))
@@ -565,6 +583,39 @@ class TestCompiledOnlyCommand(unittest.TestCase):
         hook = {"type": "command", "command": self.command()}
         assert self.settings.is_ours(hook, "/no/hooks")
 
+    def test_the_stop_snapshot_is_wired_compiled_only_without_python(self):
+        merged = self.settings.merge_hooks({}, "/no/hooks", "")
+        commands = [h["command"] for e in merged["hooks"]["Stop"] for h in e["hooks"]]
+        assert len(commands) == 1
+        assert "scripts/bin/session-snapshot" in commands[0]
+        assert "python" not in commands[0]
+
+    def test_the_stop_snapshot_is_wired_with_python(self):
+        merged = self.settings.merge_hooks({}, "/no/hooks", "/usr/bin/python3")
+        commands = [h["command"] for e in merged["hooks"]["Stop"] for h in e["hooks"]]
+        assert [c for c in commands if c.endswith("/no/hooks/session-snapshot")]
+
+    def test_moving_to_compiled_only_swaps_our_stop_entry_for_the_binary(self):
+        with_python = self.settings.merge_hooks({}, "/no/hooks", "/usr/bin/python3")
+        merged = self.settings.merge_hooks(with_python, "/no/hooks", "")
+        commands = [h["command"] for e in merged["hooks"]["Stop"] for h in e["hooks"]]
+        assert len(commands) == 1 and "python" not in commands[0]
+
+    def test_moving_to_compiled_only_keeps_the_users_stop_hook(self):
+        users = {"hooks": [{"type": "command", "command": "/bin/stop"}]}
+        with_python = self.settings.merge_hooks({"hooks": {"Stop": [users]}}, "/no/hooks", "/p")
+        merged = self.settings.merge_hooks(with_python, "/no/hooks", "")
+        stop = merged["hooks"]["Stop"]
+        assert users in stop and len(stop) == 2
+
+    def test_a_kept_hook_is_neither_wired_nor_removed(self):
+        users = {"hooks": [{"type": "command", "command": "/no/hooks/session-snapshot"}]}
+        with mock.patch.dict(os.environ, {"CTX_GUARD_KEEP_HOOKS": "session-snapshot"}):
+            merged = self.settings.merge_hooks({"hooks": {"Stop": [users]}}, "/no/hooks", "/p")
+            assert merged["hooks"]["Stop"] == [users]
+            removed = self.settings.remove_hooks(merged, "/no/hooks")
+        assert removed["hooks"] == {"Stop": [users]}
+
 
 class TestConfigJson(unittest.TestCase):
     """install.sh writes config.json without Python, byte for byte as json.dump(indent=2) did."""
@@ -636,6 +687,87 @@ class TestUpdatePythonChoice(unittest.TestCase):
         assert install == update
 
 
+class TestPythonVersionFloor(unittest.TestCase):
+    """The hooks need Python 3.10+: older candidates are skipped, and on Windows
+    the py launcher is the last resort when nothing on PATH is new enough."""
+
+    ROOT = Path(__file__).parent.parent
+    FAKE_REAL = shutil.which("true")
+
+    OLD_SHIM = """#!/bin/sh
+case "$*" in
+  *version_info*) exit 1 ;;
+  *) printf '%s\\n' "$FAKE_REAL" ;;
+esac
+"""
+
+    NEW_SHIM = """#!/bin/sh
+case "$*" in
+  *version_info*) exit 0 ;;
+  *) printf '%s\\n' "$FAKE_REAL" ;;
+esac
+"""
+
+    def shim_dir(self, candidates, launcher=None):
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        for name, age in candidates.items():
+            shim = folder / name
+            shim.write_text(self.OLD_SHIM if age == "old" else self.NEW_SHIM)
+            shim.chmod(0o755)
+        if launcher:
+            shim = folder / "py"
+            shim.write_text(self.OLD_SHIM if launcher == "old" else self.NEW_SHIM)
+            shim.chmod(0o755)
+        return folder
+
+    def newest_python(self, script, path):
+        text = (self.ROOT / script).read_text()
+        marker = "resolve_python() {" if script == "install.sh" else "choose_python() {"
+        block = text[text.index("PYTHON_CANDIDATES=(") : text.index(marker)]
+        run = (
+            "set -euo pipefail\n"
+            # Pretend to be Windows so the py-launcher fallback is reachable
+            # on any runner; mixed_path would only rewrite the fake path anyway.
+            + "is_windows() { return 0; }\nmixed_path() { printf '%s\\n' \"$1\"; }\n"
+            + block
+            + "\nnewest_python\n"
+        )
+        env = {**os.environ, "PATH": str(path), "FAKE_REAL": self.FAKE_REAL}
+        # The child PATH holds only the shims, so resolve bash before the override.
+        bash = shutil.which("bash")
+        return subprocess.run([bash, "-c", run], capture_output=True, text=True, env=env)
+
+    def test_an_old_python_is_skipped(self):
+        for script in ("install.sh", "update.sh"):
+            with self.subTest(script=script):
+                folder = self.shim_dir({"python3": "old"})
+                result = self.newest_python(script, folder)
+                assert result.stdout.strip() == ""
+                assert result.returncode != 0
+
+    def test_a_new_candidate_wins_over_a_skipped_old_one(self):
+        for script in ("install.sh", "update.sh"):
+            with self.subTest(script=script):
+                folder = self.shim_dir({"python3": "old", "python3.12": "new"})
+                result = self.newest_python(script, folder)
+                assert result.stdout.strip() == self.FAKE_REAL
+
+    def test_the_py_launcher_is_the_last_resort(self):
+        for script in ("install.sh", "update.sh"):
+            with self.subTest(script=script):
+                folder = self.shim_dir({}, launcher="new")
+                result = self.newest_python(script, folder)
+                assert result.stdout.strip() == self.FAKE_REAL
+
+    def test_an_old_launcher_finds_nothing(self):
+        for script in ("install.sh", "update.sh"):
+            with self.subTest(script=script):
+                folder = self.shim_dir({}, launcher="old")
+                result = self.newest_python(script, folder)
+                assert result.stdout.strip() == ""
+
+
 FOREIGN_STATUS = {"type": "command", "command": "/usr/local/bin/ctx-status"}
 
 
@@ -662,7 +794,7 @@ class TestForeignSameNamedHook(unittest.TestCase):
     def test_remove_recognises_the_guarded_command_from_any_hooks_dir(self):
         settings = merged_with("/anywhere/hooks")
         result = TestUninstallSettings().run_uninstall_removal(settings)
-        assert result["hooks"] == {}
+        assert "hooks" not in result
 
     def test_remove_keeps_a_users_wrapper_that_execs_something_else_first(self):
         entry = {
@@ -688,7 +820,7 @@ class TestForeignSameNamedHook(unittest.TestCase):
         result = TestUninstallSettings().run_uninstall_removal(
             {"hooks": {"UserPromptSubmit": [{"hooks": [entry]}]}}
         )
-        assert result["hooks"] == {}
+        assert "hooks" not in result
 
     def test_remove_with_a_hooks_dir_argument_recognises_that_dir(self):
         home = tempfile.mkdtemp()
@@ -699,7 +831,7 @@ class TestForeignSameNamedHook(unittest.TestCase):
             [sys.executable, str(SETTINGS_SCRIPT), "--remove", str(path), "/custom/place"],
             check=True,
         )
-        assert json.loads(path.read_text())["hooks"] == {}
+        assert "hooks" not in json.loads(path.read_text())
 
     def test_remove_leaves_a_backup_of_settings(self):
         home = tempfile.mkdtemp()
@@ -727,11 +859,23 @@ OWNERSHIP_FUNCTIONS = (
     "matches_clone",
     "links_into_brew_hooks",
     "hook_is_ours",
-    "manifest_complete",
+    "manifest_present",
     "legacy_install_wired",
     "detect_legacy_install",
     "hook_is_replaceable",
     "remove_owned_file",
+)
+
+HOOK_LIST_FUNCTIONS = (
+    "hook_list_file",
+    "add_listed_name",
+    "load_hook_lists",
+    "listed_names",
+    "manifest_names",
+    "owned_names",
+    "owned_modules",
+    "owned_scripts",
+    "remove_hook_caches",
 )
 
 
@@ -751,6 +895,7 @@ class UninstallSandbox(unittest.TestCase):
                 "set -euo pipefail",
                 'ok() { echo "OK $*"; }',
                 'warn() { echo "WARN $*"; }',
+                'info() { echo "INFO $*"; }',
                 f'HOME="{self.home}"',
                 f'HOOKS_DIR="{self.hooks}"',
                 f'STATE_DIR="{self.state}"',
@@ -760,6 +905,8 @@ class UninstallSandbox(unittest.TestCase):
                 f'SETTINGS_FILE="{self.home}/settings.json"',
                 "LEGACY_WIRED=false",
                 "CORE_HOOKS=(" + " ".join(LEGACY_HOOKS) + ")",
+                "SHARED_MODULES=()",
+                "HOOK_TOOLS=()",
                 install_assignment("SMART_COMPACT_LINE"),
                 uninstall_functions(functions),
                 calls,
@@ -775,6 +922,10 @@ class UninstallSandbox(unittest.TestCase):
 
     def record(self, name):
         self.run_bash(OWNERSHIP_FUNCTIONS, f"record_hook {name}")
+
+    def use_real_hook_list(self):
+        (self.clone / "scripts").mkdir(exist_ok=True)
+        shutil.copy(ROOT / "scripts" / "hooks.list", self.clone / "scripts" / "hooks.list")
 
 
 class TestUninstallOwnership(UninstallSandbox):
@@ -813,25 +964,314 @@ class TestUninstallOwnership(UninstallSandbox):
     def test_shared_files_get_the_same_check(self):
         mine = self.hooks / "ctx_guard_log.py"
         mine.write_text("mine\n")
+        self.use_real_hook_list()
         self.run_bash(
-            OWNERSHIP_FUNCTIONS + ("remove_shared_files",),
-            f"{install_assignment('SHARED_FILES')}\n{install_assignment('CORE_HOOKS')}\nremove_shared_files",
+            OWNERSHIP_FUNCTIONS + HOOK_LIST_FUNCTIONS + ("remove_shared_files",),
+            "load_hook_lists\nremove_shared_files",
         )
         assert mine.exists()
+
+    def test_a_recorded_module_is_removed_even_when_the_list_is_missing(self):
+        ours = self.hooks / "ctx_guard_log.py"
+        ours.write_text("ours\n")
+        self.record("ctx_guard_log.py")
+        self.run_bash(
+            OWNERSHIP_FUNCTIONS + HOOK_LIST_FUNCTIONS + ("remove_shared_files",),
+            "CORE_HOOKS=()\nremove_shared_files",
+        )
+        assert not ours.exists()
 
     def test_hook_scripts_loop_only_removes_recorded_files(self):
         (self.hooks / "idle-compact").write_text("ours\n")
         (self.hooks / "context-base").write_text("users\n")
         self.record("idle-compact")
+        self.use_real_hook_list()
         self.run_bash(
-            OWNERSHIP_FUNCTIONS + ("remove_hook_scripts",),
-            f"{install_assignment('CORE_HOOKS')}\nremove_hook_scripts",
+            OWNERSHIP_FUNCTIONS + HOOK_LIST_FUNCTIONS + ("remove_hook_scripts",),
+            "load_hook_lists\nremove_hook_scripts",
         )
         assert not (self.hooks / "idle-compact").exists()
         assert (self.hooks / "context-base").exists()
 
 
-STATE_FUNCTIONS = ("state_dir_is_safe_to_move", "retire_state_dir")
+def clone_git(clone, *args):
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
+    command = ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args]
+    subprocess.run(command, cwd=clone, env=env, check=True, capture_output=True)
+
+
+SKILL_FUNCTIONS = (
+    "file_sha",
+    "backup_file",
+    "skill_recorded_sha",
+    "skill_links_into_brew",
+    "skill_matches_record",
+    "shipped_skill_list",
+    "skill_sha_was_shipped",
+    "skill_blob_in_clone_history",
+    "skill_matches_shipped_version",
+    "skill_is_ours",
+    "record_skill",
+    "newest_skill_backup",
+    "restore_skill_backup",
+    "remove_skill",
+    "skill_needs_backup",
+    "install_skill",
+)
+
+
+class TestSkillOwnership(UninstallSandbox):
+    def setUp(self):
+        super().setUp()
+        self.skill = self.home / ".claude" / "skills" / "ctxGuard" / "SKILL.md"
+        shipped = self.clone / "skills" / "ctxGuard"
+        shipped.mkdir(parents=True)
+        (shipped / "SKILL.md").write_text("shipped skill\n")
+
+    def run_skill(self, calls):
+        return self.run_bash(
+            SKILL_FUNCTIONS,
+            "\n".join(
+                [
+                    'info() { :; }; fail() { echo "FAIL $*"; exit 1; }',
+                    f'SKILL_DIR="{self.skill.parent}"',
+                    f'SKILL_MANIFEST="{self.state}/installed-skill.sha256"',
+                    calls,
+                ]
+            ),
+        )
+
+    def users_skill(self, text="my own skill\n"):
+        self.skill.parent.mkdir(parents=True)
+        self.skill.write_text(text)
+
+    def skill_backups(self):
+        return [p.read_text() for p in self.skill.parent.glob("SKILL.md.bak.*")]
+
+    def test_install_backs_up_a_users_skill_before_replacing_it(self):
+        self.users_skill()
+        out = self.run_skill("install_skill")
+        assert self.skill.read_text() == "shipped skill\n"
+        assert self.skill_backups() == ["my own skill\n"]
+        assert "WARN" in out
+
+    def test_reinstall_over_our_own_copy_makes_no_backup(self):
+        self.run_skill("install_skill")
+        self.run_skill("install_skill")
+        assert self.skill_backups() == []
+
+    def test_uninstall_removes_our_copy_and_its_empty_folder(self):
+        self.run_skill("install_skill")
+        self.run_skill("remove_skill")
+        assert not self.skill.parent.exists()
+
+    def test_uninstall_puts_back_the_skill_that_was_there_before(self):
+        self.users_skill()
+        self.run_skill("install_skill")
+        self.run_skill("remove_skill")
+        assert self.skill.read_text() == "my own skill\n"
+        assert self.skill_backups() == []
+
+    def test_uninstall_keeps_a_copy_the_user_edited(self):
+        self.run_skill("install_skill")
+        self.skill.write_text("shipped skill, edited\n")
+        out = self.run_skill("remove_skill")
+        assert self.skill.read_text() == "shipped skill, edited\n"
+        assert "WARN" in out
+
+    def test_uninstall_keeps_a_skill_we_never_installed(self):
+        self.users_skill()
+        self.run_skill("remove_skill")
+        assert self.skill.read_text() == "my own skill\n"
+
+    def list_as_shipped(self, text):
+        listed = self.clone / "scripts" / "shipped-skills.sha256"
+        listed.parent.mkdir(exist_ok=True)
+        digest = hashlib.sha256(text.encode()).hexdigest()
+        listed.write_text(f"# shipped versions\n{digest}  v0.1.0\n")
+
+    def commit_as_shipped(self, text):
+        skill = self.clone / "skills" / "ctxGuard" / "SKILL.md"
+        current = skill.read_text()
+        for content in (text, current):
+            skill.write_text(content)
+            clone_git(self.clone, "add", "-A")
+            clone_git(self.clone, "commit", "-q", "-m", "skill")
+
+    def test_install_replaces_an_unrecorded_older_release_without_a_backup(self):
+        self.list_as_shipped("old shipped skill\n")
+        self.users_skill("old shipped skill\n")
+        self.run_skill("install_skill")
+        assert self.skill.read_text() == "shipped skill\n"
+        assert self.skill_backups() == []
+
+    def test_uninstall_removes_an_unrecorded_older_release(self):
+        self.list_as_shipped("old shipped skill\n")
+        self.users_skill("old shipped skill\n")
+        self.run_skill("remove_skill")
+        assert not self.skill.exists()
+
+    def test_a_skill_found_in_the_clone_history_is_ours(self):
+        clone_git(self.clone, "init", "-q")
+        self.commit_as_shipped("old shipped skill\n")
+        self.users_skill("old shipped skill\n")
+        self.run_skill("install_skill")
+        assert self.skill.read_text() == "shipped skill\n"
+        assert self.skill_backups() == []
+
+    def test_a_users_skill_is_not_ours_even_with_a_shipped_list(self):
+        self.list_as_shipped("old shipped skill\n")
+        self.users_skill()
+        self.run_skill("remove_skill")
+        assert self.skill.read_text() == "my own skill\n"
+
+    def test_uninstall_removes_a_link_into_the_homebrew_keg(self):
+        keg = self.home / "Cellar" / "claude-ctx-guard" / "1.0" / "libexec" / "skills" / "ctxGuard"
+        keg.mkdir(parents=True)
+        (keg / "SKILL.md").write_text("brew skill\n")
+        self.skill.parent.mkdir(parents=True)
+        self.skill.symlink_to(keg / "SKILL.md")
+        self.run_skill("remove_skill")
+        assert not self.skill.is_symlink()
+        assert (keg / "SKILL.md").exists()
+
+
+CREATED_DIR_FUNCTIONS = (
+    "record_created_dir",
+    "record_created_dirs",
+    "created_dirs_deepest_first",
+    "remove_created_dir",
+    "remove_created_dirs",
+)
+
+
+class TestCreatedDirs(UninstallSandbox):
+    def setUp(self):
+        super().setUp()
+        self.hooks.rmdir()
+        self.hooks.parent.rmdir()
+
+    def run_dirs(self, calls):
+        return self.run_bash(
+            CREATED_DIR_FUNCTIONS,
+            "\n".join(
+                [
+                    f'BIN_DIR="{self.hooks.parent}/bin"',
+                    f'SKILL_DIR="{self.home}/.claude/skills/ctxGuard"',
+                    f'CREATED_DIRS_FILE="{self.state}/created-dirs"',
+                    calls,
+                ]
+            ),
+        )
+
+    def test_empty_dirs_we_created_are_removed(self):
+        self.run_dirs('record_created_dirs\nmkdir -p "$HOOKS_DIR" "$BIN_DIR"')
+        self.run_dirs("remove_created_dirs")
+        assert not (self.home / ".claude" / "scripts").exists()
+        assert (self.home / ".claude").is_dir()
+
+    def test_a_dir_that_was_there_before_is_kept_even_when_empty(self):
+        self.hooks.mkdir(parents=True)
+        self.run_dirs('record_created_dirs\nmkdir -p "$BIN_DIR"')
+        self.run_dirs("remove_created_dirs")
+        assert self.hooks.is_dir()
+        assert not (self.hooks.parent / "bin").exists()
+
+    def test_a_dir_with_the_users_files_is_kept(self):
+        self.run_dirs('record_created_dirs\nmkdir -p "$HOOKS_DIR"')
+        (self.hooks / "my-hook").write_text("mine\n")
+        self.run_dirs("remove_created_dirs")
+        assert (self.hooks / "my-hook").exists()
+
+    def test_a_recorded_path_outside_the_claude_folder_is_ignored(self):
+        outside = self.home / "elsewhere"
+        outside.mkdir()
+        (self.state / "created-dirs").write_text(f"{outside}\n")
+        self.run_dirs("remove_created_dirs")
+        assert outside.is_dir()
+
+
+VERIFY_FUNCTIONS = (
+    "verify_failed",
+    "check_hooks_executable",
+    "check_state_dirs",
+    "run_suite_without_installer_settings",
+    "run_test_suite",
+    "verify_install",
+)
+
+
+class TestVerifyCounting(UninstallSandbox):
+    def run_verify(self, verify_only="false"):
+        script_calls = "\n".join(
+            [
+                'info() { :; }; fail() { echo "FAIL $*"; exit 1; }',
+                "RED=; NC=",
+                "is_windows() { return 1; }",
+                "COMPILED_ONLY=false",
+                f"VERIFY_ONLY={verify_only}",
+                f'SIGNALS_DIR="{self.state}/signals"',
+                'PYTHON_BIN="echo"',
+                "check_hook_syntax() { :; }",
+                "check_settings_wired() { :; }",
+                "run_hook_checks() { :; }",
+                "CORE_HOOKS=(ctxwarn idle-compact)",
+                "verify_install",
+            ]
+        )
+        script = "\n".join(
+            [
+                "set -euo pipefail",
+                'ok() { echo "OK $*"; }',
+                'warn() { echo "WARN $*"; }',
+                f'HOME="{self.home}"',
+                f'HOOKS_DIR="{self.hooks}"',
+                f'STATE_DIR="{self.state}"',
+                f'CLONE_DIR="{self.clone}"',
+                uninstall_functions(VERIFY_FUNCTIONS),
+                script_calls,
+            ]
+        )
+        return subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+
+    def ship(self, *names):
+        for name in names:
+            (self.clone / "hooks" / name).write_text("#!/bin/sh\n")
+            target = self.hooks / name
+            target.write_text("#!/bin/sh\n")
+            target.chmod(0o755)
+
+    def test_every_failed_check_is_counted_and_the_run_fails(self):
+        self.ship("ctxwarn", "idle-compact")
+        (self.hooks / "ctxwarn").chmod(0o644)
+        (self.hooks / "idle-compact").chmod(0o644)
+        result = self.run_verify()
+        assert result.returncode == 1
+        assert "FAIL 3 verification check(s) failed" in result.stdout
+
+    def test_a_hook_this_release_does_not_ship_is_not_checked(self):
+        self.ship("ctxwarn")
+        (self.state / "signals").mkdir()
+        result = self.run_verify()
+        assert result.returncode == 0, result.stdout
+        assert "Installation verified successfully" in result.stdout
+
+    def test_install_does_not_run_the_test_suite(self):
+        self.ship("ctxwarn")
+        (self.state / "signals").mkdir()
+        (self.clone / "tests").mkdir()
+        assert "All tests passed" not in self.run_verify().stdout
+
+    def test_verify_runs_the_test_suite(self):
+        self.ship("ctxwarn")
+        (self.state / "signals").mkdir()
+        (self.clone / "tests").mkdir()
+        result = self.run_verify(verify_only="true")
+        assert result.returncode == 0, result.stdout
+        assert "All tests passed" in result.stdout
+
+
+STATE_FUNCTIONS = ("state_dir_is_safe_to_move", "note_recall_index", "retire_state_dir")
 
 
 class TestUninstallStateDir(UninstallSandbox):
@@ -847,6 +1287,20 @@ class TestUninstallStateDir(UninstallSandbox):
         assert not self.state.exists()
         assert [(m / "config.json").read_text() for m in self.moved_copies()] == ["{}"]
         assert str(self.moved_copies()[0]) in out
+
+    def test_the_recall_index_is_named_when_it_is_kept(self):
+        (self.state / "recall.db").write_text("")
+        out = self.retire()
+        assert "recall.db" in out
+        assert str(self.moved_copies()[0]) in out
+
+    def test_nothing_is_said_about_recall_without_an_index(self):
+        (self.state / "config.json").write_text("{}")
+        assert "recall.db" not in self.retire()
+
+    def test_purge_does_not_mention_the_recall_index(self):
+        (self.state / "recall.db").write_text("")
+        assert "recall.db" not in self.retire(purge="true")
 
     def test_purge_deletes_the_state(self):
         (self.state / "config.json").write_text("{}")
@@ -882,15 +1336,22 @@ class TestUninstallShellProfile(UninstallSandbox):
 
     def test_the_export_is_removed_and_other_lines_are_kept(self):
         rc = self.clean(
-            'export PATH="$HOME/bin:$PATH"\nexport SMART_COMPACT=1\n'
+            'export PATH="$HOME/bin:$PATH"\nexport SMART_COMPACT=observe\n'
             "# SMART_COMPACT was a smart score idea\nalias ll='ls -l'\n"
         )
         assert rc.read_text() == (
             "export PATH=\"$HOME/bin:$PATH\"\n# SMART_COMPACT was a smart score idea\nalias ll='ls -l'\n"
         )
 
-    def test_a_bare_assignment_is_removed_too(self):
-        rc = self.clean("SMART_COMPACT=on\nkeep=1\n")
+    def test_lines_we_never_wrote_are_kept(self):
+        text = (
+            "SMART_COMPACT=on\nexport SMART_COMPACT=1\n"
+            "export SMART_COMPACT_NOTES=keepme\nexport SMART_COMPACT=observe # mine\n"
+        )
+        assert self.clean(text).read_text() == text
+
+    def test_our_line_with_extra_spaces_is_removed(self):
+        rc = self.clean("  export  SMART_COMPACT=observe  \nkeep=1\n")
         assert rc.read_text() == "keep=1\n"
 
     def test_a_line_that_only_mentions_the_name_is_kept(self):
@@ -898,7 +1359,7 @@ class TestUninstallShellProfile(UninstallSandbox):
         assert self.clean(text).read_text() == text
 
     def test_the_rc_file_is_backed_up_before_it_is_edited(self):
-        original = "export SMART_COMPACT=1\nkeep=1\n"
+        original = "export SMART_COMPACT=observe\nkeep=1\n"
         self.clean(original)
         backups = list(self.home.glob(".zshrc.bak.*"))
         assert [b.read_text() for b in backups] == [original]
@@ -917,7 +1378,8 @@ UPDATE_FUNCTIONS = (
     "manifest_sha",
     "record_hook",
     "matches_manifest",
-    "manifest_complete",
+    "manifest_present",
+    "in_manifest",
     "legacy_install_wired",
     "detect_legacy_install",
     "links_into_brew_hooks",
@@ -990,6 +1452,114 @@ class TestUpdateKeepsForeignHooks(UpdateHarness):
         assert legacy.read_text() == "new repo copy\n"
 
 
+UPDATE_SKILL_FUNCTIONS = (
+    "file_sha",
+    "will_write",
+    "skill_recorded_sha",
+    "record_skill",
+    "skill_sha_was_shipped",
+    "skill_blob_in_clone_history",
+    "skill_is_a_shipped_copy",
+    "skill_left_alone",
+    "sync_skill",
+)
+
+
+class TestUpdateSkillRefresh(UpdateHarness):
+    def setUp(self):
+        super().setUp()
+        self.skill = self.home / ".claude" / "skills" / "ctxGuard" / "SKILL.md"
+        self.skill.parent.mkdir(parents=True)
+        shipped = self.clone / "skills" / "ctxGuard"
+        shipped.mkdir(parents=True)
+        (shipped / "SKILL.md").write_text("new skill\n")
+
+    def sync(self):
+        script = "\n".join(
+            [
+                "set -euo pipefail",
+                'ok() { echo "OK $*"; }',
+                'warn() { echo "WARN $*"; }',
+                f'CLONE_DIR="{self.clone}"',
+                f'SKILL_DIR="{self.skill.parent}"',
+                f'SKILL_MANIFEST="{self.state}/installed-skill.sha256"',
+                "CHECK_ONLY=false; DRY_RUN=false; OUTDATED=0; UPDATED=0",
+                *[self.update_function(name) for name in UPDATE_SKILL_FUNCTIONS],
+                "sync_skill",
+            ]
+        )
+        return subprocess.run(
+            ["bash", "-c", script], check=True, capture_output=True, text=True
+        ).stdout
+
+    def install_old_skill(self):
+        self.skill.write_text("old skill\n")
+        digest = hashlib.sha256(b"old skill\n").hexdigest()
+        (self.state / "installed-skill.sha256").write_text(f"{digest}  SKILL.md\n")
+
+    def test_a_skill_we_installed_is_refreshed_and_recorded(self):
+        self.install_old_skill()
+        self.sync()
+        assert self.skill.read_text() == "new skill\n"
+        digest = hashlib.sha256(b"new skill\n").hexdigest()
+        assert (self.state / "installed-skill.sha256").read_text().split()[0] == digest
+
+    def test_a_skill_with_no_install_record_is_left_alone(self):
+        self.skill.write_text("my own skill\n")
+        out = self.sync()
+        assert self.skill.read_text() == "my own skill\n"
+        assert "not ours" in out
+
+    def test_an_unrecorded_copy_of_an_older_release_is_refreshed(self):
+        listed = self.clone / "scripts" / "shipped-skills.sha256"
+        listed.parent.mkdir(exist_ok=True)
+        listed.write_text(hashlib.sha256(b"old skill\n").hexdigest() + "  v0.1.0\n")
+        self.skill.write_text("old skill\n")
+        self.sync()
+        assert self.skill.read_text() == "new skill\n"
+
+    def test_an_unrecorded_copy_found_in_the_clone_history_is_refreshed(self):
+        shipped = self.clone / "skills" / "ctxGuard" / "SKILL.md"
+        clone_git(self.clone, "init", "-q")
+        for content in ("old skill\n", "new skill\n"):
+            shipped.write_text(content)
+            clone_git(self.clone, "add", "-A")
+            clone_git(self.clone, "commit", "-q", "-m", "skill")
+        self.skill.write_text("old skill\n")
+        self.sync()
+        assert self.skill.read_text() == "new skill\n"
+
+    def test_a_skill_the_user_edited_is_left_alone_with_a_warning(self):
+        self.install_old_skill()
+        self.skill.write_text("old skill, edited\n")
+        out = self.sync()
+        assert self.skill.read_text() == "old skill, edited\n"
+        assert "WARN" in out
+
+    def test_a_skill_the_user_deleted_is_not_brought_back(self):
+        self.install_old_skill()
+        self.skill.unlink()
+        self.sync()
+        assert not self.skill.exists()
+
+
+class TestUpdateArguments(unittest.TestCase):
+    def test_an_unknown_flag_gets_a_warning(self):
+        home = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, home, True)
+        tools = home / "tools"
+        tools.mkdir()
+        (tools / "git").write_text("#!/bin/sh\nexit 1\n")
+        (tools / "git").chmod(0o755)
+        result = subprocess.run(
+            ["bash", str(UPDATE_SH), "--chek"],
+            capture_output=True,
+            text=True,
+            env={**os.environ, "HOME": str(home), "PATH": f"{tools}:{os.environ['PATH']}"},
+        )
+        assert "Unknown argument: --chek" in result.stdout
+
+
 LEGACY_HOOKS = (
     "context-guard",
     "ctxwarn",
@@ -1016,18 +1586,15 @@ class LegacyHarness(UpdateHarness):
     def run_install_hooks(self, modules):
         wanted = (
             "file_sha manifest_sha record_hook matches_manifest matches_clone links_into_brew_hooks "
-            "hook_is_ours manifest_complete legacy_install_wired detect_legacy_install "
-            "hook_is_replaceable install_hook_file"
+            "hook_is_ours manifest_present legacy_install_wired detect_legacy_install "
+            "hook_is_replaceable backup_file place_hook_file "
+            "install_hook_file install_listed_files install_hooks"
         ).split()
-        install_hooks = shell_function("install_hooks").replace(
-            "ctx_guard_config.py ctx_guard_settings.py ctx_guard_trim_check.py "
-            "ctx_guard_compact_points.py ctx_guard_log.py",
-            " ".join(modules),
-        )
         script = "\n".join(
             [
                 "set -euo pipefail",
                 "ok() { :; }; info() { :; }; warn() { echo WARN $*; }",
+                'fail() { echo "FAIL $*"; exit 1; }',
                 "install_bin_scripts() { :; }",
                 f'HOOKS_DIR="{self.hooks}"',
                 f'STATE_DIR="{self.state}"',
@@ -1036,13 +1603,19 @@ class LegacyHarness(UpdateHarness):
                 f'CLONE_DIR="{self.clone}"',
                 "LEGACY_WIRED=false",
                 "CORE_HOOKS=(" + " ".join(LEGACY_HOOKS[:-1]) + ")",
+                "SHARED_MODULES=(" + " ".join(modules) + ")",
+                "HOOK_TOOLS=(" + LEGACY_HOOKS[-1] + ")",
                 *[shell_function(name) for name in wanted],
-                install_hooks,
                 "detect_legacy_install",
                 "install_hooks",
             ]
         )
-        subprocess.run(["bash", "-c", script], check=True, capture_output=True, text=True)
+        return subprocess.run(
+            ["bash", "-c", script], check=True, capture_output=True, text=True
+        ).stdout
+
+    def backups_of(self, name):
+        return [p.read_text() for p in self.hooks.glob(f"{name}.bak.*")]
 
 
 class TestLegacyUpgradeAndUninstall(LegacyHarness):
@@ -1110,13 +1683,50 @@ class TestBrewLinksAndPartialManifest(LegacyHarness):
         assert not (self.hooks / "ctxwarn").is_symlink()
         assert cellar_file.read_text() == "brew copy\n"
 
-    def test_update_replaces_every_hook_when_the_manifest_is_partial(self):
+    def test_update_leaves_hooks_missing_from_the_manifest_alone(self):
         self.make_legacy_install()
         self.write_manifest(["ctx_guard_config.py"])
-        self.run_update(*LEGACY_HOOKS)
+        output = self.run_update(*LEGACY_HOOKS)
         assert [(self.hooks / n).read_text() for n in LEGACY_HOOKS] == [
-            f"new {n}\n" for n in LEGACY_HOOKS
+            f"old {n}\n" for n in LEGACY_HOOKS
         ]
+        assert [self.backups_of(n) for n in LEGACY_HOOKS] == [[] for _ in LEGACY_HOOKS]
+        assert "not ours; left as is" in output
+
+    def test_update_replaces_an_unchanged_recorded_hook_and_keeps_an_edited_one(self):
+        self.make_legacy_install(("context-guard", "ctxwarn"))
+        self.record("context-guard")
+        self.record("ctxwarn")
+        (self.hooks / "ctxwarn").write_text("my edit\n")
+        output = self.run_update("context-guard", "ctxwarn")
+        assert (self.hooks / "ctxwarn").read_text() == "my edit\n"
+        assert (self.hooks / "context-guard").read_text() == "new context-guard\n"
+        assert "was changed since it was installed" in output
+
+    def test_install_leaves_a_file_missing_from_the_manifest_alone(self):
+        self.make_legacy_install()
+        self.write_manifest(LEGACY_HOOKS)
+        module = "ctx_guard_transcript.py"
+        (self.clone / "hooks" / module).write_text("new transcript\n")
+        (self.hooks / module).write_text("someone else's\n")
+        output = self.run_install_hooks((module,))
+        assert (self.hooks / module).read_text() == "someone else's\n"
+        assert self.backups_of(module) == []
+        assert "not ours; left as is" in output
+
+    def test_a_fresh_install_leaves_the_users_own_hook_alone(self):
+        (self.clone / "hooks" / "ctxwarn").write_text("new ctxwarn\n")
+        (self.clone / "hooks" / "context-guard").write_text("new context-guard\n")
+        (self.hooks / "ctxwarn").write_text("my own ctxwarn\n")
+        self.run_install_hooks(())
+        assert (self.hooks / "ctxwarn").read_text() == "my own ctxwarn\n"
+        assert (self.hooks / "context-guard").read_text() == "new context-guard\n"
+        assert self.backups_of("ctxwarn") == []
+
+    def test_install_skips_a_listed_module_the_release_does_not_ship(self):
+        self.make_legacy_install()
+        self.run_install_hooks(("ctx_guard_transcript.py",))
+        assert not (self.hooks / "ctx_guard_transcript.py").exists()
 
     def test_install_replaces_a_brew_link_with_a_real_file(self):
         self.make_legacy_install()
@@ -1231,7 +1841,7 @@ class TestOrderIsKept(unittest.TestCase):
 
     def test_two_of_our_entries_on_one_event_keep_their_order_around_a_user_entry(self):
         base = self.module.merge_hooks({}, "/h", "/opt/py")
-        warn, status = base["hooks"]["UserPromptSubmit"]
+        warn, status, _recall = base["hooks"]["UserPromptSubmit"]
         settings = {"hooks": {"UserPromptSubmit": [warn, user_entry("/mid"), status]}}
         commands = self.commands(
             self.module.merge_hooks(settings, "/h", "/opt/py"), "UserPromptSubmit"
@@ -1269,12 +1879,12 @@ class TestBackups(unittest.TestCase):
         second = ctx_guard_settings.backup_settings(self.path)
         assert first != second and len(self.backups()) == 2
 
-    def test_only_the_newest_five_backups_are_kept(self):
+    def test_the_oldest_and_the_newest_five_backups_are_kept(self):
         import ctx_guard_settings
 
-        for _ in range(8):
-            ctx_guard_settings.backup_settings(self.path)
-        assert len(self.backups()) == 5
+        made = [ctx_guard_settings.backup_settings(self.path) for _ in range(8)]
+        names = [os.path.basename(b) for b in made]
+        assert [b.name for b in self.backups()] == [names[0], *names[-5:]]
 
     def test_pruning_leaves_files_that_are_not_our_backups(self):
         import ctx_guard_settings
@@ -1285,14 +1895,17 @@ class TestBackups(unittest.TestCase):
             ctx_guard_settings.backup_settings(self.path)
         assert keep.exists()
 
-    def test_pruning_drops_the_oldest(self):
+    def test_pruning_keeps_the_first_backup_and_drops_the_next_oldest(self):
         import ctx_guard_settings
 
-        old = self.folder / "settings.json.bak.100"
-        old.write_text("{}")
+        first = self.folder / "settings.json.bak.100"
+        second = self.folder / "settings.json.bak.101"
+        first.write_text("{}")
+        second.write_text("{}")
         for _ in range(5):
             ctx_guard_settings.backup_settings(self.path)
-        assert not old.exists()
+        assert first.exists()
+        assert not second.exists()
 
     def test_a_merge_that_changes_nothing_makes_no_backup(self):
         run_merge_script(self.path)
@@ -1363,7 +1976,7 @@ class TestCompiledFallback(unittest.TestCase):
             for e in merged_settings["hooks"]["UserPromptSubmit"]
             for h in e["hooks"]
         ]
-        assert scripts == ["/other/ctxwarn", "/other/ctx-status"]
+        assert scripts == ["/other/ctxwarn", "/other/ctx-status", "/other/recall"]
 
     def test_the_old_exec_shape_is_still_recognised_and_replaced(self):
         import ctx_guard_settings
@@ -1376,7 +1989,7 @@ class TestCompiledFallback(unittest.TestCase):
         commands = [
             h["command"] for e in merged_settings["hooks"]["UserPromptSubmit"] for h in e["hooks"]
         ]
-        assert old not in commands and len(commands) == 2
+        assert old not in commands and len(commands) == 3
 
 
 FORMULA = ROOT / "Formula/claude-ctx-guard.rb"
@@ -1393,6 +2006,72 @@ load ARGV[0]
 formula = ClaudeCtxGuard.new
 formula.link_hooks(Pathname.new(ARGV[1]), Pathname.new(ARGV[2]), Pathname.new(ARGV[3]))
 """
+
+
+RUBY_SKILL_HARNESS = r"""
+require "pathname"
+class Formula
+  def self.method_missing(*_args, &_block); end
+  def self.test(*_args, &_block); end
+  def self.respond_to_missing?(*_args); true; end
+  def opoo(message); puts "WARN #{message}"; end
+  def ohai(message); puts message; end
+end
+load ARGV[0]
+formula = ClaudeCtxGuard.new
+formula.link_skill(Pathname.new(ARGV[1]), Pathname.new(ARGV[2]), Pathname.new(ARGV[3]))
+"""
+
+
+@unittest.skipUnless(shutil.which("ruby"), "ruby is not installed")
+class TestFormulaSkillLink(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.shipped = self.root / "Cellar/claude-ctx-guard/1.0/libexec/skills/ctxGuard/SKILL.md"
+        self.shipped.parent.mkdir(parents=True)
+        self.shipped.write_text("shipped skill\n")
+        self.skill_dir = self.root / "home/.claude/skills/ctxGuard"
+        self.manifest = self.root / "home/.claude/context-guard/installed-skill.sha256"
+
+    def link(self):
+        result = subprocess.run(
+            [
+                "ruby",
+                "-e",
+                RUBY_SKILL_HARNESS,
+                str(FORMULA),
+                str(self.shipped),
+                str(self.skill_dir),
+                str(self.manifest),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0, result.stderr
+        return result.stdout
+
+    def users_skill(self, text):
+        self.skill_dir.mkdir(parents=True)
+        (self.skill_dir / "SKILL.md").write_text(text)
+
+    def test_a_free_skill_name_gets_linked(self):
+        self.link()
+        assert (self.skill_dir / "SKILL.md").resolve() == self.shipped.resolve()
+
+    def test_a_users_own_skill_is_left_alone_with_a_warning(self):
+        self.users_skill("my own skill\n")
+        out = self.link()
+        assert (self.skill_dir / "SKILL.md").read_text() == "my own skill\n"
+        assert "WARN" in out
+
+    def test_a_copy_install_sh_recorded_is_replaced_by_the_link(self):
+        self.users_skill("installed by install.sh\n")
+        self.manifest.parent.mkdir(parents=True)
+        digest = hashlib.sha256(b"installed by install.sh\n").hexdigest()
+        self.manifest.write_text(f"{digest}  SKILL.md\n")
+        self.link()
+        assert (self.skill_dir / "SKILL.md").is_symlink()
 
 
 @unittest.skipUnless(shutil.which("ruby"), "ruby is not installed")

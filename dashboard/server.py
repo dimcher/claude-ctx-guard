@@ -10,6 +10,7 @@ Endpoints:
     GET /                → dashboard HTML (inline, no external deps except Chart.js CDN)
     GET /api/stats       → aggregated statistics as JSON
     GET /api/timeline    → per-event timeline data for charts
+    GET /api/info        → server identity, version, uptime and data files
     GET /api/live        → Server-Sent Events stream (updates every 5s)
     GET /api/health      → identity check: {"status":"ok","server":"ctx-guard-dashboard"}
     GET /api/about       → version, install/update dates, server uptime, project links
@@ -31,14 +32,18 @@ Security:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import errno
+import glob
 import json
 import math
 import os
 import re
 import signal
+import socketserver
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.request
@@ -62,9 +67,13 @@ REPO_URL = "https://github.com/dimcher/claude-ctx-guard"
 # Set once at import: the wall-clock time this server process started.
 SERVER_START_EPOCH = time.time()
 
+STARTED_AT = time.time()
+VERSION_EDGE = " \t\r\x0b\x0c"
+UNKNOWN_VERSION = "unknown"
 DEFAULT_PORT = 8765
 MIN_PORT = 1024
 MAX_PORT = 65535
+MAX_BODY_BYTES = 64 * 1024
 SSE_INTERVAL = 5  # seconds between SSE pushes
 
 # Global flag for graceful SSE shutdown
@@ -76,10 +85,12 @@ SESSION_ID_PREFIX_LEN = 12
 # Live/idle session thresholds
 LIVE_SESSION_MAX_AGE_SECONDS = 14400  # 4 hours — keep sessions visible during long breaks
 IDLE_SESSION_THRESHOLD_SECONDS = 1800  # 30 min — mark as idle after this, but don't hide
+CLOSED_SESSION_SHOW_SECONDS = 600
 
 # Implicit compaction detection thresholds
 IMPLICIT_COMPACT_MIN_DROP = 10000
 IMPLICIT_COMPACT_MAX_GAP = 600  # seconds
+EXPLICIT_COMPACT_MARGIN_SECONDS = 60
 
 
 # ── Data layer ───────────────────────────────────────────────────────────────
@@ -111,6 +122,32 @@ def _validate_path(path: Path, root: Path | None = None) -> Path | None:
     return resolved if resolved.exists() else None
 
 
+YEAR_3000 = 32503680000
+NAME_FIELDS = ("hook", "result", "session_id")
+
+
+def _has_real_time(row: dict) -> bool:
+    """False for a number no clock wrote: NaN, negative, or milliseconds, which no date can show."""
+    ts = row.get("ts")
+    return not isinstance(ts, (int, float)) or 0 <= ts < YEAR_3000
+
+
+def _is_usable_row(row) -> bool:
+    """One damaged log line must not take the whole dashboard down, so it is left out like a line that is not JSON."""
+    if not isinstance(row, dict) or not _has_real_time(row):
+        return False
+    return not any(isinstance(row.get(name), (list, dict)) for name in NAME_FIELDS)
+
+
+def _append_object_row(records: list[dict], line) -> None:
+    try:
+        row = json.loads(line)
+    except (json.JSONDecodeError, ValueError):
+        return
+    if _is_usable_row(row):
+        records.append(row)
+
+
 def read_jsonl(path: Path) -> list[dict]:
     """Read a JSONL file safely, skipping malformed lines.
 
@@ -127,10 +164,7 @@ def read_jsonl(path: Path) -> list[dict]:
                 line = line.strip()
                 if not line:
                     continue
-                try:
-                    records.append(json.loads(line))
-                except (json.JSONDecodeError, ValueError):
-                    continue
+                _append_object_row(records, line)
     except OSError:
         pass
     return records
@@ -142,10 +176,7 @@ def _parse_jsonl_lines(raw: bytes) -> list[dict]:
         line = line.strip()
         if not line:
             continue
-        try:
-            records.append(json.loads(line))
-        except (json.JSONDecodeError, ValueError):
-            continue
+        _append_object_row(records, line)
     return records
 
 
@@ -280,6 +311,47 @@ def _is_sorted_by_ts(records: list[dict]) -> bool:
     return True
 
 
+def _note_explicit_ts(explicit_ts_by_session: dict, session_id, ts) -> None:
+    """Remember when a session logged a compaction, whether or not its post_tokens are known."""
+    if session_id and isinstance(ts, (int, float)):
+        explicit_ts_by_session.setdefault(_short_session_id(session_id), set()).add(round(ts, 1))
+
+
+def _note_unpriced(unpriced_by_session: dict, session_id, ts, logged: dict) -> None:
+    """Remember a logged compaction that does not say what it saved, with its log entry."""
+    if session_id and isinstance(ts, (int, float)):
+        entries = unpriced_by_session.setdefault(_short_session_id(session_id), [])
+        entries.append((round(ts, 1), logged))
+
+
+def _has_known_savings(tokens, post_tokens) -> bool:
+    return (
+        isinstance(tokens, (int, float))
+        and isinstance(post_tokens, (int, float))
+        and tokens > post_tokens > 0
+    )
+
+
+def _sort_points_by_ts(points: list[tuple]) -> None:
+    """Order a session's (ts, tokens) points by time when any point is earlier than the one before."""
+    if any(curr[0] < prev[0] for prev, curr in zip(points, points[1:])):
+        points.sort()
+
+
+def _spans_explicit_compaction(implicit: dict, explicit_times) -> bool:
+    """An implicit drop is the same compaction as a logged one when that one falls inside
+    the two readings it was found between, give or take the margin."""
+    low = implicit["start_ts"] - EXPLICIT_COMPACT_MARGIN_SECONDS
+    high = implicit["ts"] + EXPLICIT_COMPACT_MARGIN_SECONDS
+    return any(low <= et <= high for et in explicit_times)
+
+
+def _spanned_unpriced_entry(implicit: dict, entries: list) -> dict | None:
+    """The log entry of the logged compaction this drop belongs to, when that one has no savings yet."""
+    spanned = [entry for et, entry in entries if _spans_explicit_compaction(implicit, (et,))]
+    return spanned[0] if spanned else None
+
+
 def is_real_compaction(outcome: dict) -> bool:
     """A regret record also carries compacted=True, but it is a later quality check
     on a compaction already logged, so counting it would count that compaction twice."""
@@ -361,6 +433,395 @@ def _add_post_compaction_points(
             points.append({"ts": ts, "tokens": post})
 
 
+SESSION_STATE_CACHE_SECONDS = 5
+SESSION_START_MATCH_SECONDS = 120
+SESSION_PS_TIMEOUT_SECONDS = 5
+ENDED_KEEP_SECONDS = 24 * 3600
+CLAUDE_COMMANDS = ("claude", "node")
+WORKING_STATUSES = ("busy", "shell")
+PROCESS_GONE = "gone"
+PS_LINE_EDGE = " \t\r\x0b\x0c"
+INT64_MAX = 2**63 - 1
+ProcessTable = dict[int, dict]
+SessionState = tuple[frozenset[str], frozenset[str], frozenset[str], frozenset[str] | None]
+_session_state_cache: dict = {
+    "key": None,
+    "at": 0.0,
+    "value": (frozenset(), frozenset(), frozenset(), None),
+}
+_session_state_lock = threading.Lock()
+
+
+def _sessions_dir() -> str:
+    return os.path.join(os.path.expanduser("~"), ".claude", "sessions")
+
+
+def _ended_path() -> Path:
+    return STATE_DIR / "ended-sessions.json"
+
+
+def _read_session_file(path: str) -> dict | None:
+    try:
+        with open(path) as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _digits(text: str) -> int:
+    if not re.fullmatch(r"[0-9]+", text):
+        raise ValueError(text)
+    return int(text)
+
+
+def _elapsed_seconds(etime: str) -> int:
+    days, dash, clock = etime.rpartition("-")
+    seconds = 0
+    for part in clock.split(":"):
+        seconds = seconds * 60 + _digits(part)
+    total = seconds + (_digits(days) if dash else 0) * 86400
+    if total > INT64_MAX:
+        raise ValueError(etime)
+    return total
+
+
+def _ps_table_output() -> subprocess.CompletedProcess | None:
+    try:
+        return subprocess.run(
+            ["ps", "-A", "-o", "pid=,etime=,comm="],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=SESSION_PS_TIMEOUT_SECONDS,
+        )
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def _ps_fields(line: str) -> list[str]:
+    return re.split(r"[ \t]+", line.strip(PS_LINE_EDGE), maxsplit=2)
+
+
+def _is_pid_field(field: str) -> bool:
+    digits = re.fullmatch(r"[0-9]+", field) is not None and len(field) <= len(str(INT64_MAX))
+    return digits and int(field) <= INT64_MAX
+
+
+def _process_entry(fields: list[str], now: float) -> dict | None:
+    if len(fields) < 3:
+        return None
+    try:
+        elapsed = _elapsed_seconds(fields[1])
+    except ValueError:
+        return None
+    return {"started": now - elapsed, "command": os.path.basename(fields[2])}
+
+
+def _parse_process_table(output: str, now: float) -> ProcessTable | None:
+    """Facts by pid; a line that does not start with a pid (a header) is skipped, and a pid line
+    that cannot be read spoils the whole table, so its process is never taken for gone."""
+    table: ProcessTable = {}
+    for line in re.split(r"[\r\n]", output):
+        fields = _ps_fields(line)
+        if not _is_pid_field(fields[0]):
+            continue
+        facts = _process_entry(fields, now)
+        if facts is None:
+            return None
+        table[int(fields[0])] = facts
+    return table
+
+
+def _process_table() -> ProcessTable | None:
+    """Every process's start time and command from one ps run, or None when ps failed, timed out
+    or did not list this server's own process, so no file can be taken for gone."""
+    done = _ps_table_output()
+    if done is None or done.returncode != 0:
+        return None
+    table = _parse_process_table(done.stdout, time.time())
+    return table if table is not None and os.getpid() in table else None
+
+
+def _file_pid_and_start(data: dict) -> tuple[int, float] | None:
+    pid = data.get("pid")
+    started_ms = data.get("startedAt")
+    if not isinstance(pid, int) or isinstance(pid, bool) or not 1 < pid <= INT64_MAX:
+        return None
+    if not isinstance(started_ms, (int, float)) or isinstance(started_ms, bool):
+        return None
+    try:
+        return pid, started_ms / 1000
+    except OverflowError:
+        return pid, math.inf
+
+
+def _file_process_state(data: dict, table: ProcessTable | None) -> str:
+    """live, gone or unknown: gone only when ps worked and the pid is absent or began at another
+    time; a matching start with an unexpected command name proves nothing either way."""
+    pid_and_start = _file_pid_and_start(data)
+    if table is None or pid_and_start is None:
+        return "unknown"
+    facts = table.get(pid_and_start[0])
+    if facts is None or abs(facts["started"] - pid_and_start[1]) > SESSION_START_MATCH_SECONDS:
+        return PROCESS_GONE
+    return "live" if facts["command"] in CLAUDE_COMMANDS else "unknown"
+
+
+def _session_files(directory: str) -> tuple[list[dict], bool]:
+    """The readable session files, and whether every file in the folder could be read."""
+    paths = sorted(glob.glob(os.path.join(directory, "*.json")))
+    files = [data for data in map(_read_session_file, paths) if data is not None]
+    return files, len(files) == len(paths)
+
+
+def _id_of(value) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def _former_session_ids(data: dict) -> set[str]:
+    former = data.get("formerNames")
+    entries = former if isinstance(former, list) else []
+    ids = (_id_of(entry.get("sessionId")) for entry in entries if isinstance(entry, dict))
+    return {sid for sid in ids if sid}
+
+
+def _current_session_ids(files: list[dict]) -> set[str]:
+    return {sid for sid in (_id_of(data.get("sessionId")) for data in files) if sid}
+
+
+def _detected_ended_ids(files: list[dict]) -> set[str]:
+    former = set().union(*map(_former_session_ids, files)) if files else set()
+    return former - _current_session_ids(files)
+
+
+def _ids_with_status(files: list[dict], statuses: tuple[str, ...]) -> frozenset[str]:
+    ids = (_id_of(data.get("sessionId")) for data in files if data.get("status") in statuses)
+    return frozenset(_short_session_id(sid) for sid in ids if sid)
+
+
+def _working_session_ids(files: list[dict]) -> frozenset[str]:
+    return _ids_with_status(files, WORKING_STATUSES)
+
+
+def _idle_session_ids(files: list[dict]) -> frozenset[str]:
+    return _ids_with_status(files, ("idle",))
+
+
+def _load_ended(now: float) -> dict[str, int]:
+    try:
+        with open(_ended_path()) as handle:
+            saved = json.load(handle)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(saved, dict):
+        return {}
+    numbers = {
+        key: int(seen)
+        for key, seen in saved.items()
+        if isinstance(seen, (int, float)) and not isinstance(seen, bool) and math.isfinite(seen)
+    }
+    return {key: seen for key, seen in numbers.items() if now - seen <= ENDED_KEEP_SECONDS}
+
+
+def _save_ended(ended: dict[str, int]) -> None:
+    """Writes the store through a temp file of its own, so two writers never share one half-written file."""
+    path = _ended_path()
+    temp_path = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, temp_path = tempfile.mkstemp(dir=path.parent, prefix=".ended-sessions-")
+        with os.fdopen(descriptor, "w") as handle:
+            json.dump(ended, handle, sort_keys=True)
+        os.replace(temp_path, path)
+    except OSError:
+        if temp_path:
+            with contextlib.suppress(OSError):
+                os.unlink(temp_path)
+
+
+def _update_ended(add: set[str], forget: set[str], now: float) -> dict[str, int]:
+    ended = _load_ended(now)
+    before = dict(ended)
+    for sid in sorted(add):
+        ended.setdefault(sid, int(now))
+    for sid in forget:
+        ended.pop(sid, None)
+    if ended != before:
+        _save_ended(ended)
+    return ended
+
+
+def _named_session_ids(files: list[dict]) -> set[str]:
+    named = _current_session_ids(files).union(*map(_former_session_ids, files))
+    return {_short_session_id(sid) for sid in named}
+
+
+def _open_session_ids(kept: list[dict], trusted: bool) -> frozenset[str] | None:
+    """Short ids the session files not proven gone name, or None when nothing may be called closed.
+
+    Closing needs a sessions folder, every file read (one caught mid-write could be the session's
+    own) and a ps that works (not so on a platform without it); otherwise the age rule decides. A
+    file whose ps check could not tell is kept, so a running session is not closed by one bad ps."""
+    return frozenset(_named_session_ids(kept)) if trusted else None
+
+
+def _ended_session_ids(files: list[dict], now: float) -> frozenset[str]:
+    current = _current_session_ids(files)
+    ended = _update_ended(_detected_ended_ids(files), current, now)
+    return frozenset(_short_session_id(sid) for sid in ended if sid not in current)
+
+
+def _can_close_sessions(directory: str, complete: bool, table: ProcessTable | None) -> bool:
+    return complete and os.path.isdir(directory) and table is not None
+
+
+def _refresh_session_state(directory: str, now: float) -> SessionState:
+    """The process table is taken after the files are read: one taken before would miss a session
+    that started in between and call it gone."""
+    files, complete = _session_files(directory)
+    table = _process_table()
+    states = [_file_process_state(data, table) for data in files]
+    live = [data for data, state in zip(files, states) if state == "live"]
+    kept = [data for data, state in zip(files, states) if state != PROCESS_GONE]
+    named = _open_session_ids(kept, _can_close_sessions(directory, complete, table))
+    value = (
+        _ended_session_ids(live, now),
+        _working_session_ids(live),
+        _idle_session_ids(live),
+        named,
+    )
+    _session_state_cache.update(key=directory, at=now, value=value)
+    return value
+
+
+def _session_state() -> SessionState:
+    """Short ids of sessions that ended, that are working, that say they are idle, and that a
+    session file not proven gone names.
+
+    The last value is None when closing cannot be trusted, so nothing counts as closed.
+
+    Read at most every SESSION_STATE_CACHE_SECONDS; ended ids are also kept in ended-sessions.json for a day.
+    One thread refreshes at a time, and while it does, the others get the last value instead of waiting
+    on its ps calls. A missing directory or unreadable file changes nothing."""
+    directory = _sessions_dir()
+    if _session_state_fresh(directory, time.time()):
+        return _session_state_cache["value"]
+    if not _session_state_lock.acquire(blocking=False):
+        if _session_state_cache["key"] == directory:
+            return _session_state_cache["value"]
+        _session_state_lock.acquire()
+    try:
+        now = time.time()
+        if _session_state_fresh(directory, now):
+            return _session_state_cache["value"]
+        return _refresh_session_state(directory, now)
+    finally:
+        _session_state_lock.release()
+
+
+def _session_state_fresh(directory: str, now: float) -> bool:
+    cache = _session_state_cache
+    return cache["key"] == directory and 0 <= now - cache["at"] < SESSION_STATE_CACHE_SECONDS
+
+
+def _session_liveness(
+    sid: str,
+    age: float,
+    ended: frozenset[str],
+    busy: frozenset[str],
+    idle: frozenset[str],
+    named: frozenset[str] | None,
+) -> str | None:
+    """A session a kept file names is listed however old; only the age rule can drop one when
+    closing cannot be trusted."""
+    if sid in ended:
+        return None
+    if sid in busy:
+        return "active"
+    if named is not None and sid not in named:
+        return "closed" if age <= CLOSED_SESSION_SHOW_SECONDS else None
+    if sid in idle:
+        return "idle"
+    if named is None and age > LIVE_SESSION_MAX_AGE_SECONDS:
+        return None
+    return "idle" if age > IDLE_SESSION_THRESHOLD_SECONDS else "active"
+
+
+def _classify_sessions(
+    trajectories: dict[str, list[dict]], last_seen: dict[str, float], now: float
+) -> tuple[dict[str, list[dict]], dict[str, str]]:
+    ended, busy, idle, named = _session_state()
+    live: dict[str, list[dict]] = {}
+    status: dict[str, str] = {}
+    for sid, points in trajectories.items():
+        if not points:
+            continue
+        age = now - max(points[-1]["ts"], last_seen.get(sid, 0))
+        state = _session_liveness(sid, age, ended, busy, idle, named)
+        if state:
+            live[sid] = points
+            status[sid] = state
+    return live, status
+
+
+RECALL_CHARS_PER_TOKEN = 4
+RECALL_MAX_COUNT = 10**9
+
+
+def _recall_count(value) -> int:
+    """A logged count: a plain non-negative int within range, else 0."""
+    if type(value) is int and 0 <= value <= RECALL_MAX_COUNT:
+        return value
+    return 0
+
+
+def _recall_rows(log_entries: list[dict]):
+    """Yield (event, row) for every row the recall hook logged."""
+    for entry in log_entries:
+        if entry.get("hook") == "recall" and isinstance(entry.get("event"), str):
+            yield entry["event"], entry
+
+
+def _recall_hit_rate(injections: int, misses: int):
+    """Injections as a percent of prompts that looked for recall; None when none did."""
+    attempts = injections + misses
+    if not attempts:
+        return None
+    return round(injections / attempts * 100, 1)
+
+
+def compute_recall(log_entries: list[dict]) -> dict:
+    """Summarize the recall hook's index, inject, miss and error rows."""
+    index_runs = chunks = injections = misses = errors = chars = 0
+    sessions: set[str] = set()
+    for event, row in _recall_rows(log_entries):
+        if event == "recall_index":
+            index_runs += 1
+            chunks += _recall_count(row.get("chunks"))
+        elif event == "recall_inject":
+            injections += 1
+            chars += _recall_count(row.get("chars"))
+            session_id = row.get("session_id")
+            if isinstance(session_id, str) and session_id:
+                sessions.add(session_id)
+        elif event == "recall_miss":
+            misses += 1
+        elif event == "recall_error":
+            errors += 1
+    return {
+        "index_runs": index_runs,
+        "chunks_indexed": chunks,
+        "injections": injections,
+        "misses": misses,
+        "errors": errors,
+        "hit_rate": _recall_hit_rate(injections, misses),
+        "chars_injected": chars,
+        "est_tokens_injected": (chars + RECALL_CHARS_PER_TOKEN // 2) // RECALL_CHARS_PER_TOKEN,
+        "sessions_with_recall": len(sessions),
+    }
+
+
 def compute_dashboard_data(log_entries: list[dict], outcomes: list[dict]) -> dict:
     """Compute both stats and timeline in a single pass over outcomes.
 
@@ -389,7 +850,8 @@ def compute_dashboard_data(log_entries: list[dict], outcomes: list[dict]) -> dic
     # Implicit compaction detection: per-session ordered points
     session_points: dict[str, list[tuple[float, int]]] = {}
     # Explicit compaction timestamps per session (for dedup)
-    explicit_ts_by_session: dict[str, set[float]] = {}
+    priced_ts_by_session: dict[str, set[float]] = {}
+    unpriced_by_session: dict[str, list[tuple[float, dict]]] = {}
     explicit_marks: list[dict] = []
     session_full_ids: dict[str, str] = {}
     logged_compactions: list[dict] = []
@@ -455,27 +917,20 @@ def compute_dashboard_data(log_entries: list[dict], outcomes: list[dict]) -> dic
         # ── Stats: compaction tracking ───────────────────────────────────────
         if is_compacted:
             compacted_count += 1
-            logged_compactions.append(
-                {
-                    "session_id": _short_session_id(session_id) if session_id else None,
-                    "saved": _saved(tokens, post_tokens),
-                }
-            )
-            if (
-                isinstance(tokens, (int, float))
-                and isinstance(post_tokens, (int, float))
-                and tokens > post_tokens > 0
-            ):
+            logged = {
+                "session_id": _short_session_id(session_id) if session_id else None,
+                "saved": _saved(tokens, post_tokens),
+            }
+            logged_compactions.append(logged)
+            has_savings = _has_known_savings(tokens, post_tokens)
+            if has_savings:
+                _note_explicit_ts(priced_ts_by_session, session_id, ts)
+            else:
+                _note_unpriced(unpriced_by_session, session_id, ts, logged)
+            if has_savings:
                 saved = int(tokens - post_tokens)
                 total_savings += saved
                 savings_list.append(saved)
-
-                # Record explicit compaction timestamp for dedup
-                if session_id and isinstance(ts, (int, float)):
-                    short_id = _short_session_id(session_id)
-                    if short_id not in explicit_ts_by_session:
-                        explicit_ts_by_session[short_id] = set()
-                    explicit_ts_by_session[short_id].add(round(ts, 1))
 
                 # Compact event for timeline
                 compact_events.append(
@@ -499,9 +954,7 @@ def compute_dashboard_data(log_entries: list[dict], outcomes: list[dict]) -> dic
     # ── Implicit compaction detection ────────────────────────────────────────
     implicit_compactions: list[dict] = []
     for sid, points in session_points.items():
-        # Points were appended in order; sort only if needed
-        if len(points) > 1 and points[-1][0] < points[0][0]:
-            points.sort()
+        _sort_points_by_ts(points)
         for i in range(1, len(points)):
             prev_ts, prev_tokens = points[i - 1]
             curr_ts, curr_tokens = points[i]
@@ -522,14 +975,23 @@ def compute_dashboard_data(log_entries: list[dict], outcomes: list[dict]) -> dic
 
     # Deduplicate: remove implicit compactions overlapping with explicit ones
     deduped_compactions: list[dict] = []
+    absorbed_savings: list[int] = []
     for ic in implicit_compactions:
         sid = ic["session_id"]
-        explicit_times = explicit_ts_by_session.get(sid, set())
-        if any(abs(ic["ts"] - et) < 60 for et in explicit_times):
+        if _spans_explicit_compaction(ic, priced_ts_by_session.get(sid, set())):
+            continue
+        entry = _spanned_unpriced_entry(ic, unpriced_by_session.get(sid, []))
+        if entry is not None:
+            if entry["saved"] is None:
+                entry["saved"] = ic["saved"]
+                absorbed_savings.append(ic["saved"])
             continue
         deduped_compactions.append(ic)
 
     # Merge deduplicated implicit compactions into savings totals
+    for saved in absorbed_savings:
+        total_savings += saved
+        savings_list.append(saved)
     for ic in deduped_compactions:
         total_savings += ic["saved"]
         savings_list.append(ic["saved"])
@@ -562,8 +1024,9 @@ def compute_dashboard_data(log_entries: list[dict], outcomes: list[dict]) -> dic
 
         # Hook stats
         if hook not in hook_stats:
-            hook_stats[hook] = {"total": 0, "results": {}, "errors": 0}
+            hook_stats[hook] = {"total": 0, "results": {}, "errors": 0, "last_ts": None}
         hook_stats[hook]["total"] += 1
+        _note_last_ts(hook_stats[hook], entry_ts)
         hook_stats[hook]["results"][result] = hook_stats[hook]["results"].get(result, 0) + 1
 
         # Error tracking: keep only the most recent error per hook (no list, no sort)
@@ -633,17 +1096,9 @@ def compute_dashboard_data(log_entries: list[dict], outcomes: list[dict]) -> dic
     _add_post_compaction_points(session_trajectories, last_compaction)
 
     # ── Session liveness classification ──────────────────────────────────────
-    now = time.time()
-    live_trajectories: dict[str, list[dict]] = {}
-    session_status: dict[str, str] = {}
-    for sid, points in session_trajectories.items():
-        if points:
-            # O(1): last element is most recent since we sorted above
-            last_ts = max(points[-1]["ts"], session_last_seen.get(sid, 0))
-            age = now - last_ts
-            if age <= LIVE_SESSION_MAX_AGE_SECONDS:
-                live_trajectories[sid] = points
-                session_status[sid] = "idle" if age > IDLE_SESSION_THRESHOLD_SECONDS else "active"
+    live_trajectories, session_status = _classify_sessions(
+        session_trajectories, session_last_seen, time.time()
+    )
 
     # Build session labels from cwd paths
     session_labels: dict[str, str] = {}
@@ -688,6 +1143,7 @@ def compute_dashboard_data(log_entries: list[dict], outcomes: list[dict]) -> dic
             "threshold": threshold,
             "ceiling": ceiling,
         },
+        "recall": compute_recall(log_entries),
     }
 
     timeline = {
@@ -1064,7 +1520,7 @@ def _cast_config_value(key: str, raw_value, cfg_mod):
 
 def _validate_config_value(key: str, raw_value, cfg_mod):
     """Return (value, error) for one config key; exactly one is None."""
-    if key not in cfg_mod.DEFAULTS:
+    if key not in cfg_mod.TUNING_KEYS:
         return None, f"Unknown config key: {key}"
     if cfg_mod.TYPES.get(key) in (int, float) and not _is_number(raw_value):
         return None, f"{key}: expected number, got {type(raw_value).__name__}"
@@ -1096,6 +1552,13 @@ class QuietHTTPServer(ThreadingHTTPServer):
 
     allow_reuse_address = True
 
+    def server_bind(self):
+        """Bind without HTTPServer's reverse DNS lookup of the host, which can stall start-up for a long time."""
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = host
+        self.server_port = port
+
     def handle_error(self, request, client_address):
         import sys
 
@@ -1120,6 +1583,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             "/api/live",
             "/api/config",
             "/api/health",
+            "/api/info",
             "/api/about",
         }
     )
@@ -1161,6 +1625,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if length <= 0:
             self._send_error(400, "Empty request body")
             return None
+        if length > MAX_BODY_BYTES:
+            self._send_error(413, "Request body too large")
+            return None
         try:
             return json.loads(
                 self.rfile.read(length).decode(), parse_constant=_reject_json_constant
@@ -1194,6 +1661,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._serve_config_get()
         elif path == "/api/health":
             self._serve_json({"status": "ok", "server": "ctx-guard-dashboard"})
+        elif path == "/api/info":
+            self._serve_json(info_payload(self.server.server_address[1]))
         elif path == "/api/about":
             self._serve_json(compute_about())
         elif path == "/api/live":
@@ -1303,12 +1772,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
         try:
             cfg_mod = _load_config_module()
         except Exception as e:
-            self._send_json(500, {"error": f"Failed to load config module: {e}"})
+            self._send_error(500, f"Failed to load config module: {e}")
             return
 
         resolved = cfg_mod.resolve_all()
         result = {}
-        for key, (value, source) in resolved.items():
+        for key in cfg_mod.TUNING_KEYS:
+            value, source = resolved[key]
             result[key] = {
                 "value": value,
                 "source": source,
@@ -1359,6 +1829,62 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         """Suppress default stderr logging for cleaner output."""
         pass
+
+
+def _note_last_ts(stat: dict, ts) -> None:
+    """Keep the newest numeric timestamp seen for a hook."""
+    if not isinstance(ts, (int, float)):
+        return
+    known = stat["last_ts"]
+    if known is None or ts > known:
+        stat["last_ts"] = ts
+
+
+def installed_version() -> str:
+    """First line of ~/.claude/scripts/VERSION, the file the installer writes."""
+    try:
+        data = (Path.home() / ".claude" / "scripts" / "VERSION").read_bytes()
+    except OSError:
+        return UNKNOWN_VERSION
+    first_line = data.decode("utf-8", errors="replace").split("\n", 1)[0]
+    return first_line.strip(VERSION_EDGE) or UNKNOWN_VERSION
+
+
+def _display_path(path: Path) -> str:
+    """The path with the home folder shown as ~."""
+    try:
+        return "~/" + path.relative_to(Path.home()).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def _file_entry(name: str, path: Path) -> dict:
+    """Name, shown path, size and mtime of one data file; nulls when it is missing."""
+    entry = {"name": name, "path": _display_path(path), "bytes": None, "mtime": None}
+    try:
+        info = path.stat()
+    except OSError:
+        return entry
+    entry["bytes"] = info.st_size
+    entry["mtime"] = info.st_mtime
+    return entry
+
+
+def info_payload(port: int) -> dict:
+    """The /api/info answer: server identity, version, uptime and the data files it reads."""
+    return {
+        "server": "python",
+        "version": installed_version(),
+        "started_at": STARTED_AT,
+        "uptime_s": time.time() - STARTED_AT,
+        "port": port,
+        "pid": os.getpid(),
+        "files": [
+            _file_entry("log.jsonl", LOG_FILE),
+            _file_entry("session-outcomes.jsonl", OUTCOMES_FILE),
+            _file_entry("config.json", STATE_DIR / "config.json"),
+        ],
+    }
 
 
 def request_shutdown(server: HTTPServer) -> None:

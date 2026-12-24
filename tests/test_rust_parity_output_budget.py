@@ -179,7 +179,13 @@ class TestOutputBudgetParity(ParityCase):
         self.check(mcp(BIG, agent_id="a"), {"OUTPUT_BUDGET_EXEMPT": "mcp__"})
 
     def test_log_mode_records_but_does_not_cut(self):
-        self.check(mcp(BIG), {"OUTPUT_BUDGET": "log"})
+        python = self.check(mcp(BIG), {"OUTPUT_BUDGET": "log"})
+        rows = [
+            row
+            for row in python.state["log.jsonl"]
+            if isinstance(row, dict) and row.get("event") == "mcp_would_trim"
+        ]
+        assert rows and rows[-1]["bytes_shown"] == 8000  # the default head 6000 plus tail 2000
 
     def test_mode_values_are_trimmed_and_case_folded(self):
         for value in [" LOG ", "Off", "TRIM", "bogus", "", "  "]:

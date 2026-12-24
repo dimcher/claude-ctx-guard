@@ -45,6 +45,6 @@ repos:
       - id: dashboard-check
         name: dashboard vp check
         language: system
-        entry: bash -c 'cd dashboard && npx vp check'
-        files: ^dashboard/(src|test)/
+        entry: bash -c 'cd dashboard && npm run --silent check'
+        files: ^dashboard/((src|test)/|vite\.config\.ts$|package\.json$)
         pass_filenames: false

@@ -23,6 +23,8 @@ from test_rust_binary_install import FAKE_CURL, FAKE_GH, sums_for
 
 ROOT = Path(__file__).parent.parent
 LISTED = tuple((ROOT / "scripts/rust-binaries.list").read_text().split())
+PYTHON_WIRED = LISTED + ("recall",)
+PYTHON_HOOK_COMMANDS = 9
 TOOLS = (
     "bash",
     "sh",
@@ -235,7 +237,7 @@ class NoPythonHarness(unittest.TestCase):
 
     def assert_compiled_only(self):
         commands = self.commands()
-        assert len(commands) == 7, commands
+        assert len(commands) == PYTHON_HOOK_COMMANDS, commands
         for command in commands:
             match = COMPILED_ONLY.match(command)
             assert match, command
@@ -260,7 +262,7 @@ class TestInstallWithoutPython(NoPythonHarness):
         result = self.install()
         self.assert_ok(result)
         self.assert_compiled_only()
-        assert "Test suite skipped: it needs Python 3" in result.stdout
+        assert "Test suite" not in result.stdout
         assert "Compiled hooks passed their start-up checks" in result.stdout
         assert (self.home / ".claude/context-guard/python").read_text() == "\n"
 
@@ -301,10 +303,18 @@ class TestInstallWithoutPython(NoPythonHarness):
         assert (state / "rust-binaries.key").exists()
         assert (state / "rust-binaries.release").read_text().strip()
 
-    def test_ctx_guard_says_it_needs_python_for_a_tool_with_no_compiled_build(self):
+    def test_ctx_guard_runs_the_compiled_health_dashboard(self):
         self.publish()
         self.assert_ok(self.install())
         result = self.run_ctx_guard("health")
+        assert "needs Python 3" not in result.stderr
+        assert "Traceback" not in result.stderr
+
+    def test_ctx_guard_says_it_needs_python_for_a_command_that_runs_a_python_hook(self):
+        self.publish()
+        self.assert_ok(self.install())
+        (self.bin_dir / "idle-compact").unlink()
+        result = self.run_ctx_guard("compact-session", "some-session")
         assert result.returncode == 1
         assert "needs Python 3" in result.stderr
         assert "Traceback" not in result.stderr
@@ -324,7 +334,7 @@ class TestInstallWithoutPython(NoPythonHarness):
         self.settings.write_bytes(original)
         result = self.install()
         assert result.returncode != 0
-        assert "Install Python 3" in result.stdout + result.stderr
+        assert "install Python 3" in result.stdout + result.stderr
         assert "Rust" in result.stdout + result.stderr
         assert self.settings.read_bytes() == original
         assert list(self.settings.parent.glob("settings.json.bak.*")) == []
@@ -336,7 +346,7 @@ class TestInstallWithoutPython(NoPythonHarness):
         env = {**self.env(env_path), "CTX_GUARD_PYTHON": "/nowhere/python3"}
         result = subprocess.run(command, capture_output=True, text=True, env=env, timeout=300)
         assert result.returncode != 0
-        assert "Could not resolve a python3 interpreter" in result.stdout + result.stderr
+        assert "is not a usable Python 3.10 or newer" in result.stdout + result.stderr
         assert not self.settings.exists()
 
 
@@ -359,9 +369,9 @@ class TestUpdateWithoutPython(NoPythonHarness):
         (self.bin_dir / "ctx-guard").unlink()
         self.assert_ok(self.update(path=self.python_path()))
         commands = self.commands()
-        assert len(commands) == 7
+        assert len(commands) == PYTHON_HOOK_COMMANDS, commands
         assert all(COMPILED_ONLY.match(command) is None for command in commands)
-        assert all(command.endswith(tuple(LISTED)) for command in commands), commands
+        assert all(command.endswith(PYTHON_WIRED) for command in commands), commands
         assert "needs Python 3" not in (self.bin_dir / "ctx-guard").read_text()
 
     def test_update_with_a_named_python_that_does_not_run_leaves_settings(self):
@@ -382,7 +392,8 @@ class TestUpdateWithoutPython(NoPythonHarness):
         (self.home / ".claude/context-guard/rust-binaries.key").write_text("other\n")
         result = self.update()
         assert result.returncode != 0
-        assert "Install Python 3 or Rust" in result.stderr
+        assert "gh auth login" in result.stderr
+        assert "install Rust" in result.stderr
         assert self.settings.read_text() == "{}\n"
 
 
@@ -407,7 +418,7 @@ class TestUninstallWithoutPython(NoPythonHarness):
             "Stop": [{"hooks": [self.FOREIGN]}],
             "UserPromptSubmit": [{"hooks": [self.FOREIGN]}],
         }
-        assert not [p for p in self.bin_dir.iterdir() if p.name in LISTED]
+        assert not self.bin_dir.exists()
 
 
 class TestInstallWithPythonAfterNoPython(NoPythonHarness):
@@ -417,7 +428,7 @@ class TestInstallWithPythonAfterNoPython(NoPythonHarness):
         result = self.install(path=self.python_path())
         self.assert_ok(result)
         commands = self.commands()
-        assert len(commands) == 7
+        assert len(commands) == PYTHON_HOOK_COMMANDS, commands
         assert all(COMPILED_ONLY.match(command) is None for command in commands)
         assert all(" -S " in command or "idle-compact" in command for command in commands)
 

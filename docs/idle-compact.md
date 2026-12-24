@@ -13,7 +13,7 @@ tokens ≥ absolute ceiling?     ──► compact regardless of cache
    lowers it, so with a high ceiling Claude Code can compact first)
 cache hit ratio ≥ 85%?         ──► skip (cache makes the next turn cheap — compacting would PAY to rebuild it)
 otherwise                      ──► queue a background compact worker
-  └─ wait for continued idle (scaled by recent compacts — backoff)
+  └─ wait for continued idle (scaled by this session's recent compacts — backoff)
      (IDLE_COMPACT_CACHE_WAIT=on, no IDLE_COMPACT_WAIT and a 1-hour
       prompt cache: 3000s, not scaled; the default, log, only records it)
   └─ screen safe? (empty prompt, no dialog, no background work of
@@ -36,9 +36,15 @@ Before it compacts below the ceiling, idle-compact checks that the session grew 
 
 The worker reads the iTerm2 screen, judges it, and sends `/compact` only if the live screen is still identical to the one it judged. The tty goes to `osascript` as an argument; the screen text goes through a temporary file (mode 0600, removed right after the call) whose path is the argument, so a long scrollback cannot overflow the argument limit. The terminal is never written to except for the single `/compact`; the before and after token counts appear in the confirm-time macOS notification and in `log.jsonl`.
 
+Right before typing, the worker checks again that the terminal still runs this session. After `/clear` or `/resume` another session is in its place, so nothing is typed and `session-gone` is logged. A draft of several lines counts as text in the prompt, even when its first line is empty or one of its lines looks like an empty prompt.
+
 ## Automatic calibration
 
-At most once a day idle-compact starts `calibrate-thresholds` in the background when 5 or more outcomes are new since the last calibration. The day is counted from a `calibrate-attempt` stamp file next to `calibrated_thresholds.json`, written when the run starts, so a calibration that finds too little data and writes nothing does not make every later idle event start another one.
+At most once a day idle-compact starts `calibrate-thresholds` in the background when 5 or more outcomes are new since the last calibration. The day is counted from a `calibrate-attempt` stamp file next to `calibrated_thresholds.json`, written when the run starts, so a calibration that finds too little data and writes nothing does not make every later idle event start another one. It starts the compiled `calibrate-thresholds` from `~/.claude/scripts/bin` when that is installed (unless `CTX_GUARD_COMPILED=off`), and the Python script otherwise.
+
+## Compacting one session on request
+
+`idle-compact --compact-session <session_id>` is what `ctx-guard compact-session` and the tray's per-session Compact button run. It finds the session's terminal, runs the same screen checks as above with no wait, types `/compact` if they pass, logs a `panel-compact` row and prints one plain sentence. It exits 0 only when it sent. `IDLE_COMPACT=off` does not stop it. It needs iTerm2, so it is macOS only; `ctx-guard` runs the compiled `idle-compact` when installed and the Python hook otherwise.
 
 ## Outcome records (learning loop)
 

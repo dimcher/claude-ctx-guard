@@ -59,6 +59,7 @@ RUST_REPO="dimcher/claude-ctx-guard"
 RUST_RELEASES_API="https://api.github.com/repos/$RUST_REPO/releases?per_page=20"
 RUST_SIGNER_WORKFLOW="$RUST_REPO/.github/workflows/auto-release.yml"
 RUST_PYTHON="${RUST_PYTHON-python3}"
+! declare -F is_macos_python_stub >/dev/null || ! is_macos_python_stub "$RUST_PYTHON" || RUST_PYTHON=""
 source "$RUST_HELPERS_DIR/prebuilt.sh"
 
 rust_sha_tool() {
@@ -80,7 +81,13 @@ rust_recorded_sha() {
 rust_is_ours() {
     local path="$BIN_DIR/$1$RUST_EXE" recorded
     recorded=$(rust_recorded_sha "$1" || true)
-    [ -f "$path" ] && [ -n "$recorded" ] && [ "$(rust_file_sha "$path")" = "$recorded" ]
+    [ -f "$path" ] && [ -n "$recorded" ] && grep -qxF -- "$(rust_file_sha "$path")" <<< "$recorded"
+}
+
+# Written before the binary is moved into place, so an install stopped halfway still leaves every
+# placed binary on record and uninstall can remove it.
+rust_record_early() {
+    printf '%s  %s\n' "$(rust_file_sha "$2")" "$1" >> "$RUST_MANIFEST"
 }
 
 rust_present() {
@@ -113,8 +120,39 @@ rust_set_aside_unplaced() {
     fi
 }
 
+rust_required_version() {
+    sed -n 's/^rust-version = "\(.*\)"$/\1/p' "$CLONE_DIR/Cargo.toml" 2>/dev/null | head -n 1
+}
+
+rust_cargo_version() {
+    cargo --version 2>/dev/null | awk '{print $2}'
+}
+
+rust_version_older() {
+    awk -v have="$1" -v need="$2" 'BEGIN {
+        split(have, h, "."); split(need, n, ".")
+        for (i = 1; i <= 3; i++) {
+            if (h[i] + 0 < n[i] + 0) exit 0
+            if (h[i] + 0 > n[i] + 0) exit 1
+        }
+        exit 1
+    }'
+}
+
+rust_cargo_too_old() {
+    local need have
+    command -v cargo >/dev/null 2>&1 || return 1
+    need=$(rust_required_version)
+    have=$(rust_cargo_version)
+    [ -n "$need" ] && [ -n "$have" ] && rust_version_older "$have" "$need"
+}
+
+rust_old_cargo_note() {
+    echo "cargo $(rust_cargo_version) is older than Rust $(rust_required_version), which the compiled hooks need, so they are not built. Run rustup update to build them"
+}
+
 rust_cargo_available() {
-    command -v cargo >/dev/null 2>&1
+    command -v cargo >/dev/null 2>&1 && ! rust_cargo_too_old
 }
 
 rust_build_binary() {
@@ -134,7 +172,7 @@ rust_idle_compact_skipped() {
 rust_time_limit_prefix() {
     local perl_bin timeout_bin
     if perl_bin=$(command -v perl); then
-        printf '%s\n' "$perl_bin" -e 'alarm 10; exec @ARGV or exit 127'
+        printf '%s\n' "$perl_bin" -e 'alarm 10; exec {$ARGV[0]} @ARGV or exit 127'
     elif timeout_bin=$(command -v timeout); then
         printf '%s\n' "$timeout_bin" 10
     fi
@@ -196,6 +234,7 @@ rust_place_binary() {
     if rust_present "$binary" && ! rust_is_ours "$binary"; then
         rust_move_aside "$binary" "was not installed by us"
     fi
+    rust_record_early "$binary" "$staged"
     mv -f "$staged" "$BIN_DIR/$binary$RUST_EXE"
 }
 
@@ -274,7 +313,7 @@ rust_allow_unverified() {
 rust_attestation_verified() {
     gh attestation verify "$1" --repo "$RUST_REPO" --signer-workflow "$RUST_SIGNER_WORKFLOW" \
         --source-ref refs/heads/master --deny-self-hosted-runners >/dev/null 2>&1 \
-        || { warn "The prebuilt hooks failed the build provenance check"; return 1; }
+        || { warn "The downloaded release binary $1 failed the build provenance check"; return 1; }
 }
 
 rust_provenance_ok() {
@@ -306,7 +345,20 @@ rust_fetch_prebuilt() {
     [ -n "$key" ] || return 1
     url=$(rust_asset_url "$key" "$work/releases.json") || return 1
     rust_download "$url" "$work/hooks.tar.gz" 120 || { warn "Could not download $url"; return 1; }
-    rust_provenance_ok "$work/hooks.tar.gz" || return 1
+    if ! rust_provenance_ok "$work/hooks.tar.gz"; then
+        # gh signed in and the check itself failed: the release is suspect (a bad
+        # release or a tampered download), not merely uncheckable. Building from
+        # source would hide that, so it takes an explicit opt-in.
+        if rust_gh_signed_in && [ -z "${CTX_GUARD_ALLOW_SOURCE_FALLBACK:-}" ]; then
+            warn "The release was rejected, not skipped — do not install its binaries from elsewhere"
+            warn "Not building from source; set CTX_GUARD_ALLOW_SOURCE_FALLBACK=1 to do so anyway"
+            RUST_PROVENANCE_REJECTED=1
+            export RUST_PROVENANCE_REJECTED
+        elif rust_gh_signed_in; then
+            info "CTX_GUARD_ALLOW_SOURCE_FALLBACK=1 is set: building the hooks from source instead"
+        fi
+        return 1
+    fi
     rust_unpack_prebuilt "$work/hooks.tar.gz" "$work/bin"
 }
 
@@ -317,7 +369,11 @@ rust_wants_prebuilt() {
 rust_install_one() {
     local binary="$1" mode="$2" prebuilt_dir="$3"
     case "$mode" in
-        auto) rust_place_prebuilt "$binary" "$prebuilt_dir" || rust_build_and_place "$binary" ;;
+        auto)
+            rust_place_prebuilt "$binary" "$prebuilt_dir" && return 0
+            [ -n "${RUST_PROVENANCE_REJECTED:-}" ] && return 1
+            rust_build_and_place "$binary"
+            ;;
         prebuilt) rust_place_prebuilt "$binary" "$prebuilt_dir" ;;
         source) rust_build_and_place "$binary" ;;
         *) return 1 ;;
@@ -411,9 +467,9 @@ rust_safe_name() {
 }
 
 rust_remove_ours() {
-    local sha name
+    local name
     [ -f "$RUST_MANIFEST" ] || return 0
-    while read -r sha name; do
+    while read -r _ name; do
         rust_safe_name "$name" && rust_present "$name" || continue
         if rust_is_ours "$name"; then
             rm "$BIN_DIR/$name$RUST_EXE"

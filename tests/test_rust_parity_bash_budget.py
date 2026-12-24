@@ -32,6 +32,12 @@ def long_text(prefix_lines=400, middle="", suffix_lines=400):
     return numbered_lines(prefix_lines) + middle + numbered_lines(suffix_lines)
 
 
+def note_rows(python, stream="stdout"):
+    text = python.stdout["hookSpecificOutput"]["updatedToolOutput"][stream]
+    after_header = text.split("lines after it:]\n", 1)[1]
+    return after_header.split("\n\n", 1)[0].split("\n")
+
+
 def noisy_middle(count):
     return "".join(f"line {index} Error: thing {index} failed\n" for index in range(count))
 
@@ -63,7 +69,7 @@ def with_transcript(body, version="2.1.339", name="transcript.jsonl"):
             encoding="utf-8",
             newline="\n",
         )
-        return {**body, "transcript_path": str(path)}
+        return {"tool_use_id": "toolu_1", **body, "transcript_path": str(path)}
 
     return build
 
@@ -100,13 +106,45 @@ class TestBashBudgetParity(ParityCase):
         python = self.check(bash("hello\n"))
         assert python.stdout is None
 
+    def test_log_mode_records_would_trim_without_spilling(self):
+        python = self.check(bash(numbered_lines(2500)), env={"BASH_BUDGET": "log"})
+        assert python.stdout is None
+        assert not [key for key in python.state if key.startswith("spill/")], (
+            "log mode should not write a spill file"
+        )
+        rows = [
+            row
+            for row in python.state["log.jsonl"]
+            if isinstance(row, dict) and row.get("event") == "bash_would_trim"
+        ]
+        assert rows and 0 < rows[-1]["bytes_kept"] < rows[-1]["bytes"]
+
+    def test_log_mode_at_the_harness_limit_records_the_skip(self):
+        python = self.check(
+            bash(numbered_lines(2500)),
+            env={"BASH_BUDGET": "log", "BASH_MAX_OUTPUT_LENGTH": "100"},
+        )
+        rows = [
+            row
+            for row in python.state["log.jsonl"]
+            if isinstance(row, dict) and row.get("event") == "bash_skip_persisted"
+        ]
+        assert rows
+
     def test_output_exactly_at_budget_is_left_alone_and_one_over_is_cut(self):
         self.check(bash("x" * 8000))
         self.assert_trimmed(self.check(bash("x" * 8001)))
 
-    def test_two_streams_over_budget_together_but_each_short_are_left_alone(self):
-        python = self.check(bash("a" * 4500, "b" * 4500))
-        assert python.stdout is None
+    def test_two_streams_over_budget_together_share_one_view(self):
+        python = self.check_cut(bash("a" * 4500, "b" * 4500))
+        updated = python.stdout["hookSpecificOutput"]["updatedToolOutput"]
+        assert updated["stdout"].startswith("a" * 1500 + "\n[bash-budget:")
+        assert updated["stderr"].startswith("b" * 1500 + "\n[bash-budget:")
+
+    def test_a_short_stream_beside_a_long_one_is_kept_whole(self):
+        python = self.check_cut(bash("a" * 9000, "b" * 300))
+        assert python.stdout["hookSpecificOutput"]["updatedToolOutput"]["stderr"] == "b" * 300
+        self.check(bash("a" * 4000, "b" * 3900))
 
     def test_stdout_over_budget_is_cut_and_spilled(self):
         python = self.check(bash(numbered_lines(2500)))
@@ -168,6 +206,52 @@ class TestBashBudgetParity(ParityCase):
     def test_error_words_match_on_word_boundaries_and_ignore_case(self):
         middle = "terror\nFAILED\nerrors found\nno Warning here\nundenied\nDENIED access\nnot  found\nNot Found\nfailures\n"
         self.check_cut(bash(long_text(400, middle, 400)))
+
+    def test_lean_error_keeps_the_two_lines_after_it(self):
+        middle = (
+            "error: ./././Foo.lean:3:8: type mismatch\n  rfl\nhas type\n  ?a = ?a : Prop\n"
+            "warning: ./././Bar.lean:9:0: declaration uses 'sorry'\n\nnext\n"
+        )
+        python = self.check_cut(bash(long_text(400, middle, 400)))
+        shown = json.dumps(python.stdout)
+        kept = "- error: ./././Foo.lean:3:8: type mismatch\\n  rfl\\n  has type\\n- warning"
+        assert kept in shown
+        assert "?a = ?a" not in shown
+
+    def test_lines_after_hits_stop_at_a_blank_line_and_at_ten_in_all(self):
+        middle = "".join(f"fatal {index}\n  more {index}\n\n  gone {index}\n" for index in range(3))
+        middle += "".join(f"error {index}\nafter {index}a\nafter {index}b\n" for index in range(8))
+        python = self.check_cut(bash(long_text(400, middle, 400)))
+        expected = []
+        for index in range(3):
+            expected += [f"- fatal {index}", f"  more {index}"]
+        for index in range(3):
+            expected += [f"- error {index}", f"  after {index}a", f"  after {index}b"]
+        expected += ["- error 3", "  after 3a"] + [f"- error {index}" for index in range(4, 8)]
+        assert note_rows(python) == expected
+
+    def test_lines_after_a_hit_are_stripped_and_capped_at_200_characters(self):
+        middle = "error here\n   \t" + "q" * 300 + "  \n" + "é" * 250 + "\n"
+        python = self.check_cut(bash(long_text(400, middle, 400)))
+        assert note_rows(python) == ["- error here", "  " + "q" * 200, "  " + "é" * 200]
+
+    def test_windows_line_endings_end_the_lines_after_a_hit_at_a_blank_line(self):
+        middle = "error a\r\n  ctx1\r\n\r\n  gone\r\nerror b\r\nx\r\n"
+        python = self.check_cut(bash(long_text(400, middle, 400)))
+        assert note_rows(python) == ["- error a", "  ctx1", "- error b", "  x", "  0 abcdef"]
+
+    def test_a_hit_right_after_a_hit_is_listed_as_a_hit(self):
+        middle = "error one\nfatal two\nafter two\n"
+        python = self.check_cut(bash(long_text(400, middle, 400)))
+        assert note_rows(python) == ["- error one", "- fatal two", "  after two", "  0 abcdef"]
+
+    def test_the_twenty_first_hit_ends_the_list_after_the_twentieth_keeps_its_lines(self):
+        middle = "".join(f"error {index}\n" for index in range(20))
+        middle += "after twentieth\nerror 20\nafter twenty-first\n"
+        python = self.check_cut(bash(long_text(400, middle, 400)))
+        assert note_rows(python) == [f"- error {index}" for index in range(20)] + [
+            "  after twentieth"
+        ]
 
     def test_error_in_the_visible_head_or_tail_is_not_repeated(self):
         self.check_cut(bash("error at top\n" + numbered_lines(1500) + "fatal at end\n"))

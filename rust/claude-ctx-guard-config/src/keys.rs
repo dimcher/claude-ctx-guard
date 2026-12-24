@@ -1,4 +1,6 @@
-use ctx_guard_common::config::{ConfigValue, ValueType, DEFAULTS, TYPES, VALIDATION};
+use ctx_guard_common::config::{
+    is_model_name, ConfigValue, ValueType, CHOICES, DEFAULTS, TYPES, VALIDATION,
+};
 use ctx_guard_common::pyint::{parse_float, PyInt};
 use ctx_guard_common::pyjson::{py_float_repr, Value};
 use std::cmp::Ordering;
@@ -8,6 +10,7 @@ use std::cmp::Ordering;
 pub enum Num {
     Int(PyInt),
     Float(f64),
+    Text(String),
 }
 
 impl std::fmt::Display for Num {
@@ -15,6 +18,7 @@ impl std::fmt::Display for Num {
         match self {
             Num::Int(n) => write!(f, "{n}"),
             Num::Float(x) => f.write_str(&py_float_repr(*x)),
+            Num::Text(text) => f.write_str(text),
         }
     }
 }
@@ -24,12 +28,28 @@ impl Num {
         match self {
             Num::Int(n) => Value::Int(n.to_string()),
             Num::Float(x) => Value::Float(*x),
+            Num::Text(text) => Value::Str(text.clone()),
         }
     }
 }
 
 pub fn key_names() -> Vec<&'static str> {
     DEFAULTS.iter().map(|(key, _)| *key).collect()
+}
+
+/// The idle-compact keys: the only ones the presets and the wizard cover.
+const TUNING_KEYS: [&str; 4] = [
+    "idle_compact_tokens",
+    "idle_compact_ceiling",
+    "idle_compact_cache_ratio",
+    "idle_compact_wait",
+];
+
+pub fn tuning_key_names() -> Vec<&'static str> {
+    key_names()
+        .into_iter()
+        .filter(|key| TUNING_KEYS.contains(key))
+        .collect()
 }
 
 pub fn default_value(key: &str) -> Option<Num> {
@@ -39,6 +59,7 @@ pub fn default_value(key: &str) -> Option<Num> {
         .map(|(_, value)| match value {
             ConfigValue::Int(i) => Num::Int(PyInt::from_i64(*i)),
             ConfigValue::Float(x) => Num::Float(*x),
+            ConfigValue::Text(text) => Num::Text((*text).to_string()),
         })
 }
 
@@ -58,6 +79,7 @@ pub fn cast_text(kind: ValueType, text: &str) -> Option<Num> {
     match kind {
         ValueType::Int => PyInt::parse(text).map(Num::Int),
         ValueType::Float => parse_float(text).map(Num::Float),
+        ValueType::Choice | ValueType::Text => Some(Num::Text(text.to_string())),
     }
 }
 
@@ -68,6 +90,7 @@ pub fn json_number(kind: ValueType, raw: &Value) -> Option<Num> {
         (ValueType::Int, Value::Float(x)) => PyInt::from_f64_trunc(*x).map(Num::Int),
         (ValueType::Float, Value::Int(digits)) => PyInt::parse(digits)?.to_f64().map(Num::Float),
         (ValueType::Float, Value::Float(x)) => Some(Num::Float(*x)),
+        (ValueType::Choice | ValueType::Text, Value::Str(text)) => Some(Num::Text(text.clone())),
         _ => None,
     }
 }
@@ -76,6 +99,7 @@ fn below(value: &Num, limit: f64) -> bool {
     match value {
         Num::Int(n) => n.cmp_i64(limit as i64) == Ordering::Less,
         Num::Float(x) => *x < limit,
+        Num::Text(_) => false,
     }
 }
 
@@ -83,13 +107,19 @@ fn above(value: &Num, limit: f64) -> bool {
     match value {
         Num::Int(n) => n.cmp_i64(limit as i64) == Ordering::Greater,
         Num::Float(x) => *x > limit,
+        Num::Text(_) => false,
     }
+}
+
+fn is_nan(value: &Num) -> bool {
+    matches!(value, Num::Float(x) if x.is_nan())
 }
 
 fn at_least(value: &Num, limit: f64) -> bool {
     match value {
         Num::Int(n) => n.cmp_i64(limit as i64) != Ordering::Less,
         Num::Float(x) => *x >= limit,
+        Num::Text(_) => true,
     }
 }
 
@@ -97,10 +127,39 @@ fn at_most(value: &Num, limit: f64) -> bool {
     match value {
         Num::Int(n) => n.cmp_i64(limit as i64) != Ordering::Greater,
         Num::Float(x) => *x <= limit,
+        Num::Text(_) => true,
     }
 }
 
+fn choices(key: &str) -> Option<&'static [&'static str]> {
+    CHOICES
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map(|(_, words)| *words)
+}
+
+fn is_choice(key: &str, value: &Num) -> bool {
+    match (choices(key), value) {
+        (Some(words), Num::Text(text)) => words.contains(&text.as_str()),
+        _ => false,
+    }
+}
+
+fn is_model_key(key: &str) -> bool {
+    value_type(key) == Some(ValueType::Text)
+}
+
+fn is_model(value: &Num) -> bool {
+    matches!(value, Num::Text(text) if is_model_name(text))
+}
+
 pub fn in_range(key: &str, value: &Num) -> bool {
+    if choices(key).is_some() {
+        return is_choice(key, value);
+    }
+    if is_model_key(key) {
+        return is_model(value);
+    }
     bounds(key).is_none_or(|(lo, hi)| at_least(value, lo) && at_most(value, hi))
 }
 
@@ -108,6 +167,7 @@ fn bound_num(kind: ValueType, limit: f64) -> Num {
     match kind {
         ValueType::Int => Num::Int(PyInt::from_i64(limit as i64)),
         ValueType::Float => Num::Float(limit),
+        ValueType::Choice | ValueType::Text => Num::Text(String::new()),
     }
 }
 
@@ -132,6 +192,7 @@ fn type_name(kind: ValueType) -> &'static str {
     match kind {
         ValueType::Int => "int",
         ValueType::Float => "float",
+        ValueType::Choice | ValueType::Text => "str",
     }
 }
 
@@ -141,7 +202,25 @@ fn unknown_key_message(key: &str) -> String {
     format!("Unknown key '{key}'. Valid keys: {}", names.join(", "))
 }
 
+fn choice_error(key: &str, value: &Num) -> Option<String> {
+    let words = choices(key)?;
+    (!is_choice(key, value))
+        .then(|| format!("'{key}' must be one of {}, got '{value}'", words.join(", ")))
+}
+
+fn model_error(key: &str, value: &Num) -> Option<String> {
+    (!is_model(value)).then(|| {
+        format!("'{key}' must be a model name of letters, digits and . _ / - only, got '{value}'")
+    })
+}
+
 fn range_error(key: &str, kind: ValueType, value: &Num) -> Option<String> {
+    if choices(key).is_some() {
+        return choice_error(key, value);
+    }
+    if is_model_key(key) {
+        return model_error(key, value);
+    }
     let (lo, hi) = bounds(key)?;
     if below(value, lo) {
         return Some(format!(
@@ -163,6 +242,9 @@ pub fn validate(key: &str, raw: &str) -> Result<Num, String> {
     let kind = value_type(key).ok_or_else(|| unknown_key_message(key))?;
     let value = cast_text(kind, raw)
         .ok_or_else(|| format!("'{key}' must be {}, got '{raw}'", type_name(kind)))?;
+    if is_nan(&value) {
+        return Err(format!("'{key}' must be a number, got '{raw}'"));
+    }
     match range_error(key, kind, &value) {
         Some(message) => Err(message),
         None => Ok(value),
@@ -177,7 +259,7 @@ pub fn preset(name: &str) -> Option<Vec<(&'static str, Num)>> {
         "aggressive" => [40000.0, 80000.0, 0.75, 120.0],
         _ => return None,
     };
-    let keys = key_names();
+    let keys = tuning_key_names();
     Some(
         keys.iter()
             .zip(values)
@@ -215,10 +297,13 @@ mod tests {
             validate("idle_compact_cache_ratio", "2"),
             Err("'idle_compact_cache_ratio' must be <= 1.0, got 2.0".into())
         );
-        assert!(validate("idle_compact_cache_ratio", "nan").is_ok());
+        assert_eq!(
+            validate("idle_compact_cache_ratio", "nan"),
+            Err("'idle_compact_cache_ratio' must be a number, got 'nan'".into())
+        );
         assert_eq!(
             validate("nope", "1"),
-            Err("Unknown key 'nope'. Valid keys: idle_compact_cache_ratio, idle_compact_ceiling, idle_compact_tokens, idle_compact_wait".into())
+            Err("Unknown key 'nope'. Valid keys: idle_compact_cache_ratio, idle_compact_ceiling, idle_compact_tokens, idle_compact_wait, recall_enabled, recall_max_chars, recall_max_snippets, recall_prompts, recall_scope, recall_tokenizer, recall_vector_model, recall_vectors".into())
         );
     }
 

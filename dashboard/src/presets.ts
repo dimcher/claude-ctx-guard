@@ -26,6 +26,23 @@ function presetMatches(preset: PresetValues, fields: Record<string, FieldState>)
 }
 
 /**
+ * The numbers the user changed, against what the page was showing. A value left alone is not sent, because saving it
+ * would pin it in config.json and switch off its calibrated or environment source.
+ */
+export function changedSettings(
+  fields: Record<string, FieldState>,
+  shown: Record<string, unknown>,
+): Record<string, number> {
+  const changed: Record<string, number> = {};
+  for (const [key, field] of Object.entries(fields)) {
+    const value = fieldNumber(field);
+    const isShown = Math.abs(Number(value) - Number(shown[key])) < TOLERANCE;
+    if (value !== null && !isShown) changed[key] = value;
+  }
+  return changed;
+}
+
+/**
  * Name of the first preset whose every value equals what the fields hold, or null.
  * A preset that leaves any field out never matches, so a partial preset cannot light up.
  */

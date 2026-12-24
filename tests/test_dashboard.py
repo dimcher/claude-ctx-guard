@@ -45,6 +45,11 @@ class StateDirTestCase(unittest.TestCase):
             self.addCleanup(patcher.stop)
         server._caches.clear()
         self.addCleanup(server._caches.clear)
+        self.sessions_dir = self.state_dir / "claude-sessions"
+        patcher = mock.patch.object(server, "_sessions_dir", return_value=str(self.sessions_dir))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        server._session_state_cache.update(key=None, at=0.0)
 
     def write_jsonl(self, name, rows, mode="w"):
         path = self.state_dir / name
@@ -272,7 +277,8 @@ class TestShutdown(unittest.TestCase):
             return sock.getsockname()[1]
 
     def wait_until_serving(self, port, proc):
-        for _ in range(50):
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
             if proc.poll() is not None:
                 self.fail(f"server exited early: {proc.stderr.read()!r}")
             try:
@@ -431,6 +437,102 @@ class TestComputeStats(unittest.TestCase):
         ]
         stats = server.compute_stats(log_entries, [])
         assert stats["hooks"]["idle-compact"]["errors"] == 3
+
+
+class TestImplicitCompactionDedup(unittest.TestCase):
+    """A drop that follows a logged compaction is the same compaction, not a second one."""
+
+    def reading(self, ts, tokens, **extra):
+        return {"ts": ts, "session_id": "s1", "tokens": tokens, **extra}
+
+    def compaction(self, outcomes):
+        return server.compute_stats([], outcomes)["compaction"]
+
+    def test_drop_minutes_after_a_logged_compaction_is_counted_once(self):
+        outcomes = [
+            self.reading(1000, 150000, compacted=True, decision="sent", post_tokens=40000),
+            self.reading(1000 + 300, 40000),
+        ]
+        stats = self.compaction(outcomes)
+        assert stats["total_compacted"] == 1
+        assert stats["total_savings"] == 110000
+
+    def test_live_totals_take_the_drops_savings_for_a_logged_compaction_without_post_tokens(self):
+        outcomes = [
+            self.reading(1000, 150000, compacted=True, decision="sent"),
+            self.reading(1000 + 180, 40000),
+        ]
+        stats = server.live_dashboard_data([], outcomes)["stats"]["compaction"]
+        assert stats["total_compacted"] == 1
+        assert stats["total_savings"] == 110000
+        assert stats["savings_data_points"] == 1
+
+    def test_logged_compaction_with_post_tokens_keeps_its_own_savings_not_the_drops(self):
+        outcomes = [
+            self.reading(1000, 150000, compacted=True, decision="sent", post_tokens=100000),
+            self.reading(1000 + 120, 40000),
+        ]
+        stats = self.compaction(outcomes)
+        assert stats["total_compacted"] == 1
+        assert stats["total_savings"] == 50000
+
+    def test_logged_compaction_without_post_tokens_still_absorbs_the_drop(self):
+        outcomes = [
+            self.reading(1000, 150000, compacted=True, decision="sent"),
+            self.reading(1000 + 180, 40000),
+        ]
+        stats = self.compaction(outcomes)
+        assert stats["total_compacted"] == 1
+        assert stats["total_savings"] == 110000
+        assert stats["savings_data_points"] == 1
+
+    def test_logged_compaction_inside_the_gap_absorbs_the_drop(self):
+        outcomes = [
+            self.reading(1000, 150000),
+            self.reading(1100, 150000, compacted=True, decision="sent", post_tokens=40000),
+            self.reading(1000 + 500, 40000),
+        ]
+        stats = self.compaction(outcomes)
+        assert stats["total_compacted"] == 1
+        assert stats["total_savings"] == 110000
+
+    def test_drop_well_after_a_logged_compaction_is_a_second_compaction(self):
+        outcomes = [
+            self.reading(1000, 150000, compacted=True, decision="sent", post_tokens=40000),
+            self.reading(1100, 40000),
+            self.reading(3000, 150000),
+            self.reading(3100, 40000),
+        ]
+        stats = self.compaction(outcomes)
+        assert stats["total_compacted"] == 2
+        assert stats["total_savings"] == 220000
+
+    def test_logged_compaction_in_another_session_does_not_absorb_the_drop(self):
+        outcomes = [
+            self.reading(1000, 150000, compacted=True, decision="sent", post_tokens=40000),
+            {"ts": 1100, "session_id": "s2", "tokens": 150000},
+            {"ts": 1200, "session_id": "s2", "tokens": 40000},
+        ]
+        assert self.compaction(outcomes)["total_compacted"] == 2
+
+
+class TestImplicitCompactionOrder(unittest.TestCase):
+    """Readings that arrive out of order are put in time order before drops are looked for."""
+
+    def stats(self, readings):
+        outcomes = [{"ts": ts, "session_id": "s1", "tokens": tokens} for ts, tokens in readings]
+        return server.compute_stats([], outcomes)["compaction"]
+
+    def test_reading_out_of_order_in_the_middle_is_sorted_first(self):
+        stats = self.stats([(1000, 150000), (1200, 148000), (1100, 60000)])
+        assert stats["total_compacted"] == 1
+        assert stats["total_savings"] == 90000
+        assert stats["events"][0]["start_ts"] == 1000
+        assert stats["events"][0]["ts"] == 1100
+
+    def test_readings_already_in_order_are_left_alone(self):
+        stats = self.stats([(1000, 150000), (1100, 60000), (1200, 61000)])
+        assert stats["total_savings"] == 90000
 
 
 class TestComputeTimeline(unittest.TestCase):
@@ -784,6 +886,17 @@ class TestConfigPostSecurity(unittest.TestCase):
         status = self._post("{}", headers={"Content-Length": "abc"})
         assert status == 400
 
+    def test_body_over_the_cap_is_payload_too_large(self):
+        status = self._post("{}", headers={"Content-Length": str(server.MAX_BODY_BYTES + 1)})
+        assert status == 413
+        assert self._saved_config() == {}
+
+    def test_body_at_the_cap_is_read(self):
+        padding = " " * (server.MAX_BODY_BYTES - len('{"idle_compact_wait": 60}'))
+        status = self._post('{"idle_compact_wait": 60}' + padding)
+        assert status == 200
+        assert self._saved_config() == {"idle_compact_wait": 60}
+
     def test_string_value_for_numeric_setting_is_bad_request(self):
         status = self._post('{"idle_compact_wait": "60"}')
         assert status == 400
@@ -859,6 +972,26 @@ class TestDashboardHTMLStructure(unittest.TestCase):
     def test_has_reduced_motion_support(self):
         assert "prefers-reduced-motion" in self.html_content
 
+    def test_chart_library_is_pinned_with_integrity_hash(self):
+        tag = re.search(
+            r'<script src="https://cdn\.jsdelivr\.net/[^>]*chart\.js@[^>]*>', self.html_content
+        )
+        assert tag
+        assert re.search(r'integrity="sha384-[A-Za-z0-9+/]{64}"', tag.group(0))
+        assert 'crossorigin="anonymous"' in tag.group(0)
+
+    def test_bundle_url_has_no_cache_buster(self):
+        assert re.search(r'<script src="dist/main\.js"></script>', self.html_content)
+
+
+class TestServerBind(unittest.TestCase):
+    def test_binding_does_not_look_up_the_host_name(self):
+        with mock.patch.object(socket, "getfqdn", side_effect=AssertionError("reverse DNS lookup")):
+            bound = server.QuietHTTPServer(("127.0.0.1", 0), server.DashboardHandler)
+        self.addCleanup(bound.server_close)
+        assert bound.server_name == "127.0.0.1"
+        assert bound.server_port == bound.server_address[1]
+
 
 class LiveServerTestCase(StateDirTestCase):
     """Runs the dashboard server on a free port for each test."""
@@ -901,6 +1034,131 @@ class TestLiveStream(LiveServerTestCase):
         )
         assert set(self.first_event("?days=1")["stats"]["hooks"]) == {"new-hook"}
         assert set(self.first_event("")["stats"]["hooks"]) == {"new-hook", "old-hook"}
+
+
+class TestInfoApi(LiveServerTestCase):
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch.object(server.Path, "home", return_value=self.state_dir)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def get_info(self, host=None):
+        port = self.server.server_address[1]
+        conn = HTTPConnection("127.0.0.1", port, timeout=5)
+        self.addCleanup(conn.close)
+        conn.request("GET", "/api/info", headers={"Host": host or f"127.0.0.1:{port}"})
+        return conn.getresponse()
+
+    def files_by_name(self):
+        return {f["name"]: f for f in json.loads(self.get_info().read())["files"]}
+
+    def test_shape_and_key_order(self):
+        info = json.loads(self.get_info().read())
+        assert list(info) == [
+            "server",
+            "version",
+            "started_at",
+            "uptime_s",
+            "port",
+            "pid",
+            "files",
+        ]
+        assert info["server"] == "python"
+        assert info["port"] == self.server.server_address[1]
+        assert info["pid"] == os.getpid()
+        assert isinstance(info["started_at"], float)
+
+    def test_missing_files_give_nulls(self):
+        files = self.files_by_name()
+        assert list(files) == ["log.jsonl", "session-outcomes.jsonl", "config.json"]
+        for entry in files.values():
+            assert entry["bytes"] is None
+            assert entry["mtime"] is None
+            assert list(entry) == ["name", "path", "bytes", "mtime"]
+
+    def test_present_file_has_size_and_mtime(self):
+        path = self.write_jsonl("log.jsonl", [{"ts": 1, "hook": "h", "result": "r"}])
+        entry = self.files_by_name()["log.jsonl"]
+        assert entry["bytes"] == path.stat().st_size
+        assert entry["mtime"] == path.stat().st_mtime
+
+    def test_home_is_shown_as_tilde(self):
+        paths = [f["path"] for f in self.files_by_name().values()]
+        assert paths == ["~/log.jsonl", "~/session-outcomes.jsonl", "~/config.json"]
+
+    def test_path_outside_home_is_shown_in_full(self):
+        elsewhere = Path(tempfile.gettempdir()).resolve() / "elsewhere" / "log.jsonl"
+        with mock.patch.object(server.Path, "home", return_value=self.state_dir / "other"):
+            assert server._display_path(elsewhere) == str(elsewhere)
+
+    def test_version_comes_from_the_installed_version_file(self):
+        assert json.loads(self.get_info().read())["version"] == "unknown"
+        scripts = self.state_dir / ".claude" / "scripts"
+        scripts.mkdir(parents=True)
+        (scripts / "VERSION").write_text("v1.2.3\nignored\n")
+        assert json.loads(self.get_info().read())["version"] == "v1.2.3"
+
+    def test_only_the_first_line_break_ends_the_version(self):
+        scripts = self.state_dir / ".claude" / "scripts"
+        scripts.mkdir(parents=True)
+        (scripts / "VERSION").write_bytes(b"\t4.0\r5 \x0c\nignored\n")
+        assert json.loads(self.get_info().read())["version"] == "4.0\r5"
+
+    def test_uptime_grows_and_start_time_stays(self):
+        first = json.loads(self.get_info().read())
+        time.sleep(0.05)
+        second = json.loads(self.get_info().read())
+        assert second["uptime_s"] > first["uptime_s"]
+        assert second["started_at"] == first["started_at"]
+        assert first["started_at"] + first["uptime_s"] <= time.time()
+
+    def test_foreign_host_is_refused(self):
+        assert self.get_info(host="evil.example").status == 403
+
+    def test_security_headers_and_no_store(self):
+        response = self.get_info()
+        assert response.status == 200
+        assert response.getheader("Cache-Control") == "no-store"
+        assert response.getheader("X-Content-Type-Options") == "nosniff"
+        assert response.getheader("Access-Control-Allow-Origin") is None
+
+    def test_live_stream_does_not_carry_info(self):
+        event = self.first_event("")
+        assert "uptime_s" not in json.dumps(event)
+        assert "files" not in event["stats"]
+
+
+class TestHookLastTs(unittest.TestCase):
+    def hooks(self, entries):
+        return server.compute_stats(entries, [])["hooks"]
+
+    def test_is_the_newest_timestamp_per_hook(self):
+        hooks = self.hooks(
+            [
+                {"ts": 100.5, "hook": "a", "result": "sent"},
+                {"ts": 300.25, "hook": "a", "result": "sent"},
+                {"ts": 200, "hook": "a", "result": "sent"},
+                {"ts": 50, "hook": "b", "result": "sent"},
+            ]
+        )
+        assert hooks["a"]["last_ts"] == 300.25
+        assert hooks["b"]["last_ts"] == 50
+
+    def test_is_null_without_a_numeric_timestamp(self):
+        hooks = self.hooks([{"hook": "a", "result": "x"}, {"ts": "text", "hook": "a"}])
+        assert hooks["a"]["last_ts"] is None
+
+    def test_existing_keys_are_kept(self):
+        hooks = self.hooks([{"ts": 1, "hook": "a", "result": "error", "error": "boom"}])
+        assert list(hooks["a"]) == [
+            "total",
+            "results",
+            "errors",
+            "last_ts",
+            "last_error",
+            "last_error_ts",
+        ]
 
 
 class TestBuiltBundleIsTracked(unittest.TestCase):
@@ -1010,10 +1268,23 @@ class TestClientLoad(unittest.TestCase):
     def test_fallback_polling_stops_when_stream_opens_or_tab_hides(self):
         source = MAIN_TS.read_text()
         assert "function stopPolling" in source
-        opened = source[source.index("eventSource.onopen") : source.index("eventSource.onmessage")]
+        opened = source[source.index("source.onopen") : source.index("source.onmessage")]
         assert "stopPolling()" in opened
+        assert "clearGraceTimer()" in opened
         hidden = source[source.index("visibilitychange") :]
         assert "stopPolling()" in hidden
+        assert "closeStream()" in hidden
+
+    def test_stream_errors_fall_back_to_polling_without_waiting_for_closed(self):
+        source = MAIN_TS.read_text()
+        errored = source[source.index("source.onerror") : source.index("source.onerror") + 600]
+        assert "checkFailingStream(source)" in errored
+        assert "readyState === EventSource.CLOSED" not in errored
+
+    def test_polling_is_started_only_once(self):
+        source = MAIN_TS.read_text()
+        body = source[source.index("function fallbackToPolling") :]
+        assert "if (pollTimer) return;" in body
 
     def test_monitor_pauses_polling_while_hidden(self):
         source = MONITOR_HTML.read_text()
@@ -1096,6 +1367,17 @@ class TestChartLinesUseCurrentSettings(LiveServerTestCase):
         with mock.patch.object(server, "CONFIG_MODULE_PATH", self.state_dir / "missing.py"):
             assert self.stats_over_http()["thresholds"] == {"threshold": 80000, "ceiling": 150000}
 
+    def test_broken_config_module_answers_500_on_the_config_page(self):
+        port = self.server.server_address[1]
+        conn = HTTPConnection("127.0.0.1", port, timeout=5)
+        self.addCleanup(conn.close)
+        with mock.patch.object(server, "CONFIG_MODULE_PATH", self.state_dir / "missing.py"):
+            conn.request("GET", "/api/config")
+            response = conn.getresponse()
+            body = response.read().decode()
+        assert response.status == 500
+        assert body.startswith("Failed to load config module")
+
 
 class TestCompactionMarkers(unittest.TestCase):
     """Each compaction gets one marker on its own session line, with tokens before and after."""
@@ -1150,6 +1432,15 @@ class TestCompactionMarkers(unittest.TestCase):
 class TestSessionTokensAfterCompaction(unittest.TestCase):
     """The tray shows what a session holds now, not the reading from before it compacted."""
 
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        no_sessions = os.path.join(folder.name, "sessions")
+        patcher = mock.patch.object(server, "_sessions_dir", return_value=no_sessions)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        server._session_state_cache.update(key=None, at=0.0)
+
     def timeline(self, outcomes):
         return server.compute_dashboard_data([], outcomes)["timeline"]
 
@@ -1199,6 +1490,332 @@ class TestSessionTokensAfterCompaction(unittest.TestCase):
 
     def test_session_idle_without_recent_readings(self):
         assert self.timeline(self.compacted_then_quiet())["session_status"]["s1"] == "idle"
+
+
+class TestSessionFileLiveness(StateDirTestCase):
+    STARTED = 1_800_000_000.0
+
+    def timeline(self, outcomes):
+        return server.compute_timeline([], outcomes)
+
+    def reading(self, ago, tokens, session):
+        return {"ts": time.time() - ago, "session_id": session, "tokens": tokens}
+
+    def write(self, pid, current, former=(), status=None):
+        self.sessions_dir.mkdir(exist_ok=True)
+        body = {
+            "pid": pid,
+            "sessionId": current,
+            "startedAt": self.STARTED * 1000,
+            "formerNames": [{"name": "n", "sessionId": sid} for sid in former],
+        }
+        if status:
+            body["status"] = status
+        (self.sessions_dir / f"{pid}.json").write_text(json.dumps(body))
+
+    def status(self, outcomes, alive=(7001, 7002), command="claude", unknown=(), ps_works=True):
+        table = {os.getpid(): {"started": time.time() - 60, "command": "python3"}}
+        table.update({pid: {"started": self.STARTED, "command": command} for pid in alive})
+        table.update({pid: {"started": self.STARTED, "command": "zsh"} for pid in unknown})
+        server._session_state_cache.update(key=None, at=0.0)
+        with mock.patch.object(server, "_process_table", return_value=table if ps_works else None):
+            return self.timeline(outcomes)["session_status"]
+
+    def test_a_replaced_session_of_a_live_process_is_dropped(self):
+        self.write(7001, "new-session-id-1", ["old-session-id-1"])
+        outcomes = [self.reading(60, 90000, "old-session-id-1")]
+        assert "old-session-" not in self.status(outcomes)
+
+    def test_a_replaced_session_of_a_dead_process_is_closed(self):
+        self.write(7001, "new-session-id-1", ["old-session-id-1"])
+        outcomes = [self.reading(60, 90000, "old-session-id-1")]
+        assert self.status(outcomes, alive=())["old-session-"] == "closed"
+
+    def test_a_replaced_session_is_kept_when_ps_cannot_tell(self):
+        self.write(7001, "new-session-id-1", ["old-session-id-1"])
+        outcomes = [self.reading(60, 90000, "old-session-id-1")]
+        assert self.status(outcomes, unknown=(7001,))["old-session-"] == "active"
+
+    def test_a_reused_pid_that_is_not_claude_drops_nothing(self):
+        self.write(7001, "new-session-id-1", ["old-session-id-1"])
+        outcomes = [self.reading(60, 90000, "old-session-id-1")]
+        assert "old-session-" in self.status(outcomes, command="zsh")
+
+    def test_a_busy_session_is_active_however_old_its_last_reading(self):
+        self.write(7001, "busy-session-id-1", status="busy")
+        outcomes = [self.reading(3 * 3600, 90000, "busy-session-id-1")]
+        assert self.status(outcomes)["busy-session"] == "active"
+
+    def test_a_busy_session_beyond_the_live_window_is_still_listed(self):
+        self.write(7001, "busy-session-id-1", status="busy")
+        outcomes = [self.reading(6 * 3600, 90000, "busy-session-id-1")]
+        assert self.status(outcomes)["busy-session"] == "active"
+
+    def test_an_idle_status_is_idle_at_once(self):
+        self.write(7001, "idle-session-id-1", status="idle")
+        outcomes = [self.reading(60, 90000, "idle-session-id-1")]
+        assert self.status(outcomes)["idle-session"] == "idle"
+
+    def test_a_shell_status_is_active_however_old_its_last_reading(self):
+        self.write(7001, "work-session-id-1", status="shell")
+        outcomes = [self.reading(3 * 3600, 90000, "work-session-id-1")]
+        assert self.status(outcomes)["work-session"] == "active"
+
+    def test_an_open_idle_session_is_listed_past_four_hours(self):
+        self.write(7001, "idle-session-id-1", status="idle")
+        outcomes = [self.reading(6 * 3600, 90000, "idle-session-id-1")]
+        assert self.status(outcomes)["idle-session"] == "idle"
+
+    def test_an_open_session_without_a_status_is_listed_past_four_hours(self):
+        self.write(7001, "open-session-id-1")
+        outcomes = [self.reading(6 * 3600, 90000, "open-session-id-1")]
+        assert self.status(outcomes)["open-session"] == "idle"
+
+    def test_a_busy_status_with_a_dead_process_is_closed(self):
+        self.write(7001, "busy-session-id-1", status="busy")
+        outcomes = [self.reading(60, 90000, "busy-session-id-1")]
+        assert self.status(outcomes, alive=())["busy-session"] == "closed"
+
+    def test_an_idle_status_is_trusted_when_closing_is_not(self):
+        self.write(7001, "idle-session-id-1", status="idle")
+        (self.sessions_dir / "7004.json").write_text('{"pid": 70')
+        outcomes = [self.reading(60, 90000, "idle-session-id-1")]
+        assert self.status(outcomes)["idle-session"] == "idle"
+
+    def test_a_session_no_file_names_is_closed_while_another_is_live(self):
+        self.write(7001, "other-session-id-1")
+        outcomes = [self.reading(60, 179000, "gone-session-id-1")]
+        assert self.status(outcomes)["gone-session"] == "closed"
+
+    def test_a_closed_session_is_dropped_after_ten_minutes(self):
+        self.write(7001, "other-session-id-1")
+        outcomes = [self.reading(700, 179000, "gone-session-id-1")]
+        assert "gone-session" not in self.status(outcomes)
+
+    def test_the_last_session_closed_is_closed(self):
+        outcomes = [self.reading(60, 179000, "gone-session-id-1")]
+        self.sessions_dir.mkdir()
+        assert self.status(outcomes, alive=())["gone-session"] == "closed"
+
+    def test_a_crashed_session_with_a_stale_file_is_closed(self):
+        self.write(7001, "other-session-id-1")
+        self.write(7003, "dead-session-id-1")
+        outcomes = [self.reading(60, 179000, "dead-session-id-1")]
+        assert self.status(outcomes, alive=(7001,))["dead-session"] == "closed"
+
+    def test_a_stale_file_whose_pid_now_belongs_to_a_later_process_is_closed(self):
+        self.write(7001, "reused-session-1")
+        outcomes = [self.reading(60, 179000, "reused-session-1")]
+
+        later = {
+            os.getpid(): {"started": time.time(), "command": "python3"},
+            7001: {"started": self.STARTED + 600, "command": "claude"},
+        }
+        with mock.patch.object(server, "_process_table", return_value=later):
+            assert self.timeline(outcomes)["session_status"]["reused-sessi"] == "closed"
+
+    def test_nothing_is_closed_when_ps_does_not_work(self):
+        self.write(7001, "other-session-id-1")
+        outcomes = [self.reading(60, 179000, "gone-session-id-1")]
+        assert self.status(outcomes, ps_works=False)["gone-session"] == "active"
+
+    def test_a_session_whose_process_check_failed_is_not_closed(self):
+        self.write(7001, "other-session-id-1")
+        self.write(7003, "slow-session-id-1")
+        outcomes = [self.reading(60, 90000, "slow-session-id-1")]
+        assert self.status(outcomes, unknown=(7003,))["slow-session"] == "active"
+
+    def test_a_file_without_a_pid_keeps_its_session_open(self):
+        self.sessions_dir.mkdir()
+        (self.sessions_dir / "7005.json").write_text('{"sessionId": "half-session-id-1"}')
+        outcomes = [self.reading(60, 90000, "half-session-id-1")]
+        assert self.status(outcomes)["half-session"] == "active"
+
+    def test_an_unreadable_session_file_closes_nothing(self):
+        self.write(7001, "other-session-id-1")
+        (self.sessions_dir / "7004.json").write_text('{"pid": 70')
+        outcomes = [self.reading(60, 179000, "gone-session-id-1")]
+        assert self.status(outcomes)["gone-session"] == "active"
+
+    def test_a_live_session_keeps_its_age_rule(self):
+        self.write(7001, "open-session-id-1")
+        outcomes = [self.reading(3600, 90000, "open-session-id-1")]
+        assert self.status(outcomes)["open-session"] == "idle"
+
+    def test_a_missing_folder_changes_nothing(self):
+        outcomes = [self.reading(3 * 3600, 90000, "plain-session-id-1")]
+        assert self.status(outcomes)["plain-sessio"] == "idle"
+
+    def test_a_bad_file_changes_nothing(self):
+        self.sessions_dir.mkdir()
+        (self.sessions_dir / "1.json").write_text("{nope")
+        outcomes = [self.reading(60, 90000, "plain-session-id-1")]
+        assert self.status(outcomes)["plain-sessio"] == "active"
+
+    def ended_file(self):
+        return self.state_dir / "ended-sessions.json"
+
+    def test_an_ended_id_stays_dropped_after_the_replacing_process_exits(self):
+        self.write(7001, "new-session-id-1", ["old-session-id-1"])
+        outcomes = [self.reading(60, 90000, "old-session-id-1")]
+        assert "old-session-" not in self.status(outcomes)
+        assert list(json.loads(self.ended_file().read_text())) == ["old-session-id-1"]
+        assert "old-session-" not in self.status(outcomes, alive=())
+
+    def test_a_saved_id_older_than_a_day_is_shown_again(self):
+        self.ended_file().write_text(json.dumps({"old-session-id-1": int(time.time()) - 25 * 3600}))
+        outcomes = [self.reading(60, 90000, "old-session-id-1")]
+        assert self.status(outcomes, alive=())["old-session-"] == "active"
+
+    def test_an_id_that_is_current_again_is_forgotten(self):
+        self.ended_file().write_text(json.dumps({"old-session-id-1": int(time.time())}))
+        self.write(7001, "old-session-id-1")
+        outcomes = [self.reading(60, 90000, "old-session-id-1")]
+        assert self.status(outcomes)["old-session-"] == "active"
+        assert json.loads(self.ended_file().read_text()) == {}
+
+    def test_a_bad_saved_file_changes_nothing(self):
+        self.ended_file().write_text("{nope")
+        outcomes = [self.reading(60, 90000, "old-session-id-1")]
+        assert self.status(outcomes, alive=())["old-session-"] == "active"
+
+    def test_no_file_is_written_when_nothing_ended(self):
+        outcomes = [self.reading(60, 90000, "old-session-id-1")]
+        self.status(outcomes, alive=())
+        assert not self.ended_file().exists()
+
+    def ps_answer(self, code, stdout):
+        done = subprocess.CompletedProcess([], code, stdout=stdout, stderr="")
+        with mock.patch.object(server.subprocess, "run", return_value=done):
+            return server._process_table()
+
+    def own_line(self):
+        return f"{os.getpid()} 00:10 /usr/bin/python3\n"
+
+    def test_the_table_needs_a_clean_exit(self):
+        assert self.ps_answer(0, self.own_line()) is not None
+        assert self.ps_answer(1, self.own_line()) is None
+
+    def test_a_table_without_this_server_proves_nothing(self):
+        assert self.ps_answer(0, "7001 00:10 claude\n") is None
+
+    def test_a_header_is_skipped_and_spaces_stay_in_the_command(self):
+        lines = "PID ELAPSED COMMAND\n" + self.own_line() + "7001 1-00:00:10 /a b/claude\n"
+        table = self.ps_answer(0, lines)
+        assert table[7001]["command"] == "claude"
+        assert abs(time.time() - 86410 - table[7001]["started"]) < 5
+
+    def test_an_unreadable_pid_line_spoils_the_table(self):
+        assert self.ps_answer(0, self.own_line() + "7001 soon claude\n") is None
+        assert self.ps_answer(0, self.own_line() + "7001 00:10\n") is None
+
+    def test_a_pid_too_big_for_64_bits_is_skipped(self):
+        huge = "99999999999999999999 soon claude\n" + "9" * 5000 + " soon claude\n"
+        assert self.ps_answer(0, self.own_line() + huge) is not None
+
+    def test_a_carriage_return_ends_a_line(self):
+        lines = f"{os.getpid()} 00:10 py\r\n7001 00:10 x\r7002 00:10 y"
+        table = server._parse_process_table(lines, 0)
+        assert table[7001]["command"] == "x" and table[7002]["command"] == "y"
+
+    def test_a_start_too_big_for_a_float_means_another_process(self):
+        self.write(7001, "other-session-id-1")
+        body = {"pid": 7002, "sessionId": "huge-session-id-1", "startedAt": 10**400}
+        (self.sessions_dir / "7002.json").write_text(json.dumps(body))
+        outcomes = [self.reading(60, 90000, "huge-session-id-1")]
+        assert self.status(outcomes)["huge-session"] == "closed"
+
+    def test_the_last_line_for_a_pid_wins(self):
+        table = self.ps_answer(0, self.own_line() + "7001 00:10 zsh\n7001\t00:20  claude\n")
+        assert table[7001]["command"] == "claude"
+
+    def test_etime_must_be_plain_digits(self):
+        assert server._elapsed_seconds("1-00:00:10") == 86410
+        for bad in ("-01:05", "+5", "1_0", "x"):
+            with self.assertRaises(ValueError):
+                server._elapsed_seconds(bad)
+
+    def test_ps_lists_this_process(self):
+        assert (server._process_table() is not None) is (os.name != "nt")
+
+    def test_ps_failures_mean_no_table(self):
+        for error in (subprocess.TimeoutExpired(["ps"], 5), ValueError("x"), FileNotFoundError()):
+            with mock.patch.object(server.subprocess, "run", side_effect=error):
+                assert server._process_table() is None
+
+    def test_ps_runs_once_with_a_timeout_and_replacement_decoding(self):
+        done = subprocess.CompletedProcess([], 0, stdout=self.own_line(), stderr="")
+        with mock.patch.object(server.subprocess, "run", return_value=done) as run:
+            server._process_table()
+        assert run.call_args.args[0] == ["ps", "-A", "-o", "pid=,etime=,comm="]
+        assert run.call_args.kwargs["timeout"] == 5
+        assert run.call_args.kwargs["errors"] == "replace"
+
+    def test_the_process_table_is_taken_after_the_files_are_read(self):
+        self.write(7001, "open-session-id-1")
+        order = []
+        read = server._session_files
+
+        def files(directory):
+            order.append("files")
+            return read(directory)
+
+        def table():
+            order.append("table")
+            return None
+
+        with mock.patch.object(server, "_session_files", side_effect=files):
+            with mock.patch.object(server, "_process_table", side_effect=table):
+                server._refresh_session_state(str(self.sessions_dir), time.time())
+        assert order == ["files", "table"]
+
+    def test_many_session_files_take_one_ps_run(self):
+        for pid in range(7001, 7101):
+            self.write(pid, f"many-session-{pid}")
+        done = subprocess.CompletedProcess([], 0, stdout=self.own_line(), stderr="")
+        with mock.patch.object(server.subprocess, "run", return_value=done) as run:
+            server._refresh_session_state(str(self.sessions_dir), time.time())
+        assert run.call_count == 1
+
+    def test_a_refresh_holds_the_lock(self):
+        seen = []
+
+        def refresh(directory, now):
+            seen.append(server._session_state_lock.locked())
+            return (frozenset(), frozenset(), frozenset(), None)
+
+        server._session_state_cache.update(key=None, at=0.0)
+        with mock.patch.object(server, "_refresh_session_state", side_effect=refresh):
+            server._session_state()
+        assert seen == [True]
+
+    def test_a_second_caller_gets_the_last_value_while_a_refresh_runs(self):
+        last = (frozenset({"old"}), frozenset(), frozenset(), None)
+        started, release = threading.Event(), threading.Event()
+
+        def slow_refresh(directory, now):
+            started.set()
+            release.wait(10)
+            return (frozenset(), frozenset(), frozenset(), None)
+
+        server._session_state_cache.update(key=server._sessions_dir(), at=0.0, value=last)
+        with mock.patch.object(server, "_refresh_session_state", side_effect=slow_refresh):
+            first = threading.Thread(target=server._session_state)
+            first.start()
+            assert started.wait(10)
+            begun = time.monotonic()
+            assert server._session_state() == last
+            assert time.monotonic() - begun < 1
+            release.set()
+            first.join(10)
+
+    def test_the_folder_is_read_once_inside_the_cache_window(self):
+        self.write(7001, "busy-session-id-1", status="busy")
+        outcomes = [self.reading(3 * 3600, 90000, "busy-session-id-1")]
+        self.status(outcomes)
+        (self.sessions_dir / "7001.json").unlink()
+        with mock.patch.object(server, "_process_table", return_value=None):
+            assert self.timeline(outcomes)["session_status"]["busy-session"] == "active"
 
 
 class TestTranscriptCompactions(StateDirTestCase):
@@ -1549,3 +2166,95 @@ class TestPortRecovery(unittest.TestCase):
         server._write_pid_file(1234)
         server._remove_pid_file(1234)
         assert not self.pid_file.exists()
+
+
+def recall_row(event, **fields):
+    return {"ts": 1797000000.1, "hook": "recall", "event": event, **fields}
+
+
+class TestRecallStats(StateDirTestCase):
+    def recall(self, entries):
+        return server.compute_stats(entries, [])["recall"]
+
+    def test_empty_log_gives_zeros_and_null_hit_rate(self):
+        assert self.recall([]) == {
+            "index_runs": 0,
+            "chunks_indexed": 0,
+            "injections": 0,
+            "misses": 0,
+            "errors": 0,
+            "hit_rate": None,
+            "chars_injected": 0,
+            "est_tokens_injected": 0,
+            "sessions_with_recall": 0,
+        }
+
+    def test_other_hooks_do_not_count(self):
+        entries = [{"ts": 1.0, "hook": "idle-compact", "event": "recall_inject", "chars": 40}]
+        assert self.recall(entries)["injections"] == 0
+
+    def test_mixed_rows_are_summed(self):
+        entries = [
+            recall_row("recall_index", session_id="a", compacts=1, chunks=42, spills=3),
+            recall_row("recall_index", session_id="b", chunks=8),
+            recall_row("recall_inject", session_id="a", snippets=2, chars=5120, top_score=3.2),
+            recall_row("recall_inject", session_id="a", chars=1000),
+            recall_row("recall_inject", session_id="b", chars=3),
+            recall_row("recall_miss", session_id="a"),
+            recall_row("recall_error", session_id="a", stage="index"),
+        ]
+        assert self.recall(entries) == {
+            "index_runs": 2,
+            "chunks_indexed": 50,
+            "injections": 3,
+            "misses": 1,
+            "errors": 1,
+            "hit_rate": 75.0,
+            "chars_injected": 6123,
+            "est_tokens_injected": 1531,
+            "sessions_with_recall": 2,
+        }
+
+    def test_bad_fields_and_rows_are_skipped(self):
+        entries = [
+            recall_row("recall_index", chunks="many"),
+            recall_row("recall_index", chunks=True),
+            recall_row("recall_inject", session_id=7, chars=2.5),
+            recall_row("recall_inject", session_id="", chars=-4),
+            recall_row("recall_inject", chars=10**30),
+            recall_row(5),
+            recall_row("recall_other"),
+            {"ts": 1.0, "hook": "recall"},
+        ]
+        recall = self.recall(entries)
+        assert recall["index_runs"] == 2
+        assert recall["chunks_indexed"] == 0
+        assert recall["injections"] == 3
+        assert recall["chars_injected"] == 0
+        assert recall["sessions_with_recall"] == 0
+
+    def test_hit_rate_is_null_without_inject_or_miss_rows(self):
+        assert self.recall([recall_row("recall_index", chunks=3)])["hit_rate"] is None
+
+    def test_error_rows_are_counted_and_ignore_other_fields(self):
+        entries = [
+            recall_row("recall_error", session_id="a"),
+            recall_row("recall_error"),
+            recall_row("recall_error", stage=5),
+        ]
+        assert self.recall(entries)["errors"] == 3
+
+    def test_hit_rate_is_zero_with_only_misses(self):
+        assert self.recall([recall_row("recall_miss")])["hit_rate"] == 0.0
+
+    def test_window_drops_old_recall_rows(self):
+        now = time.time()
+        self.write_jsonl(
+            "log.jsonl",
+            [
+                {**recall_row("recall_inject", session_id="a", chars=400), "ts": now - 5 * 86400},
+                {**recall_row("recall_inject", session_id="b", chars=800), "ts": now - 60},
+            ],
+        )
+        assert server.compute_stats(*server.load_window(1))["recall"]["chars_injected"] == 800
+        assert server.compute_stats(*server.load_window(0))["recall"]["chars_injected"] == 1200
