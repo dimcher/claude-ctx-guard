@@ -445,7 +445,12 @@ pub async fn trigger_compact_impl() -> Result<String, String> {
         let text = std::fs::read_to_string(&newest).map_err(|e| e.to_string())?;
         let session_id = serde_json::from_str::<serde_json::Value>(&text)
             .ok()
-            .and_then(|value| value.get("sessionId").and_then(|id| id.as_str()).map(str::to_string))
+            .and_then(|value| {
+                value
+                    .get("sessionId")
+                    .and_then(|id| id.as_str())
+                    .map(str::to_string)
+            })
             .ok_or("No session id in the newest session file")?;
         let output = ctx_guard_command(&["compact-session", &session_id])
             .output()
@@ -632,6 +637,8 @@ fn toggle_label(stopped: bool) -> &'static str {
 
 /// What the menu's Stop/Start item says now, so the menu is only rebuilt when that changes.
 static MENU_SHOWS_STOPPED: AtomicBool = AtomicBool::new(false);
+/// Whether the menu currently shows the "Update available" item.
+static MENU_SHOWS_UPDATE: AtomicBool = AtomicBool::new(false);
 
 fn build_menu(app: &AppHandle<Wry>) -> tauri::Result<tauri::menu::Menu<Wry>> {
     let stopped = server::stopped_on_purpose();
@@ -643,23 +650,32 @@ fn build_menu(app: &AppHandle<Wry>) -> tauri::Result<tauri::menu::Menu<Wry>> {
     if let Ok(mut item) = COUNT_ITEM.lock() {
         *item = Some(show_count.clone());
     }
-    tauri::menu::MenuBuilder::new(app)
+    let mut builder = tauri::menu::MenuBuilder::new(app)
         .text(MENU_OPEN_DASHBOARD, "Open Dashboard")
         .text(MENU_RESTART_DASHBOARD, "Restart Dashboard")
         .text(MENU_TOGGLE_DASHBOARD, toggle_label(stopped))
         .separator()
-        .item(&show_count)
-        .separator()
-        .text(MENU_QUIT, "Quit CtxGuard")
-        .build()
+        .item(&show_count);
+    if let Some(tag) = crate::updates::available() {
+        MENU_SHOWS_UPDATE.store(true, Ordering::Relaxed);
+        builder = builder
+            .separator()
+            .text(MENU_UPDATE, format!("Update available: {tag}"));
+    } else {
+        MENU_SHOWS_UPDATE.store(false, Ordering::Relaxed);
+    }
+    builder.separator().text(MENU_QUIT, "Quit CtxGuard").build()
 }
 
-/// Rebuild the menu so "Stop Dashboard" / "Start Dashboard" matches the stop marker.
-fn refresh_menu(app: &AppHandle<Wry>) {
+/// Rebuild the menu so "Stop Dashboard" / "Start Dashboard" matches the stop marker
+/// and the "Update available" item matches the latest release check.
+pub fn refresh_menu(app: &AppHandle<Wry>) {
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return;
     };
-    if MENU_SHOWS_STOPPED.load(Ordering::Relaxed) == server::stopped_on_purpose() {
+    if MENU_SHOWS_STOPPED.load(Ordering::Relaxed) == server::stopped_on_purpose()
+        && MENU_SHOWS_UPDATE.load(Ordering::Relaxed) == crate::updates::available().is_some()
+    {
         return;
     }
     if let Ok(menu) = build_menu(app) {
@@ -690,6 +706,7 @@ const MENU_OPEN_DASHBOARD: &str = "open-dashboard";
 const MENU_RESTART_DASHBOARD: &str = "restart-dashboard";
 const MENU_TOGGLE_DASHBOARD: &str = "toggle-dashboard";
 const MENU_SHOW_COUNT: &str = "show-session-count";
+const MENU_UPDATE: &str = "update-available";
 const MENU_QUIT: &str = "quit";
 
 fn on_menu(app: &AppHandle<Wry>, id: &str) {
@@ -714,6 +731,7 @@ fn on_menu(app: &AppHandle<Wry>, id: &str) {
             tauri::async_runtime::spawn(async move { toggle_and_refresh(&app).await });
         }
         MENU_SHOW_COUNT => toggle_session_count(app),
+        MENU_UPDATE => crate::updates::open_release_page(),
         MENU_QUIT => {
             let app = app.clone();
             tauri::async_runtime::spawn(async move {

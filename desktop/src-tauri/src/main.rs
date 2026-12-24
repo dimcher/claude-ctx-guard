@@ -5,6 +5,7 @@ mod proc;
 mod server;
 mod sessions;
 mod tray;
+mod updates;
 mod wake;
 
 fn main() {
@@ -22,6 +23,9 @@ fn main() {
             server::start_health_monitor();
 
             wake::start(app.handle());
+
+            // Announce a newer release when one comes out.
+            updates::start(app.handle());
 
             Ok(())
         })
