@@ -546,7 +546,7 @@ def _windows_table_output() -> subprocess.CompletedProcess | None:
         "Get-CimInstance Win32_Process | ForEach-Object { "
         "try { $elapsed = ((Get-Date) - $_.CreationDate).TotalSeconds } catch { continue }; "
         "if ($elapsed -ge 0) { "
-        '"$($_.ProcessId) $($elapsed.ToString(\'F3\', [System.Globalization.CultureInfo]::InvariantCulture)) $($_.Name)" } }'
+        "\"$($_.ProcessId) $($elapsed.ToString('F3', [System.Globalization.CultureInfo]::InvariantCulture)) $($_.Name)\" } }"
     )
     for program in ("powershell", "pwsh"):
         try:
