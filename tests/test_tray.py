@@ -857,6 +857,105 @@ class TestMonitorSessionCards(unittest.TestCase):
         assert "data-session=" not in card
         assert "Over ceiling · compacts when idle" in card
 
+    def test_eta_projects_time_to_the_next_limit(self):
+        # Growing 5k per 10 min from 50k toward a 60k threshold: ~20 min.
+        timeline = self.timeline("active", tokens=50000)
+        timeline["session_trajectories"]["aaaa1111"] = [
+            {"ts": 0, "tokens": 40000},
+            {"ts": 600, "tokens": 45000},
+            {"ts": 1200, "tokens": 50000},
+        ]
+        card = self.run_panel(
+            "cardHtml(liveSessions(timeline)[0], timeline, {}, null, 0)", timeline
+        )
+        assert "≈ 20 min to threshold" in card
+
+    def test_eta_is_hidden_for_idle_sessions_and_flat_growth(self):
+        timeline = self.timeline("idle", tokens=50000)
+        timeline["session_trajectories"]["aaaa1111"] = [
+            {"ts": 0, "tokens": 40000},
+            {"ts": 600, "tokens": 50000},
+        ]
+        assert "to threshold" not in self.run_panel(
+            "cardHtml(liveSessions(timeline)[0], timeline, {}, null, 0)", timeline
+        )
+        flat = self.timeline("active", tokens=50000)
+        flat["session_trajectories"]["aaaa1111"] = [
+            {"ts": 0, "tokens": 50000},
+            {"ts": 600, "tokens": 50000},
+        ]
+        assert "to threshold" not in self.run_panel(
+            "cardHtml(liveSessions(timeline)[0], timeline, {}, null, 0)", flat
+        )
+
+    def test_per_card_savings_come_from_compaction_markers(self):
+        timeline = self.timeline("idle", tokens=90000)
+        timeline["compaction_markers"] = [
+            {
+                "session_id": "aaaa1111",
+                "ts": 0,
+                "before": 150000,
+                "after": 60000,
+                "by": "ctx-guard",
+            },
+            {
+                "session_id": "aaaa1111",
+                "ts": 10,
+                "before": 140000,
+                "after": 50000,
+                "by": "ctx-guard",
+            },
+        ]
+        card = self.run_panel(
+            "cardHtml(liveSessions(timeline)[0], timeline, {}, null, 0)", timeline
+        )
+        assert "saved 180k in 2 compactions" in card
+
+    def test_today_text_includes_savings_and_recall(self):
+        timeline = self.timeline("idle", tokens=90000)
+        timeline["compaction_markers"] = [
+            {"session_id": "aaaa1111", "ts": 0, "before": 150000, "after": 60000, "by": "ctx-guard"}
+        ]
+        stats = {
+            "compaction": {"total_savings": 42000},
+            "recall": {"injections": 12, "hit_rate": 84.0, "est_tokens_injected": 3100},
+        }
+        text = None
+        # todayText takes (timeline, stats); pass stats via a second const.
+        program = (
+            fake_navigator("MacIntel")
+            + "\n"
+            + self.code
+            + f"\nconst timeline = {json.dumps(timeline)};"
+            + f"\nconst stats = {json.dumps(stats)};"
+            + "\nconsole.log(JSON.stringify(todayText(timeline, stats)));"
+        )
+        out = subprocess.run(["node", "-e", program], capture_output=True, text=True, check=True)
+        text = json.loads(out.stdout)
+        assert "Saved ~42k tokens today" in text
+        assert "Recall: 12 injections · 84% hit · ~3k tokens" in text
+
+    def test_recent_hook_error_picks_the_newest_within_an_hour(self):
+        stats = {
+            "hooks": {
+                "context-guard": {"last_error": "boom", "last_error_ts": 1000},
+                "recall": {"last_error": "older", "last_error_ts": 500},
+                "ctxwarn": {"last_error": "stale", "last_error_ts": 100},
+            }
+        }
+        program = (
+            fake_navigator("MacIntel")
+            + "\n"
+            + self.code
+            + f"\nconst stats = {json.dumps(stats)};"
+            + "\nconsole.log(JSON.stringify(recentHookError(stats, 2000)));"
+        )
+        out = subprocess.run(["node", "-e", program], capture_output=True, text=True, check=True)
+        assert json.loads(out.stdout) == {"hook": "context-guard", "message": "boom", "ts": 1000}
+        program = program.replace("2000", "5000")
+        out = subprocess.run(["node", "-e", program], capture_output=True, text=True, check=True)
+        assert json.loads(out.stdout) is None
+
     def test_an_idle_session_under_its_threshold_has_no_compact_button(self):
         assert "data-session=" not in self.card("idle", tokens=30000)
 
