@@ -2115,7 +2115,10 @@ class TestPortRecovery(unittest.TestCase):
                 os.kill(pid, signal.SIGKILL)
             except OSError:
                 pass
-            os.waitpid(pid, 0)
+            try:
+                os.waitpid(pid, 0)
+            except ChildProcessError:
+                pass  # already reaped by _terminate_pid
 
     def test_recover_port_kills_stale_server_and_frees_port(self):
         with socket.socket() as sock:
@@ -2143,7 +2146,6 @@ class TestPortRecovery(unittest.TestCase):
         with (
             mock.patch.object(server, "_port_owner_pid", return_value=pid),
             mock.patch.object(server, "probe_dashboard", return_value=False),
-            mock.patch.object(server.time, "sleep"),
         ):
             assert server.recover_port(port) is True
 
@@ -2153,7 +2155,10 @@ class TestPortRecovery(unittest.TestCase):
             os.kill(pid, signal.SIGKILL)
         except OSError:
             pass
-        os.waitpid(pid, 0)
+        try:
+            os.waitpid(pid, 0)
+        except ChildProcessError:
+            pass  # already reaped by recover_port
 
     def test_pid_file_roundtrip(self):
         server._write_pid_file(4242)
