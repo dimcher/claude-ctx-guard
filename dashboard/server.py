@@ -435,7 +435,7 @@ def _add_post_compaction_points(
 
 SESSION_STATE_CACHE_SECONDS = 5
 SESSION_START_MATCH_SECONDS = 120
-SESSION_PS_TIMEOUT_SECONDS = 5
+SESSION_PS_TIMEOUT_SECONDS = 10
 ENDED_KEEP_SECONDS = 24 * 3600
 CLAUDE_COMMANDS = ("claude", "node")
 WORKING_STATUSES = ("busy", "shell")
@@ -533,13 +533,72 @@ def _parse_process_table(output: str, now: float) -> ProcessTable | None:
     return table
 
 
+def _windows_table_output() -> subprocess.CompletedProcess | None:
+    """One `pid elapsed_seconds name` line per process, from PowerShell.
+
+    Windows has no `ps` unless Git Bash is installed, and the autostart entry's PATH
+    may not include it, so the old ps-only table came back empty and no session was
+    ever marked closed. Win32_Process.CreationDate gives the start time directly.
+    The elapsed value is formatted with the invariant culture: on a decimal-comma
+    locale PowerShell would otherwise print "123,45" and the whole table would fail.
+    """
+    script = (
+        "Get-CimInstance Win32_Process | ForEach-Object { "
+        "try { $elapsed = ((Get-Date) - $_.CreationDate).TotalSeconds } catch { continue }; "
+        "if ($elapsed -ge 0) { "
+        "\"$($_.ProcessId) $($elapsed.ToString('F3', [System.Globalization.CultureInfo]::InvariantCulture)) $($_.Name)\" } }"
+    )
+    for program in ("powershell", "pwsh"):
+        try:
+            done = subprocess.run(
+                [program, "-NoProfile", "-NonInteractive", "-Command", script],
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=SESSION_PS_TIMEOUT_SECONDS,
+            )
+        except (OSError, ValueError, subprocess.SubprocessError):
+            continue
+        if done.returncode == 0:
+            return done
+    return None
+
+
+def _parse_windows_table(output: str, now: float) -> ProcessTable | None:
+    """Facts by pid from the PowerShell lines; a line that cannot be read spoils the
+    whole table, so its process is never taken for gone. Names lose `.exe` so
+    `claude.exe` matches CLAUDE_COMMANDS like `claude` does."""
+    table: ProcessTable = {}
+    for line in re.split(r"[\r\n]", output):
+        fields = re.split(r"[ \t]+", line.strip(PS_LINE_EDGE), maxsplit=2)
+        if not _is_pid_field(fields[0]):
+            continue
+        try:
+            elapsed = float(fields[1])
+        except (IndexError, ValueError):
+            return None
+        if elapsed < 0 or len(fields) < 3:
+            return None
+        name = os.path.basename(fields[2]).lower()
+        if name.endswith(".exe"):
+            name = name[: -len(".exe")]
+        table[int(fields[0])] = {"started": now - elapsed, "command": name}
+    return table
+
+
 def _process_table() -> ProcessTable | None:
-    """Every process's start time and command from one ps run, or None when ps failed, timed out
+    """Every process's start time and command, or None when the listing failed, timed out
     or did not list this server's own process, so no file can be taken for gone."""
-    done = _ps_table_output()
-    if done is None or done.returncode != 0:
-        return None
-    table = _parse_process_table(done.stdout, time.time())
+    if os.name == "nt":
+        done = _windows_table_output()
+        if done is None or done.returncode != 0:
+            return None
+        table = _parse_windows_table(done.stdout, time.time())
+    else:
+        done = _ps_table_output()
+        if done is None or done.returncode != 0:
+            return None
+        table = _parse_process_table(done.stdout, time.time())
     return table if table is not None and os.getpid() in table else None
 
 

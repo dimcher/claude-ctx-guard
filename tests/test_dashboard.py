@@ -1735,8 +1735,19 @@ class TestSessionFileLiveness(StateDirTestCase):
             with self.assertRaises(ValueError):
                 server._elapsed_seconds(bad)
 
-    def test_ps_lists_this_process(self):
-        assert (server._process_table() is not None) is (os.name != "nt")
+    def test_process_listing_lists_this_process(self):
+        # ps on Unix, PowerShell on Windows; either way the server's own pid is listed.
+        assert server._process_table() is not None
+
+    def test_windows_table_parses_powershell_lines(self):
+        lines = f"{os.getpid()} 10.5 python.exe\n7001 65.0 claude.exe\n7002 5.0 node.exe"
+        table = server._parse_windows_table(lines, 1000.0)
+        assert table[7001]["command"] == "claude"
+        assert table[7002]["command"] == "node"
+        assert table[7001]["started"] == 935.0
+        assert server._parse_windows_table("7001 soon claude.exe", 0) is None
+        assert server._parse_windows_table("7001 -1 claude.exe", 0) is None
+        assert server._parse_windows_table("7001 10.0", 0) is None
 
     def test_ps_failures_mean_no_table(self):
         for error in (subprocess.TimeoutExpired(["ps"], 5), ValueError("x"), FileNotFoundError()):
@@ -1747,8 +1758,11 @@ class TestSessionFileLiveness(StateDirTestCase):
         done = subprocess.CompletedProcess([], 0, stdout=self.own_line(), stderr="")
         with mock.patch.object(server.subprocess, "run", return_value=done) as run:
             server._process_table()
-        assert run.call_args.args[0] == ["ps", "-A", "-o", "pid=,etime=,comm="]
-        assert run.call_args.kwargs["timeout"] == 5
+        if os.name == "nt":
+            assert run.call_args.args[0][0] == "powershell"
+        else:
+            assert run.call_args.args[0] == ["ps", "-A", "-o", "pid=,etime=,comm="]
+        assert run.call_args.kwargs["timeout"] == 10
         assert run.call_args.kwargs["errors"] == "replace"
 
     def test_the_process_table_is_taken_after_the_files_are_read(self):

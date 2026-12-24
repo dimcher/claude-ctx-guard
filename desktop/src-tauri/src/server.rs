@@ -17,9 +17,11 @@ static SERVER_PROCESS: once_cell::sync::Lazy<Arc<Mutex<Option<Child>>>> =
 static COMPILED_FAILED: AtomicBool = AtomicBool::new(false);
 
 /// Interval for periodic health checks while the tray is awake (seconds).
-const POLL_INTERVAL_SECS: u64 = 30;
+/// 15s with 3 failures restarts a dead server within ~45s, not ~90s.
+const POLL_INTERVAL_SECS: u64 = 15;
 /// Number of consecutive failed health checks before restarting the server.
-const MAX_CONSECUTIVE_FAILURES: u32 = 3;
+/// Two at 15s restarts a dead server within ~30s.
+const MAX_CONSECUTIVE_FAILURES: u32 = 2;
 /// Number of dashboard stderr lines kept to explain a failed start.
 const STDERR_TAIL_LINES: usize = 10;
 /// Interpreter names tried newest first, before the system `python3`.
@@ -516,7 +518,10 @@ pub async fn restart_dashboard_on_purpose() -> Result<(), String> {
     start_dashboard_on_purpose().await
 }
 
-/// Spawn `program` for `script` and wait up to five seconds for it to answer.
+/// Spawn `program` for `script` and wait for up to ten attempts for it to answer.
+/// Ten, not five: a cold Python start on Windows (first run, Defender scan) can take
+/// longer than five seconds, and giving up early left the popover on "Server down".
+/// Each attempt sleeps 1s then health-checks (up to 3s), so the worst case is ~40s.
 async fn start_with(program: &str, script: &str) -> Result<(), String> {
     log::info!("Starting dashboard server: {} {}", program, script);
 
@@ -533,8 +538,8 @@ async fn start_with(program: &str, script: &str) -> Result<(), String> {
 
     log::info!("Dashboard server started (PID {:?})", pid);
 
-    for attempt in 1..=5 {
-        sleep(Duration::from_secs(1)).await;
+    for attempt in 1..=10 {
+        sleep(Duration::from_millis(500)).await;
         if let Some(status) = server_exit_status().await {
             let reason = format!("exited immediately ({})", status);
             return Err(start_failure_message(program, script, &reason, &tail));
@@ -543,13 +548,13 @@ async fn start_with(program: &str, script: &str) -> Result<(), String> {
             log::info!("Dashboard server is healthy (attempt {})", attempt);
             return Ok(());
         }
-        log::debug!("Health check attempt {}/5 failed, retrying…", attempt);
+        log::debug!("Health check attempt {}/10 failed, retrying…", attempt);
     }
 
     Err(start_failure_message(
         program,
         script,
-        "did not become healthy after 5 checks",
+        "did not become healthy after 10 checks",
         &tail,
     ))
 }

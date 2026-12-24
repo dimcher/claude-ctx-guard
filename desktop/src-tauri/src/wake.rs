@@ -10,7 +10,10 @@ use tokio::sync::mpsc;
 use crate::sessions::{self, Sessions};
 
 const AWAKE_POLL: Duration = Duration::from_secs(30);
-const ASLEEP_POLL: Duration = Duration::from_secs(300);
+/// Backstop while asleep: the watcher wakes the tray sooner when it runs, so this only
+/// bounds how long a missed folder change can leave the server down. 30s, not 5 minutes:
+/// a session opened while asleep used to wait the whole backstop before the popover had data.
+const ASLEEP_POLL: Duration = Duration::from_secs(30);
 /// A session start writes its file in a few steps; one check after they settle is enough.
 const SETTLE: Duration = Duration::from_millis(500);
 
@@ -121,8 +124,11 @@ async fn start_dashboard(app: &AppHandle<Wry>) {
 
 /// Start the dashboard while asleep, because the user is about to look at it.
 /// It still stays off when the user stopped it on purpose.
+///
+/// Also when awake but the server is not answering: a click used to do nothing in that
+/// state, leaving the popover on "Server down" until the health monitor's next round.
 pub async fn dashboard_on_demand(app: &AppHandle<Wry>) {
-    if !is_awake() {
+    if !is_awake() || !crate::server::check_server_health().await.unwrap_or(false) {
         start_dashboard(app).await;
     }
 }
@@ -318,7 +324,7 @@ mod tests {
     #[test]
     fn the_backstop_poll_is_slow_while_asleep() {
         assert_eq!(poll_interval(Mode::Awake, true), Duration::from_secs(30));
-        assert_eq!(poll_interval(Mode::Asleep, true), Duration::from_secs(300));
+        assert_eq!(poll_interval(Mode::Asleep, true), Duration::from_secs(30));
     }
 
     #[test]

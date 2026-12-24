@@ -1972,7 +1972,8 @@ wtray_install_from() {
 }
 
 wtray_explain_skip() {
-    warn "Tray app not installed: this release has no prebuilt Windows app and cargo is not available"
+    warn "Tray app not installed: the prebuilt Windows app could not be downloaded and cargo is not available"
+    warn "The download is skipped when gh is not signed in (its build provenance cannot be checked): run gh auth login, or set CTX_GUARD_ALLOW_UNVERIFIED=1 to accept it unverified"
     warn "To build it here: install Rust (rustup) with the Visual Studio C++ build tools, then run the installer again"
 }
 

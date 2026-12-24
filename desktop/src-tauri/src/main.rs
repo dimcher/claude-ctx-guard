@@ -5,6 +5,7 @@ mod proc;
 mod server;
 mod sessions;
 mod tray;
+mod updates;
 mod wake;
 
 fn main() {
@@ -12,6 +13,7 @@ fn main() {
 
     app_builder()
         .plugin(tauri_plugin_shell::init())
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
@@ -23,6 +25,9 @@ fn main() {
 
             wake::start(app.handle());
 
+            // Announce a newer release when one comes out.
+            updates::start(app.handle());
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -32,6 +37,7 @@ fn main() {
             tray::cmd_health_check,
             tray::cmd_compact_session,
             tray::cmd_panel_data,
+            tray::cmd_open_update,
             tray::cmd_restart_dashboard,
             tray::cmd_hide_panel,
         ])

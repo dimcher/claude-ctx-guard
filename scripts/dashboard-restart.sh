@@ -361,6 +361,13 @@ dashboard_finish_restart() {
         ok "dashboard server: left stopped, as you stopped it ('ctx-guard dashboard start' starts it)"
         return 0
     fi
+    if [ "$1" = true ] && ! $DASHBOARD_WAS_RUNNING; then
+        # Fresh install: nothing was running, so the tray's wake loop would wait for a
+        # session before starting the server. Start it now; the tray reuses it when
+        # a session opens, and it keeps answering if none does.
+        dashboard_start_in_background
+        return 0
+    fi
     $DASHBOARD_WAS_RUNNING || return 0
     if [ "$1" = true ]; then
         ok "dashboard server: stopped the old copy; the tray app starts the new one"

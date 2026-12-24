@@ -19,7 +19,14 @@ release_name() {
     if [ -s "$1/VERSION" ]; then
         head -n 1 "$1/VERSION"
     else
-        git -C "$1" describe --tags --always 2>/dev/null
+        # Only a version tag counts: a bare commit hash from an untagged clone
+        # would make the tray's update check unable to compare versions.
+        local described
+        described=$(git -C "$1" describe --tags --always 2>/dev/null) || return 1
+        case "$described" in
+            v[0-9]*.[0-9]*.[0-9]*|*[0-9]*.[0-9]*.[0-9]*) printf '%s\n' "$described" ;;
+            *) return 1 ;;
+        esac
     fi
 }
 

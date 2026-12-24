@@ -255,6 +255,15 @@ class TestStopForUpgrade(RestartHome):
         self.assertEqual(done.stdout, "")
         self.assertFalse(self.cli_calls.exists())
 
+    def test_a_fresh_install_with_a_tray_starts_the_server_now(self):
+        # Nothing was running, so the tray's wake loop would wait for a session
+        # before starting the server; the popover would stay empty for minutes.
+        self.install_new_server()
+        done = self.run_shell("dashboard_stop_for_upgrade", "dashboard_finish_restart true")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertTrue(self.alive(self.started_pid()))
+        self.assertIn("restarted with the new files", done.stdout)
+
     def test_a_program_that_is_not_ours_on_the_port_is_never_stopped(self):
         self.install_stub_cli()
         other = self.start_listener("other", "listener.py")

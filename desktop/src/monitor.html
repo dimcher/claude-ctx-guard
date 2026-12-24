@@ -57,6 +57,10 @@
  .dot.warn { background: var(--warn); }
  .dot.danger { background: var(--danger); }
  .notice { font-size: 11px; color: var(--warn); margin: -4px 0 8px; display: none; }
+ .update { display: none; align-items: center; justify-content: space-between; gap: 8px; background: var(--card); border: 1px solid var(--accent); border-radius: 9px; padding: 7px 10px; margin-bottom: 8px; font-size: 12px; }
+ .update .text { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+ .update .text b { color: var(--accent); font-weight: 600; }
+ .update button { flex-shrink: 0; background: var(--accent); color: #fff; border: none; border-radius: 6px; padding: 4px 10px; font-size: 11px; font-weight: 600; cursor: pointer; }
  .empty { color: var(--muted); font-size: 12px; text-align: center; padding: 18px 0; display: none; }
  #sessions { max-height: 380px; overflow-y: auto; }
  #sessions::-webkit-scrollbar { width: 4px; }
@@ -106,6 +110,10 @@
    <span class="title">CtxGuard</span>
    <span class="server"><span class="dot" id="server-dot"></span><span id="server-text">Connecting…</span></span>
   </div>
+  <div class="update" id="update">
+   <span class="text" id="update-text"></span>
+   <button id="btn-update">Update</button>
+  </div>
   <div class="notice" id="notice"></div>
   <div id="sessions"></div>
   <div class="empty" id="empty">No Claude Code sessions right now</div>
@@ -114,6 +122,7 @@
    <button class="btn" id="btn-dashboard">Dashboard</button>
    <button class="btn" id="btn-health">Health</button>
    <button class="btn" id="btn-restart">Restart</button>
+   <button class="btn" id="btn-compact-all" style="display: none">Compact all</button>
   </div>
   <div class="result" id="result"></div>
  </div>
@@ -257,21 +266,81 @@
  }
 
  function canCompact(session, state) {
-  return compactSupported && !session.closed && (state.cls === 'danger' || state.cls === 'warn');
+  // A working session compacts on its own when it goes idle, so the button is
+  // only for idle sessions over their threshold.
+  return compactSupported && session.idle && !session.closed && (state.cls === 'danger' || state.cls === 'warn');
  }
 
- function footHtml(session, state, marker, now) {
+ function footHtml(session, state, marker, now, timeline, stats) {
   const note = currentNote(session.sid);
   const compacting = Boolean(note && note.busy) && !session.closed;
-  const text = note
+  let text = note
    ? '<span class="note' + (note.ok ? ' ok' : '') + '">' + escapeHtml(note.text) + '</span>'
    : '<span class="last">' + escapeHtml(lastCompactionText(marker, now)) + '</span>';
+  if (!note) {
+   const eta = etaText(session, timeline, stats);
+   const saved = savedText(session, timeline);
+   if (eta || saved) {
+    text = '<span class="last">' + escapeHtml(lastCompactionText(marker, now)) +
+     (eta ? ' · ' + escapeHtml(eta) : '') + (saved ? ' · ' + escapeHtml(saved) : '') + '</span>';
+   }
+  }
   const button = session.fullId && (compacting || canCompact(session, state))
    ? '<button class="mini" data-session="' + escapeHtml(session.fullId) + '" data-sid="' + escapeHtml(session.sid) + '"' +
      (note && note.busy ? ' disabled' : '') + ' title="Types /compact into this session\'s iTerm2 tab when its prompt is empty">' +
      (note && note.busy ? 'Compacting…' : 'Compact') + '</button>'
    : '';
   return '<div class="foot">' + text + button + '</div>';
+ }
+
+// Tokens saved by this session's compactions today, from the markers.
+ function savedText(session, timeline) {
+  const markers = (timeline.compaction_markers || []).filter(function(m) {
+   return m.session_id === session.sid && m.before != null && m.after != null;
+  });
+  if (!markers.length) return '';
+  const saved = markers.reduce(function(sum, m) { return sum + (m.before - m.after); }, 0);
+  if (saved <= 0) return '';
+  return 'saved ' + shortTokens(saved) + (markers.length > 1 ? ' in ' + markers.length + ' compactions' : '');
+ }
+
+// "≈ 12 min to ceiling" from the recent growth rate, or '' when it cannot be
+// projected: idle/closed sessions, flat or falling tokens, or an ETA over 6 h.
+ function etaText(session, timeline, stats) {
+  if (session.idle || session.closed) return '';
+  const points = (timeline.session_trajectories || {})[session.sid] || [];
+  if (points.length < 2) return '';
+  const last = points[points.length - 1];
+  const windowStart = last.ts - 1800; // last 30 minutes
+  const recent = points.filter(function(p) { return p.ts >= windowStart; });
+  if (recent.length < 2 || recent[recent.length - 1].ts - recent[0].ts < 60) return '';
+  const n = recent.length;
+  const meanTs = recent.reduce(function(s, p) { return s + p.ts; }, 0) / n;
+  const meanTokens = recent.reduce(function(s, p) { return s + p.tokens; }, 0) / n;
+  let num = 0, den = 0;
+  recent.forEach(function(p) {
+   num += (p.ts - meanTs) * (p.tokens - meanTokens);
+   den += (p.ts - meanTs) * (p.ts - meanTs);
+  });
+  if (!den) return '';
+  const slope = num / den; // tokens per second
+  if (slope <= 0) return '';
+  const limits = sessionLimits(timeline, stats, session.sid);
+  const target = session.tokens < (limits.threshold || Infinity) ? limits.threshold
+   : session.tokens < (limits.ceiling || Infinity) ? limits.ceiling : null;
+  if (!target || session.tokens >= target) return '';
+  const seconds = (target - session.tokens) / slope;
+  if (seconds > 21600) return '';
+  const label = target === limits.threshold ? 'threshold' : 'ceiling';
+  return '≈ ' + durationText(seconds) + ' to ' + label;
+ }
+
+ function durationText(seconds) {
+  if (seconds < 60) return '1 min';
+  if (seconds < 3600) return Math.max(1, Math.round(seconds / 60)) + ' min';
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.round((seconds % 3600) / 60);
+  return hours + ' h' + (minutes ? ' ' + minutes + ' min' : '');
  }
 
  function cardHtml(session, timeline, stats, marker, now) {
@@ -285,15 +354,28 @@
    '<div class="row"><span class="big">' + shortTokens(session.tokens) + '<span class="unit">tokens</span></span>' +
    '<span class="state ' + state.cls + '">' + escapeHtml(state.text) + '<br><span class="last">' + escapeHtml(limitText) + '</span></span></div>' +
    barHtml(session.tokens, limits, state.cls) +
-   footHtml(session, state, marker, now) +
+   footHtml(session, state, marker, now, timeline, stats) +
    '</div>';
  }
 
- function todayText(timeline) {
+ function todayText(timeline, stats) {
   const markers = timeline.compaction_markers || [];
-  if (!markers.length) return '';
-  const byGuard = markers.filter(function(m) { return m.by === 'ctx-guard'; }).length;
-  return 'Today: ' + markers.length + ' compaction' + (markers.length === 1 ? '' : 's') + ' · ' + byGuard + ' by ctx-guard';
+  const parts = [];
+  if (markers.length) {
+   const byGuard = markers.filter(function(m) { return m.by === 'ctx-guard'; }).length;
+   parts.push('Today: ' + markers.length + ' compaction' + (markers.length === 1 ? '' : 's') + ' · ' + byGuard + ' by ctx-guard');
+  }
+  const compaction = (stats && stats.compaction) || {};
+  if (compaction.total_savings > 0) {
+   parts.push('Saved ~' + shortTokens(compaction.total_savings) + ' tokens today');
+  }
+  const recall = (stats && stats.recall) || {};
+  if (recall.injections > 0) {
+   const hit = recall.hit_rate != null ? ' · ' + Math.round(recall.hit_rate) + '% hit' : '';
+   parts.push('Recall: ' + recall.injections + ' injection' + (recall.injections === 1 ? '' : 's') + hit +
+    ' · ~' + shortTokens(recall.est_tokens_injected) + ' tokens');
+  }
+  return parts.join(' · ');
  }
 
  function renderSessions(data) {
@@ -305,7 +387,35 @@
    return cardHtml(s, timeline, data.stats, markers[s.sid], now);
   }).join('');
   document.getElementById('empty').style.display = sessions.length ? 'none' : 'block';
-  document.getElementById('today').textContent = todayText(timeline);
+  document.getElementById('today').textContent = todayText(timeline, data.stats);
+  updateCompactAll(sessions, timeline, data.stats);
+ }
+
+// Sessions that can be compacted right now: idle, over their threshold, with a full id.
+ function compactableSessions(sessions, timeline, stats) {
+  return sessions.filter(function(s) {
+   if (!s.fullId || s.closed || !s.idle) return false;
+   const limits = sessionLimits(timeline, stats, s.sid);
+   return (limits.threshold && s.tokens >= limits.threshold) ||
+    (limits.ceiling && s.tokens >= limits.ceiling);
+  });
+ }
+
+ function updateCompactAll(sessions, timeline, stats) {
+  const button = document.getElementById('btn-compact-all');
+  if (!button) return;
+  const eligible = compactableSessions(sessions, timeline, stats);
+  button.style.display = eligible.length > 1 ? '' : 'none';
+  button.textContent = 'Compact all (' + eligible.length + ')';
+ }
+
+ async function compactAll() {
+  if (!lastData) return;
+  const sessions = liveSessions(lastData.timeline || {});
+  const eligible = compactableSessions(sessions, lastData.timeline || {}, lastData.stats);
+  for (const session of eligible) {
+   await compactSession(session.sid, session.fullId);
+  }
  }
 
  function sessionCountText(count) {
@@ -323,12 +433,45 @@
   notice.style.display = text ? 'block' : 'none';
  }
 
+ function setUpdate(update) {
+  const banner = document.getElementById('update');
+  if (!update || !update.tag) {
+   banner.style.display = 'none';
+   return;
+  }
+  document.getElementById('update-text').innerHTML =
+   'Update available: <b>' + escapeHtml(update.tag) + '</b>';
+  banner.style.display = 'flex';
+ }
+
  function showFresh(data) {
   lastData = data;
   lastOkAt = Date.now();
-  setServer('ok', 'Server OK · ' + sessionCountText(openSessions(liveSessions(data.timeline || {})).length));
-  setNotice('');
+  const error = recentHookError(data.stats, Date.now() / 1000);
+  if (error) {
+   setServer('warn', 'Hook error · ' + error.hook);
+   setNotice(error.hook + ' errored ' + ago(Date.now() / 1000 - error.ts) + ': ' + error.message);
+  } else {
+   setServer('ok', 'Server OK · ' + sessionCountText(openSessions(liveSessions(data.timeline || {})).length));
+   setNotice('');
+  }
+  setUpdate(data.update);
   renderSessions(data);
+ }
+
+// The most recent hook error in the last hour, or null. Hooks fail open, so
+// without this a broken hook is invisible until the dashboard is opened.
+ function recentHookError(stats, now) {
+  const hooks = (stats && stats.hooks) || {};
+  let latest = null;
+  Object.keys(hooks).forEach(function(name) {
+   const hook = hooks[name] || {};
+   if (hook.last_error && typeof hook.last_error_ts === 'number' &&
+    now - hook.last_error_ts <= 3600 && (!latest || hook.last_error_ts > latest.ts)) {
+    latest = { hook: name, message: hook.last_error, ts: hook.last_error_ts };
+   }
+  });
+  return latest;
  }
 
  function showStale(reason) {
@@ -434,7 +577,14 @@
   const dashboard = document.getElementById('btn-dashboard');
   const health = document.getElementById('btn-health');
   const restart = document.getElementById('btn-restart');
+  const update = document.getElementById('btn-update');
+  const compactAllButton = document.getElementById('btn-compact-all');
   restart.addEventListener('click', function() { restartDashboard(restart); });
+  compactAllButton.addEventListener('click', function() { compactAll(); });
+  update.addEventListener('click', function() {
+   tauriInvoke('cmd_open_update');
+   showResult('Opening the release page…');
+  });
   dashboard.addEventListener('click', function() { runButton(dashboard, 'cmd_open_browser', ''); });
   health.addEventListener('click', function() {
    showResult('Running health check…');

@@ -127,6 +127,66 @@ fn table_of(output: Option<(Option<i32>, String)>, own: i64, now: f64) -> Option
     parse_table(&text, now).filter(|table| table.contains_key(&own))
 }
 
+/// Facts by pid from the PowerShell `pid elapsed_seconds name` lines; a line that cannot
+/// be read spoils the whole table, so its process is never taken for gone. Names lose
+/// `.exe` so `claude.exe` matches CLAUDE_COMMANDS like `claude` does.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn parse_windows_table(output: &str, now: f64) -> Option<ProcessTable> {
+    let mut table = ProcessTable::new();
+    for line in output.split(['\n', '\r']) {
+        let fields = ps_fields(line);
+        let Some(pid) = pid_field(fields[0]) else {
+            continue;
+        };
+        let [_, elapsed, name] = fields.as_slice() else {
+            return None;
+        };
+        let elapsed: f64 = elapsed.parse().ok()?;
+        if elapsed < 0.0 {
+            return None;
+        }
+        let mut command = name.rsplit(['/', '\\']).next().unwrap_or("").to_lowercase();
+        if command.ends_with(".exe") {
+            command.truncate(command.len() - 4);
+        }
+        table.insert(
+            pid,
+            ProcessFacts {
+                started: now - elapsed,
+                command,
+            },
+        );
+    }
+    Some(table)
+}
+
+#[cfg(windows)]
+fn process_table() -> Option<ProcessTable> {
+    // Windows has no `ps` unless Git Bash is installed, and the autostart entry's
+    // PATH may not include it. Win32_Process.CreationDate gives the start time directly.
+    // The elapsed value is formatted with the invariant culture: on a decimal-comma
+    // locale PowerShell would otherwise print "123,45" and the whole table would fail.
+    let script = "Get-CimInstance Win32_Process | ForEach-Object { \
+        try { $elapsed = ((Get-Date) - $_.CreationDate).TotalSeconds } catch { continue }; \
+        if ($elapsed -ge 0) { \"$($_.ProcessId) $($elapsed.ToString('F3', [System.Globalization.CultureInfo]::InvariantCulture)) $($_.Name)\" } }";
+    for program in ["powershell", "pwsh"] {
+        let output = run_capture_with_code(
+            program,
+            &["-NoProfile", "-NonInteractive", "-Command", script],
+            DEFAULT_TIMEOUT,
+        );
+        if let Some((Some(0), text)) = output {
+            if let Some(table) = parse_windows_table(&text, ctx_guard_common::now_secs())
+                .filter(|table| table.contains_key(&i64::from(std::process::id())))
+            {
+                return Some(table);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(not(windows))]
 fn process_table() -> Option<ProcessTable> {
     let output = run_capture_with_code("ps", &["-A", "-o", "pid=,etime=,comm="], DEFAULT_TIMEOUT);
     table_of(
@@ -464,6 +524,21 @@ mod tests {
     fn the_last_line_for_a_pid_wins() {
         let listed = table("9 00:10 dash\n7 00:10 zsh\n7\t00:20  claude\n").unwrap();
         assert_eq!(listed[&7].command, "claude");
+    }
+
+    #[test]
+    fn windows_table_parses_powershell_lines() {
+        let listed = parse_windows_table(
+            "9 10.5 python.exe\n7 65.0 claude.exe\n8 5.0 node.exe",
+            1000.0,
+        )
+        .unwrap();
+        assert_eq!(listed[&7].command, "claude");
+        assert_eq!(listed[&8].command, "node");
+        assert_eq!(listed[&7].started, 935.0);
+        assert!(parse_windows_table("7 soon claude.exe", 0.0).is_none());
+        assert!(parse_windows_table("7 -1 claude.exe", 0.0).is_none());
+        assert!(parse_windows_table("7 10.0", 0.0).is_none());
     }
 
     #[cfg(unix)]
