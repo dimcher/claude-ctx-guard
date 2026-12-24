@@ -118,6 +118,8 @@ fn make_app(port: u16, dir: PathBuf) -> &'static App {
         started_at: info::now_seconds(),
         store: Mutex::new(store),
         shutdown: &SHUTDOWN,
+        version_file: home.join(".claude").join("scripts").join("VERSION"),
+        started_epoch: ctx_guard_common::now_secs(),
     }))
 }
 

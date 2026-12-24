@@ -530,6 +530,7 @@ function switchTab(tabName: string): void {
   // Load settings data on first visit — coupled to tab visibility so it fires
   // reliably regardless of whether earlier JS initialization succeeded.
   if (tabName === 'settings' && !_settingsData) void loadSettings();
+  if (tabName === 'about' && !_aboutLoaded) void loadAbout();
   if (tabName === 'tech') void openTechTab(window.__lastStats);
 }
 
@@ -743,6 +744,92 @@ function showFeedback(msg: string, type: string): void {
   el.className = 'settings-feedback ' + type;
   el.textContent = msg;
   el.style.display = msg ? 'block' : 'none';
+}
+
+/* ── About tab logic ───────────────────────────────────────── */
+let _aboutLoaded = false;
+
+function formatEpoch(epoch: number | null | undefined): string {
+  if (epoch == null || isNaN(epoch)) return '—';
+  return new Date(epoch * 1000).toLocaleString(undefined, {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+}
+
+function formatDuration(seconds: number): string {
+  if (!isFinite(seconds) || seconds < 0) return '—';
+  const totalMinutes = Math.floor(seconds / 60);
+  const days = Math.floor(totalMinutes / 1440);
+  const hours = Math.floor((totalMinutes % 1440) / 60);
+  const minutes = totalMinutes % 60;
+  const parts: string[] = [];
+  if (days > 0) parts.push(days + 'd');
+  if (hours > 0) parts.push(hours + 'h');
+  parts.push(minutes + 'm');
+  return parts.join(' ');
+}
+
+function setAboutValue(id: string, text: string): void {
+  const el = document.getElementById(id);
+  if (el) el.textContent = text;
+}
+
+async function loadAbout(): Promise<void> {
+  try {
+    const resp = await fetch('/api/about', { signal: AbortSignal.timeout(10000) });
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    const about = (await resp.json()) as AboutData;
+    _aboutLoaded = true;
+    renderAbout(about);
+  } catch (e: unknown) {
+    // The Rust dashboard build may not serve /api/about yet; keep the tab useful.
+    const note = document.getElementById('about-note');
+    if (note) {
+      note.style.display = 'block';
+      note.textContent =
+        'Install details unavailable (' +
+        escapeHtml(e instanceof Error ? e.message : String(e)) +
+        '): this dashboard server build does not expose /api/about. The links below still work.';
+    }
+    setAboutValue('about-version', '—');
+    setAboutValue('about-installed', '—');
+    setAboutValue('about-updated', '—');
+    setAboutValue('about-server', '—');
+  }
+}
+
+function renderAbout(about: AboutData): void {
+  setAboutValue('about-version', about.version || 'unknown');
+
+  const releaseEl = document.getElementById('about-release');
+  if (releaseEl) {
+    if (about.release_url) {
+      const a = document.createElement('a');
+      a.href = about.release_url;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.style.color = 'var(--accent)';
+      a.textContent = about.version ? 'View ' + about.version + ' on GitHub' : 'View on GitHub';
+      releaseEl.replaceChildren(a);
+    } else {
+      releaseEl.textContent = '—';
+    }
+  }
+
+  setAboutValue('about-installed', formatEpoch(about.installed_at));
+  setAboutValue('about-updated', formatEpoch(about.last_updated));
+  setAboutValue(
+    'about-server',
+    'up ' + formatDuration(about.server.uptime_seconds) + ' (since ' + formatEpoch(about.server.started_at) + ')',
+  );
+  setAboutValue('about-state-dir', about.state_dir || '~/.claude/context-guard');
+
+  const footerVersion = document.getElementById('footer-version');
+  if (footerVersion && about.version) footerVersion.textContent = ' ' + about.version;
 }
 
 /* ── Delegated event handlers ──────────────────────────────── */
