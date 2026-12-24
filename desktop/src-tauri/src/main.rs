@@ -37,6 +37,7 @@ fn main() {
             tray::cmd_health_check,
             tray::cmd_compact_session,
             tray::cmd_panel_data,
+            tray::cmd_open_update,
             tray::cmd_restart_dashboard,
             tray::cmd_hide_panel,
         ])

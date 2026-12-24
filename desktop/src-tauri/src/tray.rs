@@ -895,10 +895,25 @@ pub async fn cmd_health_check() -> Result<String, String> {
     Ok(health_text(output))
 }
 
-/// Tauri command: today's stats and timeline for the panel.
+/// Tauri command: today's stats and timeline for the panel, plus the newest
+/// release tag when one is newer than the installed version.
 #[tauri::command]
 pub async fn cmd_panel_data() -> Result<serde_json::Value, String> {
-    server::panel_data().await
+    let mut data = server::panel_data().await?;
+    data["update"] = match crate::updates::available() {
+        Some(tag) => serde_json::json!({
+            "tag": tag,
+            "url": format!("https://github.com/dimcher/claude-ctx-guard/releases/tag/{tag}"),
+        }),
+        None => serde_json::Value::Null,
+    };
+    Ok(data)
+}
+
+/// Tauri command: open the release page for the available update (the panel's banner).
+#[tauri::command]
+pub fn cmd_open_update() {
+    crate::updates::open_release_page();
 }
 
 /// Tauri command: restart the dashboard server and return once it answers (the panel's Restart button).

@@ -57,6 +57,10 @@
  .dot.warn { background: var(--warn); }
  .dot.danger { background: var(--danger); }
  .notice { font-size: 11px; color: var(--warn); margin: -4px 0 8px; display: none; }
+ .update { display: none; align-items: center; justify-content: space-between; gap: 8px; background: var(--card); border: 1px solid var(--accent); border-radius: 9px; padding: 7px 10px; margin-bottom: 8px; font-size: 12px; }
+ .update .text { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+ .update .text b { color: var(--accent); font-weight: 600; }
+ .update button { flex-shrink: 0; background: var(--accent); color: #fff; border: none; border-radius: 6px; padding: 4px 10px; font-size: 11px; font-weight: 600; cursor: pointer; }
  .empty { color: var(--muted); font-size: 12px; text-align: center; padding: 18px 0; display: none; }
  #sessions { max-height: 380px; overflow-y: auto; }
  #sessions::-webkit-scrollbar { width: 4px; }
@@ -105,6 +109,10 @@
   <div class="header">
    <span class="title">CtxGuard</span>
    <span class="server"><span class="dot" id="server-dot"></span><span id="server-text">Connecting…</span></span>
+  </div>
+  <div class="update" id="update">
+   <span class="text" id="update-text"></span>
+   <button id="btn-update">Update</button>
   </div>
   <div class="notice" id="notice"></div>
   <div id="sessions"></div>
@@ -325,11 +333,23 @@
   notice.style.display = text ? 'block' : 'none';
  }
 
+ function setUpdate(update) {
+  const banner = document.getElementById('update');
+  if (!update || !update.tag) {
+   banner.style.display = 'none';
+   return;
+  }
+  document.getElementById('update-text').innerHTML =
+   'Update available: <b>' + escapeHtml(update.tag) + '</b>';
+  banner.style.display = 'flex';
+ }
+
  function showFresh(data) {
   lastData = data;
   lastOkAt = Date.now();
   setServer('ok', 'Server OK · ' + sessionCountText(openSessions(liveSessions(data.timeline || {})).length));
   setNotice('');
+  setUpdate(data.update);
   renderSessions(data);
  }
 
@@ -436,7 +456,12 @@
   const dashboard = document.getElementById('btn-dashboard');
   const health = document.getElementById('btn-health');
   const restart = document.getElementById('btn-restart');
+  const update = document.getElementById('btn-update');
   restart.addEventListener('click', function() { restartDashboard(restart); });
+  update.addEventListener('click', function() {
+   tauriInvoke('cmd_open_update');
+   showResult('Opening the release page…');
+  });
   dashboard.addEventListener('click', function() { runButton(dashboard, 'cmd_open_browser', ''); });
   health.addEventListener('click', function() {
    showResult('Running health check…');
