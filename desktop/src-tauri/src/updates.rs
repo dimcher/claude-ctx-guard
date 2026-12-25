@@ -21,6 +21,9 @@ const FIRST_CHECK_DELAY: Duration = Duration::from_secs(30);
 /// than the installed version.
 static AVAILABLE: Mutex<Option<String>> = Mutex::new(None);
 
+/// Guards against two clicks spawning two downloads and two swap helpers.
+static INSTALLING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub fn available() -> Option<String> {
     AVAILABLE.lock().ok().and_then(|slot| slot.clone())
 }
@@ -317,7 +320,9 @@ fn sh_quote(text: &str) -> String {
 
 /// Hand the swap to a detached helper, then let it replace the running app and
 /// restart it. The helper runs after this process exits, so the running binary
-/// is never overwritten from under itself.
+/// is never overwritten from under itself. It backs the old bundle up first,
+/// verifies the new one before writing VERSION, and restores the backup if
+/// the copy or signature check fails.
 #[cfg(target_os = "macos")]
 fn swap_and_restart(source: &std::path::Path, tag: &str) -> bool {
     let Ok(exe) = std::env::current_exe() else {
@@ -330,29 +335,55 @@ fn swap_and_restart(source: &std::path::Path, tag: &str) -> bool {
     else {
         return false;
     };
+    // Only swap a real .app bundle: a dev build resolves to the source tree
+    // itself, and rm -rf on that would delete the checkout.
+    if bundle.extension().is_none_or(|ext| ext != "app")
+        || !bundle.join("Contents").join("Info.plist").exists()
+    {
+        return false;
+    }
     let Some(version) = version_path() else {
         return false;
     };
+    let backup = format!("{}.bak", bundle.display());
     let script = format!(
         "#!/bin/sh\n\
          sleep 1\n\
          pkill -f 'CtxGuard.app/Contents/MacOS/ctx-guard-desktop' 2>/dev/null\n\
          sleep 1\n\
-         rm -rf -- {}\n\
-         cp -R {} {}\n\
-         codesign --force --deep --sign - {} 2>/dev/null || true\n\
-         printf '%s\\n' {} > {}\n\
-         if [ -f \"$HOME/Library/LaunchAgents/com.ctxguard.tray.plist\" ]; then\n\
-           launchctl bootstrap \"gui/$(id -u)\" \"$HOME/Library/LaunchAgents/com.ctxguard.tray.plist\" 2>/dev/null || open -a {}\n\
+         if [ -d {} ]; then mv {} {}; fi\n\
+         if cp -R {} {} && [ -d {}/Contents/MacOS ] && codesign --force --deep --sign - {} 2>/dev/null && codesign --verify {} 2>/dev/null; then\n\
+           printf '%s\\n' {} > {}.tmp && mv -f {}.tmp {}\n\
+           rm -rf -- {}\n\
+           if [ -f \"$HOME/Library/LaunchAgents/com.ctxguard.tray.plist\" ]; then\n\
+             launchctl bootstrap \"gui/$(id -u)\" \"$HOME/Library/LaunchAgents/com.ctxguard.tray.plist\" 2>/dev/null || open -a {}\n\
+           else\n\
+             open -a {}\n\
+           fi\n\
          else\n\
-           open -a {}\n\
+           rm -rf -- {}\n\
+           if [ -d {} ]; then mv {} {}; fi\n\
+           [ -d {} ] && open -a {}\n\
          fi\n",
         sh_quote(&bundle.display().to_string()),
+        sh_quote(&bundle.display().to_string()),
+        sh_quote(&backup),
         sh_quote(&source.display().to_string()),
+        sh_quote(&bundle.display().to_string()),
+        sh_quote(&bundle.display().to_string()),
         sh_quote(&bundle.display().to_string()),
         sh_quote(&bundle.display().to_string()),
         sh_quote(tag),
         sh_quote(&version.display().to_string()),
+        sh_quote(&version.display().to_string()),
+        sh_quote(&version.display().to_string()),
+        sh_quote(&backup),
+        sh_quote(&bundle.display().to_string()),
+        sh_quote(&bundle.display().to_string()),
+        sh_quote(&bundle.display().to_string()),
+        sh_quote(&backup),
+        sh_quote(&backup),
+        sh_quote(&bundle.display().to_string()),
         sh_quote(&bundle.display().to_string()),
         sh_quote(&bundle.display().to_string()),
     );
@@ -374,20 +405,43 @@ fn swap_and_restart(source: &std::path::Path, tag: &str) -> bool {
     let Ok(exe) = std::env::current_exe() else {
         return false;
     };
+    // Only swap the installed exe, never a dev build named differently.
+    if !exe
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("CtxGuard.exe"))
+    {
+        return false;
+    }
     let Some(version) = version_path() else {
         return false;
     };
+    let backup = format!("{}.bak", exe.display());
     let script = format!(
         "Start-Sleep -Seconds 1\n\
          Get-Process -Name 'CtxGuard' -ErrorAction SilentlyContinue | Stop-Process -Force\n\
          Start-Sleep -Seconds 1\n\
-         Copy-Item -Force '{}' '{}'\n\
-         Set-Content -Path '{}' -Value '{}'\n\
+         Copy-Item -Force '{}' '{}' -ErrorAction SilentlyContinue\n\
+         $ok = $false\n\
+         try {{ Copy-Item -Force '{}' '{}' -ErrorAction Stop; $ok = $true }} catch {{}}\n\
+         if ($ok) {{\n\
+           Set-Content -Path '{}.tmp' -Value '{}'\n\
+           Move-Item -Force '{}.tmp' '{}'\n\
+           Remove-Item -Force '{}' -ErrorAction SilentlyContinue\n\
+         }} elseif (Test-Path '{}') {{\n\
+           Copy-Item -Force '{}' '{}'\n\
+         }}\n\
          Start-Process '{}'\n",
+        exe.display(),
+        backup,
         source.display(),
         exe.display(),
         version.display(),
         tag,
+        version.display(),
+        version.display(),
+        backup,
+        backup,
+        backup,
         exe.display(),
     );
     let script_path = source.with_extension("ps1");
@@ -418,9 +472,13 @@ fn swap_and_restart(_source: &std::path::Path, _tag: &str) -> bool {
 /// Falls back to opening the release page when anything goes wrong, so a click
 /// always does something.
 pub fn install_update(app: &AppHandle<Wry>) {
+    if INSTALLING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let Some(tag) = available() else {
+            INSTALLING.store(false, std::sync::atomic::Ordering::SeqCst);
             return;
         };
         let installed = async {
@@ -463,6 +521,7 @@ pub fn install_update(app: &AppHandle<Wry>) {
             swap_and_restart(&source, &tag)
         }
         .await;
+        INSTALLING.store(false, std::sync::atomic::Ordering::SeqCst);
         if installed {
             set_available(None);
             crate::tray::refresh_menu(&app);
