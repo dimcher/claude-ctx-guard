@@ -459,9 +459,11 @@ def is_our_statusline(entry, hooks_dir=None):
 
 
 def merge_statusline(settings, hooks_dir, python):
-    """Set our statusLine only when the user has none; never overwrite theirs."""
-    if "statusLine" not in settings:
-        settings["statusLine"] = statusline_command(hooks_dir, python)
+    """Set our statusLine only when the user has none; never overwrite theirs.
+    Without Python there is no compiled statusline, so there is nothing to wire."""
+    if not python or "statusLine" in settings:
+        return settings
+    settings["statusLine"] = statusline_command(hooks_dir, python)
     return settings
 
 

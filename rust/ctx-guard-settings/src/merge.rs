@@ -204,7 +204,11 @@ fn remove_event(hooks: &mut [(String, Value)], index: usize, wiring: &Wiring) ->
 }
 
 /// Set our statusLine only when the user has none; never overwrite theirs.
+/// Without Python there is no compiled statusline, so there is nothing to wire.
 pub fn merge_statusline(settings: &mut Value, wiring: &Wiring) {
+    if wiring.python.is_empty() {
+        return;
+    }
     let Value::Dict(pairs) = settings else {
         return;
     };
