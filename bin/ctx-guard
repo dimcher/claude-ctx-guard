@@ -9,6 +9,8 @@ Usage:
     ctx-guard compact                   Trigger manual compaction via iTerm2
     ctx-guard compact-session ID        Compact one session in its own iTerm2 tab, if its prompt is empty
     ctx-guard config [show|set|reset|preset|wizard]  View or set config
+    ctx-guard update [--check|--dry-run]  Update hooks, dashboard and tray
+    ctx-guard uninstall [--purge]       Remove the hooks
     ctx-guard dashboard [--port N]      Start web dashboard (default port 8765)
     ctx-guard dashboard start|stop|restart|status [--port N]
                                         Run it in the background and control it
@@ -47,6 +49,8 @@ SUBCOMMANDS = {
     "config":    {"hook": "context-guard-config", "desc": "View or set configuration values"},
     "dashboard": {"hook": None,                   "desc": "Web dashboard (default port 8765): run it, or start|stop|restart|status"},
     "tray":      {"hook": None,                   "desc": "Manage CtxGuard tray app (start|stop|status|install|uninstall)"},
+    "update":    {"hook": None,                   "desc": "Update hooks, dashboard and tray in one command"},
+    "uninstall":  {"hook": None,                   "desc": "Remove the hooks (state kept; --purge deletes it)"},
     "help":      {"hook": None,                   "desc": "Show this help message"},
 }
 
@@ -1075,6 +1079,48 @@ def cmd_tray(args):
     sys.exit(1)
 
 
+RAW_BASE = "https://raw.githubusercontent.com/dimcher/context-guard/master"
+
+
+def _fetch_script(name):
+    """Download a repo script to a temp file; return its path, or None on failure."""
+    import tempfile
+    import urllib.request
+
+    try:
+        with urllib.request.urlopen(f"{RAW_BASE}/{name}", timeout=30) as response:
+            data = response.read()
+    except Exception as error:
+        print(f"Error: could not download {name} ({error})", file=sys.stderr)
+        return None
+    fd, path = tempfile.mkstemp(prefix=f"ctx-guard-{name}-", suffix=".sh")
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(data)
+    return path
+
+
+def cmd_update(args):
+    """One update command: run update.sh, which refreshes hooks, dashboard and tray."""
+    path = _fetch_script("update.sh")
+    if not path:
+        sys.exit(1)
+    try:
+        sys.exit(subprocess.run(["bash", path, *args]).returncode)
+    finally:
+        os.unlink(path)
+
+
+def cmd_uninstall(args):
+    """One uninstall command: run install.sh --uninstall (state kept unless --purge)."""
+    path = _fetch_script("install.sh")
+    if not path:
+        sys.exit(1)
+    try:
+        sys.exit(subprocess.run(["bash", path, "--uninstall", *args]).returncode)
+    finally:
+        os.unlink(path)
+
+
 def cmd_help():
     """Print the subcommand table."""
     print("\nctx-guard — Unified CLI for context-guard\n")
@@ -1253,6 +1299,14 @@ def main():
 
     if subcommand == "tray":
         cmd_tray(remaining)
+        return
+
+    if subcommand == "update":
+        cmd_update(remaining)
+        return
+
+    if subcommand == "uninstall":
+        cmd_uninstall(remaining)
         return
 
     hook_name = SUBCOMMANDS[subcommand]["hook"]

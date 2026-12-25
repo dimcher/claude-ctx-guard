@@ -15,7 +15,7 @@ class ContextGuard < Formula
                     ctx_guard_transcript.py ctx_guard_recall.py
                     ctx_guard_recall_scan.py ctx_guard_recall_vectors.py ctx_guard_redact.py].freeze
   HOOK_SCRIPTS = %w[idle-compact context-guard context-guard-filter ctxwarn bash-budget output-budget
-                    calibrate-thresholds health-dashboard context-base ctx-status session-snapshot
+                    calibrate-thresholds health-dashboard context-base ctx-status ctx-statusline session-snapshot
                     recall].freeze
   HOOK_TOOLS = %w[context-guard-config].freeze
 

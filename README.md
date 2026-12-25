@@ -33,21 +33,24 @@ brew install dimcher/tap/context-guard
 
 The installer copies the hooks under `~/.claude` and wires them into `~/.claude/settings.json` (it backs the file up first). Python 3 is optional on macOS, Linux and Windows: without it the compiled hooks and tools (including the health dashboard and calibration) are installed. Only the test suite needs Python.
 
-Then run `/ctx-status` in Claude Code to check it works.
+Then run `/ctx-status` in Claude Code to check it works. The footer also shows a live `ctx NN% · used/total` statusline, and the installer prints a summary of what it changed (hooks, PATH, settings backup).
 
-Update or uninstall:
+Update or uninstall — one command each, from any terminal:
 
 | | Update | Uninstall |
 |---|---|---|
-| macOS, Linux | `curl -fsSL https://raw.githubusercontent.com/dimcher/context-guard/master/update.sh \| bash` | `curl -fsSL https://raw.githubusercontent.com/dimcher/context-guard/master/install.sh \| bash -s -- --uninstall` |
-| Windows | run the install command again | in CMD `set CTX_GUARD_INSTALL_ARGS=--uninstall` (in PowerShell `$env:CTX_GUARD_INSTALL_ARGS='--uninstall'`), then run the install command |
-| Homebrew | `brew update && brew upgrade context-guard` | see [Homebrew](docs/install.md#homebrew-recommended) |
+| macOS, Linux, Windows | `ctx-guard update` | `ctx-guard uninstall` (add `--purge` to delete state too) |
+| Homebrew | `brew update && brew upgrade context-guard` | `ctx-guard uninstall`, then `brew uninstall context-guard` |
+
+The tray app's Update button only swaps the tray app; `ctx-guard update` refreshes hooks, dashboard and tray together.
 
 For options, manual setup, Without Python and Windows details, see [docs/install.md](docs/install.md).
 
 ## Requirements
 
-Claude Code, installed and configured. Python 3.10+ is optional (see above). Auto-compaction types `/compact` into an iTerm2 tab, so it needs macOS with iTerm2.
+Claude Code, installed and configured. Python 3.10+ is optional (see above). Auto-compaction types `/compact` into an iTerm2 tab, so it needs macOS with iTerm2; on other terminals the hooks still warn, they just do not compact for you.
+
+The hooks are Claude Code hook events, so they run inside Claude Code only. Copilot users get the same guidance through `.github/copilot-instructions.md` (Copilot CLI and VS Code Copilot read it automatically); the hooks themselves do not fire in Copilot.
 
 ## What you get
 

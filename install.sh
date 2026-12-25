@@ -161,6 +161,12 @@ preflight() {
     fi
     ok "git found"
 
+    if command -v claude >/dev/null 2>&1; then
+        ok "Claude Code found: $(claude --version 2>/dev/null | head -1)"
+    else
+        warn "Claude Code (the 'claude' command) not found on PATH — install it first; the hooks activate once you open it"
+    fi
+
     if is_windows; then
         info "Auto-compaction types into iTerm2 on macOS only; on Windows, Claude Code's own idle compaction does it"
     elif [ -d "/Applications/iTerm.app" ]; then
@@ -177,12 +183,34 @@ VERIFY_ONLY=false
 UNINSTALL=false
 PURGE=false
 WITH_SKILL=false
+NO_SKILL=false
 ADD_PATH=true
 WITH_TRAY=true
 [ "${CTX_GUARD_NO_PATH:-}" = 1 ] && ADD_PATH=false
 PATH_RC=""
 WINDOWS_PATH_ON=false
 PATH_LINE='if [ -d "$HOME/.claude/scripts/bin" ]; then export PATH="$HOME/.claude/scripts/bin:$PATH"; fi'
+
+print_usage() {
+    cat <<'EOF'
+Usage: install.sh [options]
+
+Installs the context-guard hooks for Claude Code.
+
+Options:
+  --interactive     Choose threshold presets and features step by step
+  --non-interactive Use defaults (the curl | bash default)
+  --with-skill       Install the /ctxGuard skill (now the default)
+  --no-skill         Skip the /ctxGuard skill
+  --verify           Only verify an existing install
+  --uninstall        Remove the hooks (state kept in a .removed-<timestamp> folder)
+  --purge            With --uninstall, delete the state folder too
+  --no-path          Do not add ~/.claude/scripts/bin to PATH
+  --no-tray           Do not install the tray app
+  --help, -h         Show this help
+  --version, -V      Print the version this installer would install
+EOF
+}
 
 parse_args() {
     for arg in "$@"; do
@@ -191,6 +219,9 @@ parse_args() {
             --non-interactive) INTERACTIVE=false ;;
             --with-mlx|--smart-observe) warn "$arg was removed (smart score and MLX are gone), ignoring it" ;;
             --with-skill)      WITH_SKILL=true ;;
+            --no-skill)        NO_SKILL=true ;;
+            --help|-h)         print_usage; exit 0 ;;
+            --version|-V)      echo "context-guard $(installed_version 2>/dev/null || echo unknown)"; exit 0 ;;
             --verify)          VERIFY_ONLY=true ;;
             --uninstall)       UNINSTALL=true ;;
             --purge)           PURGE=true ;;
@@ -713,6 +744,7 @@ clean_rc_file() {
 shell_rc_file() {
     case "$(basename "${SHELL:-}")" in
         zsh) echo "${ZDOTDIR:-$HOME}/.zshrc" ;;
+        fish) echo "$HOME/.config/fish/config.fish" ;;
         bash)
             if [ "$(uname)" = Darwin ]; then
                 bash_login_file
@@ -721,6 +753,14 @@ shell_rc_file() {
             fi
             ;;
         *) return 1 ;;
+    esac
+}
+
+# The PATH line for the shell that owns $1; fish uses its own syntax.
+path_line_for() {
+    case "$(basename "${SHELL:-}")" in
+        fish) printf '%s\n' 'if test -d "$HOME/.claude/scripts/bin"; set -gx PATH $HOME/.claude/scripts/bin $PATH; end' ;;
+        *) printf '%s\n' "$PATH_LINE" ;;
     esac
 }
 
@@ -747,11 +787,11 @@ append_path_line() {
     if ends_without_newline "$rc"; then
         printf '\n' >> "$rc" || return 1
     fi
-    printf '%s\n' "$PATH_LINE" >> "$rc"
+    path_line_for "$rc" >> "$rc"
 }
 
 rc_has_path_line() {
-    [ -f "$1" ] && grep -qxF "$PATH_LINE" "$1"
+    [ -f "$1" ] && grep -qxF "$(path_line_for "$1")" "$1"
 }
 
 add_bin_dir_to_path() {
@@ -759,6 +799,9 @@ add_bin_dir_to_path() {
     $ADD_PATH || return 0
     bin_dir_on_path && return 0
     rc=$(shell_rc_file) || return 0
+    if [ "$(basename "${SHELL:-}")" = fish ]; then
+        mkdir -p "$(dirname "$rc")" || return 0
+    fi
     if rc_has_path_line "$rc"; then
         PATH_RC="$rc"
         return 0
@@ -775,7 +818,7 @@ strip_path_line() {
     local rc="$1" kept
     backup_file "$rc" || return 1
     kept=$(mktemp) || return 1
-    grep -vxF "$PATH_LINE" "$rc" > "$kept"
+    grep -vxF "$(path_line_for "$rc")" "$rc" > "$kept"
     cat "$kept" > "$rc" || { rm -f "$kept"; return 1; }
     rm -f "$kept"
 }
@@ -2218,7 +2261,7 @@ print_path_hint() {
         return 0
     fi
     echo "$BIN_DIR is not on your PATH, so ctx-guard and the commands above need their full path."
-    echo "To fix it, add this line to your shell rc file (~/.zshrc or ~/.bashrc):"
+    echo "To fix it, add this line to your shell rc file (~/.zshrc, ~/.bashrc, or ~/.config/fish/config.fish):"
     echo "  export PATH=\"\$HOME/.claude/scripts/bin:\$PATH\""
     echo ""
 }
@@ -2267,6 +2310,10 @@ idle_compact_summary_line() {
         printf '  - %-16s (%s)\n' idle-compact "off on Windows: Claude Code's own idle compaction runs"
         return 0
     fi
+    if [ ! -d "/Applications/iTerm.app" ]; then
+        printf '  - %-16s (%s)\n' idle-compact "warnings only: no iTerm2, so /compact is not typed for you"
+        return 0
+    fi
     summary_line idle-compact "Notification auto-compaction"
 }
 
@@ -2304,6 +2351,8 @@ print_summary() {
     echo ""
     echo "Quick start:"
     echo "  /ctx-status               # show context size, version, hook health"
+    echo "  ctx-guard update          # update hooks, dashboard and tray in one command"
+    echo "  ctx-guard uninstall       # remove the hooks (state kept, --purge deletes it)"
     echo "  health-dashboard          # check system health"
     echo "  context-base              # what fills the context before any work"
     echo "  calibrate-thresholds      # calibrate after 5+ sessions"
@@ -2385,7 +2434,7 @@ main() {
     install_hooks
     install_version_file
     install_rust_filter
-    if $WITH_SKILL || $INTERACTIVE; then
+    if ! $NO_SKILL; then
         install_skill
     fi
     create_dirs

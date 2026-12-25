@@ -24,6 +24,7 @@ hook calibrate-thresholds
 hook health-dashboard
 hook context-base
 hook ctx-status
+hook ctx-statusline
 hook session-snapshot
 hook recall
 tool context-guard-config
