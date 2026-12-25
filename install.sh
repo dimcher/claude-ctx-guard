@@ -2473,7 +2473,7 @@ main() {
     install_hooks
     install_version_file
     install_rust_filter
-    if ! $NO_SKILL; then
+    if $WITH_SKILL || ! $NO_SKILL; then
         install_skill
     fi
     create_dirs

@@ -779,7 +779,7 @@ class TestDashboardServer(unittest.TestCase):
         assert status == 200
         assert "text/html" in content_type
         assert b"ctx-guard Dashboard" in body
-        assert b"chart.js" in body.lower()
+        assert b"vendor/chart.umd.js" in body
 
     def test_stats_api_returns_json(self):
         status, content_type, body = self._get("/api/stats")
@@ -1006,7 +1006,7 @@ class TestDashboardHTMLStructure(unittest.TestCase):
         assert "viewport" in self.html_content
 
     def test_has_chart_js_dependency(self):
-        assert "chart.js" in self.html_content.lower()
+        assert 'src="vendor/chart.umd.js"' in self.html_content
 
     def test_has_theme_support(self):
         assert "data-theme" in self.html_content
@@ -1038,13 +1038,11 @@ class TestDashboardHTMLStructure(unittest.TestCase):
     def test_has_reduced_motion_support(self):
         assert "prefers-reduced-motion" in self.html_content
 
-    def test_chart_library_is_pinned_with_integrity_hash(self):
-        tag = re.search(
-            r'<script src="https://cdn\.jsdelivr\.net/[^>]*chart\.js@[^>]*>', self.html_content
-        )
-        assert tag
-        assert re.search(r'integrity="sha384-[A-Za-z0-9+/]{64}"', tag.group(0))
-        assert 'crossorigin="anonymous"' in tag.group(0)
+    def test_chart_library_is_vendored_locally(self):
+        # Chart.js ships in the repo (dashboard/vendor/) so the dashboard
+        # works offline and never depends on a CDN.
+        assert '<script src="vendor/chart.umd.js"></script>' in self.html_content
+        assert "cdn.jsdelivr.net" not in self.html_content
 
     def test_bundle_url_has_no_cache_buster(self):
         assert re.search(r'<script src="dist/main\.js"></script>', self.html_content)

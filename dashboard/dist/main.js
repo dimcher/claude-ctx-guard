@@ -871,6 +871,11 @@
 			hooks: ["session-snapshot"]
 		},
 		{
+			event: "statusLine",
+			note: "Status bar",
+			hooks: ["ctx-statusline"]
+		},
+		{
 			event: "By hand or from another hook",
 			note: "Reports and helpers",
 			hooks: [

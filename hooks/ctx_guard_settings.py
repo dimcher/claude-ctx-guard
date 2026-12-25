@@ -451,8 +451,10 @@ def is_our_statusline(entry, hooks_dir=None):
     path = script_path(entry)
     if not path or not is_our_script_name(path):
         return False
-    return has_guarded_shape(entry) or has_compiled_only_shape(entry) or is_known_hooks_dir(
-        os.path.dirname(path), hooks_dir
+    return (
+        has_guarded_shape(entry)
+        or has_compiled_only_shape(entry)
+        or is_known_hooks_dir(os.path.dirname(path), hooks_dir)
     )
 
 
