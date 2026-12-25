@@ -123,7 +123,7 @@ fn notify(app: &AppHandle<Wry>, tag: &str) -> bool {
         .builder()
         .title("CtxGuard update available")
         .body(format!(
-            "Version {tag} is out. Open the tray menu to update."
+            "Version {tag} is out. Click Update in the popover to install it."
         ))
         .show()
     {
@@ -188,6 +188,290 @@ pub fn open_release_page() {
     let _ = open::that_detached(format!("https://github.com/{REPO}/releases/tag/{tag}"));
 }
 
+/// The tray archive attached to each release for this platform.
+#[cfg(target_os = "macos")]
+fn asset_name() -> &'static str {
+    "ctx-guard-tray-macos.zip"
+}
+
+#[cfg(windows)]
+fn asset_name() -> &'static str {
+    "ctx-guard-tray-windows.zip"
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn asset_name() -> &'static str {
+    ""
+}
+
+/// Pick the download URL for `name` out of a release's assets.
+fn find_asset(assets: &[(String, String)], name: &str) -> Option<String> {
+    assets
+        .iter()
+        .find(|(asset_name, _)| asset_name == name)
+        .map(|(_, url)| url.clone())
+}
+
+fn version_path() -> Option<std::path::PathBuf> {
+    crate::proc::home_dir().map(|home| home.join(".claude").join("scripts").join("VERSION"))
+}
+
+/// Fetch the latest release with its asset download URLs.
+async fn latest_release_assets() -> Option<(String, Vec<(String, String)>)> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .ok()?;
+    let response = client
+        .get(LATEST_URL)
+        .header(reqwest::header::USER_AGENT, "ctx-guard-tray")
+        .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+        .send()
+        .await
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let body: serde_json::Value = serde_json::from_str(&response.text().await.ok()?).ok()?;
+    let tag = body.get("tag_name")?.as_str()?.to_string();
+    let assets = body
+        .get("assets")?
+        .as_array()?
+        .iter()
+        .filter_map(|asset| {
+            Some((
+                asset.get("name")?.as_str()?.to_string(),
+                asset.get("browser_download_url")?.as_str()?.to_string(),
+            ))
+        })
+        .collect();
+    Some((tag, assets))
+}
+
+async fn download_asset(url: &str, dest: &std::path::Path) -> bool {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(120))
+        .build()
+        .ok();
+    let Some(client) = client else { return false };
+    let Ok(response) = client
+        .get(url)
+        .header(reqwest::header::USER_AGENT, "ctx-guard-tray")
+        .send()
+        .await
+    else {
+        return false;
+    };
+    if !response.status().is_success() {
+        return false;
+    }
+    let Ok(bytes) = response.bytes().await else {
+        return false;
+    };
+    std::fs::write(dest, bytes).is_ok()
+}
+
+#[cfg(target_os = "macos")]
+fn unpack_zip(zip: &std::path::Path, dest: &std::path::Path) -> bool {
+    std::process::Command::new("ditto")
+        .arg("-x")
+        .arg("-k")
+        .arg(zip)
+        .arg(dest)
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+#[cfg(windows)]
+fn unpack_zip(zip: &std::path::Path, dest: &std::path::Path) -> bool {
+    let script = format!(
+        "Expand-Archive -Force -LiteralPath '{}' -DestinationPath '{}'",
+        zip.display(),
+        dest.display()
+    );
+    for shell in ["powershell", "pwsh"] {
+        let mut command = std::process::Command::new(shell);
+        crate::proc::hide_console(&mut command);
+        let ok = command
+            .arg("-NoProfile")
+            .arg("-Command")
+            .arg(&script)
+            .status()
+            .is_ok_and(|status| status.success());
+        if ok {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn unpack_zip(_zip: &std::path::Path, _dest: &std::path::Path) -> bool {
+    false
+}
+
+/// Quote a path for a single-quoted shell string.
+fn sh_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+/// Hand the swap to a detached helper, then let it replace the running app and
+/// restart it. The helper runs after this process exits, so the running binary
+/// is never overwritten from under itself.
+#[cfg(target_os = "macos")]
+fn swap_and_restart(source: &std::path::Path, tag: &str) -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let Some(bundle) = exe
+        .parent()
+        .and_then(|macos| macos.parent())
+        .and_then(|contents| contents.parent())
+    else {
+        return false;
+    };
+    let Some(version) = version_path() else {
+        return false;
+    };
+    let script = format!(
+        "#!/bin/sh\n\
+         sleep 1\n\
+         pkill -f 'CtxGuard.app/Contents/MacOS/ctx-guard-desktop' 2>/dev/null\n\
+         sleep 1\n\
+         rm -rf -- {}\n\
+         cp -R {} {}\n\
+         codesign --force --deep --sign - {} 2>/dev/null || true\n\
+         printf '%s\\n' {} > {}\n\
+         if [ -f \"$HOME/Library/LaunchAgents/com.ctxguard.tray.plist\" ]; then\n\
+           launchctl bootstrap \"gui/$(id -u)\" \"$HOME/Library/LaunchAgents/com.ctxguard.tray.plist\" 2>/dev/null || open -a {}\n\
+         else\n\
+           open -a {}\n\
+         fi\n",
+        sh_quote(&bundle.display().to_string()),
+        sh_quote(&source.display().to_string()),
+        sh_quote(&bundle.display().to_string()),
+        sh_quote(&bundle.display().to_string()),
+        sh_quote(tag),
+        sh_quote(&version.display().to_string()),
+        sh_quote(&bundle.display().to_string()),
+        sh_quote(&bundle.display().to_string()),
+    );
+    let script_path = source.with_extension("sh");
+    if std::fs::write(&script_path, script).is_err() {
+        return false;
+    }
+    std::process::Command::new("sh")
+        .arg(&script_path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .is_ok()
+}
+
+#[cfg(windows)]
+fn swap_and_restart(source: &std::path::Path, tag: &str) -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let Some(version) = version_path() else {
+        return false;
+    };
+    let script = format!(
+        "Start-Sleep -Seconds 1\n\
+         Get-Process -Name 'CtxGuard' -ErrorAction SilentlyContinue | Stop-Process -Force\n\
+         Start-Sleep -Seconds 1\n\
+         Copy-Item -Force '{}' '{}'\n\
+         Set-Content -Path '{}' -Value '{}'\n\
+         Start-Process '{}'\n",
+        source.display(),
+        exe.display(),
+        version.display(),
+        tag,
+        exe.display(),
+    );
+    let script_path = source.with_extension("ps1");
+    if std::fs::write(&script_path, script).is_err() {
+        return false;
+    }
+    let mut command = std::process::Command::new("powershell");
+    crate::proc::hide_console(&mut command);
+    command
+        .arg("-NoProfile")
+        .arg("-ExecutionPolicy")
+        .arg("Bypass")
+        .arg("-File")
+        .arg(&script_path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .is_ok()
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn swap_and_restart(_source: &std::path::Path, _tag: &str) -> bool {
+    false
+}
+
+/// Download the tray archive for the available update, swap it in, and restart.
+/// Falls back to opening the release page when anything goes wrong, so a click
+/// always does something.
+pub fn install_update(app: &AppHandle<Wry>) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let Some(tag) = available() else {
+            return;
+        };
+        let installed = async {
+            let Some((latest, assets)) = latest_release_assets().await else {
+                return false;
+            };
+            if latest != tag {
+                return false;
+            }
+            let Some(url) = find_asset(&assets, asset_name()) else {
+                return false;
+            };
+            let Some(home) = crate::proc::home_dir() else {
+                return false;
+            };
+            let work = home
+                .join(".claude")
+                .join("context-guard")
+                .join(format!("update-{tag}"));
+            let _ = std::fs::remove_dir_all(&work);
+            if std::fs::create_dir_all(&work).is_err() {
+                return false;
+            }
+            let zip = work.join("tray.zip");
+            if !download_asset(&url, &zip).await {
+                return false;
+            }
+            let unpacked = work.join("unpacked");
+            if !unpack_zip(&zip, &unpacked) {
+                return false;
+            }
+            let source = if cfg!(target_os = "macos") {
+                unpacked.join("CtxGuard.app")
+            } else {
+                unpacked.join("CtxGuard.exe")
+            };
+            if !source.exists() {
+                return false;
+            }
+            swap_and_restart(&source, &tag)
+        }
+        .await;
+        if installed {
+            set_available(None);
+            crate::tray::refresh_menu(&app);
+        } else {
+            open_release_page();
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -221,5 +505,34 @@ mod tests {
         assert_eq!(parse_version("latest"), None);
         assert!(!is_newer("v0.4.0", "unknown"));
         assert!(!is_newer("unknown", "v0.3.0"));
+    }
+
+    #[test]
+    fn find_asset_picks_the_named_download() {
+        let assets = vec![
+            (
+                "ctx-guard-tray-macos.zip".to_string(),
+                "https://example/macos".to_string(),
+            ),
+            (
+                "ctx-guard-tray-windows.zip".to_string(),
+                "https://example/windows".to_string(),
+            ),
+        ];
+        assert_eq!(
+            find_asset(&assets, "ctx-guard-tray-macos.zip").as_deref(),
+            Some("https://example/macos")
+        );
+        assert_eq!(find_asset(&assets, "ctx-guard-tray-linux.zip"), None);
+        assert_eq!(find_asset(&[], "ctx-guard-tray-macos.zip"), None);
+    }
+
+    #[test]
+    fn sh_quote_escapes_embedded_quotes() {
+        assert_eq!(
+            sh_quote("/Applications/CtxGuard.app"),
+            "'/Applications/CtxGuard.app'"
+        );
+        assert_eq!(sh_quote("it's"), "'it'\\''s'");
     }
 }

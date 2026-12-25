@@ -731,7 +731,7 @@ fn on_menu(app: &AppHandle<Wry>, id: &str) {
             tauri::async_runtime::spawn(async move { toggle_and_refresh(&app).await });
         }
         MENU_SHOW_COUNT => toggle_session_count(app),
-        MENU_UPDATE => crate::updates::open_release_page(),
+        MENU_UPDATE => crate::updates::install_update(app),
         MENU_QUIT => {
             let app = app.clone();
             tauri::async_runtime::spawn(async move {
@@ -910,10 +910,10 @@ pub async fn cmd_panel_data() -> Result<serde_json::Value, String> {
     Ok(data)
 }
 
-/// Tauri command: open the release page for the available update (the panel's banner).
+/// Tauri command: download and install the available update (the panel's banner).
 #[tauri::command]
-pub fn cmd_open_update() {
-    crate::updates::open_release_page();
+pub fn cmd_open_update(app: AppHandle<Wry>) {
+    crate::updates::install_update(&app);
 }
 
 /// Tauri command: restart the dashboard server and return once it answers (the panel's Restart button).
