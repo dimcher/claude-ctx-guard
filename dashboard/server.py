@@ -881,6 +881,62 @@ def compute_recall(log_entries: list[dict]) -> dict:
     }
 
 
+LIVE_TAIL_BYTES = 2_000_000
+
+
+def _live_tail_tokens(session_id: str) -> tuple[float, int] | None:
+    """(mtime, latest main-thread token count) from the session's transcript tail.
+
+    The Stop-hook snapshot is one turn stale; the transcript tail is current.
+    Returns None when the transcript cannot be found or has no usage line in
+    the tail, so the caller keeps the last snapshot instead of guessing."""
+    path = _find_transcript(session_id)
+    if path is None:
+        return None
+    try:
+        mtime = path.stat().st_mtime
+        size = path.stat().st_size
+        start = max(0, size - LIVE_TAIL_BYTES)
+        with open(path, "rb") as f:
+            f.seek(start)
+            data = f.read()
+        if start > 0:
+            nl = data.find(b"\n")
+            if nl >= 0:
+                data = data[nl + 1:]
+    except OSError:
+        return None
+    for raw in reversed(data.split(b"\n")):
+        if not raw.strip():
+            continue
+        try:
+            entry = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("isCompactSummary") or (
+            entry.get("type") == "system" and entry.get("subtype") == "compact_boundary"
+        ):
+            return (mtime, 0)
+        message = entry.get("message")
+        if not isinstance(message, dict) or entry.get("isSidechain"):
+            continue
+        if message.get("model") == "<synthetic>":
+            continue
+        usage = message.get("usage")
+        if not isinstance(usage, dict) or not usage:
+            continue
+        total = sum(
+            usage.get(key) for key in
+            ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+            if isinstance(usage.get(key), (int, float)) and not isinstance(usage.get(key), bool)
+        )
+        if total:
+            return (mtime, int(total))
+    return None
+
+
 def compute_dashboard_data(log_entries: list[dict], outcomes: list[dict]) -> dict:
     """Compute both stats and timeline in a single pass over outcomes.
 
@@ -1153,6 +1209,15 @@ def compute_dashboard_data(log_entries: list[dict], outcomes: list[dict]) -> dic
         if len(traj) > 1 and not _is_sorted_by_ts(traj):
             traj.sort(key=lambda x: x["ts"])
     _add_post_compaction_points(session_trajectories, last_compaction)
+
+    # ── Live tail: current tokens from the transcript, not the last Stop ──
+    for sid, points in session_trajectories.items():
+        full_id = session_full_ids.get(sid)
+        if not full_id or not points:
+            continue
+        live = _live_tail_tokens(full_id)
+        if live and live[0] > points[-1]["ts"]:
+            points.append({"ts": live[0], "tokens": live[1]})
 
     # ── Session liveness classification ──────────────────────────────────────
     live_trajectories, session_status = _classify_sessions(

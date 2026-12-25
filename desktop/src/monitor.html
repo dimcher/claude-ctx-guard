@@ -177,7 +177,12 @@
  function sessionLimits(timeline, stats, sid) {
   const own = (timeline.session_thresholds || {})[sid] || {};
   const global = (stats && stats.thresholds) || {};
-  return { threshold: own.threshold || global.threshold, ceiling: own.ceiling || global.ceiling };
+  const threshold = own.threshold || global.threshold;
+  const ceiling = own.ceiling || global.ceiling;
+  // The hook compacts at max(ceiling, threshold + 20000), so the bar and state
+  // must use that effective ceiling, not the raw configured one.
+  const effective = threshold && ceiling ? Math.max(ceiling, threshold + 20000) : ceiling;
+  return { threshold: threshold, ceiling: effective };
  }
 
  function stateFor(tokens, limits, session) {
@@ -202,7 +207,8 @@
      fullId: fullId,
      idle: statuses[sid] === 'idle',
      closed: statuses[sid] === 'closed',
-     tokens: points[points.length - 1].tokens
+     tokens: points[points.length - 1].tokens,
+     lastTs: points[points.length - 1].ts
     };
    })
    .sort(function(a, b) { return (sessionRank(a) - sessionRank(b)) || (b.tokens - a.tokens); });
@@ -348,11 +354,13 @@
   const state = stateFor(session.tokens, limits, session);
   const name = sessionName(timeline, session.sid);
   const limitText = limits.ceiling ? 'ceiling ' + shortTokens(limits.ceiling) : '';
+  const asOf = session.lastTs && now - session.lastTs > 60
+   ? ' · as of ' + ago(now - session.lastTs) : '';
   return '<div class="card' + (session.idle || session.closed ? ' idle' : '') + '">' +
    '<div class="row"><span class="name" title="' + escapeHtml(name) + '">' + escapeHtml(name) + '</span>' +
    badgeHtml(session) + '</div>' +
    '<div class="row"><span class="big">' + shortTokens(session.tokens) + '<span class="unit">tokens</span></span>' +
-   '<span class="state ' + state.cls + '">' + escapeHtml(state.text) + '<br><span class="last">' + escapeHtml(limitText) + '</span></span></div>' +
+   '<span class="state ' + state.cls + '">' + escapeHtml(state.text) + '<br><span class="last">' + escapeHtml(limitText + asOf) + '</span></span></div>' +
    barHtml(session.tokens, limits, state.cls) +
    footHtml(session, state, marker, now, timeline, stats) +
    '</div>';

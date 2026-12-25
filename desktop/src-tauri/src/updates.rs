@@ -117,8 +117,8 @@ fn mark_notified(tag: &str) {
     let _ = std::fs::write(&path, tag);
 }
 
-fn notify(app: &AppHandle<Wry>, tag: &str) {
-    if let Err(error) = app
+fn notify(app: &AppHandle<Wry>, tag: &str) -> bool {
+    match app
         .notification()
         .builder()
         .title("CtxGuard update available")
@@ -127,7 +127,11 @@ fn notify(app: &AppHandle<Wry>, tag: &str) {
         ))
         .show()
     {
-        log::warn!("Could not show update notification: {error}");
+        Ok(()) => true,
+        Err(error) => {
+            log::warn!("Could not show update notification: {error}");
+            false
+        }
     }
 }
 
@@ -157,9 +161,9 @@ async fn check(app: &AppHandle<Wry>) {
     let first_time = !already_notified(&tag);
     set_available(Some(tag.clone()));
     crate::tray::refresh_menu(app);
-    if first_time {
+    if first_time && notify(app, &tag) {
+        // Only remember it once shown, so a failed notification retries next check.
         mark_notified(&tag);
-        notify(app, &tag);
     }
 }
 

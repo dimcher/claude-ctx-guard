@@ -4,7 +4,7 @@ use crate::config::{configured_thresholds, Paths};
 use crate::isotime::iso_seconds;
 use crate::jsonl::{parse_line, split_lines, JsonlCache, TRANSCRIPT_LINE_DEPTH};
 use crate::num::Num;
-use crate::values::{count, get_key_mut, int, set_key};
+use crate::values::{count, dict, field, get_key_mut, int, is_str, numeric, set_key};
 use crate::Crash;
 use ctx_guard_common::pyjson::{py_float_repr, Value};
 use std::collections::HashMap;
@@ -85,6 +85,7 @@ impl Store {
         let mut data = compute(&log, &outcomes)?;
         self.apply_configured_thresholds(&mut data.stats);
         self.apply_transcript_compactions(&mut data)?;
+        self.apply_live_tail(&mut data);
         let saved = self.compaction_savings(&data.sessions, &data.logged)?;
         apply_compaction_totals(&mut data.stats, &saved)?;
         Ok((Value::Dict(data.stats), Value::Dict(data.timeline)))
@@ -140,6 +141,51 @@ impl Store {
         Ok(())
     }
 
+    /// Append a current point from each live session's transcript tail, so the
+    /// popover shows the latest call instead of the last Stop-hook snapshot.
+    fn apply_live_tail(&mut self, data: &mut Computed) {
+        let Some(Value::Dict(trajectories)) =
+            get_key_mut(&mut data.timeline, "session_trajectories")
+        else {
+            return;
+        };
+        for (sid, full, _) in data.live.clone() {
+            let Some(path) = find_transcript(&self.projects_dir, &full) else {
+                continue;
+            };
+            let Ok(metadata) = std::fs::metadata(&path) else {
+                continue;
+            };
+            let Ok(modified) = metadata.modified() else {
+                continue;
+            };
+            let Ok(mtime) = modified.duration_since(std::time::UNIX_EPOCH) else {
+                continue;
+            };
+            let mtime = mtime.as_secs_f64();
+            let Some((_, Value::List(points))) = trajectories.iter_mut().find(|(k, _)| *k == sid)
+            else {
+                continue;
+            };
+            let last_ts = points.last().and_then(|p| {
+                field(p, "ts")
+                    .ok()
+                    .flatten()
+                    .and_then(numeric)
+                    .and_then(|n| n.num.to_f64().ok())
+            });
+            if last_ts.is_some_and(|ts| mtime <= ts) {
+                continue;
+            }
+            if let Some(tokens) = live_tail_tokens(&path) {
+                points.push(dict(vec![
+                    ("ts", Num::Float(mtime).to_value()),
+                    ("tokens", Num::small(tokens).to_value()),
+                ]));
+            }
+        }
+    }
+
     fn session_savings(
         &mut self,
         session: &Session,
@@ -171,6 +217,87 @@ impl Store {
         found.extend(logged_for(logged, |sid| !known(sid)));
         Ok(found)
     }
+}
+
+/// Latest main-thread token count in the last 2 MB of a transcript, or `None`
+/// when no usage line is in the tail. A compact boundary after the last call
+/// reads as 0, matching the Python snapshot.
+fn live_tail_tokens(path: &Path) -> Option<i64> {
+    let size = std::fs::metadata(path).ok()?.len();
+    let mut file = File::open(path).ok()?;
+    let start = size.saturating_sub(2_000_000);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut data = Vec::new();
+    file.read_to_end(&mut data).ok()?;
+    if start > 0 {
+        if let Some(nl) = data.iter().position(|b| *b == b'\n') {
+            data.drain(..=nl);
+        }
+    }
+    for raw in data.split(|b| *b == b'\n').rev() {
+        if raw.iter().all(|b| b.is_ascii_whitespace()) {
+            continue;
+        }
+        let Ok(Some(Value::Dict(entry))) = parse_line(raw, TRANSCRIPT_LINE_DEPTH) else {
+            continue;
+        };
+        let entry = Value::Dict(entry);
+        let is_boundary = field(&entry, "isCompactSummary")
+            .ok()
+            .flatten()
+            .is_some_and(|v| matches!(v, Value::Bool(true)))
+            || (is_str(
+                field(&entry, "type").ok().flatten().unwrap_or(&Value::Null),
+                "system",
+            ) && is_str(
+                field(&entry, "subtype")
+                    .ok()
+                    .flatten()
+                    .unwrap_or(&Value::Null),
+                "compact_boundary",
+            ));
+        if is_boundary {
+            return Some(0);
+        }
+        let Some(Value::Dict(message)) = field(&entry, "message").ok().flatten() else {
+            continue;
+        };
+        let message = Value::Dict(message.clone());
+        if field(&entry, "isSidechain")
+            .ok()
+            .flatten()
+            .is_some_and(|v| matches!(v, Value::Bool(true)))
+        {
+            continue;
+        }
+        if is_str(
+            field(&message, "model")
+                .ok()
+                .flatten()
+                .unwrap_or(&Value::Null),
+            "<synthetic>",
+        ) {
+            continue;
+        }
+        let Some(Value::Dict(usage)) = field(&message, "usage").ok().flatten() else {
+            continue;
+        };
+        let usage = Value::Dict(usage.clone());
+        let mut total: i64 = 0;
+        for key in [
+            "input_tokens",
+            "cache_creation_input_tokens",
+            "cache_read_input_tokens",
+        ] {
+            if let Some(Value::Int(digits)) = field(&usage, key).ok().flatten() {
+                total += digits.parse::<i64>().unwrap_or(0);
+            }
+        }
+        if total > 0 {
+            return Some(total);
+        }
+    }
+    None
 }
 
 fn logged_for(logged: &[Logged], keep: impl Fn(Option<&str>) -> bool) -> Vec<Option<BigInt>> {

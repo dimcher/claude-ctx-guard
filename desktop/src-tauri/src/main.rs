@@ -15,6 +15,12 @@ fn main() {
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
+            #[cfg(not(windows))]
+            if !acquire_single_instance() {
+                app.handle().exit(0);
+                return Ok(());
+            }
+
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
@@ -54,6 +60,41 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
 #[cfg(not(windows))]
 fn app_builder() -> tauri::Builder<tauri::Wry> {
     tauri::Builder::default()
+}
+
+/// One tray on macOS/Linux: a pidfile lock, so a second launch exits instead
+/// of racing the first for port 8765. A stale lock from a crashed tray is
+/// reclaimed when its pid is no longer running.
+#[cfg(not(windows))]
+fn acquire_single_instance() -> bool {
+    use std::io::Write;
+    let Some(home) = crate::proc::home_dir() else {
+        return true;
+    };
+    let dir = home.join(".claude").join("context-guard");
+    let lock = dir.join("tray.lock");
+    let mut options = std::fs::OpenOptions::new();
+    let options = options.write(true).create_new(true);
+    match options.open(&lock) {
+        Ok(mut file) => {
+            let _ = writeln!(file, "{}", std::process::id());
+            // Keep the handle alive for the process lifetime.
+            std::mem::forget(file);
+            true
+        }
+        Err(_) => {
+            let pid: Option<i32> = std::fs::read_to_string(&lock)
+                .ok()
+                .and_then(|text| text.trim().parse().ok());
+            let alive = pid.is_some_and(|pid| unsafe { libc::kill(pid, 0) == 0 });
+            if alive {
+                false
+            } else {
+                let _ = std::fs::remove_file(&lock);
+                acquire_single_instance()
+            }
+        }
+    }
 }
 
 /// Returns whether the dashboard server is responding.
