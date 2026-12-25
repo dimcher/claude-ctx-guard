@@ -62,7 +62,7 @@ PROJECTS_DIR = Path.home() / ".claude" / "projects"
 DASHBOARD_HTML = Path(__file__).resolve().parent / "index.html"
 DASHBOARD_DIST = DASHBOARD_HTML.parent / "dist"
 VERSION_FILE = Path.home() / ".claude" / "scripts" / "VERSION"
-REPO_URL = "https://github.com/dimcher/claude-ctx-guard"
+REPO_URL = "https://github.com/dimcher/context-guard"
 
 # Set once at import: the wall-clock time this server process started.
 SERVER_START_EPOCH = time.time()

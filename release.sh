@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Manual fallback for a claude-ctx-guard release. Releases are normally made by
+# Manual fallback for a context-guard release. Releases are normally made by
 # .github/workflows/auto-release.yml on every push to master (or: gh workflow run auto-release.yml --ref master),
 # which also builds the release assets and updates the tap. This script only tags and updates the tap,
 # so it refuses to run without --manual.
@@ -31,10 +31,10 @@ VERSION="${POSITIONAL[0]:-}"
 MESSAGE="${POSITIONAL[1]:-}"
 RELEASE_BRANCH="${RELEASE_BRANCH:-master}"
 MAIN_REPO="${MAIN_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
-SLUG="dimcher/claude-ctx-guard"
+SLUG="dimcher/context-guard"
 TAP_URL="${TAP_URL:-https://github.com/dimcher/homebrew-tap.git}"
 TAP_BRANCH="${TAP_BRANCH:-main}"
-FORMULA_NAME="claude-ctx-guard.rb"
+FORMULA_NAME="context-guard.rb"
 FETCH_ATTEMPTS="${FETCH_ATTEMPTS:-5}"
 WORK_DIR=$(mktemp -d)
 TAP_REPO="$WORK_DIR/homebrew-tap"
@@ -185,7 +185,7 @@ tap_failure_hint() {
 push_tap() {
     local sha="$1"
     git -C "$TAP_REPO" add "$FORMULA_NAME"
-    git -C "$TAP_REPO" commit -m "Update claude-ctx-guard to $TAG
+    git -C "$TAP_REPO" commit -m "Update context-guard to $TAG
 
 SHA256: $sha
 ${MESSAGE:-}" || fail "Could not commit the tap update. $(tap_failure_hint "$sha")"
@@ -197,9 +197,9 @@ print_done() {
     ok "Release $TAG complete!"
     echo ""
     echo "Users can now update with:"
-    echo "  brew update && brew upgrade claude-ctx-guard"
+    echo "  brew update && brew upgrade context-guard"
     echo ""
-    echo "To verify: brew info claude-ctx-guard"
+    echo "To verify: brew info context-guard"
 }
 
 main() {

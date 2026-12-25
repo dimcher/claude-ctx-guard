@@ -1,6 +1,6 @@
 # How it works
 
-The design of claude-ctx-guard: what runs when, what each layer does, and why it is safe.
+The design of context-guard: what runs when, what each layer does, and why it is safe.
 
 ## Architecture Overview
 
@@ -141,7 +141,7 @@ Runs on **every prompt submit**. Uses incremental scanning (only reads new bytes
 
 ### Recall after a compact (`recall`)
 
-`recall` is off by default. After a compact it indexes the text from before it into a local SQLite file and, for the next 3 prompts, adds at most 2 matching excerpts as extra context. Likely secrets are redacted before anything is stored, and everything stays on your machine. Turn it on with `claude-ctx-guard-config set recall_enabled 1`. See [recall.md](recall.md) for how it works, the settings, redaction, vectors and the search and report commands.
+`recall` is off by default. After a compact it indexes the text from before it into a local SQLite file and, for the next 3 prompts, adds at most 2 matching excerpts as extra context. Likely secrets are redacted before anything is stored, and everything stays on your machine. Turn it on with `context-guard-config set recall_enabled 1`. See [recall.md](recall.md) for how it works, the settings, redaction, vectors and the search and report commands.
 
 ### Layer 3: Auto-Compaction (`idle-compact`)
 

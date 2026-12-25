@@ -1,6 +1,6 @@
 # ctx_guard_config.py — the shared config spine
 
-**Role:** a small Python module (not a hook) imported by every component — context-guard, ctxwarn, idle-compact, the `claude-ctx-guard-config` CLI — so all of them resolve thresholds the *same* way and can never disagree.
+**Role:** a small Python module (not a hook) imported by every component — context-guard, ctxwarn, idle-compact, the `context-guard-config` CLI — so all of them resolve thresholds the *same* way and can never disagree.
 
 ## The resolution chain
 
@@ -19,13 +19,13 @@ A `config.json` value must be a number (not a bool or a string) inside the key's
 
 | File | Writer |
 |---|---|
-| `config.json` | `claude-ctx-guard-config set/wizard`, or `install.sh` presets |
+| `config.json` | `context-guard-config set/wizard`, or `install.sh` presets |
 | `calibrated_thresholds.json` | `calibrate-thresholds` (the learning loop) |
 | env vars | you / your shell profile |
 
 ## The CLI
 
-`claude-ctx-guard-config`:
+`context-guard-config`:
 
 - `show` — effective values **with source attribution** (each line tagged `[default]` / `[config]` / `[calibrated]` / `[env]`), so you can always see *why* a threshold is what it is;
 - `set <key> <value>` — one validated setting;

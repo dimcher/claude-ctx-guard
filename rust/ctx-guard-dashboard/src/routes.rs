@@ -282,13 +282,12 @@ impl<W: Write> Handler<'_, W> {
             ),
             (
                 "repository".to_string(),
-                Value::Str("https://github.com/dimcher/claude-ctx-guard".to_string()),
+                Value::Str("https://github.com/dimcher/context-guard".to_string()),
             ),
             (
                 "changelog_url".to_string(),
                 Value::Str(
-                    "https://github.com/dimcher/claude-ctx-guard/blob/main/CHANGELOG.md"
-                        .to_string(),
+                    "https://github.com/dimcher/context-guard/blob/main/CHANGELOG.md".to_string(),
                 ),
             ),
             ("installed_at".to_string(), epoch_value(installed_at)),
@@ -310,7 +309,7 @@ impl<W: Write> Handler<'_, W> {
             pairs.push((
                 "release_url".to_string(),
                 Value::Str(format!(
-                    "https://github.com/dimcher/claude-ctx-guard/releases/tag/{text}"
+                    "https://github.com/dimcher/context-guard/releases/tag/{text}"
                 )),
             ));
         }

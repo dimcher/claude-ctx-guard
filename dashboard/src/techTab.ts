@@ -61,7 +61,7 @@ const DATA_FILES: readonly DataFile[] = [
   { name: 'recall.db', writtenBy: 'recall' },
 ];
 
-const DOCS_BASE = 'https://github.com/dimcher/claude-ctx-guard/blob/master/docs/';
+const DOCS_BASE = 'https://github.com/dimcher/context-guard/blob/master/docs/';
 const DOC_LINKS: ReadonlyArray<[string, string]> = [
   ['How it works', 'how-it-works'],
   ['Observability', 'observability'],

@@ -1,12 +1,12 @@
 # Getting started: install, check, use
 
-A walk-through of claude-ctx-guard from install to daily use, with real terminal output and dashboard screenshots. The screenshots come from a test install with made-up sessions (`shop-api`, `notes-app`, `infra-tools`).
+A walk-through of context-guard from install to daily use, with real terminal output and dashboard screenshots. The screenshots come from a test install with made-up sessions (`shop-api`, `notes-app`, `infra-tools`).
 
 ![The web dashboard: stat cards and the context token timeline](images/dashboard-1-overview.png)
 
 ## Why
 
-Every byte a tool prints stays in the conversation and is sent again on every turn. claude-ctx-guard trims big output before it lands, warns you when the window fills up, and runs `/compact` for you when you step away.
+Every byte a tool prints stays in the conversation and is sent again on every turn. context-guard trims big output before it lands, warns you when the window fills up, and runs `/compact` for you when you step away.
 
 | What | Before | After |
 |---|---|---|
@@ -42,25 +42,25 @@ You need Claude Code. Python 3.10+ is optional: without it the compiled hooks ar
 macOS and Linux:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/dimcher/claude-ctx-guard/master/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/dimcher/context-guard/master/install.sh | bash
 ```
 
 To choose a preset and features as you go, add `--interactive`:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/dimcher/claude-ctx-guard/master/install.sh | bash -s -- --interactive
+curl -fsSL https://raw.githubusercontent.com/dimcher/context-guard/master/install.sh | bash -s -- --interactive
 ```
 
 Windows (CMD, PowerShell or Windows Terminal):
 
 ```
-powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/dimcher/claude-ctx-guard/master/install.ps1 | iex"
+powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/dimcher/context-guard/master/install.ps1 | iex"
 ```
 
 Homebrew:
 
 ```bash
-brew install dimcher/tap/claude-ctx-guard
+brew install dimcher/tap/context-guard
 ```
 
 The installer copies the hooks into `~/.claude`, backs up `~/.claude/settings.json` and merges the hook entries into it. Your own hooks stay as they are. This is what it prints (trimmed):
@@ -110,7 +110,7 @@ All options, manual setup and Windows notes: [install.md](install.md).
 `/ctx-status` prints its answer right in the Claude Code window: the version, how big this session's context is, how many compacts happened, and whether any hook is failing. Add `--verbose` for calls and errors per hook and the last idle-compact decisions.
 
 ```
-claude-ctx-guard v0.633.8
+context-guard v0.633.8
 Confidence: 100% (high) · Signal: 0s ago
 Context: 83k tokens
 Compactions: 0
@@ -192,10 +192,10 @@ After 2 compacts in one session, the advice changes to `/clear` with a handoff n
 Settings live in `~/.claude/context-guard/config.json`. Precedence: environment variable, then `config.json`, then per-project calibrated values, then the default.
 
 ```bash
-claude-ctx-guard-config show                          # every value and where it comes from
-claude-ctx-guard-config preset conservative           # apply a preset
-claude-ctx-guard-config set idle_compact_tokens 80000 # change one value
-claude-ctx-guard-config wizard                        # guided setup
+context-guard-config show                          # every value and where it comes from
+context-guard-config preset conservative           # apply a preset
+context-guard-config set idle_compact_tokens 80000 # change one value
+context-guard-config wizard                        # guided setup
 ```
 
 | Preset | Compact above | Always compact at | Skip if cache hit ≥ | Idle wait | Good for |
@@ -218,7 +218,7 @@ claude-ctx-guard-config wizard                        # guided setup
 Config file: ~/.claude/context-guard/config.json
 ```
 
-To turn on recall: `claude-ctx-guard-config set recall_enabled 1`. To switch auto-compact off for one shell: `export IDLE_COMPACT=off`. All keys: [configuration.md](configuration.md).
+To turn on recall: `context-guard-config set recall_enabled 1`. To switch auto-compact off for one shell: `export IDLE_COMPACT=off`. All keys: [configuration.md](configuration.md).
 
 ## Dashboard
 
@@ -290,8 +290,8 @@ claude-roomy 600000 -r <id>  # one session, 600K
 
 | | Update | Uninstall |
 |---|---|---|
-| macOS, Linux | `curl -fsSL https://raw.githubusercontent.com/dimcher/claude-ctx-guard/master/update.sh \| bash` | `curl -fsSL https://raw.githubusercontent.com/dimcher/claude-ctx-guard/master/install.sh \| bash -s -- --uninstall` |
+| macOS, Linux | `curl -fsSL https://raw.githubusercontent.com/dimcher/context-guard/master/update.sh \| bash` | `curl -fsSL https://raw.githubusercontent.com/dimcher/context-guard/master/install.sh \| bash -s -- --uninstall` |
 | Windows | run the install command again | CMD `set CTX_GUARD_INSTALL_ARGS=--uninstall`, PowerShell `$env:CTX_GUARD_INSTALL_ARGS='--uninstall'`, then run the install command |
-| Homebrew | `brew update && brew upgrade claude-ctx-guard` | see [Homebrew](install.md#homebrew-recommended) |
+| Homebrew | `brew update && brew upgrade context-guard` | see [Homebrew](install.md#homebrew-recommended) |
 
 Your `config.json` is never overwritten on upgrade.

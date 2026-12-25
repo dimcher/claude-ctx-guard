@@ -32,6 +32,6 @@ For each project (cwd) with at least `MIN_SESSIONS_PER_PROJECT` (5) records:
 env var  >  config.json  >  calibrated[cwd]  >  default
 ```
 
-so calibrated values act as per-project defaults, still overridable by env vars and clamped to validation bounds. Damping and the ceiling invariant keep the loop stable; `claude-ctx-guard-config show` shows which source each active threshold came from.
+so calibrated values act as per-project defaults, still overridable by env vars and clamped to validation bounds. Damping and the ceiling invariant keep the loop stable; `context-guard-config show` shows which source each active threshold came from.
 
 Each write that moves a project's `compact_threshold` or `ceiling` adds a `calibrated` line to `~/.claude/context-guard/log.jsonl` with the old and new values, so you can see when the thresholds changed. Counts and medians move on every run and are not logged.

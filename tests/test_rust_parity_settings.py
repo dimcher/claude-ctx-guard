@@ -664,7 +664,7 @@ class FuzzCase:
             [
                 "~/.claude/scripts/hooks",
                 "/Users/x/.claude/scripts/hooks",
-                "/opt/brew/Cellar/claude-ctx-guard/1.0/libexec/hooks",
+                "/opt/brew/Cellar/context-guard/1.0/libexec/hooks",
                 "/x/my hooks",
                 "/somewhere/else",
                 "/x/my hooks/",

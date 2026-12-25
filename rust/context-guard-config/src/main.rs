@@ -17,20 +17,20 @@ pub struct Crash(pub String);
 /// The exit status a command ends with, or the crash that ended it.
 pub type Outcome = Result<u8, Crash>;
 
-const USAGE: &str = "CLI for managing claude-ctx-guard thresholds.
+const USAGE: &str = "CLI for managing context-guard thresholds.
 
 Usage:
-    claude-ctx-guard-config show              Show effective values with sources
-    claude-ctx-guard-config set <key> <value> Set a threshold with validation
-    claude-ctx-guard-config reset [key]       Remove override(s) from config.json
-    claude-ctx-guard-config preset <name>     Apply conservative|balanced|aggressive
-    claude-ctx-guard-config wizard            Interactive guided setup
-    claude-ctx-guard-config recall purge      Delete recall's index (recall.db) and saved state
-    claude-ctx-guard-config recall search <query> [--all] [--limit N]
+    context-guard-config show              Show effective values with sources
+    context-guard-config set <key> <value> Set a threshold with validation
+    context-guard-config reset [key]       Remove override(s) from config.json
+    context-guard-config preset <name>     Apply conservative|balanced|aggressive
+    context-guard-config wizard            Interactive guided setup
+    context-guard-config recall purge      Delete recall's index (recall.db) and saved state
+    context-guard-config recall search <query> [--all] [--limit N]
                                               Search recall's index from the shell
-    claude-ctx-guard-config recall report [--days N]
+    context-guard-config recall report [--days N]
                                               Show how recall was used (default 7 days)
-    claude-ctx-guard-config recall vectors fetch
+    context-guard-config recall vectors fetch
                                               Download the vector model (needs: pip install model2vec)
 ";
 
@@ -49,7 +49,7 @@ fn unknown_command(command: &str) -> Outcome {
 }
 
 fn needs_python() -> Outcome {
-    warn("Meaning search and 'recall vectors fetch' need the Python version of claude-ctx-guard-config.");
+    warn("Meaning search and 'recall vectors fetch' need the Python version of context-guard-config.");
     Ok(1)
 }
 

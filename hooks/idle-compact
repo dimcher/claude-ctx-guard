@@ -1002,7 +1002,7 @@ def send_compact(tty, screen):
     # Immediate feedback at send time so the user knows idle-compact attempted to act,
     # even if confirmation hasn't completed yet. A second notification with actual
     # savings fires later in record_confirmed() once the compact boundary is detected.
-    notify_macos("claude-ctx-guard", "Auto-compaction triggered — waiting for confirmation…")
+    notify_macos("context-guard", "Auto-compaction triggered — waiting for confirmation…")
     return result
 
 
@@ -1207,7 +1207,7 @@ def record_confirmed(session_id, path, tty, outcome_kwargs):
         msg = f"Compacted: {pre_tokens // 1000}k → {post_tokens // 1000}k tokens"
     else:
         msg = "Auto-compaction confirmed"
-    notify_macos("claude-ctx-guard", msg)
+    notify_macos("context-guard", msg)
     _record_worker_outcome(path, outcome_kwargs, compacted=True, decision="sent",
                            post_tokens=post_tokens)
 

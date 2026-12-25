@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unified CLI for claude-ctx-guard — dispatches to hook scripts.
+"""Unified CLI for context-guard — dispatches to hook scripts.
 
 Usage:
     ctx-guard status [--verbose]        Context size, version, health
@@ -25,7 +25,7 @@ HOOKS_SEARCH_PATHS = [
     # Homebrew install
     lambda name: os.path.join(
         subprocess.check_output(["brew", "--prefix"], text=True).strip(),
-        "opt", "claude-ctx-guard", "libexec", "hooks", name
+        "opt", "context-guard", "libexec", "hooks", name
     ),
     # Manual/curl install
     lambda name: os.path.expanduser(f"~/.claude/scripts/hooks/{name}"),
@@ -44,7 +44,7 @@ SUBCOMMANDS = {
     "base":      {"hook": "context-base",         "desc": "What fills context at start and after compacts"},
     "compact":   {"hook": None,                   "desc": "Trigger manual compaction via iTerm2"},
     "compact-session": {"hook": None,             "desc": "Compact one session in its own iTerm2 tab, if its prompt is empty"},
-    "config":    {"hook": "claude-ctx-guard-config", "desc": "View or set configuration values"},
+    "config":    {"hook": "context-guard-config", "desc": "View or set configuration values"},
     "dashboard": {"hook": None,                   "desc": "Web dashboard (default port 8765): run it, or start|stop|restart|status"},
     "tray":      {"hook": None,                   "desc": "Manage CtxGuard tray app (start|stop|status|install|uninstall)"},
     "help":      {"hook": None,                   "desc": "Show this help message"},
@@ -223,7 +223,7 @@ def server_script_candidates():
     ]
     try:
         bp = subprocess.check_output(["brew", "--prefix"], text=True).strip()
-        candidates.append(os.path.join(bp, "opt", "claude-ctx-guard", "libexec", "dashboard", "server.py"))
+        candidates.append(os.path.join(bp, "opt", "context-guard", "libexec", "dashboard", "server.py"))
     except Exception:
         pass
     candidates.append(os.path.expanduser("~/.claude/scripts/dashboard/server.py"))
@@ -1019,7 +1019,7 @@ def cmd_tray(args):
         ]
         try:
             bp = subprocess.check_output(["brew", "--prefix"], text=True).strip()
-            candidates.append(os.path.join(bp, "opt", "claude-ctx-guard", "libexec", "desktop", "com.ctxguard.tray.plist"))
+            candidates.append(os.path.join(bp, "opt", "context-guard", "libexec", "desktop", "com.ctxguard.tray.plist"))
         except Exception:
             pass
 
@@ -1077,14 +1077,14 @@ def cmd_tray(args):
 
 def cmd_help():
     """Print the subcommand table."""
-    print("\nctx-guard — Unified CLI for claude-ctx-guard\n")
+    print("\nctx-guard — Unified CLI for context-guard\n")
     print("Usage: ctx-guard <subcommand> [args...]\n")
     print("Subcommands:")
     max_cmd = max(len(c) for c in SUBCOMMANDS)
     for cmd, info in SUBCOMMANDS.items():
         print(f"  {cmd:<{max_cmd}}  {info['desc']}")
     print("\nShort aliases: cg status, cg health, cg calibrate, cg base, cg compact, cg config, cg dashboard")
-    print("Install: brew install dimcher/tap/claude-ctx-guard")
+    print("Install: brew install dimcher/tap/context-guard")
     print()
 
 
@@ -1260,8 +1260,8 @@ def main():
 
     if not hook_path:
         print(f"Error: hook '{hook_name}' not found.", file=sys.stderr)
-        print("Searched: PATH, $(brew --prefix)/opt/claude-ctx-guard/libexec/hooks/, ~/.claude/scripts/hooks/", file=sys.stderr)
-        print("Install via: brew install dimcher/tap/claude-ctx-guard", file=sys.stderr)
+        print("Searched: PATH, $(brew --prefix)/opt/context-guard/libexec/hooks/, ~/.claude/scripts/hooks/", file=sys.stderr)
+        print("Install via: brew install dimcher/tap/context-guard", file=sys.stderr)
         sys.exit(1)
 
     if subcommand == "status":

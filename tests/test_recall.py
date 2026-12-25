@@ -153,7 +153,7 @@ class RecallCase(unittest.TestCase):
             "CTX_GUARD_COMPILED": "off",
         }
         return subprocess.run(
-            [sys.executable, str(HOOKS_DIR / "claude-ctx-guard-config"), *args],
+            [sys.executable, str(HOOKS_DIR / "context-guard-config"), *args],
             text=True,
             capture_output=True,
             timeout=30,
@@ -2329,14 +2329,14 @@ class TestSearchCommand(RecallCase):
         self.indexed()
         compiled = Path(self.home) / ".claude" / "scripts" / "bin"
         compiled.mkdir(parents=True)
-        (compiled / "claude-ctx-guard-config").write_text("#!/bin/sh\nexit 7\n")
-        (compiled / "claude-ctx-guard-config").chmod(0o755)
+        (compiled / "context-guard-config").write_text("#!/bin/sh\nexit 7\n")
+        (compiled / "context-guard-config").chmod(0o755)
         (self.state / "rust-binaries.release").write_text("v1\n")
         env = {"HOME": self.home, "PATH": os.environ.get("PATH", "/usr/bin:/bin")}
         result = subprocess.run(
             [
                 sys.executable,
-                str(HOOKS_DIR / "claude-ctx-guard-config"),
+                str(HOOKS_DIR / "context-guard-config"),
                 "recall",
                 "search",
                 "advisory lock timeout",
@@ -2889,7 +2889,7 @@ class TestVectorSettingsAndFetch(RecallCase):
         if switched_off:
             env["CTX_GUARD_COMPILED"] = "off"
         return subprocess.run(
-            [sys.executable, str(HOOKS_DIR / "claude-ctx-guard-config"), *args],
+            [sys.executable, str(HOOKS_DIR / "context-guard-config"), *args],
             text=True,
             capture_output=True,
             timeout=30,

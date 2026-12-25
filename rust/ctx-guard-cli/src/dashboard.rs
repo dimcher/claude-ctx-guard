@@ -43,7 +43,7 @@ fn server_candidates(cli_file: &str) -> Vec<String> {
         candidates.push(join(&[
             &prefix,
             "opt",
-            "claude-ctx-guard",
+            "context-guard",
             "libexec",
             "dashboard",
             "server.py",

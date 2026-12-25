@@ -1,4 +1,4 @@
-"""Appends one line to a claude-ctx-guard log file and keeps that file from growing without limit.
+"""Appends one line to a context-guard log file and keeps that file from growing without limit.
 
 log.jsonl and session-outcomes.jsonl are written by every hook. When a file is over MAX_LOG_BYTES,
 the next append first cuts it down to the newest complete lines that fit in KEEP_LOG_BYTES. The cut

@@ -1,12 +1,12 @@
 require "digest"
 require "fileutils"
 
-class ClaudeCtxGuard < Formula
+class ContextGuard < Formula
   desc "Smart auto-compaction hooks for Claude Code"
-  homepage "https://github.com/dimcher/claude-ctx-guard"
-  url "https://github.com/dimcher/claude-ctx-guard/archive/refs/tags/vVERSION.tar.gz"
+  homepage "https://github.com/dimcher/context-guard"
+  url "https://github.com/dimcher/context-guard/archive/refs/tags/vVERSION.tar.gz"
   sha256 "SHA256_OF_THE_TAG_TARBALL"
-  head "https://github.com/dimcher/claude-ctx-guard.git", branch: "master"
+  head "https://github.com/dimcher/context-guard.git", branch: "master"
 
   depends_on "rust" => :build
 
@@ -17,7 +17,7 @@ class ClaudeCtxGuard < Formula
   HOOK_SCRIPTS = %w[idle-compact context-guard context-guard-filter ctxwarn bash-budget output-budget
                     calibrate-thresholds health-dashboard context-base ctx-status session-snapshot
                     recall].freeze
-  HOOK_TOOLS = %w[claude-ctx-guard-config].freeze
+  HOOK_TOOLS = %w[context-guard-config].freeze
 
   def install
     (libexec/"hooks").mkpath
@@ -52,8 +52,8 @@ class ClaudeCtxGuard < Formula
 
     # Install utility scripts
     %w[install.sh update.sh].each do |script|
-      bin.install script => "claude-ctx-guard-#{script.sub('.sh', '')}"
-      chmod 0755, bin/"claude-ctx-guard-#{script.sub('.sh', '')}"
+      bin.install script => "context-guard-#{script.sub('.sh', '')}"
+      chmod 0755, bin/"context-guard-#{script.sub('.sh', '')}"
     end
 
     (libexec/"desktop").install "desktop/com.ctxguard.tray.plist" if File.exist?("desktop/com.ctxguard.tray.plist")
@@ -135,7 +135,7 @@ class ClaudeCtxGuard < Formula
     return false unless target.symlink?
 
     resolved = target.dirname.join(target.readlink).cleanpath.to_s
-    resolved.include?("/claude-ctx-guard/") && resolved.include?("/libexec/")
+    resolved.include?("/context-guard/") && resolved.include?("/libexec/")
   end
 
   def matches_manifest?(target, manifest)
@@ -229,7 +229,7 @@ class ClaudeCtxGuard < Formula
     link_version_file(Pathname.new(ENV["HOME"])/".claude/scripts/VERSION")
 
     unless write_settings(settings_file, hooks_dir, state_dir/"installed-hooks.sha256")
-      opoo "settings.json was not changed: it does not parse as JSON. Fix it, then run 'brew postinstall claude-ctx-guard'"
+      opoo "settings.json was not changed: it does not parse as JSON. Fix it, then run 'brew postinstall context-guard'"
       return
     end
 
@@ -242,13 +242,13 @@ class ClaudeCtxGuard < Formula
       link_skill(skill_src, skills_dir, state_dir/"installed-skill.sha256") if skill_src.exist?
     end
 
-    ohai "Run 'claude-ctx-guard-config show' to review thresholds, or 'claude-ctx-guard-config wizard' to customize."
+    ohai "Run 'context-guard-config show' to review thresholds, or 'context-guard-config wizard' to customize."
     ohai "Restart Claude Code to activate."
   end
 
   def caveats
     <<~EOS
-      Before `brew uninstall claude-ctx-guard`, take the hooks out of settings.json:
+      Before `brew uninstall context-guard`, take the hooks out of settings.json:
         #{opt_libexec}/compiled/ctx-guard-settings --remove ~/.claude/settings.json
       Hooks set up by this version skip quietly when their script is gone. Hooks set up by
       older versions block every prompt and Read once the files are deleted.

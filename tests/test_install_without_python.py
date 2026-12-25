@@ -193,7 +193,7 @@ class NoPythonHarness(unittest.TestCase):
 
     def publish(self):
         (self.server / "assets" / self.asset).write_bytes(self.asset_data)
-        url = f"https://github.com/dimcher/claude-ctx-guard/releases/download/v9.9.9/{self.asset}"
+        url = f"https://github.com/dimcher/context-guard/releases/download/v9.9.9/{self.asset}"
         release = {"draft": False, "prerelease": False, "assets": [{"name": self.asset}]}
         release["assets"][0]["browser_download_url"] = url
         (self.server / "releases.json").write_text(json.dumps([release]))

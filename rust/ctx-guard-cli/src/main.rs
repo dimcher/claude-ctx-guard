@@ -42,7 +42,7 @@ const SUBCOMMANDS: [(&str, Option<&str>, &str); 10] = [
     ),
     (
         "config",
-        Some("claude-ctx-guard-config"),
+        Some("context-guard-config"),
         "View or set configuration values",
     ),
     (
@@ -59,7 +59,7 @@ const SUBCOMMANDS: [(&str, Option<&str>, &str); 10] = [
 ];
 
 fn help() {
-    say("\nctx-guard — Unified CLI for claude-ctx-guard\n");
+    say("\nctx-guard — Unified CLI for context-guard\n");
     say("Usage: ctx-guard <subcommand> [args...]\n");
     say("Subcommands:");
     let width = SUBCOMMANDS
@@ -71,7 +71,7 @@ fn help() {
         say(&format!("  {name:<width$}  {desc}"));
     }
     say("\nShort aliases: cg status, cg health, cg calibrate, cg base, cg compact, cg config, cg dashboard");
-    say("Install: brew install dimcher/tap/claude-ctx-guard");
+    say("Install: brew install dimcher/tap/context-guard");
     say("");
 }
 

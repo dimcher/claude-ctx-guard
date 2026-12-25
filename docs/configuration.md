@@ -25,19 +25,19 @@ After installation, manage thresholds without editing JSON directly:
 
 ```bash
 # Show effective values with source attribution (env/config/default)
-claude-ctx-guard-config show
+context-guard-config show
 
 # Set a single threshold with validation
-claude-ctx-guard-config set idle_compact_tokens 80000
+context-guard-config set idle_compact_tokens 80000
 
 # Remove an override (revert to env/default)
-claude-ctx-guard-config reset idle_compact_tokens
+context-guard-config reset idle_compact_tokens
 
 # Apply a named preset (conservative, balanced, aggressive)
-claude-ctx-guard-config preset conservative
+context-guard-config preset conservative
 
 # Interactive guided setup
-claude-ctx-guard-config wizard
+context-guard-config wizard
 ```
 
 Validation rules: `idle_compact_tokens` (10K–200K), `idle_compact_ceiling` (20K–500K), `idle_compact_cache_ratio` (0.0–1.0), `idle_compact_wait` (30–3600). Cross-validation warns when tokens ≥ ceiling.
@@ -79,19 +79,19 @@ Existing `config.json` is never overwritten on upgrade. Non-interactive installs
 | `OUTPUT_BUDGET_HEAD` | — | 6000 | Bytes kept from the start of the result. When head plus tail is more than `OUTPUT_BUDGET_BYTES`, both are scaled down to fit |
 | `OUTPUT_BUDGET_TAIL` | — | 2000 | Bytes kept from the end; `0` for head only |
 | `OUTPUT_BUDGET_EXEMPT` | — | *(unset)* | Comma-separated tool-name prefixes never cut, e.g. `mcp__codegraph__` |
-| `RECALL_ENABLED` | `recall_enabled` | 0 | `1` turns on `recall`, the hook that brings back excerpts from before a compact. It is off until you do (`claude-ctx-guard-config set recall_enabled 1`). `CONTEXT_GUARD=off` also turns it off |
+| `RECALL_ENABLED` | `recall_enabled` | 0 | `1` turns on `recall`, the hook that brings back excerpts from before a compact. It is off until you do (`context-guard-config set recall_enabled 1`). `CONTEXT_GUARD=off` also turns it off |
 | `RECALL_PROMPTS` | `recall_prompts` | 3 | How many prompts after a compact may get excerpts (1 to 20) |
 | `RECALL_MAX_SNIPPETS` | `recall_max_snippets` | 2 | Most excerpts added to one prompt (1 to 5) |
 | `RECALL_MAX_CHARS` | `recall_max_chars` | 6000 | Most characters added to one prompt (500 to 20000) |
 | `RECALL_TOKENIZER` | `recall_tokenizer` | unicode61 | How recall splits text into words: `unicode61` or `trigram` (`trigram` makes Chinese, Japanese and Hindi match) |
 | `RECALL_SCOPE` | `recall_scope` | session | `session`, or `project` to also search the project's other sessions |
-| `RECALL_VECTORS` | `recall_vectors` | 0 | `1` adds meaning search to recall. Needs `pip install model2vec` and `claude-ctx-guard-config recall vectors fetch`; without them recall stays keyword-only |
+| `RECALL_VECTORS` | `recall_vectors` | 0 | `1` adds meaning search to recall. Needs `pip install model2vec` and `context-guard-config recall vectors fetch`; without them recall stays keyword-only |
 | `RECALL_VECTOR_MODEL` | `recall_vector_model` | minishlab/potion-base-8M | The model2vec model recall uses when vectors are on |
 | `CLAUDE_CODE_AUTO_COMPACT_WINDOW` | — | *(Claude Code's)* | Read by idle-compact to keep the ceiling below Claude Code's own compact point |
 | `IDLE_COMPACT` | — | *(unset)* | `off` disables idle-compact. `shadow` runs everything except the typing: the worker logs `would-send` instead of typing `/compact` |
 | `IDLE_COMPACT_CONFIRM_SECONDS` | — | 300 | After a send, how long the worker watches the transcript for the compact boundary. A bad or negative value falls back to 300 |
 
-The four settings with a config key follow the same ranges as `claude-ctx-guard-config set`: tokens 10000 to 200000, ceiling 20000 to 500000, cache ratio 0 to 1, wait 30 to 3600. An env value outside its range, or one that is not a plain ASCII number, is ignored and the next source (config.json, calibrated, default) is used.
+The four settings with a config key follow the same ranges as `context-guard-config set`: tokens 10000 to 200000, ceiling 20000 to 500000, cache ratio 0 to 1, wait 30 to 3600. An env value outside its range, or one that is not a plain ASCII number, is ignored and the next source (config.json, calibrated, default) is used.
 
 ### Calibrated thresholds
 

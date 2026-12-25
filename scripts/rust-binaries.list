@@ -11,6 +11,6 @@ ctx-guard-settings
 ctx-guard-dashboard
 health-dashboard
 calibrate-thresholds
-claude-ctx-guard-config
+context-guard-config
 ctx-guard-cli
 context-base

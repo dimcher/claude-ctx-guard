@@ -1,13 +1,13 @@
 <#
 .SYNOPSIS
-claude-ctx-guard installer for Windows PowerShell. Finds Git Bash and runs install.sh in it.
+context-guard installer for Windows PowerShell. Finds Git Bash and runs install.sh in it.
 
 .DESCRIPTION
-    irm https://raw.githubusercontent.com/dimcher/claude-ctx-guard/master/install.ps1 | iex
+    irm https://raw.githubusercontent.com/dimcher/context-guard/master/install.ps1 | iex
     powershell -ExecutionPolicy Bypass -File .\install.ps1 --uninstall
 
 From CMD, Git Bash or the Run box:
-    powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/dimcher/claude-ctx-guard/master/install.ps1 | iex"
+    powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/dimcher/context-guard/master/install.ps1 | iex"
 
 When Git Bash is missing it installs Git for Windows with winget, unless CTX_GUARD_NO_WINGET=1.
 Before an interactive install it offers to get the GitHub CLI (with winget) and sign in, so the
@@ -18,7 +18,7 @@ Git Bash is found from CLAUDE_CODE_GIT_BASH_PATH, git on PATH, the Git for Windo
 then the usual install folders. System32's bash.exe starts WSL and is never used.
 #>
 
-$CtxGuardInstallUrl = 'https://raw.githubusercontent.com/dimcher/claude-ctx-guard/master/install.sh'
+$CtxGuardInstallUrl = 'https://raw.githubusercontent.com/dimcher/context-guard/master/install.sh'
 
 function Get-GitBashFromGit {
     $git = Get-Command git.exe -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -73,7 +73,7 @@ function Find-OrInstallGitBash {
 }
 
 function Write-NoGitBash {
-    Write-Host '[FAIL] Git Bash was not found. claude-ctx-guard and Claude Code both need it.' -ForegroundColor Red
+    Write-Host '[FAIL] Git Bash was not found. context-guard and Claude Code both need it.' -ForegroundColor Red
     Write-Host 'Install Git for Windows, open a new PowerShell window, then run this again:'
     Write-Host '  winget install --id Git.Git -e --source winget'
     Write-Host 'Or download it from https://git-scm.com/download/win'

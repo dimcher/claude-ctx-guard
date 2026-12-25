@@ -1,6 +1,6 @@
 # docs/ — one page per component
 
-Each micro-service in claude-ctx-guard explained on its own page, with its role, mechanics and the invariants it protects.
+Each micro-service in context-guard explained on its own page, with its role, mechanics and the invariants it protects.
 
 ## Guides
 

@@ -120,7 +120,7 @@ The prompt counts as empty when the `❯` line has nothing after it, or only the
 
 ## User Commands
 
-Type these in any Claude Code prompt to interact with claude-ctx-guard directly.
+Type these in any Claude Code prompt to interact with context-guard directly.
 
 ### `/ctx-status` — Quick health check
 
@@ -128,7 +128,7 @@ Shows context size, version, compaction count, signal staleness, confidence scor
 
 ```
 /ctx-status
-→ claude-ctx-guard v0.606.9 · Confidence: 95% (high) · Signal: 12s ago
+→ context-guard v0.606.9 · Confidence: 95% (high) · Signal: 12s ago
   Context: 42k tokens (+~500/turn) · Compactions: 1 · Hooks: all healthy
 ```
 

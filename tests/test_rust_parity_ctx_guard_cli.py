@@ -42,7 +42,7 @@ HOOK_SUBCOMMANDS = (
     ("health", "health-dashboard"),
     ("calibrate", "calibrate-thresholds"),
     ("base", "context-base"),
-    ("config", "claude-ctx-guard-config"),
+    ("config", "context-guard-config"),
 )
 LOGGING_STUB = """#!/bin/sh
 printf '%s' "{name}" >> "$STUB_LOG"
@@ -104,7 +104,7 @@ class Layout:
         return self.home / ".claude" / "scripts" / "bin"
 
     def brew_libexec(self):
-        return self.brew / "opt" / "claude-ctx-guard" / "libexec"
+        return self.brew / "opt" / "context-guard" / "libexec"
 
     def with_brew(self, body=None):
         self.stub("brew", body or f"echo '  {self.brew}  '")
@@ -375,7 +375,7 @@ class TestHookSubcommands(ParityCase):
     def test_hook_reads_the_callers_stdin(self):
         def setup(layout):
             default_setup(layout)
-            layout.hook(layout.home_hooks(), "claude-ctx-guard-config", "/bin/cat; echo done")
+            layout.hook(layout.home_hooks(), "context-guard-config", "/bin/cat; echo done")
 
         result = self.same(Run(["config", "show"], setup, stdin="line one\nline two\n"))
         self.assertTrue(result["stdout"].startswith("line one\nline two\ndone"), result)

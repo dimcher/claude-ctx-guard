@@ -1,11 +1,11 @@
 # Install
 
-Everything about installing, updating and removing claude-ctx-guard. The short version is in the [README](../README.md).
+Everything about installing, updating and removing context-guard. The short version is in the [README](../README.md).
 
 ## Quick Install
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/dimcher/claude-ctx-guard/master/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/dimcher/context-guard/master/install.sh | bash
 ```
 
 The installer will:
@@ -20,14 +20,14 @@ The installer will:
 
 Python 3 is optional on macOS, Linux and Windows. When the installer finds no usable `python3` and `CTX_GUARD_PYTHON` is not set, it installs the compiled hooks (prebuilt, or built with `cargo`) and wires each hook to its binary alone. If not every binary can be installed, it stops with a message to install Python 3 or Rust, and leaves `settings.json` as it was. `update.sh` and the uninstaller follow the same rules.
 
-Without Python, `ctx-guard` runs as the compiled `ctx-guard-cli` when it was built, and each subcommand runs its compiled tool; `ctx-guard base` and `ctx-guard config` run the compiled `context-base` and `claude-ctx-guard-config`. A subcommand with no compiled tool prints a short "needs Python 3" note. Without the compiled CLI, `ctx-guard` prints that note (`ctx-guard dashboard` still starts the compiled web dashboard), while `context-base` runs as its compiled binary from `~/.claude/scripts/bin`. `health-dashboard` and `calibrate-thresholds` run as compiled tools too. Only the test suite in the install check needs Python. The hooks themselves work the same. Install Python 3 later and run `update.sh` to switch to the full set.
+Without Python, `ctx-guard` runs as the compiled `ctx-guard-cli` when it was built, and each subcommand runs its compiled tool; `ctx-guard base` and `ctx-guard config` run the compiled `context-base` and `context-guard-config`. A subcommand with no compiled tool prints a short "needs Python 3" note. Without the compiled CLI, `ctx-guard` prints that note (`ctx-guard dashboard` still starts the compiled web dashboard), while `context-base` runs as its compiled binary from `~/.claude/scripts/bin`. `health-dashboard` and `calibrate-thresholds` run as compiled tools too. Only the test suite in the install check needs Python. The hooks themselves work the same. Install Python 3 later and run `update.sh` to switch to the full set.
 
 ### Windows
 
 Python 3 is optional (see Without Python above). For the full set of tools, install [Python 3](https://www.python.org/downloads/windows/) first and tick "Add python.exe to PATH". Then paste this into CMD, PowerShell, Windows Terminal or the Win+R box:
 
 ```
-powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/dimcher/claude-ctx-guard/master/install.ps1 | iex"
+powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/dimcher/context-guard/master/install.ps1 | iex"
 ```
 
 `install.ps1` finds Git Bash and runs `install.sh` in it. If Git for Windows is not installed, it installs it with winget first (set `CTX_GUARD_NO_WINGET=1` to stop that; then install it from [git-scm.com](https://git-scm.com/download/win)). Claude Code needs Git Bash too: without it, it runs PowerShell in place of the Bash tool and the Bash hooks never fire.
@@ -35,7 +35,7 @@ powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/dim
 In Git Bash you can also run the usual command:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/dimcher/claude-ctx-guard/master/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/dimcher/context-guard/master/install.sh | bash
 ```
 
 Do not run that one in CMD or PowerShell: there `bash` starts WSL, and it fails with "Windows Subsystem for Linux has no installed distributions" when no Linux is installed.
@@ -80,7 +80,7 @@ Inside WSL it works the same way, as long as Claude Code also runs inside WSL. T
 ### Homebrew (Recommended)
 
 ```bash
-brew install dimcher/tap/claude-ctx-guard
+brew install dimcher/tap/context-guard
 ```
 
 That's it. The formula automatically installs all hooks, creates state directories, discovers your Python path, and wires hook entries into `~/.claude/settings.json`. Restart Claude Code to activate.
@@ -88,21 +88,21 @@ That's it. The formula automatically installs all hooks, creates state directori
 To remove it, take the hooks out of `settings.json` first, then uninstall:
 
 ```bash
-"$(brew --prefix)/opt/claude-ctx-guard/libexec/compiled/ctx-guard-settings" --remove ~/.claude/settings.json
-brew uninstall claude-ctx-guard
+"$(brew --prefix)/opt/context-guard/libexec/compiled/ctx-guard-settings" --remove ~/.claude/settings.json
+brew uninstall context-guard
 ```
 
 To update later:
 
 ```bash
-brew update && brew upgrade claude-ctx-guard
+brew update && brew upgrade context-guard
 ```
 
-The formula needs no Python: it builds the compiled hooks with Rust at install time and wires them into `settings.json` the same way `install.sh` does on a machine without Python. Upgrading from an older formula that wired the Python hooks replaces those entries with the compiled ones, once each. The Python hook files are still linked but not used. `ctx-guard` and `claude-ctx-guard-config` in the formula's `bin` are the compiled builds, so they run from the formula itself even before `post_install` has linked anything.
+The formula needs no Python: it builds the compiled hooks with Rust at install time and wires them into `settings.json` the same way `install.sh` does on a machine without Python. Upgrading from an older formula that wired the Python hooks replaces those entries with the compiled ones, once each. The Python hook files are still linked but not used. `ctx-guard` and `context-guard-config` in the formula's `bin` are the compiled builds, so they run from the formula itself even before `post_install` has linked anything.
 
 Upgrading refreshes symlinks and reconciles `settings.json` automatically. A file in `~/.claude/scripts/hooks` that is not a link into the formula and does not match `installed-hooks.sha256` is left alone with a warning. The formula also links the `/ctxGuard` skill (set `CONTEXT_GUARD_SKIP_SKILL=1` to skip it), unless a `SKILL.md` that is not ours is already there.
 
-`Formula/claude-ctx-guard.rb` in this repo is a template (`vVERSION` and a placeholder hash). The tap's own update workflow publishes the real formula for each release.
+`Formula/context-guard.rb` in this repo is a template (`vVERSION` and a placeholder hash). The tap's own update workflow publishes the real formula for each release.
 
 ### Manual Installation
 

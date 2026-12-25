@@ -70,7 +70,7 @@ fn bundle_script_candidates() -> Vec<String> {
 fn home_script_candidates(home: &Path) -> Vec<String> {
     vec![
         format!(
-            r"{}\GitHub\claude-ctx-guard\dashboard\server.py",
+            r"{}\GitHub\context-guard\dashboard\server.py",
             home.display()
         ),
         format!(r"{}\.claude\scripts\dashboard\server.py", home.display()),
@@ -81,11 +81,11 @@ fn home_script_candidates(home: &Path) -> Vec<String> {
 fn home_script_candidates(home: &Path) -> Vec<String> {
     vec![
         format!(
-            "{}/GitHub/claude-ctx-guard/dashboard/server.py",
+            "{}/GitHub/context-guard/dashboard/server.py",
             home.display()
         ),
-        "/opt/homebrew/opt/claude-ctx-guard/libexec/dashboard/server.py".to_string(),
-        "/usr/local/opt/claude-ctx-guard/libexec/dashboard/server.py".to_string(),
+        "/opt/homebrew/opt/context-guard/libexec/dashboard/server.py".to_string(),
+        "/usr/local/opt/context-guard/libexec/dashboard/server.py".to_string(),
         format!("{}/.claude/scripts/dashboard/server.py", home.display()),
     ]
 }

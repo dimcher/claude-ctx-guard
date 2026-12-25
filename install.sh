@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# claude-ctx-guard installer
+# context-guard installer
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/dimcher/claude-ctx-guard/master/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/dimcher/context-guard/master/install.sh | bash
 #   ./install.sh                    # interactive (asks which features to enable)
 #   ./install.sh --non-interactive  # defaults: hooks only
 #   ./install.sh --verify           # check the installed copy and run the test suite
@@ -34,7 +34,7 @@ if is_windows; then
     [ -z "${CTX_GUARD_CLONE_DIR:-}" ] || CTX_GUARD_CLONE_DIR=$(mixed_path "$CTX_GUARD_CLONE_DIR")
 fi
 
-REPO_URL="https://github.com/dimcher/claude-ctx-guard.git"
+REPO_URL="https://github.com/dimcher/context-guard.git"
 HOOKS_DIR="$HOME/.claude/scripts/hooks"
 BIN_DIR="$HOME/.claude/scripts/bin"
 DASHBOARD_DIR="$HOME/.claude/scripts/dashboard"
@@ -66,7 +66,7 @@ if [ -n "${CTX_GUARD_CLONE_DIR:-}" ]; then
 else
     CLONE_ROOT=$(mktemp -d)
     is_windows && CLONE_ROOT=$(mixed_path "$CLONE_ROOT")
-    CLONE_DIR="$CLONE_ROOT/claude-ctx-guard"
+    CLONE_DIR="$CLONE_ROOT/context-guard"
 fi
 
 # Colors
@@ -218,12 +218,12 @@ interactive_setup() {
         echo " 1) Conservative — compact later, preserve more context"
         echo " 2) Balanced — sensible defaults (recommended)"
         echo " 3) Aggressive — compact early, keep context lean"
-        echo " 4) Skip — use defaults, configure later with claude-ctx-guard-config"
+        echo " 4) Skip — use defaults, configure later with context-guard-config"
         read -rp "Choose [1-4, default 2]: " preset_choice
         case "${preset_choice:-2}" in
             1) write_config idle_compact_tokens 80000 idle_compact_ceiling 150000 idle_compact_cache_ratio 0.9 idle_compact_wait 600 ;;
             3) write_config idle_compact_tokens 40000 idle_compact_ceiling 80000 idle_compact_cache_ratio 0.75 idle_compact_wait 120 ;;
-            4) info "Skipping threshold config. Run 'claude-ctx-guard-config wizard' later." ;;
+            4) info "Skipping threshold config. Run 'context-guard-config wizard' later." ;;
             *) info "Using balanced defaults." ;;
         esac
     else
@@ -407,7 +407,7 @@ links_into_brew_hooks() {
     local target
     target=$(readlink "$HOOKS_DIR/$1" 2>/dev/null) || return 1
     case "$target" in
-        */claude-ctx-guard/*libexec/hooks/"$1") return 0 ;;
+        */context-guard/*libexec/hooks/"$1") return 0 ;;
     esac
     return 1
 }
@@ -556,8 +556,8 @@ uninstall_python() {
 report_settings_removal() {
     case "$1" in
         0) ok "Removed hook entries from settings.json (backup saved next to it)" ;;
-        127) warn "Neither ctx-guard-settings nor Python 3 with ctx_guard_settings.py was found; remove the claude-ctx-guard hook entries from $SETTINGS_FILE by hand" ;;
-        *) warn "settings.json does not parse, so it was left as is; remove the claude-ctx-guard hook entries by hand" ;;
+        127) warn "Neither ctx-guard-settings nor Python 3 with ctx_guard_settings.py was found; remove the context-guard hook entries from $SETTINGS_FILE by hand" ;;
+        *) warn "settings.json does not parse, so it was left as is; remove the context-guard hook entries by hand" ;;
     esac
 }
 
@@ -619,7 +619,7 @@ remove_dashboard_files() {
 remove_bin_scripts() {
     local script
     for script in "${BIN_SCRIPTS[@]}"; do
-        if [ -f "$BIN_DIR/$script" ] && grep -q "claude-ctx-guard" "$BIN_DIR/$script"; then
+        if [ -f "$BIN_DIR/$script" ] && grep -qE 'context-guard|claude-ctx-guard' "$BIN_DIR/$script"; then
             rm "$BIN_DIR/$script"
             ok "Removed $script"
         fi
@@ -628,7 +628,7 @@ remove_bin_scripts() {
 }
 
 remove_windows_shim() {
-    [ -f "$CMD_SHIM" ] && grep -q "claude-ctx-guard" "$CMD_SHIM" || return 0
+    [ -f "$CMD_SHIM" ] && grep -qE 'context-guard|claude-ctx-guard' "$CMD_SHIM" || return 0
     rm "$CMD_SHIM"
     ok "Removed ctx-guard.cmd"
 }
@@ -856,7 +856,7 @@ skill_links_into_brew() {
     local target
     target=$(readlink "$SKILL_DIR/SKILL.md" 2>/dev/null) || return 1
     case "$target" in
-        */claude-ctx-guard/*libexec/skills/ctxGuard/SKILL.md) return 0 ;;
+        */context-guard/*libexec/skills/ctxGuard/SKILL.md) return 0 ;;
     esac
     return 1
 }
@@ -982,7 +982,7 @@ stop_running_helpers() {
 }
 
 do_uninstall() {
-    info "Uninstalling claude-ctx-guard..."
+    info "Uninstalling context-guard..."
     detect_legacy_install
     fetch_uninstall_clone
     stop_running_helpers
@@ -1104,7 +1104,7 @@ use_windows_shebang() {
 # through PATHEXT. It runs the Python found at install time, or ctx-guard-cli.exe once that Python is gone.
 windows_shim_text() {
     printf '@echo off\r\n'
-    printf 'rem claude-ctx-guard: lets CMD and PowerShell run ctx-guard. Written by install.sh.\r\n'
+    printf 'rem context-guard: lets CMD and PowerShell run ctx-guard. Written by install.sh.\r\n'
     if ! $COMPILED_ONLY && [ -n "$PYTHON_BIN" ]; then
         printf 'if not exist "%s" goto compiled\r\n' "$(windows_path "$PYTHON_BIN")"
         printf '"%s" "%%~dp0ctx-guard" %%*\r\n' "$(windows_path "$PYTHON_BIN")"
@@ -1116,7 +1116,7 @@ windows_shim_text() {
 
 install_windows_shim() {
     is_windows || return 0
-    if [ -f "$CMD_SHIM" ] && ! grep -q "claude-ctx-guard" "$CMD_SHIM"; then
+    if [ -f "$CMD_SHIM" ] && ! grep -qE 'context-guard|claude-ctx-guard' "$CMD_SHIM"; then
         warn "$CMD_SHIM exists and is not ours; left as is"
         return 0
     fi
@@ -1135,7 +1135,7 @@ install_bin_scripts() {
     mkdir -p "$BIN_DIR"
     local script
     for script in "${BIN_SCRIPTS[@]}"; do
-        if [ -f "$BIN_DIR/$script" ] && ! grep -q "claude-ctx-guard" "$BIN_DIR/$script"; then
+        if [ -f "$BIN_DIR/$script" ] && ! grep -qE 'context-guard|claude-ctx-guard' "$BIN_DIR/$script"; then
             warn "$BIN_DIR/$script exists and is not ours; left as is"
             continue
         fi
@@ -1369,7 +1369,7 @@ TRAY_PLIST_DEST="$HOME/Library/LaunchAgents/$TRAY_PLIST_NAME"
 TRAY_BUNDLE_ID="com.dimcher.ctx-guard"
 TRAY_BINARY="Contents/MacOS/ctx-guard-desktop"
 TRAY_ASSET="ctx-guard-tray-macos.zip"
-TRAY_REPO="dimcher/claude-ctx-guard"
+TRAY_REPO="dimcher/context-guard"
 TRAY_MANIFEST="$STATE_DIR/installed-tray.sha256"
 TRAY_LOG="$HOME/Library/Logs/ctx-guard-tray.log"
 TRAY_SYSTEM_APPS="/Applications"
@@ -2247,7 +2247,7 @@ print_uninstall_hint() {
 
 print_no_python_note() {
     $COMPILED_ONLY || return 0
-    echo "Python 3 was not found: the hooks, context-base, claude-ctx-guard-config, the web dashboard and"
+    echo "Python 3 was not found: the hooks, context-base, context-guard-config, the web dashboard and"
     echo "the ctx-guard command run as compiled binaries. A ctx-guard subcommand whose tool has no compiled"
     echo "build says it needs Python 3; install it and run the installer again to get the full set."
     echo ""

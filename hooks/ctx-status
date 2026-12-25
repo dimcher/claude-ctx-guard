@@ -261,7 +261,7 @@ def format_confidence(score):
 
 def format_status(tokens, compactions, rate, version, health, staleness_secs, conf, idle_stats, verbose):
     lines = []
-    lines.append(f'**claude-ctx-guard {version}**')
+    lines.append(f'**context-guard {version}**')
     lines.append(f'Confidence: {format_confidence(conf)} · Signal: {format_staleness(staleness_secs)}')
 
     # Context dimension

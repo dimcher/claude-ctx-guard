@@ -1,4 +1,4 @@
-"""Small pieces every claude-ctx-guard hook reads the same way: the CONTEXT_GUARD switch, integer
+"""Small pieces every context-guard hook reads the same way: the CONTEXT_GUARD switch, integer
 settings from the environment and the spill folder clean-up. The compiled hooks do the same."""
 
 import os

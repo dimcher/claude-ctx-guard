@@ -895,7 +895,7 @@
 			writtenBy: "recall"
 		}
 	];
-	var DOCS_BASE = "https://github.com/dimcher/claude-ctx-guard/blob/master/docs/";
+	var DOCS_BASE = "https://github.com/dimcher/context-guard/blob/master/docs/";
 	var DOC_LINKS = [
 		["How it works", "how-it-works"],
 		["Observability", "observability"],

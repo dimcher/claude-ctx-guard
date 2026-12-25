@@ -1,4 +1,4 @@
-"""The Rust claude-ctx-guard-config must print and write exactly what the Python tool does.
+"""The Rust context-guard-config must print and write exactly what the Python tool does.
 
 Each case runs both sides from the same start: a fresh temp HOME with the same config.json and
 calibrated_thresholds.json, the same env, the same stdin and the same working folder. The Rust
@@ -34,7 +34,7 @@ from rust_parity import (
     windows_env,
 )
 
-BINARY = "claude-ctx-guard-config"
+BINARY = "context-guard-config"
 SCRIPT = HOOKS_DIR / BINARY
 TEMP_NAME = re.compile(r"tmp[a-z0-9_]{8}\.tmp")
 OS_ERROR_TEXT = re.compile(r"\[(WinError|Errno) \d+\]")

@@ -54,8 +54,8 @@ while [ $# -gt 0 ]; do
   case "$1" in -o) out="$2"; shift 2 ;; -*) [ "$1" = --max-time ] && shift; shift ;; *) url="$1"; shift ;; esac
 done
 case "$url" in
-  https://api.github.com/repos/dimcher/claude-ctx-guard/releases*) file="$FAKE_SERVER/releases.json" ;;
-  https://github.com/dimcher/claude-ctx-guard/releases/download/*) file="$FAKE_SERVER/assets/${url##*/}" ;;
+  https://api.github.com/repos/dimcher/context-guard/releases*) file="$FAKE_SERVER/releases.json" ;;
+  https://github.com/dimcher/context-guard/releases/download/*) file="$FAKE_SERVER/assets/${url##*/}" ;;
   *) exit 22 ;;
 esac
 [ -f "$file" ] || exit 22
@@ -333,7 +333,7 @@ class TestIdleCompactSmoke(unittest.TestCase):
         assert not self.passes(CLAIMING_IDLE_COMPACT)
 
 
-ASSET_PREFIX = "https://github.com/dimcher/claude-ctx-guard/releases/download/v1.000.0/"
+ASSET_PREFIX = "https://github.com/dimcher/context-guard/releases/download/v1.000.0/"
 
 
 def tar_bytes(files, links=()):
@@ -928,7 +928,7 @@ class TestPrebuiltBinariesWithoutPython(TestPrebuiltBinaries):
 class TestShellPrebuiltMatchesPython(unittest.TestCase):
     """scripts/prebuilt.sh gives the same answers as scripts/prebuilt.py."""
 
-    REPO = "dimcher/claude-ctx-guard"
+    REPO = "dimcher/context-guard"
     ASSET = "ctx-guard-bin-k-macos.tar.gz"
 
     def setUp(self):

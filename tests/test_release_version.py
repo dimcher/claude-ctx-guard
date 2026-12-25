@@ -225,7 +225,7 @@ case "$1" in
   clone)
     for last in "$@"; do :; done
     mkdir -p "$last/.git"
-    cp "$FAKE_FORMULA" "$last/claude-ctx-guard.rb"
+    cp "$FAKE_FORMULA" "$last/context-guard.rb"
     ;;
   rev-parse)
     if [ "$2" = --abbrev-ref ]; then echo "${FAKE_BRANCH:-master}"; else echo abc123; fi
@@ -243,7 +243,7 @@ case "$1" in
     case "$*" in
       *refs/heads/*) [ -z "${FAKE_TAP_PUSH_FAILS:-}" ] || exit 1 ;;
     esac
-    [ -z "$dir" ] || cp "$dir/claude-ctx-guard.rb" "$FAKE_OUT/pushed.rb" 2>/dev/null || true
+    [ -z "$dir" ] || cp "$dir/context-guard.rb" "$FAKE_OUT/pushed.rb" 2>/dev/null || true
     ;;
 esac
 exit 0
@@ -264,7 +264,7 @@ printf 'release tarball bytes' > "$out"
 """
 
 FORMULA_TEMPLATE = (
-    "class ClaudeCtxGuard < Formula\n"
+    "class ContextGuard < Formula\n"
     '  url "https://example.com/old.tar.gz"\n'
     '  version "0.1.0"\n'
     '  sha256 "' + "0" * 64 + '"\n'

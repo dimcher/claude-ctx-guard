@@ -133,7 +133,7 @@ class TestRequests(ParityBase):
     def test_no_files_at_all(self):
         message = self.assert_printed()
         self.assertIn("no data for this session yet", message)
-        self.assertIn("**claude-ctx-guard unknown**", message)
+        self.assertIn("**context-guard unknown**", message)
 
     def test_a_longer_word_is_not_the_command(self):
         for prompt in ("/ctx-statusfoo", "/ctx-status-x --verbose", "say /ctx-status"):
@@ -149,7 +149,7 @@ class TestRequests(ParityBase):
 class TestVersion(ParityBase):
     def test_version_file_is_read_and_stripped(self):
         (self.layout.root / "app" / "VERSION").write_bytes(b"  v1.2.3\r\n")
-        self.assertIn("claude-ctx-guard v1.2.3**", self.assert_printed())
+        self.assertIn("context-guard v1.2.3**", self.assert_printed())
 
     def test_version_file_that_is_not_text_or_is_blank_is_skipped(self):
         for content in (b"\xff", b" \r\n"):
@@ -157,7 +157,7 @@ class TestVersion(ParityBase):
                 if decodes_differently(content):
                     self.skipTest(LOCALE_DECODE)
                 (self.layout.root / "app" / "VERSION").write_bytes(content)
-                self.assertIn("**claude-ctx-guard unknown**", self.assert_printed())
+                self.assertIn("**context-guard unknown**", self.assert_printed())
 
     def test_git_describe_is_used_until_a_version_file_exists(self):
         app = self.layout.root / "app"
@@ -175,9 +175,9 @@ class TestVersion(ParityBase):
         subprocess.run([*git[:1], "init", "-q", str(app)], check=True)
         subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "x"], check=True)
         subprocess.run([*git, "tag", "v9.9.9"], check=True)
-        self.assertIn("claude-ctx-guard v9.9.9**", self.assert_printed())
+        self.assertIn("context-guard v9.9.9**", self.assert_printed())
         (app / "VERSION").write_text("v1.0.0\n", encoding="utf-8", newline="\n")
-        self.assertIn("claude-ctx-guard v1.0.0**", self.assert_printed())
+        self.assertIn("context-guard v1.0.0**", self.assert_printed())
 
 
 class TestSignals(ParityBase):

@@ -524,7 +524,7 @@ class TestHandOver(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
 
     def test_a_clone_dir_given_by_the_user_is_never_deleted(self):
-        keep = self.work / "src" / "claude-ctx-guard"
+        keep = self.work / "src" / "context-guard"
         keep.mkdir(parents=True)
         script = "\n".join(
             [

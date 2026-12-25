@@ -1,7 +1,7 @@
-# claude-ctx-guard
+# context-guard
 
-[![License](https://img.shields.io/github/license/dimcher/claude-ctx-guard)](LICENSE)
-[![Tests](https://github.com/dimcher/claude-ctx-guard/actions/workflows/test.yml/badge.svg)](https://github.com/dimcher/claude-ctx-guard/actions/workflows/test.yml)
+[![License](https://img.shields.io/github/license/dimcher/context-guard)](LICENSE)
+[![Tests](https://github.com/dimcher/context-guard/actions/workflows/test.yml/badge.svg)](https://github.com/dimcher/context-guard/actions/workflows/test.yml)
 
 Smart auto-compaction hooks for [Claude Code](https://claude.com/claude-code) that keep context windows small without harming active sessions.
 
@@ -14,13 +14,13 @@ They cap big tool output before it enters your context, warn you when the window
 macOS and Linux:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/dimcher/claude-ctx-guard/master/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/dimcher/context-guard/master/install.sh | bash
 ```
 
 Windows (CMD, PowerShell or Windows Terminal):
 
 ```
-powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/dimcher/claude-ctx-guard/master/install.ps1 | iex"
+powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/dimcher/context-guard/master/install.ps1 | iex"
 ```
 
 If `claude` then fails in PowerShell with "running scripts is disabled", run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once, or use `claude.cmd`. More in [Windows troubleshooting](docs/install.md#windows-troubleshooting).
@@ -28,7 +28,7 @@ If `claude` then fails in PowerShell with "running scripts is disabled", run `Se
 Homebrew:
 
 ```bash
-brew install dimcher/tap/claude-ctx-guard
+brew install dimcher/tap/context-guard
 ```
 
 The installer copies the hooks under `~/.claude` and wires them into `~/.claude/settings.json` (it backs the file up first). Python 3 is optional on macOS, Linux and Windows: without it the compiled hooks and tools (including the health dashboard and calibration) are installed. Only the test suite needs Python.
@@ -39,9 +39,9 @@ Update or uninstall:
 
 | | Update | Uninstall |
 |---|---|---|
-| macOS, Linux | `curl -fsSL https://raw.githubusercontent.com/dimcher/claude-ctx-guard/master/update.sh \| bash` | `curl -fsSL https://raw.githubusercontent.com/dimcher/claude-ctx-guard/master/install.sh \| bash -s -- --uninstall` |
+| macOS, Linux | `curl -fsSL https://raw.githubusercontent.com/dimcher/context-guard/master/update.sh \| bash` | `curl -fsSL https://raw.githubusercontent.com/dimcher/context-guard/master/install.sh \| bash -s -- --uninstall` |
 | Windows | run the install command again | in CMD `set CTX_GUARD_INSTALL_ARGS=--uninstall` (in PowerShell `$env:CTX_GUARD_INSTALL_ARGS='--uninstall'`), then run the install command |
-| Homebrew | `brew update && brew upgrade claude-ctx-guard` | see [Homebrew](docs/install.md#homebrew-recommended) |
+| Homebrew | `brew update && brew upgrade context-guard` | see [Homebrew](docs/install.md#homebrew-recommended) |
 
 For options, manual setup, Without Python and Windows details, see [docs/install.md](docs/install.md).
 
@@ -82,10 +82,10 @@ All hooks fail open: a missing or broken hook exits 0 and never blocks a tool ca
 Environment variables win over `~/.claude/context-guard/config.json`. The config tool edits it for you:
 
 ```bash
-claude-ctx-guard-config show
-claude-ctx-guard-config set idle_compact_tokens 80000
-claude-ctx-guard-config preset conservative
-claude-ctx-guard-config wizard
+context-guard-config show
+context-guard-config set idle_compact_tokens 80000
+context-guard-config preset conservative
+context-guard-config wizard
 ```
 
 All keys, presets and environment variables are in [docs/configuration.md](docs/configuration.md).

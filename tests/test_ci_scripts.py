@@ -101,7 +101,7 @@ class TestTouchesInstaller(unittest.TestCase):
             "update.sh",
             "bin/ctx-guard",
             "scripts/hooks.list",
-            "Formula/claude-ctx-guard.rb",
+            "Formula/context-guard.rb",
         ):
             with self.subTest(path=path):
                 base = self.repo.git("rev-parse", "HEAD")

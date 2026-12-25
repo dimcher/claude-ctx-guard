@@ -395,7 +395,7 @@ fn plist_source(cli_file: &str) -> Option<String> {
         candidates.push(join(&[
             &prefix,
             "opt",
-            "claude-ctx-guard",
+            "context-guard",
             "libexec",
             "desktop",
             PLIST,

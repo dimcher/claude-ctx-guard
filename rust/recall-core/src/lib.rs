@@ -1,4 +1,4 @@
-//! The recall index shared by the `recall` hook and the `claude-ctx-guard-config` lookup commands.
+//! The recall index shared by the `recall` hook and the `context-guard-config` lookup commands.
 
 pub mod db;
 pub mod error;
