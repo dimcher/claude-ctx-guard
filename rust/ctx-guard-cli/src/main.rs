@@ -9,11 +9,12 @@ mod paths;
 mod python;
 mod run;
 mod tray;
+mod update;
 
 use ctx_guard_common::pyout::{exit, say, warn};
 
 /// Each subcommand, the hook it runs (if any) and its help line, in help order.
-const SUBCOMMANDS: [(&str, Option<&str>, &str); 10] = [
+const SUBCOMMANDS: [(&str, Option<&str>, &str); 12] = [
     (
         "status",
         Some("ctx-status"),
@@ -54,6 +55,16 @@ const SUBCOMMANDS: [(&str, Option<&str>, &str); 10] = [
         "tray",
         None,
         "Manage CtxGuard tray app (start|stop|status|install|uninstall)",
+    ),
+    (
+        "update",
+        None,
+        "Update hooks, dashboard and tray in one command",
+    ),
+    (
+        "uninstall",
+        None,
+        "Remove the hooks (state kept; --purge deletes it)",
     ),
     ("help", None, "Show this help message"),
 ];
@@ -103,6 +114,8 @@ fn dispatch(subcommand: &str, remaining: &[String], file: &str) -> ! {
         }
         ("dashboard", _) => dashboard::dashboard(remaining, file),
         ("tray", _) => tray::tray(remaining, file),
+        ("update", _) => update::update(remaining),
+        ("uninstall", _) => update::uninstall(remaining),
         ("status", Some(hook)) => hooks::run_status(hook, remaining),
         (_, Some(hook)) => hooks::run_hook(hook, remaining),
         (_, None) => {}

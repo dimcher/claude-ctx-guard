@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""Claude Code statusLine: one line showing context usage, e.g. `ctx 42% · 84k/200k`.
+
+Reads the statusLine JSON on stdin. Prefers the context_window figures Claude
+Code supplies; falls back to the last assistant usage in the transcript.
+Fail-open: prints nothing and exits 0 on any problem, so the footer never breaks.
+"""
+import json
+import os
+import sys
+
+
+def human(n):
+    if n >= 1_000_000:
+        return f"{n / 1_000_000:.1f}".rstrip("0").rstrip(".") + "M"
+    if n >= 1_000:
+        return f"{n / 1_000:.1f}".rstrip("0").rstrip(".") + "k"
+    return str(n)
+
+
+def from_context_window(payload):
+    window = payload.get("context_window")
+    if not isinstance(window, dict):
+        return None
+    size = window.get("context_window_size") or window.get("max_tokens")
+    used = window.get("total_input_tokens") or window.get("used_tokens")
+    if not isinstance(size, int) or not isinstance(used, int) or size <= 0:
+        return None
+    return used, size
+
+
+def from_transcript(path):
+    """Tokens in the last assistant message: input + cache reads + cache writes."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            lines = handle.readlines()
+    except OSError:
+        return None
+    for line in reversed(lines):
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        message = entry.get("message") if isinstance(entry, dict) else None
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            continue
+        usage = message.get("usage")
+        if not isinstance(usage, dict):
+            continue
+        used = (
+            usage.get("input_tokens", 0)
+            + usage.get("cache_read_input_tokens", 0)
+            + usage.get("cache_creation_input_tokens", 0)
+        )
+        if used:
+            return used, None
+    return None
+
+
+def main():
+    try:
+        payload = json.load(sys.stdin)
+    except (ValueError, OSError):
+        return 0
+    if not isinstance(payload, dict):
+        return 0
+    found = from_context_window(payload)
+    if found is None:
+        transcript = payload.get("transcript_path")
+        if isinstance(transcript, str) and os.path.isfile(transcript):
+            found = from_transcript(transcript)
+    if found is None:
+        return 0
+    used, size = found
+    if size:
+        print(f"ctx {used * 100 // size}% · {human(used)}/{human(size)}")
+    else:
+        print(f"ctx {human(used)}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

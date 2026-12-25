@@ -48,7 +48,7 @@ The installer puts `%USERPROFILE%\.claude\scripts\bin` on your Windows user PATH
 
 On Windows you get the context warnings, Read and output budgets, stats, the web dashboard and the tray app (see below). This part stays macOS only:
 
-- **Auto-compaction and the Compact buttons**: they read and type into an iTerm2 tab. On Windows the idle-compact hook does nothing; Claude Code's own idle compaction runs instead. To make it compact earlier than its default of 200k tokens, set `CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS` in the `env` block of `~/.claude/settings.json`.
+- **Auto-compaction and the Compact buttons**: they type `/compact` into the terminal (iTerm2 and Terminal.app via AppleScript, any other terminal by writing to its tty). On Windows the idle-compact hook does nothing; Claude Code's own idle compaction runs instead. To make it compact earlier than its default of 200k tokens, set `CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS` in the `env` block of `~/.claude/settings.json`.
 - **The Compact session button** in the tray app panel.
 
 The compiled hooks do install on Windows, as `.exe` files from the release (or built with cargo), for every hook but idle-compact. Without Python, idle-compact stays wired and exits at once, since it has no Windows build.
@@ -114,7 +114,7 @@ If you used `install.sh` above, skip this section. These steps are for users who
 
 ### Prerequisites
 
-- macOS with iTerm2 (idle-compact types `/compact` via AppleScript)
+- macOS or Linux with any terminal (idle-compact types `/compact` into it)
 - Python 3.10+
 - Claude Code installed and configured
 

@@ -33,21 +33,24 @@ brew install dimcher/tap/context-guard
 
 The installer copies the hooks under `~/.claude` and wires them into `~/.claude/settings.json` (it backs the file up first). Python 3 is optional on macOS, Linux and Windows: without it the compiled hooks and tools (including the health dashboard and calibration) are installed. Only the test suite needs Python.
 
-Then run `/ctx-status` in Claude Code to check it works.
+Then run `/ctx-status` in Claude Code to check it works. The footer also shows a live `ctx NN% · used/total` statusline, and the installer prints a summary of what it changed (hooks, PATH, settings backup).
 
-Update or uninstall:
+Update or uninstall — one command each, from any terminal:
 
 | | Update | Uninstall |
 |---|---|---|
-| macOS, Linux | `curl -fsSL https://raw.githubusercontent.com/dimcher/context-guard/master/update.sh \| bash` | `curl -fsSL https://raw.githubusercontent.com/dimcher/context-guard/master/install.sh \| bash -s -- --uninstall` |
-| Windows | run the install command again | in CMD `set CTX_GUARD_INSTALL_ARGS=--uninstall` (in PowerShell `$env:CTX_GUARD_INSTALL_ARGS='--uninstall'`), then run the install command |
-| Homebrew | `brew update && brew upgrade context-guard` | see [Homebrew](docs/install.md#homebrew-recommended) |
+| macOS, Linux, Windows | `ctx-guard update` | `ctx-guard uninstall` (add `--purge` to delete state too) |
+| Homebrew | `brew update && brew upgrade context-guard` | `ctx-guard uninstall`, then `brew uninstall context-guard` |
+
+The tray app's Update button only swaps the tray app; `ctx-guard update` refreshes hooks, dashboard and tray together.
 
 For options, manual setup, Without Python and Windows details, see [docs/install.md](docs/install.md).
 
 ## Requirements
 
-Claude Code, installed and configured. Python 3.10+ is optional (see above). Auto-compaction types `/compact` into an iTerm2 tab, so it needs macOS with iTerm2.
+Claude Code, installed and configured. Python 3.10+ is optional (see above). Auto-compaction types `/compact` into the terminal (iTerm2, Terminal.app, Ghostty, WezTerm, VS Code, …); on Windows Claude Code's own idle compaction runs instead.
+
+The hooks are Claude Code hook events, so they run inside Claude Code only. Copilot users get the same guidance through `.github/copilot-instructions.md` (Copilot CLI and VS Code Copilot read it automatically); the hooks themselves do not fire in Copilot.
 
 ## What you get
 
@@ -67,7 +70,7 @@ Claude Code, installed and configured. Python 3.10+ is optional (see above). Aut
 | | macOS | Linux | Windows |
 |---|---|---|---|
 | Context warnings, Read and output budgets, stats, web dashboard | Yes | Yes | Yes |
-| Auto-compaction (`idle-compact`) | Yes (iTerm2) | No | No |
+| Auto-compaction (`idle-compact`) | Yes | Yes | No (Claude Code's own) |
 | Menu bar app | Yes | No | No |
 | Compiled hooks (no Python needed) | Yes | Yes | Yes, except idle-compact |
 

@@ -1,5 +1,5 @@
-use crate::command::{build_entry, can_run, Spec, HOOK_SPECS, READ_ONLY_MATCHER};
-use crate::ours::{is_ours, our_script_name};
+use crate::command::{build_entry, can_run, hook_command, Spec, HOOK_SPECS, READ_ONLY_MATCHER};
+use crate::ours::{is_our_statusline, is_ours, our_script_name};
 use crate::shlex::is_py_space;
 use crate::surrogates::Surrogates;
 use ctx_guard_common::pyjson::Value;
@@ -201,6 +201,43 @@ fn remove_event(hooks: &mut [(String, Value)], index: usize, wiring: &Wiring) ->
     let keep = !kept.is_empty();
     *entries = kept;
     keep
+}
+
+/// Set our statusLine only when the user has none; never overwrite theirs.
+/// Without Python there is no compiled statusline, so there is nothing to wire.
+pub fn merge_statusline(settings: &mut Value, wiring: &Wiring) {
+    if wiring.python.is_empty() {
+        return;
+    }
+    let Value::Dict(pairs) = settings else {
+        return;
+    };
+    if pairs.iter().any(|(key, _)| key == "statusLine") {
+        return;
+    }
+    let command = Value::Dict(vec![
+        ("type".to_string(), Value::Str("command".to_string())),
+        (
+            "command".to_string(),
+            Value::Str(hook_command(
+                wiring.python,
+                wiring.hooks_dir.unwrap_or(""),
+                "ctx-statusline",
+            )),
+        ),
+    ]);
+    pairs.push(("statusLine".to_string(), command));
+}
+
+pub fn remove_statusline(settings: &mut Value, wiring: &Wiring) {
+    let Value::Dict(pairs) = settings else {
+        return;
+    };
+    if let Some(position) = pairs.iter().position(|(key, _)| key == "statusLine") {
+        if is_our_statusline(&pairs[position].1, wiring.hooks_dir) {
+            pairs.remove(position);
+        }
+    }
 }
 
 pub fn remove_hooks(settings: &mut Value, wiring: &Wiring) {

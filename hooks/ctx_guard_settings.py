@@ -32,6 +32,7 @@ OUR_SCRIPTS = (
     "ctx-status",
     "session-snapshot",
     "recall",
+    "ctx-statusline",
 )
 HOME_HOOKS_DIR_SUFFIX = "/.claude/scripts/hooks"
 FAST_START_SCRIPTS = (
@@ -42,6 +43,7 @@ FAST_START_SCRIPTS = (
     "ctx-status",
     "session-snapshot",
     "recall",
+    "ctx-statusline",
 )
 """Hooks that run on every prompt or tool call. They import only the standard library, so they
 start with -S (no site module), which saves about 10 ms per call."""
@@ -434,12 +436,48 @@ def remove_from_file(path, hooks_dir):
         return
     settings = load_settings(path)
     backup_settings(path)
+    settings = remove_statusline(settings, hooks_dir)
     write_settings(path, remove_hooks(settings, hooks_dir))
+
+
+def statusline_command(hooks_dir, python):
+    """The statusLine entry for our ctx-statusline hook, in the same guarded shape."""
+    return {"type": "command", "command": hook_command(python, hooks_dir, "ctx-statusline")}
+
+
+def is_our_statusline(entry, hooks_dir=None):
+    if not isinstance(entry, dict) or entry.get("type") != "command":
+        return False
+    path = script_path(entry)
+    if not path or not is_our_script_name(path):
+        return False
+    return (
+        has_guarded_shape(entry)
+        or has_compiled_only_shape(entry)
+        or is_known_hooks_dir(os.path.dirname(path), hooks_dir)
+    )
+
+
+def merge_statusline(settings, hooks_dir, python):
+    """Set our statusLine only when the user has none; never overwrite theirs.
+    Without Python there is no compiled statusline, so there is nothing to wire."""
+    if not python or "statusLine" in settings:
+        return settings
+    settings["statusLine"] = statusline_command(hooks_dir, python)
+    return settings
+
+
+def remove_statusline(settings, hooks_dir=None):
+    entry = settings.get("statusLine")
+    if is_our_statusline(entry, hooks_dir):
+        del settings["statusLine"]
+    return settings
 
 
 def merge_into_file(path, hooks_dir, python):
     settings = load_settings(path)
     merged = merge_hooks(copy.deepcopy(settings), hooks_dir, python)
+    merged = merge_statusline(merged, hooks_dir, python)
     if os.path.exists(path) and merged == settings:
         return
     if os.path.exists(path):

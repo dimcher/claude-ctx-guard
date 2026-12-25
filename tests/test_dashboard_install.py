@@ -84,6 +84,7 @@ class InstalledHome(unittest.TestCase):
             "dashboard_file_is_ours",
             "install_dashboard_file",
             "install_dashboard_files",
+            "install_dashboard_service",
             "remove_dashboard_files",
         )
         files = " ".join(shell_array("install.sh", "DASHBOARD_FILES"))
@@ -273,6 +274,7 @@ PATH_FUNCTIONS = (
     "strip_path_line",
     "clean_rc_file",
     "shell_rc_file",
+    "path_line_for",
     "rc_has_path_line",
     "add_bin_dir_to_path",
     "remove_path_line",
@@ -362,9 +364,16 @@ class TestAddBinDirToPath(unittest.TestCase):
         assert not (self.home / ".zshrc").exists()
 
     def test_unknown_shell_gets_the_manual_hint(self):
-        out = self.run_path("add_bin_dir_to_path", "print_path_hint", shell="/usr/bin/fish")
+        out = self.run_path("add_bin_dir_to_path", "print_path_hint", shell="/usr/bin/tcsh")
         assert not (self.home / ".zshrc").exists()
         assert 'export PATH="$HOME/.claude/scripts/bin:$PATH"' in out
+
+    def test_fish_gets_its_config_fish(self):
+        self.run_path("add_bin_dir_to_path", shell="/usr/bin/fish")
+        config = self.home / ".config" / "fish" / "config.fish"
+        assert config.exists()
+        assert "set -gx PATH" in config.read_text()
+        assert not (self.home / ".zshrc").exists()
 
     def test_after_adding_the_hint_says_to_open_a_new_terminal(self):
         out = self.run_path("add_bin_dir_to_path", "print_path_hint")

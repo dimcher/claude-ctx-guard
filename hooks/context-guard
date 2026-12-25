@@ -351,9 +351,36 @@ def after_compact(payload):
     return {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": note}}
 
 
+def first_run_welcome(payload):
+    """One-time welcome on the first SessionStart after install, so a user who
+    never types /ctx-status still learns the hooks are live. Flag file keeps it
+    to once; fails open."""
+    if payload.get("source") != "startup":
+        return None
+    flag = os.path.join(STATE_DIR, "welcomed")
+    try:
+        if os.path.exists(flag):
+            return None
+        os.makedirs(STATE_DIR, exist_ok=True)
+        with open(flag, "w") as handle:
+            handle.write("1")
+    except OSError:
+        return None
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "SessionStart",
+            "additionalContext": (
+                "context-guard is installed: big tool output is capped, the footer shows "
+                "context usage, and idle sessions compact automatically. "
+                "Run /ctx-status for health, or ctx-guard update to update everything."
+            ),
+        }
+    }
+
+
 def decide(payload):
     if payload.get("hook_event_name") == "SessionStart":
-        return after_compact(payload)
+        return after_compact(payload) or first_run_welcome(payload)
     guard = PRE_TOOL_GUARDS.get(payload.get("tool_name"))
     return guard(payload) if guard else None
 

@@ -1702,6 +1702,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             "/index.html",
             "/main.js",
             "/dist/main.js",
+            "/vendor/chart.umd.js",
             "/api/stats",
             "/api/timeline",
             "/api/live",
@@ -1777,6 +1778,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._serve_dashboard()
         elif path in ("/main.js", "/dist/main.js"):
             self._serve_static("main.js", "application/javascript; charset=utf-8")
+        elif path == "/vendor/chart.umd.js":
+            self._serve_static(
+                "chart.umd.js",
+                "application/javascript; charset=utf-8",
+                base=DASHBOARD_HTML.parent / "vendor",
+            )
         elif path == "/api/stats":
             self._serve_json(live_dashboard_data(*load_window(days))["stats"])
         elif path == "/api/timeline":
@@ -1815,9 +1822,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _serve_static(self, filename: str, content_type: str):
+    def _serve_static(self, filename: str, content_type: str, base=None):
         """Serve a static file from the dashboard dist directory with security headers."""
-        resolved = _validate_path(DASHBOARD_DIST / filename, DASHBOARD_DIST)
+        resolved = _validate_path((base or DASHBOARD_DIST) / filename, base or DASHBOARD_DIST)
         if resolved is None:
             self._send_error(404, f"{filename} not found")
             return
