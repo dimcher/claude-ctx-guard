@@ -1,5 +1,5 @@
 #!/bin/sh
-# claude-ctx-guard: stands in for ctx-guard where no Python 3 was found at install time.
+# context-guard: stands in for ctx-guard where no Python 3 was found at install time.
 installed_binary() {
     if [ -f "$HOME/.claude/scripts/bin/$1.exe" ]; then
         echo "$HOME/.claude/scripts/bin/$1.exe"

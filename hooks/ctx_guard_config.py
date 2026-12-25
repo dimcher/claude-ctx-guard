@@ -1,4 +1,4 @@
-"""Shared configuration resolution for claude-ctx-guard.
+"""Shared configuration resolution for context-guard.
 
 Used by both hook scripts and the CLI config tool. Resolution order:
 env var > config.json > calibrated_thresholds.json (per-project) > hardcoded

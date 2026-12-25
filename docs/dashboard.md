@@ -1,6 +1,6 @@
 # Dashboard
 
-A local, real-time observability UI for claude-ctx-guard. The dashboard reads the same JSONL logs that the hooks write and presents token usage, compaction events, hook health, and per-session trajectories in a single browser tab.
+A local, real-time observability UI for context-guard. The dashboard reads the same JSONL logs that the hooks write and presents token usage, compaction events, hook health, and per-session trajectories in a single browser tab.
 
 ## Quick start
 

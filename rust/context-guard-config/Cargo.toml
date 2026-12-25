@@ -1,11 +1,11 @@
 [package]
-name = "claude-ctx-guard-config"
+name = "context-guard-config"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 
 [[bin]]
-name = "claude-ctx-guard-config"
+name = "context-guard-config"
 path = "src/main.rs"
 
 [dependencies]

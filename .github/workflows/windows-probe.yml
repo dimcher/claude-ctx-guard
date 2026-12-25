@@ -38,10 +38,10 @@ jobs:
     timeout-minutes: 30
     needs: resolve
     env:
-      ONE_LINER: irm https://raw.githubusercontent.com/dimcher/claude-ctx-guard/${{ needs.resolve.outputs.sha }}/install.ps1 | iex
+      ONE_LINER: irm https://raw.githubusercontent.com/dimcher/context-guard/${{ needs.resolve.outputs.sha }}/install.ps1 | iex
       CTX_GUARD_REF: ${{ inputs.ref || 'bug/iex-exit-code' }}
       CTX_GUARD_NO_TRAY: "1"
-      CTX_GUARD_INSTALL_URL: https://raw.githubusercontent.com/dimcher/claude-ctx-guard/${{ needs.resolve.outputs.sha }}/install.sh
+      CTX_GUARD_INSTALL_URL: https://raw.githubusercontent.com/dimcher/context-guard/${{ needs.resolve.outputs.sha }}/install.sh
     strategy:
       fail-fast: false
       matrix:
@@ -120,10 +120,10 @@ jobs:
     timeout-minutes: 30
     needs: resolve
     env:
-      ONE_LINER: irm https://raw.githubusercontent.com/dimcher/claude-ctx-guard/${{ needs.resolve.outputs.sha }}/install.ps1 | iex
+      ONE_LINER: irm https://raw.githubusercontent.com/dimcher/context-guard/${{ needs.resolve.outputs.sha }}/install.ps1 | iex
       CTX_GUARD_REF: ${{ inputs.ref || 'bug/iex-exit-code' }}
       CTX_GUARD_NO_TRAY: "1"
-      CTX_GUARD_INSTALL_URL: https://raw.githubusercontent.com/dimcher/claude-ctx-guard/${{ needs.resolve.outputs.sha }}/install.sh
+      CTX_GUARD_INSTALL_URL: https://raw.githubusercontent.com/dimcher/context-guard/${{ needs.resolve.outputs.sha }}/install.sh
     strategy:
       fail-fast: false
       matrix:

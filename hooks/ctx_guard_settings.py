@@ -1,4 +1,4 @@
-"""Merges the claude-ctx-guard hook entries into a Claude Code settings.json.
+"""Merges the context-guard hook entries into a Claude Code settings.json.
 
 Usage: ctx_guard_settings.py <settings.json> <hooks-dir> <python>
        ctx_guard_settings.py --remove <settings.json> [hooks-dir]
@@ -202,7 +202,7 @@ def is_our_script_name(path):
 
 
 def is_brew_hooks_dir(normal):
-    return normal.endswith("/libexec/hooks") and "claude-ctx-guard" in normal
+    return normal.endswith("/libexec/hooks") and "context-guard" in normal
 
 
 def comparable_dir(directory):

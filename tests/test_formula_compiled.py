@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-FORMULA = ROOT / "Formula" / "claude-ctx-guard.rb"
+FORMULA = ROOT / "Formula" / "context-guard.rb"
 BINARIES = ROOT / "scripts" / "rust-binaries.list"
 
 RUBY_PREAMBLE = r"""
@@ -22,7 +22,7 @@ class Formula
   def opoo(message); puts "WARN #{message}"; end
 end
 load ARGV[0]
-class ClaudeCtxGuard
+class ContextGuard
   def libexec; Pathname.new(ARGV[1]); end
 end
 """
@@ -30,14 +30,14 @@ end
 RUBY_LINK_HARNESS = (
     RUBY_PREAMBLE
     + r"""
-ClaudeCtxGuard.new.link_compiled(Pathname.new(ARGV[2]), Pathname.new(ARGV[3]))
+ContextGuard.new.link_compiled(Pathname.new(ARGV[2]), Pathname.new(ARGV[3]))
 """
 )
 
 RUBY_DASHBOARD_HARNESS = (
     RUBY_PREAMBLE
     + r"""
-formula = ClaudeCtxGuard.new
+formula = ContextGuard.new
 formula.link_hook(Pathname.new(ARGV[1]) / "dashboard", Pathname.new(ARGV[2]), {})
 """
 )
@@ -45,7 +45,7 @@ formula.link_hook(Pathname.new(ARGV[1]) / "dashboard", Pathname.new(ARGV[2]), {}
 RUBY_SETTINGS_HARNESS = (
     RUBY_PREAMBLE
     + r"""
-formula = ClaudeCtxGuard.new
+formula = ContextGuard.new
 ok = formula.write_settings(Pathname.new(ARGV[2]), Pathname.new(ARGV[3]), Pathname.new(ARGV[4]))
 puts(ok ? "OK" : "FAILED")
 """
@@ -106,7 +106,7 @@ class TestFormulaLinksCompiled(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.root, True)
-        self.keg = self.root / "Cellar/claude-ctx-guard/1.0/libexec"
+        self.keg = self.root / "Cellar/context-guard/1.0/libexec"
         (self.keg / "compiled").mkdir(parents=True)
         for name in listed_binaries():
             (self.keg / "compiled" / name).write_text("binary\n")
@@ -141,7 +141,7 @@ class TestFormulaLinksCompiled(unittest.TestCase):
 
     def test_an_upgrade_moves_the_links_to_the_new_keg(self):
         self.link()
-        self.keg = self.root / "Cellar/claude-ctx-guard/2.0/libexec"
+        self.keg = self.root / "Cellar/context-guard/2.0/libexec"
         (self.keg / "compiled").mkdir(parents=True)
         for name in listed_binaries():
             (self.keg / "compiled" / name).write_text("binary\n")
@@ -161,7 +161,7 @@ class TestFormulaDashboardLink(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.root, True)
-        self.keg = self.root / "Cellar/claude-ctx-guard/1.0/libexec"
+        self.keg = self.root / "Cellar/context-guard/1.0/libexec"
         (self.keg / "dashboard").mkdir(parents=True)
         self.scripts = self.root / "home/.claude/scripts"
         self.scripts.mkdir(parents=True)
@@ -204,7 +204,7 @@ class TestFormulaSettingsStep(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.root, True)
-        self.keg = self.root / "Cellar/claude-ctx-guard/1.0/libexec"
+        self.keg = self.root / "Cellar/context-guard/1.0/libexec"
         (self.keg / "compiled").mkdir(parents=True)
         (self.keg / "compiled/ctx-guard-settings").symlink_to(settings_binary())
         (self.keg / "hooks").mkdir()

@@ -69,7 +69,7 @@ class WindowsCmdPathTest(unittest.TestCase):
         self.run_shell("install_windows_shim")
         text = (self.bin / "ctx-guard.cmd").read_bytes().decode()
         assert text.startswith("@echo off\r\n")
-        assert "claude-ctx-guard" in text
+        assert "context-guard" in text
         assert 'if not exist "C:\\Py\\python.exe" goto compiled\r\n' in text
         assert '"C:\\Py\\python.exe" "%~dp0ctx-guard" %*\r\n' in text
         assert text.endswith(':compiled\r\n"%~dp0ctx-guard-cli.exe" %*\r\n')

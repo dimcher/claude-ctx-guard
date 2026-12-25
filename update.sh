@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Update local claude-ctx-guard hooks to the latest version from GitHub.
+# Update local context-guard hooks to the latest version from GitHub.
 # Usage:
 #   ./update.sh              # update all hooks to latest
 #   ./update.sh --check      # check if update available (exit 0 = up to date, 1 = outdated)
@@ -8,7 +8,7 @@
 # The /ctxGuard skill is refreshed only when install.sh put it there and it was not edited since.
 #
 # One-liner (always gets the latest updater before running):
-#   curl -fsSL https://raw.githubusercontent.com/dimcher/claude-ctx-guard/master/update.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/dimcher/context-guard/master/update.sh | bash
 
 set -euo pipefail
 
@@ -32,7 +32,7 @@ if is_windows; then
   export HOME
 fi
 
-REPO_URL="https://github.com/dimcher/claude-ctx-guard.git"
+REPO_URL="https://github.com/dimcher/context-guard.git"
 HOOKS_DIR="$HOME/.claude/scripts/hooks"
 BIN_DIR="$HOME/.claude/scripts/bin"
 DASHBOARD_DIR="$HOME/.claude/scripts/dashboard"
@@ -43,7 +43,7 @@ HOOK_MANIFEST="$STATE_DIR/installed-hooks.sha256"
 DASHBOARD_MANIFEST="$STATE_DIR/installed-dashboard.sha256"
 SKILL_DIR="$HOME/.claude/skills/ctxGuard"
 SKILL_MANIFEST="$STATE_DIR/installed-skill.sha256"
-CLONE_DIR=$(mktemp -d)/claude-ctx-guard-update
+CLONE_DIR=$(mktemp -d)/context-guard-update
 is_windows && CLONE_DIR=$(mixed_path "$CLONE_DIR")
 CHECK_ONLY=false
 DRY_RUN=false
@@ -88,7 +88,7 @@ clone_release() {
   fi
 }
 
-info "Fetching latest claude-ctx-guard release..."
+info "Fetching latest context-guard release..."
 clone_release "$CLONE_DIR" 2>/dev/null || {
   echo -e "${RED}[FAIL]${NC} Could not fetch repository" >&2; exit 1
 }
@@ -162,7 +162,7 @@ sync_file() {
   if [ -f "$local" ] && same_script "$remote" "$local"; then
     return 0
   fi
-  if [ -f "$local" ] && [ "$mode" = 755 ] && ! grep -q "claude-ctx-guard" "$local"; then
+  if [ -f "$local" ] && [ "$mode" = 755 ] && ! grep -qE 'context-guard|claude-ctx-guard' "$local"; then
     warn "$label: $local exists and is not ours; left as is"
     return 0
   fi
@@ -222,13 +222,13 @@ links_into_brew_hooks() {
   local target
   target=$(readlink "$HOOKS_DIR/$1" 2>/dev/null) || return 1
   case "$target" in
-    */claude-ctx-guard/*libexec/hooks/"$1") return 0 ;;
+    */context-guard/*libexec/hooks/"$1") return 0 ;;
   esac
   return 1
 }
 
 skip_brew_hook() {
-  info "$1: managed by Homebrew; run brew upgrade claude-ctx-guard"
+  info "$1: managed by Homebrew; run brew upgrade context-guard"
 }
 
 detect_legacy_install() {

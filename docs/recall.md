@@ -4,7 +4,7 @@
 
 The `recall` hook brings back detail that a compact dropped. At each compact it saves the text from before the compact into a small local search index. For the next few prompts it looks up the words of your prompt in that index and, when something matches, adds up to two short excerpts to the prompt as extra context.
 
-It is keyword search (SQLite FTS5 with bm25 ranking). By default there are no vectors, no model calls and no new dependencies: only Python's standard library. Meaning search is an opt-in extra (see Vectors). It also has a compiled twin (`recall`, written in Rust with SQLite built in), so installs without Python, including Windows installs, get it too. The twin reads and writes the same `recall.db`, state files and log rows, so you can switch between the two without reindexing. The compiled hook is keyword-only: with `recall_vectors` on it ignores the vector rows (it does not delete them) and logs one `recall_vectors_unavailable` row with the reason `compiled hook`. Meaning search needs the Python hook: run `export CTX_GUARD_COMPILED=off` before starting Claude Code (or remove `~/.claude/scripts/bin/recall`). `claude-ctx-guard-config set recall_vectors 1` prints this as a note when the compiled hook is the one wired.
+It is keyword search (SQLite FTS5 with bm25 ranking). By default there are no vectors, no model calls and no new dependencies: only Python's standard library. Meaning search is an opt-in extra (see Vectors). It also has a compiled twin (`recall`, written in Rust with SQLite built in), so installs without Python, including Windows installs, get it too. The twin reads and writes the same `recall.db`, state files and log rows, so you can switch between the two without reindexing. The compiled hook is keyword-only: with `recall_vectors` on it ignores the vector rows (it does not delete them) and logs one `recall_vectors_unavailable` row with the reason `compiled hook`. Meaning search needs the Python hook: run `export CTX_GUARD_COMPILED=off` before starting Claude Code (or remove `~/.claude/scripts/bin/recall`). `context-guard-config set recall_vectors 1` prints this as a note when the compiled hook is the one wired.
 
 ## Why It Exists
 
@@ -36,7 +36,7 @@ If the database cannot be used, the scan position is still saved and the failure
 | `RECALL_VECTORS` | `recall_vectors` | 0 | 0 or 1 | `1` adds meaning search to the keyword search (see Vectors; needs `HOOK_TIME_BUDGET_MS` of at least 1600). Needs `pip install model2vec` and a downloaded model |
 | `RECALL_VECTOR_MODEL` | `recall_vector_model` | `minishlab/potion-base-8M` | a model name: letters, digits and `. _ / -` | The model2vec model used to embed chunks and prompts |
 
-The chain is the usual one: environment variable, then `config.json`, then the default. A value outside its range, or a word that is not one of the choices, is skipped for the next source. `claude-ctx-guard-config set`, `show` and `reset` work for these keys, and `recall purge` deletes the saved index, `recall search` looks in it by hand and `recall report` shows how it was used. The presets and the dashboard cover only the idle-compact settings, so a preset never changes them.
+The chain is the usual one: environment variable, then `config.json`, then the default. A value outside its range, or a word that is not one of the choices, is skipped for the next source. `context-guard-config set`, `show` and `reset` work for these keys, and `recall purge` deletes the saved index, `recall search` looks in it by hand and `recall report` shows how it was used. The presets and the dashboard cover only the idle-compact settings, so a preset never changes them.
 
 ## Redaction
 
@@ -86,18 +86,18 @@ Setup (the default install never needs it):
 
 ```
 pip install model2vec
-claude-ctx-guard-config recall vectors fetch
-claude-ctx-guard-config set recall_vectors 1
+context-guard-config recall vectors fetch
+context-guard-config set recall_vectors 1
 ```
 
-`recall vectors fetch` downloads the model (`minishlab/potion-base-8M`, about 29 MB, 256 numbers per chunk) into the Hugging Face cache and prints its size. It is Python only (the compiled `claude-ctx-guard-config` prints that it needs the Python version and exits 1), and it is the only thing that goes to the network. The hook never downloads: when the package or the model is missing, the hook logs `recall_vectors_unavailable` once and stays keyword-only until it works again. A load error does the same quietly. Without the setting the hook never imports model2vec or numpy.
+`recall vectors fetch` downloads the model (`minishlab/potion-base-8M`, about 29 MB, 256 numbers per chunk) into the Hugging Face cache and prints its size. It is Python only (the compiled `context-guard-config` prints that it needs the Python version and exits 1), and it is the only thing that goes to the network. The hook never downloads: when the package or the model is missing, the hook logs `recall_vectors_unavailable` once and stays keyword-only until it works again. A load error does the same quietly. Without the setting the hook never imports model2vec or numpy.
 
 How it works:
 
 - Each chunk gets a unit-length float32 vector, stored as a BLOB in a separate `vectors` table keyed by the chunk's row id, with the model name in the `meta` table. A different `recall_vector_model` drops all vectors and they are made again, newest first, a few prompts at a time within the hook's time budget. Deleting a chunk deletes its vector.
 - At lookup the prompt is embedded and compared with the vectors in scope by cosine. The meaning ranking and the keyword ranking are fused by reciprocal rank fusion (each ranking gives 1 / (60 + position)).
 - A hit that only the meaning search found must reach a cosine of 0.4, a fixed value chosen on the eval below, and at most one such hit is added per scope. A prompt with no usable keyword (a vague prompt such as "do it again") injects nothing, with or without vectors.
-- Loading the model takes about 0.8 seconds. Every hook run is a new process, so a prompt that uses vectors pays one load each time; nothing is kept between prompts. The hook loads the model only for a prompt that will search (the post-compact window is open and the prompt is text), and only when at least 0.8 seconds of the time budget is left. The default 800 ms budget is below that, so vectors need `HOOK_TIME_BUDGET_MS` of at least about 1600 (0.8 seconds to load plus time to embed): `export HOOK_TIME_BUDGET_MS=2000`. `claude-ctx-guard-config set recall_vectors 1` prints this note; otherwise the prompt stays keyword-only. Once the model is loaded, at least one batch of 16 chunks is embedded even when the budget is spent, then more until it is. Importing model2vec takes about 0.1 seconds and embedding 16 chunks about 0.1 seconds.
+- Loading the model takes about 0.8 seconds. Every hook run is a new process, so a prompt that uses vectors pays one load each time; nothing is kept between prompts. The hook loads the model only for a prompt that will search (the post-compact window is open and the prompt is text), and only when at least 0.8 seconds of the time budget is left. The default 800 ms budget is below that, so vectors need `HOOK_TIME_BUDGET_MS` of at least about 1600 (0.8 seconds to load plus time to embed): `export HOOK_TIME_BUDGET_MS=2000`. `context-guard-config set recall_vectors 1` prints this note; otherwise the prompt stays keyword-only. Once the model is loaded, at least one batch of 16 chunks is embedded even when the budget is spent, then more until it is. Importing model2vec takes about 0.1 seconds and embedding 16 chunks about 0.1 seconds.
 
 What the numbers say. On the committed made-up set (62 questions, 40 chunks of 300 words, two excerpts per injection) the static model separates right and wrong chunks poorly, so vectors do not lower the wrong-excerpt rate. The cosine floor trades extra paraphrase hits for more wrong excerpts: at 0.30 hybrid got 28 hits (3 paraphrase) with 0.92 wrong excerpts per injection and 6 false injections; at 0.40 it gets 25 hits with 0.74 and 2 false injections (the same as keyword); above 0.55 it is the same as keyword. Treat vectors as an experiment and measure on your own transcripts before keeping them on (see Evaluating).
 
@@ -141,7 +141,7 @@ The set is small and made up, so read the numbers as a guide, not a benchmark. V
 ## Search From The Shell
 
 ```
-claude-ctx-guard-config recall search "<query>" [--all] [--limit N]
+context-guard-config recall search "<query>" [--all] [--limit N]
 ```
 
 It runs the hook's own lookup against `recall.db` over all sessions and prints, for each hit, the source, origin, session (first 8 characters), score and the text around the first match. `--limit` defaults to 5. By default a hit must pass the same rules as an injection (at least two words, or 40% of a long prompt; words found in over a fifth of the chunks dropped). `--all` lifts those two rules and lists every chunk that holds any word of the query, best bm25 first. With no index, or an empty one, it prints a plain message and exits 0. Both this subcommand and `recall report` run in the compiled config tool when it is installed.
@@ -149,7 +149,7 @@ It runs the hook's own lookup against `recall.db` over all sessions and prints, 
 ## Usage Report
 
 ```
-claude-ctx-guard-config recall report [--days N]
+context-guard-config recall report [--days N]
 ```
 
 It reads the `recall` rows of `~/.claude/context-guard/log.jsonl` for the last N days (default 7) and prints index runs, chunks indexed, secrets redacted, injections, misses, errors, hit rate (injections out of injections plus misses), average characters per injection, estimated tokens injected (characters divided by 4) and a count per session. It reads only the log; it never opens the index.
@@ -158,13 +158,13 @@ It reads the `recall` rows of `~/.claude/context-guard/log.jsonl` for the last N
 
 Recall is off by default. Nothing is indexed and no `recall.db` is made until you switch it on.
 
-- With the config command: `claude-ctx-guard-config set recall_enabled 1`.
+- With the config command: `context-guard-config set recall_enabled 1`.
 - For one shell: `export RECALL_ENABLED=1`.
 - By hand: add `"recall_enabled": 1` to `~/.claude/context-guard/config.json`.
 
 ## Turning It Off
 
-- `claude-ctx-guard-config set recall_enabled 0`, or `export RECALL_ENABLED=0` for one shell.
+- `context-guard-config set recall_enabled 0`, or `export RECALL_ENABLED=0` for one shell.
 - `CONTEXT_GUARD=off` turns it off together with the other hooks.
 - Turning it off does not delete what was saved. See Trust and Privacy below to purge it.
 
@@ -177,7 +177,7 @@ Recall is off by default. Nothing is indexed and no `recall.db` is made until yo
 
 ### Purge
 
-`claude-ctx-guard-config recall purge` deletes `recall.db`, `recall.db-wal`, `recall.db-shm` and the `recall-state/` folder in `~/.claude/context-guard/`. It keeps your config and the log. Recall starts from nothing if it is on. `install.sh --uninstall` keeps the index inside the moved state folder; `--uninstall --purge` deletes it.
+`context-guard-config recall purge` deletes `recall.db`, `recall.db-wal`, `recall.db-shm` and the `recall-state/` folder in `~/.claude/context-guard/`. It keeps your config and the log. Recall starts from nothing if it is on. `install.sh --uninstall` keeps the index inside the moved state folder; `--uninstall --purge` deletes it.
 
 ## No FTS5
 

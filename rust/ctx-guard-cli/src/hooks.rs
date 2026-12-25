@@ -20,7 +20,7 @@ pub fn brew_prefix() -> Option<String> {
 
 fn brew_libexec(parts: &[&str]) -> Option<String> {
     let prefix = brew_prefix()?;
-    let mut all = vec![prefix.as_str(), "opt", "claude-ctx-guard", "libexec"];
+    let mut all = vec![prefix.as_str(), "opt", "context-guard", "libexec"];
     all.extend_from_slice(parts);
     Some(join(&all))
 }
@@ -112,8 +112,8 @@ fn needs_python(hook: &str, path: &str) -> ! {
 
 fn not_found(hook: &str) -> ! {
     warn(&format!("Error: hook '{hook}' not found."));
-    warn("Searched: PATH, $(brew --prefix)/opt/claude-ctx-guard/libexec/hooks/, ~/.claude/scripts/hooks/");
-    warn("Install via: brew install dimcher/tap/claude-ctx-guard");
+    warn("Searched: PATH, $(brew --prefix)/opt/context-guard/libexec/hooks/, ~/.claude/scripts/hooks/");
+    warn("Install via: brew install dimcher/tap/context-guard");
     exit(1)
 }
 

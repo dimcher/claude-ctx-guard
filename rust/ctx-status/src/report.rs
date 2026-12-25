@@ -62,7 +62,7 @@ fn confidence_text(score: i64) -> String {
 fn header(inputs: &Inputs) -> Py<Vec<String>> {
     let score = confidence_score(&inputs.health, inputs.staleness);
     Ok(vec![
-        format!("**claude-ctx-guard {}**", inputs.version),
+        format!("**context-guard {}**", inputs.version),
         format!(
             "Confidence: {} · Signal: {}",
             confidence_text(score),

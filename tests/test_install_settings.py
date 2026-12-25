@@ -815,7 +815,7 @@ class TestForeignSameNamedHook(unittest.TestCase):
         assert user_prompt_commands(result) == [entry["command"]]
 
     def test_remove_recognises_a_brew_libexec_entry(self):
-        brew = "/opt/homebrew/Cellar/claude-ctx-guard/1.0/libexec/hooks/ctxwarn"
+        brew = "/opt/homebrew/Cellar/context-guard/1.0/libexec/hooks/ctxwarn"
         entry = {"type": "command", "command": f"python3 {brew}"}
         result = TestUninstallSettings().run_uninstall_removal(
             {"hooks": {"UserPromptSubmit": [{"hooks": [entry]}]}}
@@ -1126,7 +1126,7 @@ class TestSkillOwnership(UninstallSandbox):
         assert self.skill.read_text() == "my own skill\n"
 
     def test_uninstall_removes_a_link_into_the_homebrew_keg(self):
-        keg = self.home / "Cellar" / "claude-ctx-guard" / "1.0" / "libexec" / "skills" / "ctxGuard"
+        keg = self.home / "Cellar" / "context-guard" / "1.0" / "libexec" / "skills" / "ctxGuard"
         keg.mkdir(parents=True)
         (keg / "SKILL.md").write_text("brew skill\n")
         self.skill.parent.mkdir(parents=True)
@@ -1566,7 +1566,7 @@ LEGACY_HOOKS = (
     "idle-compact",
     "bash-budget",
     "output-budget",
-    "claude-ctx-guard-config",
+    "context-guard-config",
 )
 
 
@@ -1649,14 +1649,14 @@ class TestLegacyUpgradeAndUninstall(LegacyHarness):
         assert (self.hooks / "ctxwarn").exists()
 
     def test_update_records_the_config_tool(self):
-        self.make_legacy_install(("claude-ctx-guard-config", "context-guard"))
-        self.run_update("claude-ctx-guard-config")
-        assert "claude-ctx-guard-config" in self.manifest_names()
+        self.make_legacy_install(("context-guard-config", "context-guard"))
+        self.run_update("context-guard-config")
+        assert "context-guard-config" in self.manifest_names()
 
 
 class TestBrewLinksAndPartialManifest(LegacyHarness):
     def make_brew_link(self, name, text="brew copy\n"):
-        cellar = self.home / "Cellar" / "claude-ctx-guard" / "1.0" / "libexec" / "hooks"
+        cellar = self.home / "Cellar" / "context-guard" / "1.0" / "libexec" / "hooks"
         cellar.mkdir(parents=True, exist_ok=True)
         (cellar / name).write_text(text)
         (self.hooks / name).symlink_to(cellar / name)
@@ -1992,7 +1992,7 @@ class TestCompiledFallback(unittest.TestCase):
         assert old not in commands and len(commands) == 3
 
 
-FORMULA = ROOT / "Formula/claude-ctx-guard.rb"
+FORMULA = ROOT / "Formula/context-guard.rb"
 
 RUBY_HARNESS = r"""
 require "pathname"
@@ -2003,7 +2003,7 @@ class Formula
   def opoo(message); puts "WARN #{message}"; end
 end
 load ARGV[0]
-formula = ClaudeCtxGuard.new
+formula = ContextGuard.new
 formula.link_hooks(Pathname.new(ARGV[1]), Pathname.new(ARGV[2]), Pathname.new(ARGV[3]))
 """
 
@@ -2018,7 +2018,7 @@ class Formula
   def ohai(message); puts message; end
 end
 load ARGV[0]
-formula = ClaudeCtxGuard.new
+formula = ContextGuard.new
 formula.link_skill(Pathname.new(ARGV[1]), Pathname.new(ARGV[2]), Pathname.new(ARGV[3]))
 """
 
@@ -2028,7 +2028,7 @@ class TestFormulaSkillLink(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.root, True)
-        self.shipped = self.root / "Cellar/claude-ctx-guard/1.0/libexec/skills/ctxGuard/SKILL.md"
+        self.shipped = self.root / "Cellar/context-guard/1.0/libexec/skills/ctxGuard/SKILL.md"
         self.shipped.parent.mkdir(parents=True)
         self.shipped.write_text("shipped skill\n")
         self.skill_dir = self.root / "home/.claude/skills/ctxGuard"
@@ -2079,7 +2079,7 @@ class TestFormulaOwnership(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.root, True)
-        self.shipped = self.root / "Cellar/claude-ctx-guard/1.0/libexec/hooks"
+        self.shipped = self.root / "Cellar/context-guard/1.0/libexec/hooks"
         self.shipped.mkdir(parents=True)
         (self.shipped / "ctxwarn").write_text("shipped\n")
         self.hooks = self.root / "home/.claude/scripts/hooks"
@@ -2134,7 +2134,7 @@ class TestFormulaOwnership(unittest.TestCase):
         assert (self.hooks / "ctxwarn").resolve() == elsewhere.resolve()
 
     def test_a_link_into_an_older_libexec_is_replaced(self):
-        old = self.root / "Cellar/claude-ctx-guard/0.9/libexec/hooks/ctxwarn"
+        old = self.root / "Cellar/context-guard/0.9/libexec/hooks/ctxwarn"
         old.parent.mkdir(parents=True)
         old.write_text("old\n")
         (self.hooks / "ctxwarn").symlink_to(old)

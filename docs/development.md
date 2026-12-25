@@ -5,7 +5,7 @@ Testing, versioning, releasing and the layout of the repo.
 ## Testing
 
 ```bash
-cd /path/to/claude-ctx-guard
+cd /path/to/context-guard
 python3 -m unittest discover -s tests -v
 ```
 

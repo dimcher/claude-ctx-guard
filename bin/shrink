@@ -1,6 +1,6 @@
 #!/bin/zsh
 set -e
-CTX_GUARD_TOOL=claude-ctx-guard
+CTX_GUARD_TOOL=context-guard
 src=$1; max=${2:-1000}; crop=$3
 [[ -n $src ]] || { print -u2 "usage: shrink <image> [max-px=1000] [crop WxH+X+Y]  writes <image>-small.png and prints its path"; exit 1; }
 [[ -f $src ]] || { print -u2 "shrink: no file $src"; exit 1; }

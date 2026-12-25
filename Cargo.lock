@@ -123,15 +123,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "claude-ctx-guard-config"
-version = "0.1.0"
-dependencies = [
- "ctx-guard-common",
- "libc",
- "recall-core",
-]
-
-[[package]]
 name = "context-base"
 version = "0.1.0"
 dependencies = [
@@ -146,6 +137,15 @@ dependencies = [
  "libc",
  "regex",
  "serde_json",
+]
+
+[[package]]
+name = "context-guard-config"
+version = "0.1.0"
+dependencies = [
+ "ctx-guard-common",
+ "libc",
+ "recall-core",
 ]
 
 [[package]]

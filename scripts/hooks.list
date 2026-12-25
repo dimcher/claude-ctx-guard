@@ -2,7 +2,7 @@
 #   module  a shared Python module, mode 644. A module missing from hooks/ is skipped.
 #   hook    a hook or report script, mode 755.
 #   tool    a helper kept with the hooks, mode 755 (Homebrew puts the compiled build in bin/).
-# Formula/claude-ctx-guard.rb keeps the same names; tests/test_hook_list.py checks they match.
+# Formula/context-guard.rb keeps the same names; tests/test_hook_list.py checks they match.
 module ctx_guard_config.py
 module ctx_guard_settings.py
 module ctx_guard_trim_check.py
@@ -26,4 +26,4 @@ hook context-base
 hook ctx-status
 hook session-snapshot
 hook recall
-tool claude-ctx-guard-config
+tool context-guard-config

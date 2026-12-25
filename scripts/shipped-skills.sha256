@@ -2,4 +2,4 @@
 # When skills/ctxGuard/SKILL.md changes, add its sha here; tests/test_hook_list.py checks it.
 75e1b43dc45e24760679d759b69c64d1c4f81a720d167f1768d8586159e414a7  v0.608.0
 0cb014ded43b5e5d15c04c9cb49acf37f8b5d59a5f9b69bddfffaec68fc0f66a  v0.609.0
-1dc767a52b12b098b5ec3912116c61478f73486887643c54e72aba432d2a9840  next
+fe806d95f4079f9f4228765fdbfc942472e489e8409332fc3b1e2116816c6aa4  next

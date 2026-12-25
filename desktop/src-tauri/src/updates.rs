@@ -12,8 +12,8 @@ use std::time::Duration;
 use tauri::{AppHandle, Wry};
 use tauri_plugin_notification::NotificationExt;
 
-const REPO: &str = "dimcher/claude-ctx-guard";
-const LATEST_URL: &str = "https://api.github.com/repos/dimcher/claude-ctx-guard/releases/latest";
+const REPO: &str = "dimcher/context-guard";
+const LATEST_URL: &str = "https://api.github.com/repos/dimcher/context-guard/releases/latest";
 const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 const FIRST_CHECK_DELAY: Duration = Duration::from_secs(30);
 
@@ -90,7 +90,7 @@ async fn latest_release() -> Option<(String, String)> {
     let url = body
         .get("html_url")
         .and_then(|value| value.as_str())
-        .unwrap_or("https://github.com/dimcher/claude-ctx-guard/releases")
+        .unwrap_or("https://github.com/dimcher/context-guard/releases")
         .to_string();
     Some((tag, url))
 }

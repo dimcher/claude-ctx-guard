@@ -18,7 +18,7 @@ A questions file is a JSON list. Each question has:
 Entries whose prompt is empty are skipped, so a half-filled template from `label` is fine.
 
 Modes: keyword (the hook's default), vector (meaning only) and hybrid (both, fused). The last two
-need `pip install model2vec` and the model in the local cache (`claude-ctx-guard-config recall
+need `pip install model2vec` and the model in the local cache (`context-guard-config recall
 vectors fetch`), or an explicit --model.
 
 Usage:

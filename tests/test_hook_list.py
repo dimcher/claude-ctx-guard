@@ -7,7 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 HOOK_LIST = ROOT / "scripts" / "hooks.list"
-FORMULA = ROOT / "Formula" / "claude-ctx-guard.rb"
+FORMULA = ROOT / "Formula" / "context-guard.rb"
 KINDS = ("module", "hook", "tool")
 SHIPPED_SKILLS = ROOT / "scripts" / "shipped-skills.sha256"
 SKILL = ROOT / "skills" / "ctxGuard" / "SKILL.md"

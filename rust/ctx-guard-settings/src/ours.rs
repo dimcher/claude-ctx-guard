@@ -58,7 +58,7 @@ fn is_our_script_name(path: &str) -> bool {
 }
 
 fn is_brew_hooks_dir(normal: &str) -> bool {
-    normal.ends_with("/libexec/hooks") && normal.contains("claude-ctx-guard")
+    normal.ends_with("/libexec/hooks") && normal.contains("context-guard")
 }
 
 /// normpath with forward slashes, without case on Windows, where C:\x and c:/X are one folder.

@@ -28,7 +28,7 @@ def shell_array(script, name):
 
 def formula_dashboard_files():
     match = re.search(
-        r"%w\[([^\]]*)\]\.each do \|file\|", (ROOT / "Formula/claude-ctx-guard.rb").read_text()
+        r"%w\[([^\]]*)\]\.each do \|file\|", (ROOT / "Formula/context-guard.rb").read_text()
     )
     return match.group(1).split()
 
@@ -533,7 +533,7 @@ class TestCtxGuardDashboardFromInstall(InstalledHome):
         assert status == 200 and len(script) > 0
 
     def homebrew_layout(self):
-        keg = self.home / "brew" / "Cellar" / "claude-ctx-guard" / "1.0.0"
+        keg = self.home / "brew" / "Cellar" / "context-guard" / "1.0.0"
         (keg / "bin").mkdir(parents=True)
         shutil.copy(ROOT / "bin" / "ctx-guard", keg / "bin")
         for name in formula_dashboard_files():

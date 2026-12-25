@@ -55,7 +55,7 @@ RUST_MANIFEST="$RUST_STATE_DIR/rust-binaries.sha256"
 RUST_KEY_FILE="$RUST_STATE_DIR/rust-binaries.key"
 RUST_RELEASE_FILE="$RUST_STATE_DIR/rust-binaries.release"
 RUST_STALE_DIR="$BIN_DIR/.stale"
-RUST_REPO="dimcher/claude-ctx-guard"
+RUST_REPO="dimcher/context-guard"
 RUST_RELEASES_API="https://api.github.com/repos/$RUST_REPO/releases?per_page=20"
 RUST_SIGNER_WORKFLOW="$RUST_REPO/.github/workflows/auto-release.yml"
 RUST_PYTHON="${RUST_PYTHON-python3}"
@@ -408,7 +408,7 @@ rust_release_name() {
 }
 
 # Records the release the installed binaries belong to: they were built from this clone's
-# sources when the recorded key matches its key. bin/ctx-guard and claude-ctx-guard-config hand
+# sources when the recorded key matches its key. bin/ctx-guard and context-guard-config hand
 # over to the binaries only while this matches their own VERSION, so a newer Homebrew copy never
 # runs binaries left by an older manual install.
 rust_write_release() {

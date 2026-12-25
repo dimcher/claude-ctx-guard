@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-CTX_GUARD_TOOL=claude-ctx-guard
+CTX_GUARD_TOOL=context-guard
 DEFAULT_WINDOW=400000
 
 usage() {
