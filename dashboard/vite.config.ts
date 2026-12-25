@@ -27,7 +27,7 @@ export default defineConfig({
     semi: true,
     trailingComma: 'all',
     arrowParens: 'always',
-    ignorePatterns: ['dist/**', 'index.html', 'package-lock.json'],
+    ignorePatterns: ['dist/**', 'index.html', 'package-lock.json', 'vendor/**'],
   },
   lint: {
     ignorePatterns: ['dist/**'],
