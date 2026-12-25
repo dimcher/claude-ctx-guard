@@ -1301,7 +1301,6 @@ pub fn compute(
     projects: &Path,
 ) -> Result<Computed, Crash> {
     let mut o = read_outcomes(outcomes)?;
-    append_live_tails(&mut o, projects);
     let implicit = implicit_compactions(&mut o.points)?;
     let Deduped {
         kept: deduped,
@@ -1311,6 +1310,7 @@ pub fn compute(
     let summary = summarize(&o)?;
     let mut logs = read_logs(log_entries)?;
     sort_timelines(&mut o, &mut logs)?;
+    append_live_tails(&mut o, projects);
     let liveness = classify_sessions(&o, now_secs())?;
     let markers = compaction_markers(&o, &deduped, &liveness.live)?;
     let parts = Parts {
