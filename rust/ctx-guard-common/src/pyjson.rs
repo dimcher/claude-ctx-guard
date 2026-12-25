@@ -773,7 +773,7 @@ pub fn float_repr(number: f64) -> String {
     format!(
         "{}{}",
         sign,
-        repr_digits(&round_half_to_even(&mut digits, number.abs()), exponent)
+        repr_digits(round_half_to_even(&mut digits, number.abs()), exponent)
     )
 }
 
@@ -791,7 +791,7 @@ fn round_half_to_even(digits: &mut String, number: f64) -> &str {
         return digits;
     }
     let last = digits.as_bytes()[digits.len() - 1];
-    if last % 2 == 0 {
+    if last.is_multiple_of(2) {
         return digits;
     }
     // The exact value is halfway between the two candidates at this precision.
@@ -956,9 +956,13 @@ mod tests {
     fn float_repr_rounds_an_exact_half_to_even_like_python() {
         // These floats end in an exact decimal 5 at the first dropped digit, so the two
         // shortest candidates are equally close; Python picks the even last digit.
-        assert_eq!(super::float_repr(1793212897.22265625), "1793212897.2226562");
-        assert_eq!(super::float_repr(1798012886.26953125), "1798012886.2695312");
-        assert_eq!(super::float_repr(1797333215.33203125), "1797333215.3320312");
+        for (text, expected) in [
+            ("1793212897.22265625", "1793212897.2226562"),
+            ("1798012886.26953125", "1798012886.2695312"),
+            ("1797333215.33203125", "1797333215.3320312"),
+        ] {
+            assert_eq!(super::float_repr(text.parse().unwrap()), expected);
+        }
         assert_eq!(super::float_repr(0.125), "0.125");
         assert_eq!(super::float_repr(2.5), "2.5");
         assert_eq!(super::float_repr(1.5), "1.5");
