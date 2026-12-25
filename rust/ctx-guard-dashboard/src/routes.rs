@@ -14,11 +14,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-const ALLOWED_PATHS: [&str; 10] = [
+const ALLOWED_PATHS: [&str; 11] = [
     "/",
     "/index.html",
     "/main.js",
     "/dist/main.js",
+    "/vendor/chart.umd.js",
     "/api/stats",
     "/api/timeline",
     "/api/live",
@@ -214,6 +215,23 @@ impl<W: Write> Handler<'_, W> {
         }
     }
 
+    fn serve_chart_js(&mut self) -> Handled {
+        let vendor = self.app.dashboard_dir.join("vendor");
+        let Some(resolved) = validate_path(&vendor.join("chart.umd.js"), &vendor) else {
+            return self.send_error(404, "chart.umd.js not found");
+        };
+        match std::fs::read(&resolved) {
+            Ok(content) => self.send_file(&content, "application/javascript; charset=utf-8"),
+            Err(error) => {
+                let message = format!(
+                    "Failed to read chart.umd.js: {}",
+                    crt_error(&error, &resolved)
+                );
+                self.send_error(500, &message)
+            }
+        }
+    }
+
     fn live_data(&self, days: u64) -> Result<(Value, Value), Crash> {
         self.app.store().live_data(days)
     }
@@ -343,6 +361,7 @@ impl<W: Write> Handler<'_, W> {
             path if !ALLOWED_PATHS.contains(&path) => self.send_error(404, "Not found"),
             "/" | "/index.html" => self.serve_dashboard(),
             "/main.js" | "/dist/main.js" => self.serve_main_js(),
+            "/vendor/chart.umd.js" => self.serve_chart_js(),
             "/api/stats" => {
                 let (stats, _) = self.live_data(days)?;
                 self.serve_json(&stats)
