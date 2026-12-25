@@ -2,7 +2,7 @@ use crate::pypath::expand_home;
 use crate::shlex::quote;
 use ctx_guard_common::pyjson::Value;
 
-pub const OUR_SCRIPTS: [&str; 8] = [
+pub const OUR_SCRIPTS: [&str; 9] = [
     "context-guard",
     "ctxwarn",
     "idle-compact",
@@ -11,10 +11,11 @@ pub const OUR_SCRIPTS: [&str; 8] = [
     "ctx-status",
     "session-snapshot",
     "recall",
+    "ctx-statusline",
 ];
 
 /// Hooks that run on every prompt or tool call start with `-S` (no site module).
-const FAST_START_SCRIPTS: [&str; 7] = [
+const FAST_START_SCRIPTS: [&str; 8] = [
     "context-guard",
     "ctxwarn",
     "bash-budget",
@@ -22,6 +23,7 @@ const FAST_START_SCRIPTS: [&str; 7] = [
     "ctx-status",
     "session-snapshot",
     "recall",
+    "ctx-statusline",
 ];
 
 /// context-guard does nothing on Bash when CONTEXT_GUARD_BASH_WRAP=off, so it is not started for Bash.

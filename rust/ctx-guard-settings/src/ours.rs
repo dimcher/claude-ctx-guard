@@ -117,6 +117,22 @@ pub fn is_ours(hook: &Value, hooks_dir: Option<&str>) -> bool {
     is_known_hooks_dir(&dirname(&path), hooks_dir)
 }
 
+pub fn is_our_statusline(entry: &Value, hooks_dir: Option<&str>) -> bool {
+    if !matches!(entry, Value::Dict(_)) {
+        return false;
+    }
+    if entry.get("type") != Some(&Value::Str("command".to_string())) {
+        return false;
+    }
+    let path = script_path(entry);
+    if path.is_empty() || !is_our_script_name(&path) {
+        return false;
+    }
+    has_guarded_shape(entry)
+        || has_compiled_only_shape(entry)
+        || is_known_hooks_dir(&dirname(&path), hooks_dir)
+}
+
 pub fn our_script_name(hook: &Value) -> String {
     basename(&script_path(hook)).to_string()
 }

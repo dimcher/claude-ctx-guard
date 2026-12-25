@@ -13,7 +13,7 @@ mod write;
 use backup::backup_settings;
 use failure::Failure;
 use load::{load_settings, Loaded};
-use merge::{merge_hooks, remove_hooks, Wiring};
+use merge::{merge_hooks, merge_statusline, remove_hooks, remove_statusline, Wiring};
 use pyeq::{deepcopy_height, py_eq};
 use pypath::{exists, expand_home};
 use write::write_settings;
@@ -41,6 +41,7 @@ fn remove_from_file(path: &str, hooks_dir: Option<&str>) -> Result<(), Failure> 
         python: "",
         surrogates,
     };
+    remove_statusline(&mut settings, &wiring);
     remove_hooks(&mut settings, &wiring);
     write_settings(path, &settings, surrogates)
 }
@@ -61,6 +62,7 @@ fn merge_into_file(path: &str, hooks_dir: &str, python: &str) -> Result<(), Fail
     };
     let mut merged = settings.clone();
     merge_hooks(&mut merged, &wiring);
+    merge_statusline(&mut merged, &wiring);
     if exists(path) && py_eq(&merged, &settings) {
         return Ok(());
     }
