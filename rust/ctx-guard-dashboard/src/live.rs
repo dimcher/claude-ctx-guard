@@ -82,7 +82,7 @@ impl Store {
     /// `live_dashboard_data(*load_window(days))` as its stats and timeline dicts.
     pub fn live_data(&mut self, days: u64) -> Result<(Value, Value), Crash> {
         let (log, outcomes) = self.load_window(days)?;
-        let mut data = compute(&log, &outcomes)?;
+        let mut data = compute(&log, &outcomes, &self.projects_dir)?;
         self.apply_configured_thresholds(&mut data.stats);
         self.apply_transcript_compactions(&mut data)?;
         let saved = self.compaction_savings(&data.sessions, &data.logged)?;
@@ -327,7 +327,7 @@ fn is_session_uuid(id: &str) -> bool {
 }
 
 /// `_find_transcript`: the first `<project>/<id>.jsonl` under the projects folder, by name.
-fn find_transcript(projects: &Path, session_id: &str) -> Option<PathBuf> {
+pub(crate) fn find_transcript(projects: &Path, session_id: &str) -> Option<PathBuf> {
     if !is_session_uuid(session_id) {
         return None;
     }

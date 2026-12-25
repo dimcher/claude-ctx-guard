@@ -202,7 +202,22 @@ fn live_start_times(pids: &[u32]) -> StartTimes {
     Some(
         wanted
             .iter()
-            .filter_map(|pid| system.process(*pid).map(|p| (pid.as_u32(), p.start_time())))
+            .filter_map(|pid| {
+                let process = system.process(*pid)?;
+                // A reused pid can belong to any process; only a claude/node
+                // command is the session. An empty name keeps the start-time
+                // verdict, since the platform did not report one.
+                let name = process.name().to_string_lossy().to_lowercase();
+                if !name.is_empty()
+                    && !name.contains("claude")
+                    && !name.contains("node")
+                    && !name.contains("ctx-guard")
+                    && !name.contains("ctx_guard")
+                {
+                    return None;
+                }
+                Some((pid.as_u32(), process.start_time()))
+            })
             .collect(),
     )
 }

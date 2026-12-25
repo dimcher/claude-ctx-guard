@@ -1,4 +1,5 @@
 use crate::bigint::BigInt;
+use crate::jsonl::{parse_line, TRANSCRIPT_LINE_DEPTH};
 use crate::keys::{stable_sort, Key, Norm, OrderedMap};
 use crate::localtime::{activity_keys, ord_to_ymd};
 use crate::num::{py_max, py_sum, Num};
@@ -10,6 +11,9 @@ use crate::values::{
 };
 use crate::Crash;
 use ctx_guard_common::pyjson::Value;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const LIVE_SESSION_MAX_AGE_SECONDS: i64 = 14400;
@@ -1169,7 +1173,133 @@ fn sort_timelines(o: &mut Outcomes, logs: &mut Logs) -> Result<(), Crash> {
 }
 
 /// `compute_dashboard_data`: stats and timeline from the log entries and session outcomes.
-pub fn compute(log_entries: &[Value], outcomes: &[Value]) -> Result<Computed, Crash> {
+/// Append a current point from each session's transcript tail, before liveness
+/// classification, so a session whose last Stop was long ago still counts as
+/// live when its transcript was just written.
+fn append_live_tails(o: &mut Outcomes, projects: &Path) {
+    let ids: Vec<(String, String)> = o
+        .full_ids
+        .iter()
+        .map(|(sid, full)| (sid.clone(), full.clone()))
+        .collect();
+    for (sid, full) in ids {
+        let Some(path) = crate::live::find_transcript(projects, &full) else {
+            continue;
+        };
+        let Ok(metadata) = std::fs::metadata(&path) else {
+            continue;
+        };
+        let Ok(modified) = metadata.modified() else {
+            continue;
+        };
+        let Ok(mtime) = modified.duration_since(UNIX_EPOCH) else {
+            continue;
+        };
+        let mtime = mtime.as_secs_f64();
+        let Some(points) = o.trajectories.get_mut(&sid) else {
+            continue;
+        };
+        if points
+            .last()
+            .is_some_and(|p| p.ts.num.to_f64().is_ok_and(|ts| mtime <= ts))
+        {
+            continue;
+        }
+        if let Some(tokens) = live_tail_tokens(&path) {
+            points.push(Point {
+                ts: computed(Num::Float(mtime)),
+                tokens: computed(Num::small(tokens)),
+            });
+        }
+    }
+}
+
+/// Latest main-thread token count in the last 2 MB of a transcript, or `None`
+/// when no usage line is in the tail. A compact boundary after the last call
+/// reads as 0, matching the Python snapshot.
+fn live_tail_tokens(path: &Path) -> Option<i64> {
+    let size = std::fs::metadata(path).ok()?.len();
+    let mut file = File::open(path).ok()?;
+    let start = size.saturating_sub(2_000_000);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut data = Vec::new();
+    file.read_to_end(&mut data).ok()?;
+    if start > 0 {
+        if let Some(nl) = data.iter().position(|b| *b == b'\n') {
+            data.drain(..=nl);
+        }
+    }
+    for raw in data.split(|b| *b == b'\n').rev() {
+        if raw.iter().all(|b| b.is_ascii_whitespace()) {
+            continue;
+        }
+        let Ok(Some(Value::Dict(entry))) = parse_line(raw, TRANSCRIPT_LINE_DEPTH) else {
+            continue;
+        };
+        let entry = Value::Dict(entry);
+        let is_boundary = field(&entry, "isCompactSummary")
+            .ok()
+            .flatten()
+            .is_some_and(|v| matches!(v, Value::Bool(true)))
+            || (is_str(
+                field(&entry, "type").ok().flatten().unwrap_or(&Value::Null),
+                "system",
+            ) && is_str(
+                field(&entry, "subtype")
+                    .ok()
+                    .flatten()
+                    .unwrap_or(&Value::Null),
+                "compact_boundary",
+            ));
+        if is_boundary {
+            return Some(0);
+        }
+        let Some(Value::Dict(message)) = field(&entry, "message").ok().flatten() else {
+            continue;
+        };
+        let message = Value::Dict(message.clone());
+        if field(&entry, "isSidechain")
+            .ok()
+            .flatten()
+            .is_some_and(|v| matches!(v, Value::Bool(true)))
+        {
+            continue;
+        }
+        if is_str(
+            field(&message, "model")
+                .ok()
+                .flatten()
+                .unwrap_or(&Value::Null),
+            "<synthetic>",
+        ) {
+            continue;
+        }
+        let Some(Value::Dict(usage)) = field(&message, "usage").ok().flatten() else {
+            continue;
+        };
+        let usage = Value::Dict(usage.clone());
+        let mut total: i64 = 0;
+        for key in [
+            "input_tokens",
+            "cache_creation_input_tokens",
+            "cache_read_input_tokens",
+        ] {
+            if let Some(Value::Int(digits)) = field(&usage, key).ok().flatten() {
+                total += digits.parse::<i64>().unwrap_or(0);
+            }
+        }
+        if total > 0 {
+            return Some(total);
+        }
+    }
+    None
+}
+
+pub fn compute(
+    log_entries: &[Value],
+    outcomes: &[Value],
+    projects: &Path,
+) -> Result<Computed, Crash> {
     let mut o = read_outcomes(outcomes)?;
     let implicit = implicit_compactions(&mut o.points)?;
     let Deduped {
@@ -1180,6 +1310,7 @@ pub fn compute(log_entries: &[Value], outcomes: &[Value]) -> Result<Computed, Cr
     let summary = summarize(&o)?;
     let mut logs = read_logs(log_entries)?;
     sort_timelines(&mut o, &mut logs)?;
+    append_live_tails(&mut o, projects);
     let liveness = classify_sessions(&o, now_secs())?;
     let markers = compaction_markers(&o, &deduped, &liveness.live)?;
     let parts = Parts {

@@ -59,6 +59,72 @@ class StateDirTestCase(unittest.TestCase):
         return path
 
 
+class TestLiveTailTokens(StateDirTestCase):
+    """The popover's current tokens come from the transcript tail, not the last Stop."""
+
+    def setUp(self):
+        super().setUp()
+        self.projects = self.state_dir / "projects"
+        self.projects.mkdir()
+        patcher = mock.patch.object(server, "PROJECTS_DIR", self.projects)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def write_transcript(self, session_id, lines):
+        folder = self.projects / "proj"
+        folder.mkdir(exist_ok=True)
+        path = folder / f"{session_id}.jsonl"
+        path.write_text("".join(json.dumps(line) + "\n" for line in lines))
+        return path
+
+    def usage_line(self, tokens, sidechain=False, model="claude-opus-4-8"):
+        return {
+            "type": "assistant",
+            "isSidechain": sidechain,
+            "message": {
+                "model": model,
+                "usage": {
+                    "input_tokens": tokens,
+                    "cache_creation_input_tokens": 0,
+                    "cache_read_input_tokens": 0,
+                },
+            },
+        }
+
+    def test_reads_latest_main_thread_usage(self):
+        sid = "11111111-2222-3333-4444-555555555555"
+        self.write_transcript(sid, [self.usage_line(1000), self.usage_line(42000)])
+        result = server._live_tail_tokens(sid)
+        assert result is not None
+        assert result[1] == 42000
+
+    def test_skips_sidechain_and_synthetic_calls(self):
+        sid = "11111111-2222-3333-4444-555555555555"
+        self.write_transcript(
+            sid,
+            [
+                self.usage_line(30000),
+                self.usage_line(99999, sidechain=True),
+                self.usage_line(88888, model="<synthetic>"),
+            ],
+        )
+        assert server._live_tail_tokens(sid)[1] == 30000
+
+    def test_compact_boundary_after_last_call_reads_zero(self):
+        sid = "11111111-2222-3333-4444-555555555555"
+        self.write_transcript(
+            sid,
+            [
+                self.usage_line(90000),
+                {"type": "system", "subtype": "compact_boundary"},
+            ],
+        )
+        assert server._live_tail_tokens(sid)[1] == 0
+
+    def test_unknown_session_has_no_live_tail(self):
+        assert server._live_tail_tokens("11111111-2222-3333-4444-555555555555") is None
+
+
 class TestReadJsonl(StateDirTestCase):
     """Test JSONL file reading with various edge cases."""
 

@@ -694,7 +694,21 @@ async fn restart_server(consecutive_failures: &mut u32) {
         Ok((child, _tail)) => {
             *SERVER_PROCESS.lock().await = Some(child);
             *consecutive_failures = 0;
-            log::info!("Dashboard server restarted successfully");
+            // A spawned child that never answers is not a restart: give it a
+            // few seconds to come up, then say so instead of claiming success.
+            let mut healthy = false;
+            for _ in 0..10 {
+                if check_server_health().await.unwrap_or(false) {
+                    healthy = true;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            if healthy {
+                log::info!("Dashboard server restarted successfully");
+            } else {
+                log::error!("Dashboard server did not answer after restart: {}", program);
+            }
         }
         Err(e) => log::error!("Failed to restart dashboard server {}: {}", program, e),
     }
