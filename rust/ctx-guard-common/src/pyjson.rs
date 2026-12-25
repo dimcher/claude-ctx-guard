@@ -770,7 +770,11 @@ pub fn float_repr(number: f64) -> String {
     let mut digits: String = mantissa.chars().filter(|c| *c != '.').collect();
     let exponent: i32 = exponent.parse().unwrap_or(0);
     let sign = if number.is_sign_negative() { "-" } else { "" };
-    format!("{}{}", sign, repr_digits(&round_half_to_even(&mut digits, number.abs()), exponent))
+    format!(
+        "{}{}",
+        sign,
+        repr_digits(&round_half_to_even(&mut digits, number.abs()), exponent)
+    )
 }
 
 /// Python's `repr` rounds an exact half to the even last digit; Rust's `{:e}` rounds it up.
