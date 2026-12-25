@@ -38,7 +38,7 @@ REPO_URL="https://github.com/dimcher/context-guard.git"
 HOOKS_DIR="$HOME/.claude/scripts/hooks"
 BIN_DIR="$HOME/.claude/scripts/bin"
 DASHBOARD_DIR="$HOME/.claude/scripts/dashboard"
-DASHBOARD_FILES=(server.py index.html dist/main.js dist/main.js.map)
+DASHBOARD_FILES=(server.py index.html dist/main.js dist/main.js.map vendor/chart.umd.js)
 CORE_HOOKS=()
 SHARED_MODULES=()
 HOOK_TOOLS=()
@@ -168,11 +168,9 @@ preflight() {
     fi
 
     if is_windows; then
-        info "Auto-compaction types into iTerm2 on macOS only; on Windows, Claude Code's own idle compaction does it"
-    elif [ -d "/Applications/iTerm.app" ]; then
-        ok "iTerm2 detected (auto-compact typing enabled)"
+        info "Auto-compaction types /compact into the terminal on macOS/Linux; on Windows, Claude Code's own idle compaction does it"
     else
-        warn "iTerm2 not found — idle-compact will log 'no-tty' instead of typing /compact"
+        ok "Auto-compact typing enabled (types /compact into the terminal)"
     fi
 }
 
@@ -644,7 +642,7 @@ remove_dashboard_files() {
         fi
     done
     rm -rf "$DASHBOARD_DIR/__pycache__"
-    rmdir "$DASHBOARD_DIR/dist" "$DASHBOARD_DIR" 2>/dev/null || true
+    rmdir "$DASHBOARD_DIR/dist" "$DASHBOARD_DIR/vendor" "$DASHBOARD_DIR" 2>/dev/null || true
 }
 
 remove_bin_scripts() {
@@ -1033,6 +1031,7 @@ do_uninstall() {
     remove_hook_scripts
     remove_bin_scripts
     remove_dashboard_files
+    remove_dashboard_service
     if [ -f "$SETTINGS_FILE" ]; then
         remove_settings_entries
     fi
@@ -1251,7 +1250,46 @@ install_dashboard_files() {
     for file in "${DASHBOARD_FILES[@]}"; do
         install_dashboard_file "$file"
     done
+    install_dashboard_service
     ok "Dashboard installed to $DASHBOARD_DIR (run: ctx-guard dashboard)"
+}
+
+# Linux only: a user systemd unit so the dashboard survives reboots.
+# macOS/Windows get the tray app instead; without systemd the dashboard
+# still starts on demand with `ctx-guard dashboard start`.
+install_dashboard_service() {
+    is_windows && return 0
+    [ "$(uname -s)" = Linux ] || return 0
+    command -v systemctl >/dev/null 2>&1 || return 0
+    local unit="$HOME/.config/systemd/user/context-guard-dashboard.service"
+    mkdir -p "$(dirname "$unit")" || return 0
+    cat > "$unit" <<EOF
+[Unit]
+Description=context-guard dashboard
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=$HOME/.claude/scripts/bin/ctx-guard dashboard --port 8765
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+EOF
+    systemctl --user daemon-reload 2>/dev/null || return 0
+    systemctl --user enable --now context-guard-dashboard.service 2>/dev/null \
+        && ok "Dashboard autostart enabled (systemd user unit)" \
+        || warn "Dashboard unit written but not started; run: systemctl --user enable --now context-guard-dashboard"
+}
+
+remove_dashboard_service() {
+    is_windows && return 0
+    [ "$(uname -s)" = Linux ] || return 0
+    command -v systemctl >/dev/null 2>&1 || return 0
+    systemctl --user disable --now context-guard-dashboard.service 2>/dev/null || true
+    rm -f "$HOME/.config/systemd/user/context-guard-dashboard.service"
+    systemctl --user daemon-reload 2>/dev/null || true
 }
 
 # ─── Optional compiled Rust hooks ─────────────────────────────────────
@@ -2310,10 +2348,6 @@ idle_compact_summary_line() {
         printf '  - %-16s (%s)\n' idle-compact "off on Windows: Claude Code's own idle compaction runs"
         return 0
     fi
-    if [ ! -d "/Applications/iTerm.app" ]; then
-        printf '  - %-16s (%s)\n' idle-compact "warnings only: no iTerm2, so /compact is not typed for you"
-        return 0
-    fi
     summary_line idle-compact "Notification auto-compaction"
 }
 
@@ -2348,6 +2382,11 @@ print_summary() {
     echo "State directory:  $STATE_DIR"
     echo "Settings file:    $SETTINGS_FILE"
     echo "Log file:         $STATE_DIR/log.jsonl"
+    if $COMPILED_ONLY; then
+        echo "Hooks run as:     compiled binaries (no Python needed)"
+    else
+        echo "Hooks run as:     Python hooks${PYTHON_BIN:+ ($PYTHON_BIN)}"
+    fi
     echo ""
     echo "Quick start:"
     echo "  /ctx-status               # show context size, version, hook health"

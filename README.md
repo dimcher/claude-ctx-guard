@@ -48,7 +48,7 @@ For options, manual setup, Without Python and Windows details, see [docs/install
 
 ## Requirements
 
-Claude Code, installed and configured. Python 3.10+ is optional (see above). Auto-compaction types `/compact` into an iTerm2 tab, so it needs macOS with iTerm2; on other terminals the hooks still warn, they just do not compact for you.
+Claude Code, installed and configured. Python 3.10+ is optional (see above). Auto-compaction types `/compact` into the terminal (iTerm2, Terminal.app, Ghostty, WezTerm, VS Code, …); on Windows Claude Code's own idle compaction runs instead.
 
 The hooks are Claude Code hook events, so they run inside Claude Code only. Copilot users get the same guidance through `.github/copilot-instructions.md` (Copilot CLI and VS Code Copilot read it automatically); the hooks themselves do not fire in Copilot.
 
@@ -70,7 +70,7 @@ The hooks are Claude Code hook events, so they run inside Claude Code only. Copi
 | | macOS | Linux | Windows |
 |---|---|---|---|
 | Context warnings, Read and output budgets, stats, web dashboard | Yes | Yes | Yes |
-| Auto-compaction (`idle-compact`) | Yes (iTerm2) | No | No |
+| Auto-compaction (`idle-compact`) | Yes | Yes | No (Claude Code's own) |
 | Menu bar app | Yes | No | No |
 | Compiled hooks (no Python needed) | Yes | Yes | Yes, except idle-compact |
 

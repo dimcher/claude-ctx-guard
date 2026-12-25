@@ -998,7 +998,7 @@ def notify_macos(title, message):
 
 
 def send_compact(tty, screen):
-    result = run_iterm(tty, "send", screen).strip()
+    result = run_terminal(tty, "send", screen).strip()
     # Immediate feedback at send time so the user knows idle-compact attempted to act,
     # even if confirmation hasn't completed yet. A second notification with actual
     # savings fires later in record_confirmed() once the compact boundary is detected.
@@ -1120,8 +1120,96 @@ def safe_watch_details(watch):
         return {}
 
 
+def terminal_kind():
+    """Which terminal this session runs in, from TERM_PROGRAM.
+
+    iTerm2 and Terminal.app can be read and typed into by AppleScript; every
+    other terminal (Ghostty, WezTerm, Alacritty, VS Code, xterm) gets /compact
+    written straight to its tty device. Unknown defaults to iTerm2, the
+    historical behaviour."""
+    program = os.environ.get("TERM_PROGRAM", "")
+    if program == "Apple_Terminal":
+        return "terminal-app"
+    if program in ("ghostty", "WezTerm", "vscode", "Alacritty", "xterm", "tmux"):
+        return "tty"
+    return "iterm"
+
+
+TERMINAL_APP_SCRIPT = '''
+on run argv
+  set ttyName to item 1 of argv
+  set action to item 2 of argv
+  set expectedPath to item 3 of argv
+  if application "Terminal" is not running then return "no-terminal-app"
+  tell application "Terminal"
+    repeat with w in windows
+      repeat with t in tabs of w
+        if tty of t is ttyName then
+          set screenText to contents of t
+          if action is "read" then return screenText
+          set expected to my readExpected(expectedPath)
+          considering case, white space and punctuation
+            set unchanged to (screenText is expected)
+          end considering
+          if not unchanged then return "screen-changed"
+          if action is "send" then
+            do script "/compact" in t
+            return "sent"
+          end if
+          return "same"
+        end if
+      end repeat
+    end repeat
+  end tell
+  return "no-match"
+end run
+
+on readExpected(expectedPath)
+  try
+    return read (POSIX file expectedPath) as «class utf8»
+  on error
+    return ""
+  end try
+end readExpected
+'''
+
+
+def run_terminal_app(tty, action, expected=""):
+    """Runs one Terminal.app action (read, check or send) for the session on tty."""
+    with expected_screen_file(action, expected) as path:
+        result = subprocess.run(
+            ["osascript", "-e", TERMINAL_APP_SCRIPT, tty, action, path],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    return strip_osascript_newline(result.stdout)
+
+
+def type_via_tty(tty):
+    """Types /compact straight into the tty device, for terminals with no
+    AppleScript API (Ghostty, WezTerm, Alacritty, VS Code, xterm)."""
+    try:
+        with open(tty, "w", encoding="utf-8") as handle:
+            handle.write("/compact\n")
+            handle.flush()
+    except OSError:
+        return "send-failed"
+    return "sent"
+
+
+def run_terminal(tty, action, expected=""):
+    """The terminal action for this session's terminal: iTerm2, Terminal.app,
+    or a direct tty write for send (read is not possible there)."""
+    if terminal_kind() == "terminal-app":
+        return run_terminal_app(tty, action, expected)
+    return run_iterm(tty, action, expected)
+
+
 def attempt_compact(tty):
-    screen = run_iterm(tty, "read")
+    if terminal_kind() == "tty":
+        return ("sent" if type_via_tty(tty) == "sent" else "send-failed"), {}
+    screen = run_terminal(tty, "read")
     reason, prompt_line = screen_check(screen)
     if reason is None:
         return send_or_shadow(tty, screen), {}
@@ -1656,7 +1744,8 @@ PANEL_REPLIES = {
     "several-terminals": "This session is open in more than one terminal, so nothing was typed",
     "iterm-timeout": "iTerm2 did not answer in time",
     "no-iterm": "iTerm2 is not running",
-    "no-match": "Could not find this session's iTerm2 tab",
+    "no-terminal-app": "Terminal.app is not running",
+    "no-match": "Could not find this session's terminal tab",
     "screen-changed": "The screen changed, so nothing was typed. Try again",
     "prompt-not-empty": "Not sent: the prompt shows text or a suggestion (turn off prompt suggestions in /config)",
     "dialog": "Not sent: a question or dialog is open",
@@ -1825,13 +1914,15 @@ def session_terminals(session_id):
 
 
 def compact_on_request(tty):
-    screen = run_iterm(tty, "read")
-    if screen in ("no-iterm", "no-match"):
+    if terminal_kind() == "tty":
+        return type_via_tty(tty), {}
+    screen = run_terminal(tty, "read")
+    if screen in ("no-iterm", "no-match", "no-terminal-app"):
         return screen, {}
     reason, prompt_line = screen_check(screen)
     if reason is not None:
         return reason, {"last_prompt_line": prompt_line}
-    return run_iterm(tty, "send", screen).strip(), {}
+    return run_terminal(tty, "send", screen).strip(), {}
 
 
 def compact_in(tty, terminals):

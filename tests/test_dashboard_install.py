@@ -84,6 +84,7 @@ class InstalledHome(unittest.TestCase):
             "dashboard_file_is_ours",
             "install_dashboard_file",
             "install_dashboard_files",
+            "install_dashboard_service",
             "remove_dashboard_files",
         )
         files = " ".join(shell_array("install.sh", "DASHBOARD_FILES"))

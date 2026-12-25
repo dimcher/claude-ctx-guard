@@ -8,6 +8,11 @@ class ContextGuard < Formula
   sha256 "SHA256_OF_THE_TAG_TARBALL"
   head "https://github.com/dimcher/context-guard.git", branch: "master"
 
+  bottle do
+    rebuild 1
+    sha256 cellar: :any_skip_relocation, arm64_golden_gate: "50b805d6abd341b046cdeb9a080ce654e809b46e28e6ec97c06eaf19ee1a7ca6"
+  end
+
   depends_on "rust" => :build
 
   HOOK_MODULES = %w[ctx_guard_config.py ctx_guard_settings.py ctx_guard_trim_check.py
@@ -45,7 +50,8 @@ class ContextGuard < Formula
     bin.install_symlink libexec/"bin/claude-roomy"
 
     (libexec/"dashboard/dist").mkpath
-    %w[server.py index.html dist/main.js dist/main.js.map].each do |file|
+    (libexec/"dashboard/vendor").mkpath
+    %w[server.py index.html dist/main.js dist/main.js.map vendor/chart.umd.js].each do |file|
       (libexec/"dashboard"/file).write(File.read("dashboard/#{file}"))
       chmod 0644, libexec/"dashboard"/file
     end
