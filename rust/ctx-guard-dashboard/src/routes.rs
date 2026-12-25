@@ -287,8 +287,7 @@ impl<W: Write> Handler<'_, W> {
             (
                 "changelog_url".to_string(),
                 Value::Str(
-                    "https://github.com/dimcher/context-guard/blob/main/CHANGELOG.md"
-                        .to_string(),
+                    "https://github.com/dimcher/context-guard/blob/main/CHANGELOG.md".to_string(),
                 ),
             ),
             ("installed_at".to_string(), epoch_value(installed_at)),

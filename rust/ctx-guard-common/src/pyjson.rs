@@ -767,10 +767,65 @@ pub fn float_repr(number: f64) -> String {
     }
     let scientific = format!("{:e}", number.abs());
     let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
-    let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
+    let mut digits: String = mantissa.chars().filter(|c| *c != '.').collect();
     let exponent: i32 = exponent.parse().unwrap_or(0);
     let sign = if number.is_sign_negative() { "-" } else { "" };
-    format!("{}{}", sign, repr_digits(&digits, exponent))
+    format!("{}{}", sign, repr_digits(&round_half_to_even(&mut digits, number.abs()), exponent))
+}
+
+/// Python's `repr` rounds an exact half to the even last digit; Rust's `{:e}` rounds it up.
+/// When the float's exact decimal expansion ends in a `5` at the first dropped digit, the two
+/// shortest candidates are equally close, so the last digit Rust chose may need flipping.
+fn round_half_to_even(digits: &mut String, number: f64) -> &str {
+    if digits.len() < 2 {
+        return digits;
+    }
+    let Some(exact) = exact_decimal_digits(number) else {
+        return digits;
+    };
+    if exact.len() != digits.len() + 1 || !exact.ends_with('5') {
+        return digits;
+    }
+    let last = digits.as_bytes()[digits.len() - 1];
+    if last % 2 == 0 {
+        return digits;
+    }
+    // The exact value is halfway between the two candidates at this precision.
+    // Python takes the even last digit; Rust took one of the two, whichever it is.
+    if exact[..digits.len() - 1] == digits[..digits.len() - 1] {
+        let pos = digits.len() - 1;
+        if last == exact.as_bytes()[pos] {
+            digits.replace_range(pos..pos + 1, &((last + 1) as char).to_string());
+        } else if last == exact.as_bytes()[pos] + 1 {
+            digits.replace_range(pos..pos + 1, &((last - 1) as char).to_string());
+        }
+    }
+    digits
+}
+
+/// The exact decimal digits of a finite float, trailing zeros stripped, or `None` when the
+/// value is an integer (no dropped digit can be a tie) or zero.
+fn exact_decimal_digits(number: f64) -> Option<String> {
+    let bits = number.to_bits();
+    let exponent_field = ((bits >> 52) & 0x7ff) as i32;
+    let fraction = bits & ((1u64 << 52) - 1);
+    let (mantissa, exponent2) = if exponent_field == 0 {
+        (fraction, -1074)
+    } else {
+        (fraction | (1u64 << 52), exponent_field - 1023 - 52)
+    };
+    if mantissa == 0 || exponent2 >= 0 {
+        return None;
+    }
+    let mut value = crate::bigint::BigInt::from_u128(mantissa as u128);
+    for _ in 0..(-exponent2) as u32 {
+        value = value.mul_small(5);
+    }
+    let mut digits = value.to_string();
+    while digits.ends_with('0') {
+        digits.pop();
+    }
+    Some(digits)
 }
 
 fn repr_digits(digits: &str, exponent: i32) -> String {
@@ -891,6 +946,18 @@ mod tests {
             r"\u00"
         );
         assert_eq!(py_dumps(&value), expected);
+    }
+
+    #[test]
+    fn float_repr_rounds_an_exact_half_to_even_like_python() {
+        // These floats end in an exact decimal 5 at the first dropped digit, so the two
+        // shortest candidates are equally close; Python picks the even last digit.
+        assert_eq!(super::float_repr(1793212897.22265625), "1793212897.2226562");
+        assert_eq!(super::float_repr(1798012886.26953125), "1798012886.2695312");
+        assert_eq!(super::float_repr(1797333215.33203125), "1797333215.3320312");
+        assert_eq!(super::float_repr(0.125), "0.125");
+        assert_eq!(super::float_repr(2.5), "2.5");
+        assert_eq!(super::float_repr(1.5), "1.5");
     }
 
     #[test]
