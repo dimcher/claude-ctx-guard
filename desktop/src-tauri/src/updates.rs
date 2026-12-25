@@ -443,6 +443,7 @@ fn swap_and_restart(source: &std::path::Path, tag: &str) -> bool {
         backup,
         backup,
         exe.display(),
+        exe.display(),
     );
     let script_path = source.with_extension("ps1");
     if std::fs::write(&script_path, script).is_err() {
