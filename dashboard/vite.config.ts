@@ -30,7 +30,7 @@ export default defineConfig({
     ignorePatterns: ['dist/**', 'index.html', 'package-lock.json', 'vendor/**'],
   },
   lint: {
-    ignorePatterns: ['dist/**'],
+    ignorePatterns: ['dist/**', 'vendor/**'],
     options: {
       typeAware: true,
       typeCheck: true,
