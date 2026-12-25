@@ -862,9 +862,7 @@ class TestMonitorSessionCards(unittest.TestCase):
         # must show that, not the raw ceiling.
         timeline = self.timeline("active", tokens=125000)
         timeline["session_thresholds"]["aaaa1111"] = {"threshold": 110000, "ceiling": 120000}
-        limits = self.run_panel(
-            "sessionLimits(timeline, {}, 'aaaa1111')", timeline
-        )
+        limits = self.run_panel("sessionLimits(timeline, {}, 'aaaa1111')", timeline)
         assert limits == {"threshold": 110000, "ceiling": 130000}
         card = self.run_panel(
             "cardHtml(liveSessions(timeline)[0], timeline, {}, null, 0)", timeline

@@ -903,7 +903,7 @@ def _live_tail_tokens(session_id: str) -> tuple[float, int] | None:
         if start > 0:
             nl = data.find(b"\n")
             if nl >= 0:
-                data = data[nl + 1:]
+                data = data[nl + 1 :]
     except OSError:
         return None
     for raw in reversed(data.split(b"\n")):
@@ -928,8 +928,8 @@ def _live_tail_tokens(session_id: str) -> tuple[float, int] | None:
         if not isinstance(usage, dict) or not usage:
             continue
         total = sum(
-            usage.get(key) for key in
-            ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+            usage.get(key)
+            for key in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
             if isinstance(usage.get(key), (int, float)) and not isinstance(usage.get(key), bool)
         )
         if total:
